@@ -105,9 +105,10 @@ test("theme helpers normalize, persist, and apply dark/light mode to DOM", () =>
   }
   applyTheme("dark", fakeDoc)
   assert.equal(fakeDoc.documentElement.dataset.theme, "dark")
-  assert.equal(metaContent, "#0e1013")
+  // The browser chrome colour follows the IDE title bar of the redesigned shell.
+  assert.equal(metaContent, "#18181b")
 
   applyTheme("light", fakeDoc)
   assert.equal(fakeDoc.documentElement.dataset.theme, "light")
-  assert.equal(metaContent, "#111418")
+  assert.equal(metaContent, "#f3f3f5")
 })
