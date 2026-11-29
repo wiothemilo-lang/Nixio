@@ -37,6 +37,9 @@ export const ENDPOINT_KINDS = Object.freeze(["fixed", "user"])
 const CAPABILITY_KEYS = new Set(["tools", "stream", "vision"])
 const PRUNE_SHAPES = Object.freeze(["gemini", "openai"])
 const LABEL_VARIANTS = Object.freeze(["agent", "badge"])
+// Gemini returns no call ids, so the client mints them. Position + clock alone repeats when two
+// steps finish in the same millisecond, and review rows are keyed by call id.
+let geminiCallSeq = 0
 
 function registryError(message) {
   return new Error("Provider registry: " + message)
@@ -371,7 +374,7 @@ async function callGeminiStep({ settings, thread, toolDefs, signal, stream = fal
           }
           if (part.functionCall?.name) {
             toolCalls.push({
-              id: "gem_" + (toolCalls.length + 1) + "_" + Date.now(),
+              id: "gem_" + (toolCalls.length + 1) + "_" + Date.now() + "_" + (++geminiCallSeq),
               name: part.functionCall.name,
               args: part.functionCall.args ?? {},
             })
