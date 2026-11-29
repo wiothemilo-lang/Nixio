@@ -293,13 +293,12 @@ textarea {
 }
 
 .button,
-.file-label,
-.canvas-toolbar button {
+.file-label {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 30px;
+  height: var(--control-h);
   padding: 0 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -319,26 +318,22 @@ textarea {
 }
 
 .button:hover:not(:disabled),
-.file-label:hover,
-.canvas-toolbar button:hover:not(:disabled) {
+.file-label:hover {
   background: var(--surface-hover);
   border-color: var(--border-strong);
 }
 
 .button:active:not(:disabled),
-.file-label:active,
-.canvas-toolbar button:active:not(:disabled) {
+.file-label:active {
   background: var(--surface-selected);
 }
 
-.button:disabled,
-.canvas-toolbar button:disabled {
+.button:disabled {
   opacity: 0.42;
   cursor: not-allowed;
 }
 
-.button[aria-pressed="true"],
-.canvas-toolbar button[aria-pressed="true"] {
+.button[aria-pressed="true"] {
   background: var(--surface-selected);
   border-color: var(--border-strong);
   color: var(--ink);
@@ -427,7 +422,7 @@ input[type="password"],
 input[type="url"],
 input[type="number"],
 select {
-  height: 30px;
+  height: var(--control-h);
   padding: 0 8px;
 }
 
@@ -484,7 +479,7 @@ input[type="checkbox"] {
 
 input[type="color"] {
   width: 100%;
-  height: 30px;
+  height: var(--control-h);
   padding: 2px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
