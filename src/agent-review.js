@@ -322,7 +322,7 @@ function applyOne(pages, change, glossaryField) {
  * "every change that is not already rejected". Rows that were not chosen are marked rejected so
  * the caller can record them and the card can show the final state of each row.
  */
-export function applyAcceptedChanges({ pages = [], session, ids = null, glossaryField = null } = {}) {
+export function applyAcceptedChanges({ pages = [], session, ids = null, glossaryField = null, rejectOthers = true } = {}) {
   const wanted = ids ? new Set(ids) : null
   const applied = []
   const rejected = []
@@ -331,6 +331,8 @@ export function applyAcceptedChanges({ pages = [], session, ids = null, glossary
     if (change.status === "applied") continue
     const chosen = wanted ? wanted.has(change.id) : change.status !== "rejected"
     if (!chosen) {
+      // A partial accept (one row, or "accept selected") leaves the rest open for a later decision.
+      if (!rejectOthers) continue
       change.status = "rejected"
       rejected.push(change)
       continue
@@ -429,7 +431,7 @@ export function explainNoChanges({
 } = {}) {
   const parts = []
   if (planMode) parts.push("Chế độ Kế hoạch chỉ khảo sát và lập kế hoạch nên chưa ghi gì vào dự án")
-  else if (!allowEdits) parts.push("Bạn đang tắt \"Cho phép sửa khung & thuật ngữ\" nên AI chỉ đọc và trả lời")
+  else if (!allowEdits) parts.push("Chế độ Hỏi (Ask) chỉ đọc nên AI chỉ đọc và trả lời")
   if (budgetBlocked) parts.push("Lượt đã bị dừng vì hạn mức chi phí AI")
   if (blocked > 0) parts.push(`${blocked} thay đổi trùng với thay đổi bạn đã từ chối trước đây nên không được đề xuất lại`)
   else if (rejected > 0) parts.push(`Bạn đã từ chối cả ${rejected} thay đổi được đề xuất`)
@@ -437,4 +439,67 @@ export function explainNoChanges({
   else parts.push("AI có gọi công cụ ghi nhưng không tạo ra khác biệt nào so với hiện trạng")
   const reason = parts.length ? parts.join("; ") : "Không có thay đổi nào được tạo ra"
   return `Lượt này không có thay đổi nào được áp dụng: ${reason}.`
+}
+
+/** Marks the given open changes as rejected and returns them, so the caller can remember them. */
+export function rejectChanges(session, ids = []) {
+  const wanted = new Set(ids ?? [])
+  const rejected = []
+  for (const change of session?.changes ?? []) {
+    if (!wanted.has(change.id) || change.status === "applied" || change.status === "rejected") continue
+    change.status = "rejected"
+    rejected.push(change)
+  }
+  return rejected
+}
+
+/**
+ * Whether a staged change stays inside an Edit-mode scope (see agent-mentions
+ * `resolveMentionScope`). No scope means no restriction. A new box is only in scope when the whole
+ * page is, because a box list names existing boxes.
+ */
+export function changeWithinScope(scope, change) {
+  if (!scope) return true
+  if (change?.kind === "glossary") return Boolean(scope.glossary)
+  const pages = scope.pages ?? {}
+  if (!Object.hasOwn(pages, change?.pageId ?? "")) return false
+  const allowed = pages[change.pageId]
+  if (allowed === null) return true
+  if (change.kind === "added") return false
+  return Array.isArray(allowed) && allowed.includes(change.boxId)
+}
+
+// Above this many changes, or with any box deletion, applying needs an explicit second click.
+export const reviewConfirmThreshold = 20
+
+export function reviewNeedsConfirmation(changes = [], { threshold = reviewConfirmThreshold } = {}) {
+  const list = (changes ?? []).filter(Boolean)
+  const pages = new Set(list.filter((change) => change.pageId).map((change) => change.pageId))
+  const boxes = new Set(list.filter((change) => change.boxId).map((change) => `${change.pageId}|${change.boxId}`))
+  const removals = list.filter((change) => change.kind === "removed").length
+  return { required: list.length > threshold || removals > 0, count: list.length, pages: pages.size, boxes: boxes.size, removals }
+}
+
+/** Review rows grouped per page in page order, with the project-wide glossary last. */
+export function groupChangesByPage(changes = []) {
+  const groups = new Map()
+  for (const change of changes ?? []) {
+    const key = change.kind === "glossary" ? "glossary" : change.pageId || "project"
+    if (!groups.has(key)) {
+      groups.set(key, { key, pageId: change.pageId || "", pageIndex: change.pageIndex || 0, pageName: change.pageName || "", changes: [] })
+    }
+    groups.get(key).changes.push(change)
+  }
+  const order = (group) => group.pageIndex || Number.MAX_SAFE_INTEGER
+  return [...groups.values()].sort((a, b) => order(a) - order(b))
+}
+
+/** The before/after text a word diff should show for a change, or null for a non-text change. */
+export function textChangeOf(change) {
+  if (!change) return null
+  if (change.kind === "glossary") return { before: String(change.before ?? ""), after: String(change.after ?? "") }
+  if (change.kind === "added") return { before: "", after: String(change.after?.text ?? change.boxText ?? "") }
+  if (change.kind === "removed") return { before: String(change.before?.text ?? change.boxText ?? ""), after: "" }
+  if (change.field === "text") return { before: String(change.before ?? ""), after: String(change.after ?? "") }
+  return null
 }
