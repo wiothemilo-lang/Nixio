@@ -262,7 +262,7 @@ test("runAgentTurn stages tool edits instead of applying them", async (t) => {
 
 test("a turn that changes nothing always names a reason", () => {
   assert.match(explainNoChanges({ planMode: true }), /Chế độ Kế hoạch/)
-  assert.match(explainNoChanges({ allowEdits: false }), /tắt "Cho phép sửa khung/)
+  assert.match(explainNoChanges({ allowEdits: false }), /Chế độ Hỏi \(Ask\) chỉ đọc/)
   assert.match(explainNoChanges({ writeCalls: 0 }), /không gọi công cụ ghi nào/)
   assert.match(explainNoChanges({ writeCalls: 1 }), /không tạo ra khác biệt/)
   assert.match(explainNoChanges({ blocked: 2 }), /2 thay đổi trùng/)

@@ -1,9 +1,13 @@
+import { BOTTOM_TABS, EXPLORER_MODES, SIDEBAR_VIEWS, WORKBENCH_BOUNDS, clampSize, pickOption } from "./workbench-layout.js"
+
 export const WORKSPACE_PREFS_KEY = "nixio-workspace-ui-v1"
 
+// inspectorWidth predates the IDE shell, where properties share the sidebar column; it is still
+// normalized so a stored value round-trips for builds that read it.
 export const WORKSPACE_BOUNDS = Object.freeze({
-  sidebarMin: 224,
-  sidebarMax: 360,
-  sidebarDefault: 268,
+  sidebarMin: WORKBENCH_BOUNDS.sidebarMin,
+  sidebarMax: WORKBENCH_BOUNDS.sidebarMax,
+  sidebarDefault: WORKBENCH_BOUNDS.sidebarDefault,
   inspectorMin: 268,
   inspectorMax: 420,
   inspectorDefault: 304,
