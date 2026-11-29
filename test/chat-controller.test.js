@@ -145,7 +145,6 @@ async function createHarness({ prepareStorage, pages = [], replay = null, t = nu
   const panel = byId("chat-panel")
   panel.querySelectorAll = (selector) => (selector === "[data-chat-prompt]" ? chips : [])
   byId("gemini-key").value = "test-key"
-  byId("chat-allow-edits").checked = true
   byId("chat-allow-web").checked = false
   byId("chat-confirm-bulk").checked = true
   byId("chat-review-changes").checked = true
@@ -203,6 +202,10 @@ async function createHarness({ prepareStorage, pages = [], replay = null, t = nu
     state,
     setBusy(value) { busy = value },
     setFetch(handler) { fetchHandler = handler },
+    setMode(mode) { byId(`chat-mode-${mode}`).click() },
+    mode() {
+      return ["ask", "edit", "agent", "plan"].find((mode) => byId(`chat-mode-${mode}`).getAttribute("aria-checked") === "true")
+    },
     submit(text) {
       const input = byId("chat-input")
       if (text !== undefined) input.value = text
@@ -233,30 +236,47 @@ function planCardControls(harness) {
   return { card, badge, execBtn }
 }
 
-test("plan execution refuses read-only projects without flipping the edit switch", async () => {
+test("plan execution refuses the read-only Ask mode without switching modes behind the user", async () => {
   const harness = await createHarness()
-  harness.byId("chat-plan-mode").checked = true
-  harness.byId("chat-allow-edits").checked = false
+  harness.setMode("plan")
   harness.setFetch((index) => (index === 0 ? geminiPlan(planMarkdown) : geminiText("Đã gửi kế hoạch để bạn duyệt.")))
 
   harness.submit("/plan Rà soát toàn bộ chương")
   await drain()
+  assert.equal(harness.mode(), "plan")
 
   const { badge, execBtn } = planCardControls(harness)
   assert.equal(badge.textContent, "Chờ duyệt")
+  harness.setMode("ask")
   const fetchesBefore = harness.fetchCalls.length
   execBtn.click()
   assert.equal(harness.fetchCalls.length, fetchesBefore, "read-only refusal must not start a turn")
-  assert.equal(harness.byId("chat-allow-edits").checked, false, "edit permission stays untouched")
-  assert.equal(harness.byId("chat-plan-mode").checked, true, "plan mode survives the refusal")
+  assert.equal(harness.mode(), "ask", "the read-only mode stays untouched")
   assert.equal(badge.textContent, "Chờ duyệt")
-  assert.equal(execBtn.disabled, false, "the plan can be executed once edits are enabled")
+  assert.equal(execBtn.disabled, false, "the plan can be executed once edits are allowed")
   assert.match(harness.status(), /quyền sửa/)
+})
+
+test("the mode selector maps onto the harness permissions and persists", async () => {
+  const harness = await createHarness()
+  assert.equal(harness.mode(), "agent", "a fresh install starts in Agent mode")
+  harness.setMode("ask")
+  assert.equal(globalThis.localStorage.getItem("khung-thoai-agent-mode"), "ask")
+  assert.equal(harness.byId("chat-mode-ask").tabIndex, 0, "only the checked radio is in the tab order")
+  assert.equal(harness.byId("chat-mode-agent").tabIndex, -1)
+  harness.byId("chat-mode-ask").dispatch("keydown", { key: "ArrowRight", preventDefault() {} })
+  assert.equal(harness.mode(), "edit", "arrow keys move the radiogroup selection")
+
+  const { agentModeOptions } = await import("../src/controllers/chat.js")
+  assert.deepEqual(agentModeOptions("ask"), { allowEdits: false, planMode: false, scoped: false })
+  assert.deepEqual(agentModeOptions("edit"), { allowEdits: true, planMode: false, scoped: true })
+  assert.deepEqual(agentModeOptions("agent"), { allowEdits: true, planMode: false, scoped: false })
+  assert.deepEqual(agentModeOptions("plan"), { allowEdits: false, planMode: true, scoped: false })
 })
 
 test("plan execution rejects busy projects without lying and retries after release", async () => {
   const harness = await createHarness()
-  harness.byId("chat-plan-mode").checked = true
+  harness.setMode("plan")
   harness.setFetch((index) => (index === 0 ? geminiPlan(planMarkdown) : geminiText("Đã chạy xong các bước.")))
 
   harness.submit("/plan Khảo sát và lập kế hoạch")
@@ -269,15 +289,14 @@ test("plan execution rejects busy projects without lying and retries after relea
   assert.equal(harness.fetchCalls.length, fetchesBefore)
   assert.equal(badge.textContent, "Chờ duyệt", "rejected admission must not claim progress")
   assert.equal(execBtn.disabled, false, "the button stays available for a retry")
-  assert.equal(harness.byId("chat-plan-mode").checked, true)
+  assert.equal(harness.mode(), "plan")
   assert.match(harness.status(), /chờ tác vụ hiện tại/i)
 
   harness.setBusy(false)
   execBtn.click()
   assert.equal(badge.textContent, "Đang thực thi")
   assert.equal(execBtn.disabled, true)
-  assert.equal(harness.byId("chat-plan-mode").checked, false, "plan mode ends only after admission")
-  assert.equal(harness.byId("chat-allow-edits").checked, true)
+  assert.equal(harness.mode(), "agent", "plan mode ends only after admission and hands over to Agent")
 
   await drain()
   assert.equal(badge.textContent, "Hoàn tất")
@@ -287,7 +306,7 @@ test("plan execution rejects busy projects without lying and retries after relea
 
 test("failed plan execution reports failure and offers a working retry", async () => {
   const harness = await createHarness()
-  harness.byId("chat-plan-mode").checked = true
+  harness.setMode("plan")
   harness.setFetch((index) => {
     if (index === 0) return geminiPlan(planMarkdown)
     if (index === 1) return geminiText("Đã gửi kế hoạch để bạn duyệt.")
@@ -304,8 +323,7 @@ test("failed plan execution reports failure and offers a working retry", async (
   assert.equal(badge.textContent, "Thất bại")
   assert.equal(execBtn.disabled, false)
   assert.equal(execBtn.textContent, "Thử lại thực thi")
-  assert.equal(harness.byId("chat-allow-edits").checked, true)
-  assert.equal(harness.byId("chat-plan-mode").checked, false)
+  assert.equal(harness.mode(), "agent")
 
   execBtn.click()
   assert.equal(badge.textContent, "Đang thực thi")
@@ -317,7 +335,7 @@ test("failed plan execution reports failure and offers a working retry", async (
 
 test("cancelled plan execution releases the badge and allows another attempt", async () => {
   const harness = await createHarness()
-  harness.byId("chat-plan-mode").checked = true
+  harness.setMode("plan")
   harness.setFetch((index, init) => {
     if (index === 0) return geminiPlan(planMarkdown)
     if (index === 1) return geminiText("Đã gửi kế hoạch để bạn duyệt.")
@@ -342,12 +360,11 @@ test("cancelled plan execution releases the badge and allows another attempt", a
 
 test("a rejected plan command keeps the draft and current plan mode", async () => {
   const harness = await createHarness()
-  const planMode = harness.byId("chat-plan-mode")
-  planMode.checked = false
+  harness.setMode("agent")
   harness.setBusy(true)
   harness.submit("/plan Rà soát chương")
   assert.equal(harness.byId("chat-input").value, "/plan Rà soát chương")
-  assert.equal(planMode.checked, false)
+  assert.equal(harness.mode(), "agent")
   assert.equal(harness.fetchCalls.length, 0)
 })
 
@@ -835,7 +852,7 @@ test("a turn that changes nothing explains why in Vietnamese", async () => {
   assert.match(note.textContent, /Lượt này không có thay đổi nào được áp dụng/)
   assert.match(note.textContent, /không gọi công cụ ghi nào/)
 
-  harness.byId("chat-plan-mode").checked = true
+  harness.setMode("plan")
   harness.submit("/plan Lập kế hoạch rà soát")
   await drain()
   const planNote = byClass(harness.byId("chat-messages"), "chat-msg system").at(-1)
