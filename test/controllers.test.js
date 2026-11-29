@@ -803,6 +803,79 @@ test("a brush gesture on a full stack without a brush layer is refused and expla
   assert.deepEqual(page.retouchStrokes, [])
 })
 
+async function wandSetup({ box, altKey = false }) {
+  const { byId } = createById()
+  const page = { image: { naturalWidth: 400, naturalHeight: 600 }, boxes: box ? [box] : [], layers: defaultLayers(), retouchStrokes: [] }
+  byId("cleanup-tool").value = "wand"
+  byId("wand-tolerance").value = "300"
+  byId("wand-contiguous").checked = true
+  const statuses = []
+  const checkpoints = []
+  const frozen = []
+  const stage = fakeElement()
+  const { setupGestures } = await controllers("gestures")
+  setupGestures({
+    ...baseArguments(byId, { pages: [] }),
+    status: (message, error) => statuses.push([message, error]),
+    checkpoint: (snapshot, meta) => checkpoints.push(meta),
+    t: (key, params) => `T:${key}${params ? JSON.stringify(params) : ""}`,
+    selectedPage: () => page,
+    selectedBox: () => box ?? null,
+    stage,
+    overlays: fakeElement(),
+    pageCanvas: fakeElement(),
+    viewport: fakeElement(),
+    editorSnapshot: () => ({ before: true }),
+    toggleSelectBox() {},
+    addBox() {},
+    freezeCleanup(target) { frozen.push(target); target.cleanupRect ??= { x: 0, y: 0, w: .5, h: .5 } },
+    rectStyle: (element, rect) => rect,
+    paintPreview() {},
+    renderCleanupOverlay() {},
+    renderCanvas() {},
+    renderInspector() {},
+    changePage() {},
+  })
+  const click = (clientX, clientY, extra = {}) => stage.dispatch("pointerdown", {
+    pointerId: 1, button: 0, clientX, clientY, altKey, preventDefault() {}, ...extra,
+  })
+  return { click, statuses, checkpoints, frozen }
+}
+
+test("the wand tool stores a protect stroke with clamped settings and one undo step", async () => {
+  const box = { id: "b", x: .1, y: .1, w: .5, h: .5, cleanup: false }
+  const { click, statuses, checkpoints, frozen } = await wandSetup({ box })
+  click(30, 30)
+  assert.equal(box.cleanup, true)
+  assert.deepEqual(box.cleanupStrokes, [{
+    mode: "erase", size: .01, points: [{ x: .3, y: .3 }], wand: { tolerance: 255, contiguous: true },
+  }])
+  assert.deepEqual(checkpoints, [{ label: "T:ui.tool.wand", kind: "cleanup" }])
+  assert.deepEqual(frozen, [box])
+  assert.deepEqual(statuses.at(-1), ["T:status.wand.protected{\"tolerance\":255}", undefined])
+})
+
+test("Alt+click with the wand adds a restore stroke instead", async () => {
+  const box = { id: "b", x: .1, y: .1, w: .5, h: .5, cleanup: true, cleanupStrokes: [] }
+  const { click, statuses } = await wandSetup({ box, altKey: true })
+  click(30, 30)
+  assert.equal(box.cleanupStrokes[0].mode, "restore")
+  assert.match(statuses.at(-1)[0], /status\.wand\.added/)
+})
+
+test("the wand refuses clicks without a box or outside the cleanup area", async () => {
+  const none = await wandSetup({ box: null })
+  none.click(30, 30)
+  assert.deepEqual(none.statuses, [["T:status.wand.noBox", true]])
+  const box = { id: "b", x: .1, y: .1, w: .2, h: .2, cleanup: false }
+  const outside = await wandSetup({ box })
+  outside.click(80, 80)
+  assert.deepEqual(outside.statuses, [["T:status.wand.empty", true]])
+  assert.equal(box.cleanupStrokes, undefined)
+  assert.equal(box.cleanup, false)
+  assert.deepEqual(outside.checkpoints, [])
+})
+
 test("zoom-out follows the measured scale instead of snapping up from Fit", async () => {
   const state = { pages: [], zoom: null, fit: true }
   const page = { id: "p1", name: "page-1", boxes: [], image: { naturalWidth: 4000, naturalHeight: 6000 } }

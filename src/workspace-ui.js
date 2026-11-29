@@ -10,7 +10,7 @@ export const WORKSPACE_BOUNDS = Object.freeze({
 })
 
 const NAVIGATION_TOOLS = new Set(["text", "pan"])
-const DETECTION_TOOLS = new Set(["bubble", "region", "erase", "restore"])
+const DETECTION_TOOLS = new Set(["bubble", "region", "erase", "restore", "wand"])
 const RETOUCH_TOOLS = new Set(["paint", "clone", "inpaint", "retouch-erase", "eyedropper"])
 const BRUSH_TOOLS = new Set(["erase", "restore", "paint", "clone", "inpaint", "retouch-erase"])
 const SOFTNESS_TOOLS = new Set(["paint", "clone", "retouch-erase"])

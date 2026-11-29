@@ -58,6 +58,8 @@ test("activeToolProfile classifies tools into workstation groups and contextual 
 
   assert.equal(activeToolProfile("bubble").group, "detection")
   assert.equal(activeToolProfile("region").group, "detection")
+  assert.equal(activeToolProfile("wand").group, "detection")
+  assert.equal(activeToolProfile("wand").showBrush, false)
   assert.equal(activeToolProfile("erase").showBrush, true)
   assert.equal(activeToolProfile("erase").hasBrushOptions, true)
 

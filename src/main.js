@@ -2,7 +2,7 @@ import { autoFitBox, clamp, drawPage, makeBox, scanSourceImage, textOverflows } 
 import { groupDialogue, isImageFile, readDialogueFile, saveFile } from "./io.js"
 import { setupLibrary } from "./library.js"
 import { matchDialogue, overlapScore, toCoordinates, toRectangle } from "./placement.js"
-import { projectPageLimit as pageLimit, projectSettingIds, projectStyle } from "./project.js"
+import { cleanupFeatherLimit, projectPageLimit as pageLimit, projectSettingIds, projectStyle } from "./project.js"
 import {
   exportProfilePresets,
   loadGlobalExportProfileId,
@@ -47,7 +47,7 @@ import { translationLabel } from "./translation.js"
 import { resumePending } from "./incremental-translation.js"
 import { allFonts, loadCustomFont, registerFontName, restoreCustomFonts } from "./fonts.js"
 import { alignBoxes, distributeBoxes, duplicateBox, reorderBox } from "./tools.js"
-import { cleanRawPageImage, cleanRawPixels } from "./raw-cleanup.js"
+import { cleanRawPageImage, cleanRawPixels, despeckleRadius } from "./raw-cleanup.js"
 import { createNotificationCenter } from "./notifications.js"
 import {
   APP_VERSION,
@@ -885,7 +885,9 @@ function syncToolControls() {
   if (byId("clone-seamless-field")) byId("clone-seamless-field").hidden = tool !== "clone"
   const eyedropperHidden = tool !== "eyedropper" || !byId("eyedropper-readout").textContent
   byId("eyedropper-readout").hidden = eyedropperHidden
-  const hasVisibleBrushControls = isBrushTool || tool === "paint" || !eyedropperHidden
+  byId("wand-tolerance-field").hidden = tool !== "wand"
+  byId("wand-contiguous-field").hidden = tool !== "wand"
+  const hasVisibleBrushControls = isBrushTool || tool === "paint" || tool === "wand" || !eyedropperHidden
   if (byId("cleanup-sep-brush")) byId("cleanup-sep-brush").hidden = !hasVisibleBrushControls
   byId("clean-raw").disabled = projectBusy() || !page
   const cleanAllBtn = byId("clean-raw-all")
@@ -943,6 +945,7 @@ function renderPages() {
   byId("preview-ocr").disabled = projectBusy() || current < 0 || !nativeReady
   byId("run-local-ocr").disabled = projectBusy() || current < 0 || !nativeLanguages.length
   byId("cleanup-expand").disabled = projectBusy()
+  byId("cleanup-feather").disabled = projectBusy()
   if (byId("cleanup-mode")) byId("cleanup-mode").disabled = projectBusy()
   if (byId("open-webtoon")) byId("open-webtoon").disabled = projectBusy() || !count
   const sidebarEl = document.querySelector(".sidebar")
@@ -1175,7 +1178,7 @@ function renderCleanupOverlay() {
   const canvas = byId("cleanup-overlay")
   const box = selectedBox()
   const tool = byId("cleanup-tool").value
-  if (!box || !["region", "erase", "restore"].includes(tool)) {
+  if (!box || !["region", "erase", "restore", "wand"].includes(tool)) {
     if (canvas.width > 1 || canvas.height > 1) {
       canvas.width = 1
       canvas.height = 1
@@ -1301,6 +1304,7 @@ byId("reset-cleanup").onclick = () => {
   delete box.cleanupRect
   delete box.cleanupStrokes
   delete box.cleanupExpand
+  delete box.cleanupFeather
   delete box.cleanupMode
   freezeCleanup(box)
   render()
@@ -1467,12 +1471,14 @@ function readRawDialogOptions() {
     strength,
     denoise: Boolean(byId("raw-denoise")?.checked),
     sharpen: Boolean(byId("raw-sharpen")?.checked),
+    despeckle: despeckleRadius(byId("raw-despeckle")?.value),
   }
 }
 function paintRawPreview() {
   if (!rawPreviewSource) return
   const opts = readRawDialogOptions()
   if (byId("raw-strength-val")) byId("raw-strength-val").textContent = `${Math.round(opts.strength * 100)}%`
+  if (byId("raw-despeckle-val")) byId("raw-despeckle-val").textContent = String(opts.despeckle)
   const canvas = byId("raw-preview-canvas")
   const res = cleanRawPixels(rawPreviewSource.data, rawPreviewSource.width, rawPreviewSource.height, opts)
   canvas.width = rawPreviewSource.width
@@ -1485,6 +1491,7 @@ function paintRawPreview() {
 byId("raw-strength")?.addEventListener("input", paintRawPreview)
 byId("raw-denoise")?.addEventListener("change", paintRawPreview)
 byId("raw-sharpen")?.addEventListener("change", paintRawPreview)
+byId("raw-despeckle")?.addEventListener("input", paintRawPreview)
 byId("raw-close")?.addEventListener("click", () => rawDialog?.close())
 byId("raw-apply-page")?.addEventListener("click", () => {
   const opts = readRawDialogOptions()
@@ -1648,6 +1655,7 @@ byId("cleanup-tool").onchange = () => {
   const tool = byId("cleanup-tool").value
   if (tool === "pan") status(msg("status.tool.pan"))
   else if (tool === "bubble") status(msg("status.tool.bubble"))
+  else if (tool === "wand") status(msg("status.tool.wand"))
   else if (tool === "eyedropper") status(msg("status.tool.eyedropper"))
   else if (tool === "paint") status(msg("status.tool.paint"))
   else if (tool === "clone") status(msg("status.tool.clone"))
@@ -1769,6 +1777,7 @@ function renderInspector() {
     byId("box-cleanup").checked = Boolean(box.cleanup)
     if (byId("cleanup-mode")) byId("cleanup-mode").value = box.cleanupMode ?? "auto"
     byId("cleanup-expand").value = box.cleanupExpand ?? 0
+    byId("cleanup-feather").value = box.cleanupFeather ?? 0
     const idx = boxes.findIndex((item) => item.id === box.id)
     byId("box-layer-down").disabled = idx <= 0 || projectBusy()
     byId("box-layer-up").disabled = idx < 0 || idx >= boxes.length - 1 || projectBusy()
@@ -2284,6 +2293,17 @@ byId("cleanup-expand").onchange = () => {
   commitLiveFormCheckpoint()
   checkpoint(undefined, { label: "Đổi độ giãn vùng xoá nền", kind: "cleanup" })
   box.cleanupExpand = clamp(Math.round(Number(byId("cleanup-expand").value) || 0), -8, 8)
+  render()
+}
+
+byId("cleanup-feather").onchange = () => {
+  const box = selectedBox()
+  if (!box || projectBusy()) return
+  commitLiveFormCheckpoint()
+  checkpoint(undefined, { label: t("ui.cleanup.feather"), kind: "cleanup" })
+  const feather = clamp(Math.round(Number(byId("cleanup-feather").value) || 0), 0, cleanupFeatherLimit)
+  if (feather) box.cleanupFeather = feather
+  else delete box.cleanupFeather
   render()
 }
 

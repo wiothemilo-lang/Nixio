@@ -263,6 +263,7 @@
             <option value="region">Khoanh vùng xóa</option>
             <option value="erase">Cọ giữ nền gốc</option>
             <option value="restore">Cọ thêm vùng xóa</option>
+            <option value="wand" data-i18n="ui.tool.wand">Đũa phép chọn vùng</option>
             <option value="paint">Cọ vẽ che chữ</option>
             <option value="clone">Cọ sao chép nền (Alt+bấm)</option>
             <option value="inpaint">Cọ tẩy chữ thông minh (Inpaint)</option>
@@ -273,6 +274,8 @@
         <span id="active-tool-label" class="tool-pill">Di chuyển &amp; chỉnh khung</span>
         <span id="cleanup-sep-brush" class="toolbar-sep" aria-hidden="true" hidden></span>
         <label for="brush-size" id="brush-size-field">Cỡ cọ<input id="brush-size" type="number" min="1" max="200" value="20"></label>
+        <label for="wand-tolerance" id="wand-tolerance-field" hidden><span data-i18n="ui.wand.tolerance">Dung sai</span><input id="wand-tolerance" type="number" min="0" max="255" value="32"></label>
+        <label class="choice" id="wand-contiguous-field" hidden><input type="checkbox" id="wand-contiguous" checked><span data-i18n="ui.wand.contiguous">Chỉ vùng liền kề</span></label>
         <label for="paint-color" id="paint-color-field">Màu<input id="paint-color" type="color" value="#ffffff"></label>
         <label for="paint-opacity" id="paint-opacity-field">Đục (%)<input id="paint-opacity" type="number" min="5" max="100" value="100"></label>
         <label class="choice" id="clone-seamless-field" hidden><input type="checkbox" id="clone-seamless" checked>Hòa biên (Poisson)</label>
@@ -323,6 +326,9 @@
           </button>
           <button type="button" class="rail-btn" data-tool="restore" aria-pressed="false" aria-label="Cọ thêm vùng xóa chữ" title="Cọ thêm vùng xóa chữ">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M8 5.2v5.6M5.2 8h5.6"/></svg>
+          </button>
+          <button type="button" class="rail-btn" data-tool="wand" aria-pressed="false" aria-label="Đũa phép: bấm để bảo vệ vùng cùng màu (Alt+bấm để thêm vùng xóa)" data-i18n-aria-label="ui.tool.wandTitle" title="Đũa phép: bấm để bảo vệ vùng cùng màu (Alt+bấm để thêm vùng xóa)" data-i18n-title="ui.tool.wandTitle">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13L10 6"/><path d="M11.5 2v2.4M10.3 3.2h2.4M13.6 6v1.6M12.8 6.8h1.6"/></svg>
           </button>
           <hr class="rail-divider">
           <button type="button" class="rail-btn" data-tool="paint" aria-pressed="false" aria-label="Cọ vẽ che chữ" title="Cọ vẽ che chữ">
@@ -552,6 +558,9 @@
         </label>
         <label class="field" id="native-mask-control" for="cleanup-expand" hidden>Nới / thu mặt nạ (px)
           <input id="cleanup-expand" type="number" min="-8" max="8" value="0">
+        </label>
+        <label class="field" for="cleanup-feather"><span data-i18n="ui.cleanup.feather">Làm mờ viền mặt nạ (px)</span>
+          <input id="cleanup-feather" type="number" min="0" max="32" value="0">
         </label>
         <button type="button" class="button" id="reset-cleanup">Đặt lại vùng xóa</button>
       </section>
@@ -930,6 +939,9 @@
       <label class="choice"><input id="raw-denoise" type="checkbox" checked> Khử nhiễu JPEG giữ screentone</label>
       <label class="choice"><input id="raw-sharpen" type="checkbox" checked> Tăng sắc nét nhẹ</label>
     </div>
+    <label class="field" for="raw-despeckle"><span data-i18n="ui.raw.despeckle">Khử đốm bụi (median, bán kính)</span>: <span id="raw-despeckle-val">0</span>
+      <input id="raw-despeckle" type="range" min="0" max="3" step="1" value="0">
+    </label>
     <div class="form-actions">
       <button type="button" id="raw-apply-page" class="button primary">Áp dụng trang này</button>
       <button type="button" id="raw-apply-chapter" class="button">Áp dụng cả chương</button>
