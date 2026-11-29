@@ -75,6 +75,8 @@ import { setupLocale } from "./controllers/locale.js"
 import { announce } from "./live-region.js"
 import { CREDENTIAL_SETTINGS_CODES, migrateLegacyCredentials } from "./credential-settings.js"
 import { createUsageLedger } from "./token-accounting.js"
+import { setupCommandPalette } from "./controllers/command-palette.js"
+import { buildNixioCommands, nixioCommandContext } from "./nixio-commands.js"
 
 const history = new EditHistory()
 const ownedUrls = new Set()
@@ -2685,3 +2687,17 @@ setTimeout(() => {
 }, 4000)
 
 render()
+
+// Command palette (Ctrl/Cmd+Shift+P, F1): commands press the existing buttons or call the
+// controllers above, so it adds no new state or guards of its own.
+setupCommandPalette({
+  document,
+  t,
+  getContext: () => nixioCommandContext({ state, selectedPage, projectBusy, locale: () => i18n.locale }),
+  commands: buildNixioCommands({
+    byId,
+    setLocale: (code) => i18n.setLocale(code),
+    openZipExport: (pages) => exportUi.openZipExport(pages),
+    selectedPage,
+  }),
+})
