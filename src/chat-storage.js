@@ -1,5 +1,6 @@
 // Per-project chat session persistence (inspired by DeepSeek Harness `session-persistence`).
 
+import { stripContextBlock } from "./agent-mentions.js"
 import { normalizeTurnRecord } from "./agent-replay.js"
 
 const SESSIONS_KEY = "khung-thoai-chat-sessions"
@@ -140,6 +141,64 @@ export function clearProjectTurnRecords(projectId, storage = globalThis.localSto
     writeAll(all, storage, TURN_RECORDS_KEY)
   }
 }
+// Earlier conversations of a project. "New conversation" moves the open transcript here instead of
+// deleting it, so the history menu can bring it back; each project keeps only its newest few.
+const ARCHIVE_KEY = "khung-thoai-chat-archive"
+const MAX_ARCHIVED = 8
+
+function cleanHistoryList(history) {
+  return (Array.isArray(history) ? history : [])
+    .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.text === "string" && m.text.trim())
+    .slice(-MAX_MESSAGES)
+    .map((m) => ({ role: m.role, text: m.text.slice(0, 6000), ...(m.compacted && { compacted: true }) }))
+}
+
+function conversationTitle(history) {
+  const first = history.find((m) => m.role === "user" && !m.compacted)?.text ?? history[0]?.text ?? ""
+  const typed = stripContextBlock(first).text.replace(/\s+/g, " ").trim()
+  return typed.length > 60 ? `${typed.slice(0, 60)}…` : typed
+}
+
+export function archiveProjectConversation(projectId, history = [], storage = globalThis.localStorage, { now = Date.now() } = {}) {
+  if (!projectId) return null
+  const clean = cleanHistoryList(history)
+  if (!clean.length) return null
+  const all = readAll(storage, ARCHIVE_KEY)
+  const previous = Array.isArray(all[projectId]?.conversations) ? all[projectId].conversations : []
+  const entry = { id: `conv-${now.toString(36)}-${previous.length}`, title: conversationTitle(clean), history: clean, updatedAt: now }
+  all[projectId] = { conversations: [entry, ...previous].slice(0, MAX_ARCHIVED), updatedAt: now }
+  writeAll(all, storage, ARCHIVE_KEY)
+  return entry.id
+}
+
+export function listProjectConversations(projectId, storage = globalThis.localStorage) {
+  if (!projectId) return []
+  const list = readAll(storage, ARCHIVE_KEY)[projectId]?.conversations
+  if (!Array.isArray(list)) return []
+  return list
+    .filter((item) => item && typeof item.id === "string" && Array.isArray(item.history))
+    .map((item) => ({
+      id: item.id,
+      title: String(item.title ?? ""),
+      updatedAt: Number(item.updatedAt) || 0,
+      count: cleanHistoryList(item.history).length,
+    }))
+}
+
+/** Removes one archived conversation and returns its history, so it can become the open one. */
+export function takeProjectConversation(projectId, id, storage = globalThis.localStorage) {
+  if (!projectId || !id) return null
+  const all = readAll(storage, ARCHIVE_KEY)
+  const list = Array.isArray(all[projectId]?.conversations) ? all[projectId].conversations : []
+  const found = list.find((item) => item?.id === id)
+  if (!found) return null
+  const rest = list.filter((item) => item !== found)
+  if (rest.length) all[projectId] = { conversations: rest, updatedAt: Date.now() }
+  else delete all[projectId]
+  writeAll(all, storage, ARCHIVE_KEY)
+  return cleanHistoryList(found.history)
+}
+
 // Changes the user rejected. Kept apart from the chat session so clearing the transcript does not
 // forget a refusal, and so the review card can flag an identical proposal instead of re-applying it.
 const REJECTIONS_KEY = "khung-thoai-ai-rejections"
