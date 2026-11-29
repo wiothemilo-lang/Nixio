@@ -1134,7 +1134,9 @@ export function setupChat({
           } else if (event.type === "guard") {
             statusEl.textContent = `Phát hiện gọi lặp ${event.toolName} (${event.count}×), đang nhắc AI đổi hướng…`
           } else if (event.type === "compacted") {
-            statusEl.textContent = `Đã tự nén ${event.foldedMessages} tin cũ…`
+            statusEl.textContent = event.reason === "overflow"
+              ? t("chat.status.compactedOverflow")
+              : `Đã tự nén ${event.foldedMessages} tin cũ…`
           } else if (event.type === "pruned") {
             statusEl.textContent = `Đang tối ưu ngữ cảnh (-${event.charsSaved} ký tự)…`
           } else if (event.type === "tool_start") {
@@ -1224,9 +1226,11 @@ export function setupChat({
 
       statusEl.textContent = result.budgetBlocked
         ? "Đã dừng vì hạn mức chi phí AI."
-        : result.toolTrace.length
-          ? `Hoàn tất (${result.steps} bước · ${result.toolTrace.length} công cụ).`
-          : "Hoàn tất."
+        : result.stalled
+          ? t("chat.status.stalled")
+          : result.toolTrace.length
+            ? `Hoàn tất (${result.steps} bước · ${result.toolTrace.length} công cụ).`
+            : "Hoàn tất."
       if (statsEl) {
         const parts = [`${(result.elapsedMs / 1000).toFixed(1)}s`]
         if (result.retriesUsed > 0) parts.push(`${result.retriesUsed} retry`)

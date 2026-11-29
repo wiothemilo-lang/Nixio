@@ -25,6 +25,7 @@
 
 import { callProvider, providerCredentialsInMain, validateEndpointUrl } from "./provider-bridge.js"
 import { parseRetryAfterMs } from "./llm-retry.js"
+import { repairJson } from "./json-repair.js"
 
 export const PROVIDER_SHAPES = Object.freeze({
   gemini: Object.freeze({ endpointKind: "fixed", pruneShape: "gemini" }),
@@ -229,17 +230,18 @@ export async function readSseEvents(body, onData) {
 }
 
 // Text-form tool calls follow the OpenAI function-call convention, so `arguments` is often a
-// JSON-encoded string emitted by local/quantized models. Decode it instead of dropping it.
-function decodeToolArgs(value) {
+// JSON-encoded string emitted by local/quantized models, so it is decoded, and repaired when needed.
+// Arguments that cannot be parsed or repaired are flagged instead of silently becoming {}: running
+// a tool with empty arguments hides the model's mistake, while an explicit error lets it retry.
+function readToolArgs(value) {
+  if (value === undefined || value === null) return { args: {} }
   if (typeof value === "string") {
-    try {
-      const parsed = JSON.parse(value)
-      return parsed && typeof parsed === "object" ? parsed : {}
-    } catch {
-      return {}
-    }
+    const result = repairJson(value)
+    if (result.ok) return { args: result.value }
+    return { args: {}, argsError: "Tool arguments are not valid JSON and could not be repaired." }
   }
-  return typeof value === "object" && value !== null ? value : {}
+  if (typeof value === "object" && !Array.isArray(value)) return { args: value }
+  return { args: {}, argsError: "Tool arguments must be a JSON object." }
 }
 
 export function parseTextToolCalls(text) {
@@ -253,7 +255,7 @@ export function parseTextToolCalls(text) {
         calls.push({
           id: "tc_" + (calls.length + 1),
           name: parsed.name,
-          args: decodeToolArgs(parsed.arguments),
+          ...readToolArgs(parsed.arguments),
         })
       }
     } catch {
@@ -524,13 +526,7 @@ async function callOpenAiStep({ settings, thread, toolDefs, signal, stream = fal
     let toolCalls = [...toolMap.values()]
       .sort((a, b) => a.order - b.order)
       .map((item, index) => {
-        let args = {}
-        try {
-          args = JSON.parse(item.argumentsText || "{}")
-        } catch {
-          args = {}
-        }
-        return { id: item.id || "call_" + (index + 1), name: item.name, args }
+        return { id: item.id || "call_" + (index + 1), name: item.name, ...readToolArgs(item.argumentsText) }
       })
       .filter((tc) => tc.name)
     if (!toolCalls.length && rawText.includes("<tool_call>")) {
@@ -563,18 +559,10 @@ async function callOpenAiStep({ settings, thread, toolDefs, signal, stream = fal
   let toolCalls = []
   if (Array.isArray(message.tool_calls) && message.tool_calls.length) {
     toolCalls = message.tool_calls.map((tc, index) => {
-      let args = {}
-      try {
-        args = typeof tc.function?.arguments === "string"
-          ? JSON.parse(tc.function.arguments || "{}")
-          : (tc.function?.arguments ?? {})
-      } catch {
-        args = {}
-      }
       return {
         id: tc.id || "call_" + (index + 1),
         name: tc.function?.name || "",
-        args,
+        ...readToolArgs(tc.function?.arguments),
       }
     }).filter((tc) => tc.name)
   } else if (rawText.includes("<tool_call>")) {

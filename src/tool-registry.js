@@ -92,6 +92,48 @@ function normalizeTool(entry) {
   })
 }
 
+function matchesType(type, value) {
+  switch (type) {
+    case "string": return typeof value === "string"
+    case "integer": return Number.isInteger(value)
+    case "number": return typeof value === "number" && Number.isFinite(value)
+    case "boolean": return typeof value === "boolean"
+    case "array": return Array.isArray(value)
+    case "object": return value !== null && typeof value === "object" && !Array.isArray(value)
+    default: return true
+  }
+}
+
+// Shallow check of arguments against a tool's parameter schema. Only top-level fields are judged,
+// because nested shapes are normalised by each handler; the message names the field so the model can
+// correct exactly that argument.
+export function validateToolArgs(schema, args) {
+  const input = args && typeof args === "object" ? args : {}
+  const properties = schema?.properties ?? {}
+  for (const field of schema?.required ?? []) {
+    if (input[field] === undefined || input[field] === null) {
+      return { ok: false, field, message: `Missing required argument "${field}".` }
+    }
+  }
+  for (const [field, value] of Object.entries(input)) {
+    const rule = properties[field]
+    if (!rule) {
+      if (schema?.additionalProperties === false) {
+        return { ok: false, field, message: `Unknown argument "${field}".` }
+      }
+      continue
+    }
+    if (value === undefined || value === null) continue
+    if (rule.type && !matchesType(rule.type, value)) {
+      return { ok: false, field, message: `Argument "${field}" must be of type ${rule.type}.` }
+    }
+    if (Array.isArray(rule.enum) && !rule.enum.includes(value)) {
+      return { ok: false, field, message: `Argument "${field}" must be one of: ${rule.enum.join(", ")}.` }
+    }
+  }
+  return { ok: true }
+}
+
 export function createToolRegistry(entries = [], { host = {} } = {}) {
   const tools = (Array.isArray(entries) ? entries : []).map(normalizeTool)
   const byName = new Map()
@@ -161,6 +203,9 @@ export function createToolRegistry(entries = [], { host = {} } = {}) {
     },
     sandboxOf(name) {
       return get(name)?.sandbox ?? null
+    },
+    parametersOf(name) {
+      return get(name)?.parameters ?? null
     },
     // Fail-closed dispatch: an unregistered name, a tool the user's permissions hide and a handler
     // that throws all come back as `ok: false`, so a model that invents a tool never reaches code.

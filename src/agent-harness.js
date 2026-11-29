@@ -10,9 +10,18 @@ import {
   retainHeadTailText,
 } from "./agent-context.js"
 import { RepeatToolGuard } from "./agent-guards.js"
-import { withLlmRetry } from "./llm-retry.js"
+import { isContextOverflowError, withLlmRetry } from "./llm-retry.js"
+import { createSpillStore, recallOutputToolName, spillToolOutput } from "./tool-spill.js"
 import { providerRegistry } from "./provider-registry.js"
 import { countCall, emptyTotals, estimatePromptChars, normalizeUsage } from "./token-accounting.js"
+
+const toolOutputLimits = Object.freeze({ maxChars: 9000, headChars: 5400, tailChars: 2400 })
+const overflowRetryLimit = 2
+// The second attempt cuts harder than the first, because the first one is what proved insufficient.
+const overflowPruneTiers = Object.freeze([
+  Object.freeze({ keepRecentToolMessages: 2, thresholdChars: 1200, headChars: 450, tailChars: 250 }),
+  Object.freeze({ keepRecentToolMessages: 0, thresholdChars: 400, headChars: 150, tailChars: 100 }),
+])
 
 // The wire encodings live with their provider now, and these stay exported here because this module
 // was already the public name for them.
@@ -227,6 +236,9 @@ export async function runAgentTurn({
   let turnUsage = emptyTotals()
   let budgetStopped = false
   let stepLimitHit = false
+  let stalledStop = false
+  let overflowRetries = 0
+  const spillStore = tools.spillStore ?? createSpillStore()
 
   // The transcript opens with what the model was actually asked: a hash of the whole prompt (so two
   // turns with the same prompt are recognisable) and the reminder text, which is the part that
@@ -272,22 +284,47 @@ export async function runAgentTurn({
       ? (delta) => emit({ type: "delta", step, text: delta.text || "", thought: delta.thought || "" })
       : undefined
     let reply
-    try {
-      reply = await withLlmRetry(
-        () => provider.callStep({ settings, thread, toolDefs, signal, stream: streaming, onDelta }),
-        {
-          maxRetries,
-          signal,
-          onRetry({ attempt, maxRetries: limit, delayMs }) {
-            retriesUsed++
-            emit({ type: "retry", attempt, maxRetries: limit, delayMs })
+    while (!reply) {
+      try {
+        reply = await withLlmRetry(
+          () => provider.callStep({ settings, thread, toolDefs, signal, stream: streaming, onDelta }),
+          {
+            maxRetries,
+            signal,
+            onRetry({ attempt, maxRetries: limit, delayMs }) {
+              retriesUsed++
+              emit({ type: "retry", attempt, maxRetries: limit, delayMs })
+            },
           },
-        },
-      )
-    } catch (error) {
-      // A failed step is part of the transcript: the replay has to show where the turn gave up.
-      recorder?.error(error?.message || String(error))
-      throw error
+        )
+        overflowRetries = 0
+      } catch (error) {
+        // An oversized prompt is recoverable without another model call: shrink old tool output and
+        // ask again. Each attempt cuts harder, and a prompt that cannot shrink surfaces the error.
+        if (!signal?.aborted && isContextOverflowError(error) && overflowRetries < overflowRetryLimit) {
+          const tier = overflowPruneTiers[overflowRetries]
+          const shrunk = pruneOldToolResults(thread.messages, {
+            provider: provider.conversation.pruneShape,
+            reprune: true,
+            ...tier,
+          })
+          if (shrunk.prunedCount > 0) {
+            overflowRetries++
+            totalPrunedChars += shrunk.charsSaved
+            emit({
+              type: "compacted",
+              reason: "overflow",
+              foldedMessages: shrunk.prunedCount,
+              charsSaved: shrunk.charsSaved,
+              attempt: overflowRetries,
+            })
+            continue
+          }
+        }
+        // A failed step is part of the transcript: the replay has to show where the turn gave up.
+        recorder?.error(error?.message || String(error))
+        throw error
+      }
     }
 
     signal?.throwIfAborted()
@@ -361,24 +398,38 @@ export async function runAgentTurn({
       recorder?.tool({ step, entry })
       if (entry.ok && entry.category === "web") webContentSeen = true
       if (entry.ok && entry.category === "write") editsMade++
-      const guardHit = repeatGuard.observe(entry.name, entry.args)
+      const guardHit = repeatGuard.observe(entry.name, entry.args, entry.ok)
       if (guardHit) {
-        guardReminders.push(guardHit.reminder)
+        if (guardHit.level === "stop") stalledStop = true
+        else guardReminders.push(guardHit.reminder)
         emit({ type: "guard", toolName: guardHit.toolName, count: guardHit.count, level: guardHit.level })
       }
 
       const rawModelPayload = entry.ok
         ? (entry.modelText ?? JSON.stringify({ ok: true, summary: entry.summary, data: entry.data }))
         : JSON.stringify({ ok: false, error: entry.error, ...(entry.code && { code: entry.code }) })
-      const retained = retainHeadTailText(rawModelPayload, {
-        thresholdChars: 9000,
-        headChars: 5400,
-        tailChars: 2400,
-      })
+      // Oversized output is parked for `recall_output` rather than lost; a recall result is never
+      // spilled again, and any spill failure falls back to the plain head/tail cut.
+      const spilled = entry.name === recallOutputToolName
+        ? null
+        : spillToolOutput(rawModelPayload, { ...toolOutputLimits, store: spillStore })
+      const retained = spilled?.spilled
+        ? { text: spilled.text, truncated: true, omittedChars: 0 }
+        : retainHeadTailText(rawModelPayload, {
+          thresholdChars: toolOutputLimits.maxChars,
+          headChars: toolOutputLimits.headChars,
+          tailChars: toolOutputLimits.tailChars,
+        })
       if (retained.truncated) totalPrunedChars += retained.omittedChars
       resolved.push({ ...entry, retained })
     }
     thread.appendToolResults({ entries: resolved, reminders: guardReminders })
+
+    if (stalledStop) {
+      finalAnswer = answer || "Lượt chạy đã dừng vì AI lặp lại cùng một chuỗi thao tác mà không có tiến triển. Hãy nhắn thêm chỉ dẫn cụ thể để thử hướng khác."
+      emit({ type: "assistant", text: finalAnswer, thought: thoughts.join("\n\n") })
+      break
+    }
 
     if (step === maxSteps) {
       stepLimitHit = true
@@ -395,7 +446,7 @@ export async function runAgentTurn({
 
   const elapsedMs = Math.round(performance.now() - turnStart)
   // A turn that ran out of steps is not the same as a finished one: the replay has to say which.
-  const status = budgetStopped ? "budget" : (stepLimitHit ? "capped" : "completed")
+  const status = budgetStopped ? "budget" : (stalledStop ? "stalled" : (stepLimitHit ? "capped" : "completed"))
   recorder?.usage(turnUsage)
   recorder?.finish({ status, elapsedMs })
 
@@ -412,6 +463,8 @@ export async function runAgentTurn({
     usage: latestUsage,
     usageTotals: turnUsage,
     budgetBlocked: budgetStopped,
+    stalled: stalledStop,
+    status,
     contextBudget,
     todos: tools.getTodos?.() ?? [],
     plan: tools.getPlan?.() ?? null,

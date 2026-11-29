@@ -16,6 +16,13 @@ import { PRESET_RESET_DEFAULTS } from "./presets.js"
 import { lintStyleGuide, normalizeStyleGuide } from "./style-guide.js"
 import { alignBoxes, distributeBoxes, findMatches, replaceMatches } from "./tools.js"
 import { createToolRegistry } from "./tool-registry.js"
+import {
+  createSpillStore,
+  recallDefaultLimit,
+  recallMaxLimit,
+  recallOutputToolName,
+  recallSpilledOutput,
+} from "./tool-spill.js"
 import { translationSignature } from "./translation.js"
 import {
   EXTERNAL_WEB_CONTENT_NOTICE,
@@ -163,6 +170,8 @@ export function createAgentTools({
   // before registration, so they are validated and dispatched on the same terms.
   extraTools = [],
 }) {
+  // Spilled tool output lives with this tools object, so one chat session never reads another's.
+  const spillStore = createSpillStore()
   let currentTodos = []
   let currentPlan = null
   let reviewSession = null
@@ -1190,6 +1199,37 @@ export function createAgentTools({
         }
       },
     },
+    {
+      name: recallOutputToolName,
+      category: "read",
+      isConcurrencySafe: true,
+      timeoutMs: 4000,
+      description:
+        "Read back part of an earlier tool result that was cut short and marked '[output spilled: id=...]'. Pass that id and an offset to page through the omitted text.",
+      parameters: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "The spill id from the notice, such as out_1." },
+          offset: { type: "integer", description: "Character offset to start reading from (default 0)." },
+          limit: { type: "integer", description: `Characters to return (1-${recallMaxLimit}, default ${recallDefaultLimit}).` },
+        },
+        required: ["id"],
+      },
+      async run(args) {
+        const page = recallSpilledOutput(spillStore, args)
+        if (!page) {
+          throw new Error(`No spilled output with id "${String(args?.id ?? "")}"; it may have been evicted.`)
+        }
+        const footer = page.nextOffset === null
+          ? "[end of output]"
+          : `[more available: call ${recallOutputToolName} with id=${args.id} offset=${page.nextOffset}]`
+        return {
+          summary: `Đã đọc lại ${page.text.length}/${page.totalChars} ký tự của ${args.id}`,
+          data: { id: args.id, offset: page.offset, nextOffset: page.nextOffset, totalChars: page.totalChars },
+          modelText: `${page.text}\n${footer}`,
+        }
+      },
+    },
   ]
 
   // The catalog above is the whole of what this module knows about a tool; permissions, timeouts and
@@ -1290,6 +1330,7 @@ export function createAgentTools({
   }
 
   return {
+    spillStore,
     definitions(flags = {}) {
       return registry.definitions(flags)
     },
@@ -1310,6 +1351,9 @@ export function createAgentTools({
     },
     sandboxOf(name) {
       return registry.sandboxOf(name)
+    },
+    parametersOf(name) {
+      return registry.parametersOf(name)
     },
     needsApproval(name, args, { confirmBulkEdits = false, forceWriteApproval = false } = {}) {
       const tool = registry.get(name)

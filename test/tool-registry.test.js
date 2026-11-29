@@ -1,15 +1,15 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { createAgentTools } from "../src/agent-tools.js"
-import { createToolRegistry, DEFAULT_TOOL_TIMEOUT_MS, TOOL_CATEGORIES } from "../src/tool-registry.js"
+import { createToolRegistry, DEFAULT_TOOL_TIMEOUT_MS, TOOL_CATEGORIES, validateToolArgs } from "../src/tool-registry.js"
 
-// The 23 built-in tools #69 must keep behaving exactly as before the registry existed.
+// The 24 built-in tools #69 must keep behaving exactly as before the registry existed.
 const BUILT_IN_TOOLS = [
   "web_search", "fetch_url", "get_project_state", "list_boxes", "search_chapter_text",
   "update_box", "create_box", "delete_box", "replace_chapter_text", "query_terminology",
   "update_glossary", "autofit_page", "todo_write", "submit_plan", "check_export_preflight",
   "lint_chapter_qa", "check_style_guide", "inspect_page_image", "navigate_page", "align_boxes",
-  "distribute_boxes", "apply_style_preset", "ask_user",
+  "distribute_boxes", "apply_style_preset", "ask_user", "recall_output",
 ]
 
 function makeTools({ onAskUser, extraTools } = {}) {
@@ -37,7 +37,7 @@ function readTool(overrides = {}) {
   }
 }
 
-test("the registry describes all 23 built-in tools with their categories, timeouts and sandbox needs", () => {
+test("the registry describes all 24 built-in tools with their categories, timeouts and sandbox needs", () => {
   const tools = makeTools({ onAskUser: async () => ({ cancelled: true }) })
   assert.deepEqual(tools.names(), BUILT_IN_TOOLS)
   assert.deepEqual(tools.definitions().map(({ name }) => name), [
@@ -46,7 +46,7 @@ test("the registry describes all 23 built-in tools with their categories, timeou
 
   assert.deepEqual(BUILT_IN_TOOLS.map((name) => tools.categoryOf(name)), [
     "web", "web", "read", "read", "read", "write", "write", "write", "write", "read",
-    "write", "write", "meta", "plan", "read", "read", "read", "read", "read", "write", "write", "write", "interaction",
+    "write", "write", "meta", "plan", "read", "read", "read", "read", "read", "write", "write", "write", "interaction", "read",
   ])
   assert.equal(tools.timeoutMs("web_search"), 18000)
   assert.equal(tools.timeoutMs("ask_user"), 0)
@@ -175,4 +175,41 @@ test("registry construction rejects entries that cannot work", () => {
     /interaction tool "confirm" must declare the host hook/,
   )
   assert.deepEqual(TOOL_CATEGORIES, ["read", "write", "web", "meta", "plan", "interaction"])
+})
+
+test("validateToolArgs names the offending field for missing, mistyped, unknown and out-of-enum arguments", () => {
+  const schema = {
+    type: "object",
+    properties: {
+      id: { type: "string" },
+      count: { type: "integer" },
+      mode: { type: "string", enum: ["fast", "slow"] },
+    },
+    required: ["id"],
+    additionalProperties: false,
+  }
+  assert.deepEqual(validateToolArgs(schema, { id: "a", count: 2, mode: "fast" }), { ok: true })
+  assert.deepEqual(validateToolArgs(schema, {}), { ok: false, field: "id", message: 'Missing required argument "id".' })
+  assert.equal(validateToolArgs(schema, { id: "a", count: 1.5 }).field, "count")
+  assert.equal(validateToolArgs(schema, { id: "a", mode: "other" }).field, "mode")
+  assert.equal(validateToolArgs(schema, { id: "a", extra: 1 }).field, "extra")
+  // Without additionalProperties:false an unknown key is tolerated.
+  assert.equal(validateToolArgs({ type: "object", properties: {} }, { extra: 1 }).ok, true)
+})
+
+test("recall_output is a read-only built-in that pages spilled output and rejects unknown ids", async () => {
+  const tools = makeTools()
+  assert.equal(tools.categoryOf("recall_output"), "read")
+  assert.equal(tools.isConcurrencySafe("recall_output"), true)
+  assert.equal(tools.definitions({ allowEdits: false, allowWebSearch: false }).some(({ name }) => name === "recall_output"), true)
+
+  const id = tools.spillStore.put("0123456789")
+  const first = await tools.execute("recall_output", { id, offset: 2, limit: 4 })
+  assert.equal(first.ok, true)
+  assert.match(first.modelText, /^2345\n\[more available: call recall_output with id=out_1 offset=6\]$/)
+  const last = await tools.execute("recall_output", { id, offset: 6, limit: 50 })
+  assert.match(last.modelText, /^6789\n\[end of output\]$/)
+  const missing = await tools.execute("recall_output", { id: "out_99" })
+  assert.equal(missing.ok, false)
+  assert.match(missing.error, /out_99/)
 })
