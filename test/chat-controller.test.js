@@ -111,9 +111,14 @@ function hangingFetch(init) {
 }
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+// The live harness's id lookup, so drain() can wait for the running turn instead of counting ticks.
+let activeById = null
 
 async function drain() {
   for (let i = 0; i < 12; i++) await tick()
+  // Under a loaded full-suite run a turn can outlast a fixed tick budget; the stop button is shown
+  // exactly while a turn runs, so wait for it (bounded) before the test inspects the result.
+  for (let i = 0; i < 2000 && activeById && activeById("chat-stop").hidden === false; i++) await tick()
 }
 
 const planMarkdown = "# Kế hoạch rà soát toàn chương\n- Bước 1: đọc lời thoại.\n- Bước 2: sửa thuật ngữ."
@@ -137,6 +142,7 @@ async function createHarness({ prepareStorage, pages = [], replay = null, t = nu
     if (!elements.has(id)) elements.set(id, fakeElement(id))
     return elements.get(id)
   }
+  activeById = byId
   const chips = ["Tra thuật ngữ", "/autofit", "/qc", "Rà xưng hô", "Lập kế hoạch"].map((prompt) => {
     const chip = fakeElement("button")
     chip.dataset.chatPrompt = prompt
@@ -145,7 +151,6 @@ async function createHarness({ prepareStorage, pages = [], replay = null, t = nu
   const panel = byId("chat-panel")
   panel.querySelectorAll = (selector) => (selector === "[data-chat-prompt]" ? chips : [])
   byId("gemini-key").value = "test-key"
-  byId("chat-allow-edits").checked = true
   byId("chat-allow-web").checked = false
   byId("chat-confirm-bulk").checked = true
   byId("chat-review-changes").checked = true
@@ -160,7 +165,9 @@ async function createHarness({ prepareStorage, pages = [], replay = null, t = nu
 
   const checkpoints = []
   const notifications = []
-  const state = { pages, projectId: "project-1" }
+  const restores = []
+  const selectedPages = []
+  const state = { pages, projectId: "project-1", selectedBoxIds: new Set(), boxId: null }
   const { setupChat } = await import("../src/controllers/chat.js")
   const chat = setupChat({
     state,
@@ -170,7 +177,7 @@ async function createHarness({ prepareStorage, pages = [], replay = null, t = nu
     render() {},
     selectedPage: () => state.pages[0] ?? null,
     selectedIndex: () => 0,
-    selectPage() {},
+    selectPage(page) { selectedPages.push(page?.id) },
     projectBusy: () => busy,
     commitLiveForm() {},
     readTranslationSettings: () => ({
@@ -186,7 +193,7 @@ async function createHarness({ prepareStorage, pages = [], replay = null, t = nu
     registerFontName() {},
     renderFontOptions() {},
     notify(notification) { notifications.push(notification) },
-    restoreHistory() {},
+    restoreHistory(direction) { restores.push(direction) },
     replay,
     ...(t ? { t } : {}),
   })
@@ -196,6 +203,8 @@ async function createHarness({ prepareStorage, pages = [], replay = null, t = nu
     chat,
     chips,
     checkpoints,
+    restores,
+    selectedPages,
     document: globalThis.document,
     fetchCalls,
     notifications,
@@ -203,6 +212,10 @@ async function createHarness({ prepareStorage, pages = [], replay = null, t = nu
     state,
     setBusy(value) { busy = value },
     setFetch(handler) { fetchHandler = handler },
+    setMode(mode) { byId(`chat-mode-${mode}`).click() },
+    mode() {
+      return ["ask", "edit", "agent", "plan"].find((mode) => byId(`chat-mode-${mode}`).getAttribute("aria-checked") === "true")
+    },
     submit(text) {
       const input = byId("chat-input")
       if (text !== undefined) input.value = text
@@ -233,30 +246,47 @@ function planCardControls(harness) {
   return { card, badge, execBtn }
 }
 
-test("plan execution refuses read-only projects without flipping the edit switch", async () => {
+test("plan execution refuses the read-only Ask mode without switching modes behind the user", async () => {
   const harness = await createHarness()
-  harness.byId("chat-plan-mode").checked = true
-  harness.byId("chat-allow-edits").checked = false
+  harness.setMode("plan")
   harness.setFetch((index) => (index === 0 ? geminiPlan(planMarkdown) : geminiText("Đã gửi kế hoạch để bạn duyệt.")))
 
   harness.submit("/plan Rà soát toàn bộ chương")
   await drain()
+  assert.equal(harness.mode(), "plan")
 
   const { badge, execBtn } = planCardControls(harness)
   assert.equal(badge.textContent, "Chờ duyệt")
+  harness.setMode("ask")
   const fetchesBefore = harness.fetchCalls.length
   execBtn.click()
   assert.equal(harness.fetchCalls.length, fetchesBefore, "read-only refusal must not start a turn")
-  assert.equal(harness.byId("chat-allow-edits").checked, false, "edit permission stays untouched")
-  assert.equal(harness.byId("chat-plan-mode").checked, true, "plan mode survives the refusal")
+  assert.equal(harness.mode(), "ask", "the read-only mode stays untouched")
   assert.equal(badge.textContent, "Chờ duyệt")
-  assert.equal(execBtn.disabled, false, "the plan can be executed once edits are enabled")
+  assert.equal(execBtn.disabled, false, "the plan can be executed once edits are allowed")
   assert.match(harness.status(), /quyền sửa/)
+})
+
+test("the mode selector maps onto the harness permissions and persists", async () => {
+  const harness = await createHarness()
+  assert.equal(harness.mode(), "agent", "a fresh install starts in Agent mode")
+  harness.setMode("ask")
+  assert.equal(globalThis.localStorage.getItem("khung-thoai-agent-mode"), "ask")
+  assert.equal(harness.byId("chat-mode-ask").tabIndex, 0, "only the checked radio is in the tab order")
+  assert.equal(harness.byId("chat-mode-agent").tabIndex, -1)
+  harness.byId("chat-mode-ask").dispatch("keydown", { key: "ArrowRight", preventDefault() {} })
+  assert.equal(harness.mode(), "edit", "arrow keys move the radiogroup selection")
+
+  const { agentModeOptions } = await import("../src/controllers/chat.js")
+  assert.deepEqual(agentModeOptions("ask"), { allowEdits: false, planMode: false, scoped: false })
+  assert.deepEqual(agentModeOptions("edit"), { allowEdits: true, planMode: false, scoped: true })
+  assert.deepEqual(agentModeOptions("agent"), { allowEdits: true, planMode: false, scoped: false })
+  assert.deepEqual(agentModeOptions("plan"), { allowEdits: false, planMode: true, scoped: false })
 })
 
 test("plan execution rejects busy projects without lying and retries after release", async () => {
   const harness = await createHarness()
-  harness.byId("chat-plan-mode").checked = true
+  harness.setMode("plan")
   harness.setFetch((index) => (index === 0 ? geminiPlan(planMarkdown) : geminiText("Đã chạy xong các bước.")))
 
   harness.submit("/plan Khảo sát và lập kế hoạch")
@@ -269,15 +299,14 @@ test("plan execution rejects busy projects without lying and retries after relea
   assert.equal(harness.fetchCalls.length, fetchesBefore)
   assert.equal(badge.textContent, "Chờ duyệt", "rejected admission must not claim progress")
   assert.equal(execBtn.disabled, false, "the button stays available for a retry")
-  assert.equal(harness.byId("chat-plan-mode").checked, true)
+  assert.equal(harness.mode(), "plan")
   assert.match(harness.status(), /chờ tác vụ hiện tại/i)
 
   harness.setBusy(false)
   execBtn.click()
   assert.equal(badge.textContent, "Đang thực thi")
   assert.equal(execBtn.disabled, true)
-  assert.equal(harness.byId("chat-plan-mode").checked, false, "plan mode ends only after admission")
-  assert.equal(harness.byId("chat-allow-edits").checked, true)
+  assert.equal(harness.mode(), "agent", "plan mode ends only after admission and hands over to Agent")
 
   await drain()
   assert.equal(badge.textContent, "Hoàn tất")
@@ -287,7 +316,7 @@ test("plan execution rejects busy projects without lying and retries after relea
 
 test("failed plan execution reports failure and offers a working retry", async () => {
   const harness = await createHarness()
-  harness.byId("chat-plan-mode").checked = true
+  harness.setMode("plan")
   harness.setFetch((index) => {
     if (index === 0) return geminiPlan(planMarkdown)
     if (index === 1) return geminiText("Đã gửi kế hoạch để bạn duyệt.")
@@ -304,8 +333,7 @@ test("failed plan execution reports failure and offers a working retry", async (
   assert.equal(badge.textContent, "Thất bại")
   assert.equal(execBtn.disabled, false)
   assert.equal(execBtn.textContent, "Thử lại thực thi")
-  assert.equal(harness.byId("chat-allow-edits").checked, true)
-  assert.equal(harness.byId("chat-plan-mode").checked, false)
+  assert.equal(harness.mode(), "agent")
 
   execBtn.click()
   assert.equal(badge.textContent, "Đang thực thi")
@@ -317,7 +345,7 @@ test("failed plan execution reports failure and offers a working retry", async (
 
 test("cancelled plan execution releases the badge and allows another attempt", async () => {
   const harness = await createHarness()
-  harness.byId("chat-plan-mode").checked = true
+  harness.setMode("plan")
   harness.setFetch((index, init) => {
     if (index === 0) return geminiPlan(planMarkdown)
     if (index === 1) return geminiText("Đã gửi kế hoạch để bạn duyệt.")
@@ -342,12 +370,11 @@ test("cancelled plan execution releases the badge and allows another attempt", a
 
 test("a rejected plan command keeps the draft and current plan mode", async () => {
   const harness = await createHarness()
-  const planMode = harness.byId("chat-plan-mode")
-  planMode.checked = false
+  harness.setMode("agent")
   harness.setBusy(true)
   harness.submit("/plan Rà soát chương")
   assert.equal(harness.byId("chat-input").value, "/plan Rà soát chương")
-  assert.equal(planMode.checked, false)
+  assert.equal(harness.mode(), "agent")
   assert.equal(harness.fetchCalls.length, 0)
 })
 
@@ -398,12 +425,17 @@ test("busy submission keeps the draft and disables every chat control", async ()
   assert.equal(input.value, "Bản nháp mới")
 })
 
-test("the welcome card follows the active locale", async () => {
+test("the empty-state introduction follows the active locale", async () => {
   const { translate } = await import("../src/i18n.js")
   const harness = await createHarness({ t: (key, params) => translate("en", key, params) })
-  const welcome = byClass(harness.byId("chat-messages"), "chat-msg system")[0]
-  assert.match(welcome.textContent, /AI assistant Harness v3/)
-  assert.doesNotMatch(welcome.textContent, /Trợ lý AI/)
+  assert.equal(harness.byId("chat-empty").hidden, false, "an empty session shows the introduction")
+  const intro = harness.byId("chat-empty-intro").textContent
+  assert.match(intro, /Ask about the open page/)
+  assert.doesNotMatch(intro, /Hỏi về trang/)
+  assert.equal(harness.messages().length, 0, "the introduction is not a transcript row")
+
+  harness.submit("/help")
+  assert.equal(harness.byId("chat-empty").hidden, true, "the first row replaces the introduction")
 })
 
 test("a project switch during AI compaction hands the panel back to the new project", async () => {
@@ -835,7 +867,7 @@ test("a turn that changes nothing explains why in Vietnamese", async () => {
   assert.match(note.textContent, /Lượt này không có thay đổi nào được áp dụng/)
   assert.match(note.textContent, /không gọi công cụ ghi nào/)
 
-  harness.byId("chat-plan-mode").checked = true
+  harness.setMode("plan")
   harness.submit("/plan Lập kế hoạch rà soát")
   await drain()
   const planNote = byClass(harness.byId("chat-messages"), "chat-msg system").at(-1)
@@ -937,4 +969,176 @@ test("a project opened mid-turn gets its own chat back when the turn ends (#revi
     loadProjectChatSession("project-2").history.map((message) => message.text),
     ["Câu hỏi mới", "Trả lời của dự án 2"],
   )
+})
+
+function twoBoxPage() {
+  const page = reviewPage()
+  page.boxes.push({ id: "b2", text: "Khác", x: 0.5, y: 0.5, w: 0.2, h: 0.1, size: 24, font: "Arial", color: "#000000", align: "center" })
+  return page
+}
+
+const byAriaLabel = (root, label) => findAll(root, (node) => node["aria-label"] === label)
+
+test("an @ mention becomes a chip and an Edit turn is held to the selection", async () => {
+  const page = twoBoxPage()
+  const harness = await createHarness({ pages: [page] })
+  harness.state.selectedBoxIds = new Set(["b1"])
+  harness.state.boxId = "b1"
+  harness.setMode("edit")
+  const input = harness.byId("chat-input")
+  const menu = harness.byId("chat-mention-menu")
+
+  input.value = "Sửa lỗi @Sel"
+  input.dispatch("input")
+  assert.equal(menu.hidden, false, "typing @ opens the mention menu")
+  assert.deepEqual(menu.children.map((option) => option.dataset.kind), ["Selection"])
+  assert.equal(input["aria-activedescendant"], "chat-mention-opt-Selection")
+  input.dispatch("keydown", { key: "Enter", preventDefault() {} })
+  assert.equal(menu.hidden, true)
+  assert.equal(input.value, "Sửa lỗi ", "the typed token is replaced by the chip")
+  const chips = findAll(harness.byId("chat-attachments"), (node) => node.className === "agent-chip")
+  assert.equal(chips.length, 1)
+  assert.equal(findAll(harness.byId("chat-attachments"), (node) => node.className === "agent-scope")[0].textContent, "Phạm vi: 1 khung")
+
+  harness.setFetch((index) => {
+    if (index === 0) return geminiCall("update_box", { boxId: "b2", text: "Ngoài phạm vi" })
+    if (index === 1) return geminiCall("update_box", { boxId: "b1", text: "Mới" })
+    return geminiText("Đã đề xuất.")
+  })
+  harness.submit()
+  await drain()
+
+  const body = String(harness.fetchCalls[0].init.body)
+  assert.match(body, /mentions: @Selection @CurrentPage/)
+  assert.match(body, /edit_scope: only modify boxes b1/)
+  const rows = harness.reviewRows()
+  assert.equal(rows.length, 1, "only the in-scope change is staged")
+  assert.match(reviewLabelText(rows[0]), /Nội dung: Cũ → Mới/)
+  assert.equal(page.boxes[1].text, "Khác")
+
+  const steps = byClass(harness.byId("chat-messages"), "agent-step")
+  assert.deepEqual(steps.map((step) => step.dataset.state), ["error", "ok"], "the timeline shows both real calls")
+  const labels = findAll(harness.byId("chat-messages"), (node) => node.className === "agent-step-label").map((node) => node.textContent)
+  assert.deepEqual(labels, ["Sửa khung", "Sửa khung"])
+  const userBubble = byClass(harness.byId("chat-messages"), "chat-msg user").at(-1)
+  assert.doesNotMatch(textOf(userBubble), /nixio-context/, "the context block is never shown as typed text")
+  assert.equal(harness.byId("chat-attachments").children.some((node) => node.className === "agent-chip"), false, "explicit chips clear after sending")
+})
+
+test("Edit mode refuses to run without a target and keeps the draft", async () => {
+  const harness = await createHarness()
+  harness.setMode("edit")
+  harness.submit("Sửa giúp mình")
+  assert.equal(harness.fetchCalls.length, 0)
+  assert.match(harness.status(), /cần một phạm vi/)
+  assert.equal(harness.byId("chat-input").value, "Sửa giúp mình")
+})
+
+test("the review card asks before deleting, applies per row, reveals on canvas and undoes", async () => {
+  const page = twoBoxPage()
+  const harness = await createHarness({ pages: [page] })
+  harness.byId("chat-confirm-bulk").checked = false
+  harness.setFetch((index) => {
+    if (index === 0) return geminiCall("update_box", { boxId: "b1", text: "Cũ rồi mới" })
+    if (index === 1) return geminiCall("delete_box", { boxId: "b2" })
+    return geminiText("Đã đề xuất.")
+  })
+  harness.submit("Dọn trang")
+  await drain()
+
+  const card = harness.reviewCard()
+  assert.match(findAll(card, (node) => node.className === "agent-review-scope")[0].textContent, /2 thay đổi · 1 trang · 2 khung/)
+  const diff = findAll(card, (node) => node.className === "agent-diff")[0]
+  assert.deepEqual(diff.children.filter((node) => node.tagName === "INS").map((node) => node.textContent), [" rồi mới"])
+
+  byButtonLabel(card, "Chấp nhận tất cả")[0].click()
+  const confirm = findAll(card, (node) => node.className === "agent-review-confirm")[0]
+  assert.equal(confirm.hidden, false, "a deletion needs a second click")
+  assert.match(findAll(confirm, (node) => node.className === "agent-review-confirm-text")[0].textContent, /xóa 1 khung/)
+  assert.equal(page.boxes.length, 2, "nothing is applied before confirming")
+  byButtonLabel(card, "Hủy")[0].click()
+  assert.equal(confirm.hidden, true)
+
+  const rows = harness.reviewRows()
+  byAriaLabel(rows[0], "Xem trên canvas")[0].click()
+  assert.equal(harness.state.boxId, "b1", "show on canvas selects the box")
+  assert.deepEqual([...harness.state.selectedBoxIds], ["b1"])
+
+  byAriaLabel(rows[0], "Chấp nhận thay đổi này")[0].click()
+  assert.equal(page.boxes[0].text, "Cũ rồi mới")
+  assert.equal(rows[0].dataset.status, "applied")
+  assert.equal(rows[1].dataset.status, "pending", "a per-row accept leaves the rest open")
+  assert.equal(harness.checkpoints.length, 1)
+
+  const undo = byButtonLabel(card, "Hoàn tác")[0]
+  assert.equal(undo.hidden, false)
+  undo.click()
+  assert.deepEqual(harness.restores, ["undo"])
+  assert.equal(rows[0].dataset.status, "pending", "an undone change can be reviewed again")
+  assert.equal(undo.hidden, true)
+
+  byAriaLabel(rows[1], "Từ chối thay đổi này")[0].click()
+  assert.equal(rows[1].dataset.status, "rejected")
+  assert.equal(page.boxes.length, 2)
+  assert.equal(byButtonLabel(card, "Thử lại")[0].hidden, false, "the turn can be retried from the card")
+})
+
+test("a trusted turn still waits when the batch deletes boxes", async () => {
+  const page = twoBoxPage()
+  const harness = await createHarness({ pages: [page] })
+  harness.byId("chat-confirm-bulk").checked = false
+  harness.byId("chat-review-changes").checked = false
+  harness.setFetch((index) => (index === 0 ? geminiCall("delete_box", { boxId: "b2" }) : geminiText("Đã xóa.")))
+  harness.submit("Xóa khung 2")
+  await drain()
+  assert.equal(page.boxes.length, 2, "trusted mode skips the click, not the confirmation")
+  assert.equal(harness.reviewRows()[0].dataset.status, "pending")
+})
+
+test("a new conversation is archived and can be reopened from the history menu", async () => {
+  const harness = await createHarness()
+  harness.setFetch(() => geminiText("Trả lời đầu tiên"))
+  harness.submit("Câu hỏi đầu tiên")
+  await drain()
+  harness.byId("chat-clear").onclick()
+  assert.equal(harness.messages().length, 0)
+
+  harness.byId("chat-history").onclick()
+  const menu = harness.byId("chat-history-menu")
+  assert.equal(menu.hidden, false)
+  assert.equal(harness.byId("chat-history")["aria-expanded"], "true")
+  const items = menu.children.filter((node) => node.className === "agent-history-item")
+  assert.equal(items.length, 1)
+  assert.equal(findAll(items[0], (node) => node.className === "agent-history-title")[0].textContent, "Câu hỏi đầu tiên")
+  items[0].onclick()
+  assert.equal(menu.hidden, true)
+  assert.match(textOf(harness.byId("chat-messages")), /Trả lời đầu tiên/)
+  assert.match(harness.status(), /Đã mở lại hội thoại/)
+})
+
+test("suggestions fill the composer instead of sending", async () => {
+  const harness = await createHarness()
+  harness.chips[1].onclick()
+  assert.equal(harness.byId("chat-input").value, "/autofit")
+  assert.equal(harness.fetchCalls.length, 0)
+})
+
+test("the implicit page chip can be dismissed and Escape closes the mention menu first", async () => {
+  const harness = await createHarness({ pages: [reviewPage()] })
+  harness.chat.open()
+  const attachments = harness.byId("chat-attachments")
+  const implicit = attachments.children.find((node) => node.className === "agent-chip implicit")
+  assert.ok(implicit, "the current page is attached implicitly")
+  findAll(implicit, (node) => node.className === "agent-chip-remove")[0].onclick()
+  assert.equal(attachments.children.length, 0)
+
+  const input = harness.byId("chat-input")
+  input.value = "@"
+  input.dispatch("input")
+  const menu = harness.byId("chat-mention-menu")
+  assert.equal(menu.hidden, false)
+  let prevented = false
+  input.dispatch("keydown", { key: "Escape", preventDefault() { prevented = true } })
+  assert.equal(prevented, true, "the panel's own Escape handler sees a handled event")
+  assert.equal(menu.hidden, true)
 })
