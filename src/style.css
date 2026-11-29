@@ -294,7 +294,7 @@ textarea {
 
 .button,
 .file-label,
-.canvas-toolbar button {
+
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -320,25 +320,25 @@ textarea {
 
 .button:hover:not(:disabled),
 .file-label:hover,
-.canvas-toolbar button:hover:not(:disabled) {
+
   background: var(--surface-hover);
   border-color: var(--border-strong);
 }
 
 .button:active:not(:disabled),
 .file-label:active,
-.canvas-toolbar button:active:not(:disabled) {
+
   background: var(--surface-selected);
 }
 
 .button:disabled,
-.canvas-toolbar button:disabled {
+
   opacity: 0.42;
   cursor: not-allowed;
 }
 
 .button[aria-pressed="true"],
-.canvas-toolbar button[aria-pressed="true"] {
+
   background: var(--surface-selected);
   border-color: var(--border-strong);
   color: var(--ink);
