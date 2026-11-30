@@ -23,6 +23,7 @@
 // `resolve` keeps the fallback the harness always had — an absent or unknown provider id is Gemini —
 // so a settings record written before a provider existed keeps working.
 
+import { geminiEffort, openAiChatOptions } from "./reasoning-effort.js"
 import { callProvider, providerCredentialsInMain, validateEndpointUrl } from "./provider-bridge.js"
 import { parseRetryAfterMs } from "./llm-retry.js"
 import { repairJson } from "./json-repair.js"
@@ -330,7 +331,7 @@ async function callGeminiStep({ settings, thread, toolDefs, signal, stream = fal
     response = await callProvider({
       provider: "gemini",
       model,
-      payload,
+      payload: { ...payload, ...geminiEffort(model, settings.effort) },
       key,
       stream,
       signal,
@@ -415,7 +416,7 @@ async function callOpenAiStep({ settings, thread, toolDefs, signal, stream = fal
 
   const body = {
     model,
-    temperature: 0.3,
+    ...openAiChatOptions(model, settings.effort),
     messages,
     ...(stream && { stream: true, stream_options: { include_usage: true } }),
     ...(toolDefs.length && {

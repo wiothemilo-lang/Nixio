@@ -694,38 +694,6 @@ details > summary:hover::after {
   box-shadow: var(--shadow-xs);
 }
 
-.header-panel-toggles {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-}
-
-.header-icon-btn {
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border-color: transparent;
-  background: transparent;
-  color: var(--muted);
-}
-
-.header-icon-btn svg {
-  width: 15px;
-  height: 15px;
-}
-
-.header-icon-btn:hover:not(:disabled) {
-  background: var(--surface-hover);
-  border-color: transparent;
-  color: var(--ink);
-}
-
-.header-icon-btn[aria-pressed="true"] {
-  background: var(--surface-2);
-  border-color: var(--border);
-  color: var(--ink);
-}
-
 /* Quiet borderless project status indicator */
 .header-project-pill {
   display: inline-flex;
@@ -789,34 +757,41 @@ details > summary:hover::after {
   flex: 0 0 auto;
 }
 
-.header-locale {
-  display: inline-flex;
-  align-items: center;
-}
-
-.header-locale select {
-  width: auto;
-  height: 28px;
-  padding: 0 22px 0 8px;
-  font-size: 12px;
-  font-weight: 500;
-  border-color: transparent;
-  background: transparent;
-  color: var(--ink-2);
-}
-
-.header-locale select:hover {
-  background: var(--surface-hover);
-  border-color: var(--border);
+#app-settings:popover-open {
+  display: grid;
+  gap: 10px;
+  position: fixed;
+  inset: calc(var(--header-h) + 6px) 12px auto auto;
+  margin: 0;
+  width: min(340px, calc(100vw - 24px));
+  max-height: calc(100dvh - var(--header-h) - 18px);
+  overflow: auto;
+  padding: 14px;
+  background: var(--surface);
   color: var(--ink);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
 }
 
-.header-sep {
-  width: 1px;
-  height: 16px;
-  background: var(--border);
-  margin: 0 3px;
-  flex: 0 0 auto;
+#app-settings h2,
+#app-settings p {
+  margin: 0;
+}
+
+.settings-panel-toggles .button[aria-pressed="true"] {
+  background: var(--surface-selected);
+}
+
+#comic-page-form,
+#page-tone-form {
+  display: grid;
+  gap: 12px;
+}
+
+#comic-page-preview,
+#page-tone-preview {
+  justify-self: center;
 }
 
 .header-secondary {
@@ -1015,6 +990,10 @@ details > summary:hover::after {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
+}
+
+#open-comic-page {
+  grid-column: 1 / -1;
 }
 
 .project-actions .button {
@@ -1379,6 +1358,7 @@ details > summary:hover::after {
 
 /* Primary Canvas Toolbar (40px) */
 .canvas-toolbar {
+  flex: none;
   min-height: var(--toolbar-h);
   padding: 5px 10px;
   display: flex;
@@ -1477,6 +1457,7 @@ details > summary:hover::after {
 
 /* Contextual Cleanup Sub-Toolbar (36px) */
 .cleanup-toolbar {
+  flex: none;
   min-height: var(--subbar-h);
   padding: 4px 10px;
   display: flex;
@@ -4001,7 +3982,7 @@ dialog > .form-actions:last-child,
     overflow: visible;
   }
 
-  .header-panel-toggles,
+  #app-settings .settings-panel-toggles,
   .header-project-pill {
     display: none;
   }
@@ -4041,6 +4022,10 @@ dialog > .form-actions:last-child,
     scrollbar-width: none;
     max-width: 100%;
     padding: 2px 0;
+  }
+
+  #open-settings {
+    order: -1;
   }
 
   .header-actions::-webkit-scrollbar {

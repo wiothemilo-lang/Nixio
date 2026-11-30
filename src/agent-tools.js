@@ -1200,6 +1200,101 @@ export function createAgentTools({
       },
     },
     {
+      // Project-scoped counterparts to DeepSeek Harness' glob and bounded read operations.
+      name: "list_chapter_pages",
+      category: "read",
+      isConcurrencySafe: true,
+      description: "Tìm tên trang có chứa một chuỗi và đọc danh sách theo từng nhóm. Có thể bỏ bộ lọc để duyệt cả chương.",
+      parameters: {
+        type: "object",
+        properties: {
+          nameContains: { type: "string", description: "Một phần tên tệp, không phân biệt hoa thường." },
+          offset: { type: "integer", description: "Số kết quả khớp đã đọc (mặc định 0)." },
+        },
+        additionalProperties: false,
+      },
+      async run({ nameContains, offset }) {
+        const query = String(nameContains ?? "").toLowerCase().trim()
+        const matches = state.pages.flatMap((page, index) => page.name.toLowerCase().includes(query)
+          ? [{ pageIndex: index + 1, name: page.name, boxCount: page.boxes.length }]
+          : [])
+        const start = clamp(offset ?? 0, 0, matches.length)
+        const pages = matches.slice(start, start + 12)
+        const end = start + pages.length
+        return {
+          summary: `Đã đọc ${pages.length}/${matches.length} trang khớp`,
+          data: { pages, total: matches.length, nextOffset: end < matches.length ? end : null },
+        }
+      },
+    },
+    {
+      name: "read_script_excerpt",
+      category: "read",
+      isConcurrencySafe: true,
+      description: "Đọc một đoạn lời thoại đã đặt theo thứ tự khung. Trả văn bản hiện tại và câu nguồn nếu đã lưu từ lượt dịch.",
+      parameters: {
+        type: "object",
+        properties: {
+          pageIndex: { type: "integer", description: "Số trang (1-based). Bỏ trống để đọc trang đang mở." },
+          offset: { type: "integer", description: "Số khung đã đọc (mặc định 0)." },
+        },
+        additionalProperties: false,
+      },
+      async run({ pageIndex, offset }) {
+        const { page, index } = resolvePage(state, selectedPage, pageIndex)
+        if (!page) throw new Error("Không tìm thấy trang cần đọc.")
+        const start = clamp(offset ?? 0, 0, page.boxes.length)
+        const lines = page.boxes.slice(start, start + 12).map((box, i) => ({
+          index: start + i + 1,
+          boxId: box.id,
+          text: truncateSafe(box.text, 500),
+          source: box.translationStamp ? truncateSafe(box.translationStamp.source, 500) : null,
+        }))
+        const end = start + lines.length
+        return {
+          summary: `Trang ${index + 1}: đã đọc ${lines.length}/${page.boxes.length} khung`,
+          data: { pageIndex: index + 1, lines, total: page.boxes.length, nextOffset: end < page.boxes.length ? end : null },
+        }
+      },
+    },
+    {
+      // Like DeepSeek Harness' literal edit, this changes only one uniquely matched excerpt.
+      name: "replace_box_text_exact",
+      category: "write",
+      sandbox: { dom: true },
+      description: "Thay đúng một đoạn văn bản khớp trong một khung. Từ chối nếu đoạn đã đổi hoặc xuất hiện nhiều lần.",
+      parameters: {
+        type: "object",
+        properties: {
+          pageIndex: { type: "integer", description: "Số trang (1-based)." },
+          boxId: { type: "string", description: "ID của khung trên trang." },
+          oldText: { type: "string", description: "Đoạn cũ cần khớp chính xác, bao gồm dấu và khoảng trắng." },
+          newText: { type: "string", description: "Đoạn thay thế. Dùng chuỗi rỗng để xóa đoạn khớp." },
+        },
+        required: ["pageIndex", "boxId", "oldText", "newText"],
+        additionalProperties: false,
+      },
+      async run({ pageIndex, boxId, oldText, newText }) {
+        if (!oldText.length) throw new Error("Đoạn cũ không được rỗng.")
+        commitLiveForm()
+        const { page } = resolvePage(state, selectedPage, pageIndex)
+        const box = page?.boxes.find((candidate) => candidate.id === boxId)
+        if (!box) throw new Error("Không tìm thấy khung trên trang đã chọn.")
+        const at = box.text.indexOf(oldText)
+        if (at < 0) throw new Error("Đoạn cũ không còn khớp. Hãy đọc lại khung.")
+        if (box.text.indexOf(oldText, at + 1) >= 0) throw new Error("Đoạn cũ xuất hiện nhiều lần. Hãy thêm ngữ cảnh.")
+        if (oldText !== newText) {
+          checkpoint()
+          box.text = box.text.slice(0, at) + newText + box.text.slice(at + oldText.length)
+          render()
+        }
+        return {
+          summary: oldText === newText ? "Đoạn văn bản giữ nguyên" : "Đã thay một đoạn trong khung",
+          data: { pageIndex, boxId, text: box.text },
+        }
+      },
+    },
+    {
       name: recallOutputToolName,
       category: "read",
       isConcurrencySafe: true,

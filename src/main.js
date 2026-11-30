@@ -1,5 +1,8 @@
+import { drawComicPage } from "./comic-page.js"
+import { applyPageTone } from "./page-tone.js"
+import { normalizeEffort } from "./reasoning-effort.js"
 import { autoFitBox, clamp, drawPage, makeBox, scanSourceImage, textOverflows } from "./canvas.js"
-import { groupDialogue, isImageFile, readDialogueFile, saveFile } from "./io.js"
+import { filenameStem, groupDialogue, isImageFile, readDialogueFile, saveFile } from "./io.js"
 import { setupLibrary } from "./library.js"
 import { matchDialogue, overlapScore, toCoordinates, toRectangle } from "./placement.js"
 import { cleanupFeatherLimit, projectPageLimit as pageLimit, projectSettingIds, projectStyle } from "./project.js"
@@ -173,6 +176,20 @@ byId("toggle-theme")?.addEventListener("click", () => {
   currentTheme = applyTheme(saveTheme(currentTheme === "dark" ? "light" : "dark"))
   syncThemeButton()
 })
+const effortSelect = byId("chat-effort")
+const effortStorageKey = "khung-thoai-chat-effort"
+try {
+  effortSelect.value = normalizeEffort(localStorage.getItem(effortStorageKey))
+} catch {
+  // The preference remains usable for this session if storage is unavailable.
+}
+effortSelect.onchange = () => {
+  try { localStorage.setItem(effortStorageKey, normalizeEffort(effortSelect.value)) } catch {}
+}
+const settingsPanel = byId("app-settings")
+for (const id of ["open-shortcuts", "check-update"]) {
+  byId(id).addEventListener("click", () => settingsPanel.hidePopover())
+}
 let nativeReady = false
 let nativeLanguages = []
 let formEditSnapshot = null
@@ -837,6 +854,8 @@ function syncProjectActions() {
   byId("open-project").disabled = projectBusy()
   byId("save-project").disabled = projectBusy()
   byId("new-project").disabled = projectBusy()
+  byId("open-comic-page").disabled = projectBusy() || state.pages.length >= pageLimit
+  byId("empty-create-comic").disabled = byId("open-comic-page").disabled
   byId("open-templates").disabled = projectBusy()
   byId("open-find").disabled = projectBusy()
   byId("open-style-guide").disabled = projectBusy()
@@ -890,6 +909,7 @@ function syncToolControls() {
   const hasVisibleBrushControls = isBrushTool || tool === "paint" || tool === "wand" || !eyedropperHidden
   if (byId("cleanup-sep-brush")) byId("cleanup-sep-brush").hidden = !hasVisibleBrushControls
   byId("clean-raw").disabled = projectBusy() || !page
+  byId("open-page-tone").disabled = byId("clean-raw").disabled
   const cleanAllBtn = byId("clean-raw-all")
   if (cleanAllBtn) {
     cleanAllBtn.textContent = cleanRawController ? "Dừng làm sạch" : "Làm sạch cả chương"
@@ -1907,6 +1927,101 @@ async function importPages(files) {
     byId("images").value = ""
   }
 }
+async function canvasPageFile(canvas, name) {
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"))
+  if (!blob) throw new Error("PNG encoding failed.")
+  return new File([blob], name, { type: blob.type })
+}
+
+const comicPageDialog = byId("comic-page-dialog")
+const comicPageLayoutSelect = byId("comic-page-layout")
+const comicPageForm = byId("comic-page-form")
+const comicPageAdd = byId("add-comic-page")
+const comicPageName = byId("comic-page-name")
+function previewComicPage() {
+  drawComicPage(byId("comic-page-preview"), comicPageLayoutSelect.value, 320)
+}
+function openComicPageDialog() {
+  if (projectBusy() || state.pages.length >= pageLimit || comicPageDialog.open) return
+  previewComicPage()
+  comicPageDialog.showModal()
+}
+byId("open-comic-page").onclick = openComicPageDialog
+byId("empty-create-comic").onclick = openComicPageDialog
+byId("close-comic-page").onclick = () => comicPageDialog.close()
+comicPageLayoutSelect.onchange = previewComicPage
+comicPageForm.onsubmit = async (event) => {
+  event.preventDefault()
+  if (projectBusy() || state.pages.length >= pageLimit || comicPageAdd.disabled) return
+  comicPageAdd.disabled = true
+  const chapterPages = state.pages
+  try {
+    const name = filenameStem(comicPageName.value.trim() || t("comic.defaultName", { index: state.pages.length + 1 }))
+    const canvas = document.createElement("canvas")
+    drawComicPage(canvas, comicPageLayoutSelect.value)
+    const file = await canvasPageFile(canvas, name + ".png")
+    if (!comicPageDialog.open || state.pages !== chapterPages) return
+    const [page] = await importPages([file])
+    if (!page) return
+    comicPageName.value = ""
+    comicPageDialog.close()
+    if (selectedPage() !== page) selectPage(page)
+  } catch {
+    status(msg("comic.failed"), true)
+  } finally {
+    comicPageAdd.disabled = false
+  }
+}
+
+const pageToneDialog = byId("page-tone-dialog")
+const pageToneMode = byId("page-tone-mode")
+let toneSource = null
+function drawToneImage(canvas, image, maximumEdge = Infinity) {
+  const scale = Math.min(1, maximumEdge / Math.max(image.naturalWidth, image.naturalHeight))
+  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale))
+  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale))
+  const context = canvas.getContext("2d", { willReadFrequently: true })
+  context.drawImage(image, 0, 0, canvas.width, canvas.height)
+  const pixels = context.getImageData(0, 0, canvas.width, canvas.height)
+  applyPageTone(pixels.data, pageToneMode.value)
+  context.putImageData(pixels, 0, 0)
+}
+function previewPageTone() {
+  if (toneSource) drawToneImage(byId("page-tone-preview"), toneSource.image, 480)
+}
+byId("open-page-tone").onclick = () => {
+  const page = selectedPage()
+  if (!page || projectBusy()) return
+  toneSource = page
+  previewPageTone()
+  pageToneDialog.showModal()
+}
+byId("close-page-tone").onclick = () => pageToneDialog.close()
+pageToneDialog.onclose = () => { if (!pageToneDialog.open) toneSource = null }
+pageToneMode.onchange = previewPageTone
+byId("page-tone-form").onsubmit = async (event) => {
+  event.preventDefault()
+  const page = toneSource
+  if (!page || projectBusy() || selectedPage() !== page) return
+  pageToneDialog.close()
+  commitLiveFormCheckpoint()
+  state.processingNative = true
+  renderPages()
+  try {
+    const canvas = document.createElement("canvas")
+    drawToneImage(canvas, page.image)
+    const decoded = await openImage(await canvasPageFile(canvas, filenameStem(page.name) + ".png"))
+    checkpoint(undefined, { label: t("tone.title"), kind: "raw-cleanup" })
+    replaceScan(page, decoded)
+    status(msg("tone.done", { name: page.name }))
+  } catch {
+    status(msg("tone.failed"), true)
+  } finally {
+    state.processingNative = false
+    render()
+  }
+}
+
 byId("images").onchange = (event) => importPages([...event.target.files])
 const dropzone = byId("dropzone")
 dropzone.ondragover = (event) => {
@@ -2601,6 +2716,7 @@ const exportUi = setupExports({
 syncExportProfileSummary = exportUi.syncProfileSummary
 chat = setupChat({
   ...shared,
+  readEffort: () => normalizeEffort(effortSelect.value),
   editorSnapshot,
   selectedIndex,
   selectPage,

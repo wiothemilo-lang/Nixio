@@ -17,39 +17,49 @@
         <a href="#editor" data-view="editor" aria-current="page" data-i18n="nav.editor">Biên tập</a>
         <a href="#library" data-view="library" data-i18n="nav.library">Thư viện chương</a>
       </nav>
-      <div class="header-panel-toggles" aria-hidden="false">
-        <button type="button" class="button header-icon-btn" id="toggle-sidebar" aria-pressed="true" aria-label="Ẩn/hiện cột trang" data-i18n-aria-label="ui.header.toggleSidebar" title="Ẩn/hiện cột trang" data-i18n-title="ui.header.toggleSidebar">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M6 2.5v11"/></svg>
-        </button>
-        <button type="button" class="button header-icon-btn" id="toggle-inspector" aria-pressed="true" aria-label="Ẩn/hiện bảng thuộc tính" data-i18n-aria-label="ui.header.toggleInspector" title="Ẩn/hiện bảng thuộc tính" data-i18n-title="ui.header.toggleInspector">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M10 2.5v11"/></svg>
-        </button>
-      </div>
     </div>
     <div id="header-project-pill" class="header-project-pill" aria-hidden="true">
       <span id="header-project-dot" class="project-dot"></span>
       <span id="header-project-text" class="header-project-text">Dự án mới · Đã lưu</span>
     </div>
     <div class="header-actions">
-      <label class="header-locale" for="locale-select">
-        <span class="sr-only" data-i18n="header.locale">Ngôn ngữ giao diện</span>
-        <select id="locale-select" aria-label="Ngôn ngữ giao diện" data-i18n-aria-label="header.locale" title="Ngôn ngữ giao diện" data-i18n-title="header.locale">
-          <option value="vi">Tiếng Việt</option>
-          <option value="en">English</option>
-          <option value="ja">日本語</option>
-        </select>
-      </label>
-      <button type="button" class="button header-secondary" id="toggle-theme" aria-pressed="false" title="Chuyển chế độ Sáng / Tối" data-i18n-title="header.theme.title">☾ Tối</button>
-      <span class="header-sep" aria-hidden="true"></span>
       <button type="button" class="button header-secondary" id="open-find" title="Tìm và thay thế (Ctrl+H / Ctrl+F)" data-i18n-title="header.find.title" data-i18n="header.find">Tìm &amp; thay</button>
-      <button type="button" class="button header-secondary" id="open-shortcuts" title="Phím tắt (?)" data-i18n-title="header.shortcuts.title" data-i18n="header.shortcuts">Phím tắt</button>
-      <button type="button" class="button header-secondary" id="check-update" title="Kiểm tra phiên bản mới của Nixio" data-i18n-title="header.update.title" data-i18n="header.update">Cập nhật</button>
       <button type="button" class="button header-secondary notif-btn" id="open-notifications" aria-expanded="false" aria-label="Trung tâm thông báo" data-i18n-aria-label="notifications.label" title="Trung tâm thông báo" data-i18n-title="notifications.label"><span data-i18n="notifications.title">Thông báo</span> <span id="notif-badge" class="notif-badge" hidden>0</span></button>
-      <span class="header-sep" aria-hidden="true"></span>
       <button type="button" class="button header-ai" id="open-chat" aria-pressed="false" title="Mở Trợ lý AI Harness (Web Search &amp; công cụ biên tập)" data-i18n-title="header.chat.title" data-i18n="header.chat">Trợ lý AI</button>
       <button type="button" class="button header-export" id="export-all" data-i18n="header.export">Xuất cả lượt</button>
+      <button type="button" class="button header-secondary" id="open-settings" popovertarget="app-settings" data-i18n="header.settings">Cài đặt</button>
     </div>
   </header>
+  <section id="app-settings" popover aria-labelledby="settings-title">
+    <h2 id="settings-title" data-i18n="header.settings">Cài đặt</h2>
+    <label class="field" for="locale-select">
+      <span data-i18n="header.locale">Ngôn ngữ giao diện</span>
+      <select id="locale-select">
+        <option value="vi">Tiếng Việt</option>
+        <option value="en">English</option>
+        <option value="ja">日本語</option>
+      </select>
+    </label>
+    <label class="field" for="chat-effort">
+      <span data-i18n="settings.effort">Mức suy luận AI</span>
+      <select id="chat-effort" aria-describedby="effort-help">
+        <option value="" data-i18n="settings.effort.default">Theo model</option>
+        <option value="low" data-i18n="settings.effort.low">Thấp</option>
+        <option value="medium" data-i18n="settings.effort.medium">Vừa</option>
+        <option value="high" data-i18n="settings.effort.high">Cao</option>
+      </select>
+    </label>
+    <p id="effort-help" class="muted" data-i18n="settings.effort.help">Áp dụng cho lượt chat tiếp theo trên model có hỗ trợ. Mức cao có thể tốn thêm token.</p>
+    <div class="form-actions">
+      <button type="button" class="button" id="toggle-theme" aria-pressed="false" title="Chuyển chế độ Sáng / Tối" data-i18n-title="header.theme.title">☾ Tối</button>
+      <button type="button" class="button" id="open-shortcuts" title="Phím tắt (?)" data-i18n-title="header.shortcuts.title" data-i18n="header.shortcuts">Phím tắt</button>
+      <button type="button" class="button" id="check-update" title="Kiểm tra phiên bản mới của Nixio" data-i18n-title="header.update.title" data-i18n="header.update">Cập nhật</button>
+    </div>
+    <div class="form-actions settings-panel-toggles">
+      <button type="button" class="button" id="toggle-sidebar" aria-pressed="true" data-i18n="ui.header.toggleSidebar">Ẩn/hiện cột trang</button>
+      <button type="button" class="button" id="toggle-inspector" aria-pressed="true" data-i18n="ui.header.toggleInspector">Ẩn/hiện bảng thuộc tính</button>
+    </div>
+  </section>
 
   <main id="editor" class="editor-layout">
     <aside class="sidebar" aria-label="Ảnh và kịch bản">
@@ -60,6 +70,7 @@
           <button type="button" class="button" id="open-project">Mở dự án</button>
           <button type="button" class="button" id="save-project">Lưu dự án</button>
           <button type="button" class="button" id="open-templates" title="Mẫu dự án: ngôn ngữ, hướng đọc, ghi chú dịch, bảng thuật ngữ, mẫu dàn chữ, phông và định dạng xuất">Mẫu dự án…</button>
+          <button type="button" class="button" id="open-comic-page" data-i18n="comic.title">Tự làm truyện</button>
           <input type="file" id="project-file" accept=".khungthoai" hidden>
         </div>
         <p id="project-dirty" class="muted" role="status"></p>
@@ -283,6 +294,7 @@
         <span id="cleanup-sep-actions" class="toolbar-sep" aria-hidden="true"></span>
         <div class="cleanup-quick-actions">
           <button type="button" id="clean-raw" class="button" title="Tinh chỉnh &amp; làm sạch ảnh raw có xem trước 60fps">Làm sạch raw</button>
+          <button type="button" id="open-page-tone" class="button" data-i18n="tone.title">Chỉnh tông ảnh</button>
           <button type="button" id="clean-raw-all" class="button" title="Làm sạch ảnh raw cho toàn bộ các trang trong chương (1 bước Hoàn tác)">Làm sạch cả chương</button>
           <button type="button" id="detect-bubbles" class="button" title="Quét tự động toàn bộ bong bóng thoại sáng trên trang hiện tại">Quét bong bóng</button>
           <button type="button" id="undo-retouch" class="button" hidden>Hoàn tác nét cọ</button>
@@ -355,6 +367,7 @@
               <p data-i18n="ui.canvas.empty.hint">Kéo thả ảnh PNG, JPEG hoặc WebP vào đây, hoặc nhấn Ctrl+O để mở dự án.</p>
               <div class="empty-actions">
                 <button type="button" id="empty-add-images" class="button primary" data-i18n="ui.canvas.empty.addImages">Thêm ảnh trang truyện</button>
+                <button type="button" id="empty-create-comic" class="button" data-i18n="comic.title">Tự làm truyện</button>
                 <div class="empty-secondary-actions">
                   <button type="button" id="empty-open-project" class="button" data-i18n="ui.canvas.empty.openProject">Mở dự án</button>
                   <button type="button" id="empty-open-library" class="button" data-i18n="ui.canvas.empty.openLibrary">Thư viện chương</button>
@@ -926,6 +939,49 @@
     <div class="form-actions">
       <button type="button" id="webtoon-close" class="button">Đóng</button>
     </div>
+  </dialog>
+
+  <dialog id="comic-page-dialog" aria-labelledby="comic-page-title">
+    <h2 id="comic-page-title" data-i18n="comic.title">Tự làm truyện</h2>
+    <form id="comic-page-form">
+      <label class="field" for="comic-page-layout">
+        <span data-i18n="comic.layout">Bố cục trang</span>
+        <select id="comic-page-layout">
+          <option value="blank" data-i18n="comic.blank">Trang trắng</option>
+          <option value="two" data-i18n="comic.two">Hai khung dọc</option>
+          <option value="four" data-i18n="comic.four">Bốn khung</option>
+          <option value="webtoon" data-i18n="comic.webtoon">Webtoon ba khung</option>
+        </select>
+      </label>
+      <canvas id="comic-page-preview" class="raw-preview-canvas" aria-hidden="true"></canvas>
+      <label class="field" for="comic-page-name">
+        <span data-i18n="comic.name">Tên trang (không bắt buộc)</span>
+        <input id="comic-page-name" type="text" maxlength="80" autocomplete="off">
+      </label>
+      <div class="form-actions">
+        <button type="submit" class="button primary" id="add-comic-page" data-i18n="comic.add">Thêm trang</button>
+        <button type="button" class="button" id="close-comic-page" data-i18n="dialog.close">Đóng</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="page-tone-dialog" aria-labelledby="page-tone-title">
+    <h2 id="page-tone-title" data-i18n="tone.title">Chỉnh tông ảnh</h2>
+    <form id="page-tone-form">
+      <label class="field" for="page-tone-mode">
+        <span data-i18n="tone.mode">Hiệu ứng</span>
+        <select id="page-tone-mode">
+          <option value="contrast" data-i18n="tone.contrast">Tương phản tự động</option>
+          <option value="grayscale" data-i18n="tone.grayscale">Thang xám</option>
+          <option value="invert" data-i18n="tone.invert">Đảo màu</option>
+        </select>
+      </label>
+      <canvas id="page-tone-preview" class="raw-preview-canvas" aria-hidden="true"></canvas>
+      <div class="form-actions">
+        <button type="submit" class="button primary" data-i18n="tone.apply">Áp dụng cho trang</button>
+        <button type="button" class="button" id="close-page-tone" data-i18n="dialog.close">Đóng</button>
+      </div>
+    </form>
   </dialog>
 
   <dialog id="raw-cleanup-dialog">

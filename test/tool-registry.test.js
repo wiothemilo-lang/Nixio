@@ -1,25 +1,26 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { createReviewSession } from "../src/agent-review.js"
 import { createAgentTools } from "../src/agent-tools.js"
 import { createToolRegistry, DEFAULT_TOOL_TIMEOUT_MS, TOOL_CATEGORIES, validateToolArgs } from "../src/tool-registry.js"
 
-// The 24 built-in tools #69 must keep behaving exactly as before the registry existed.
 const BUILT_IN_TOOLS = [
   "web_search", "fetch_url", "get_project_state", "list_boxes", "search_chapter_text",
   "update_box", "create_box", "delete_box", "replace_chapter_text", "query_terminology",
   "update_glossary", "autofit_page", "todo_write", "submit_plan", "check_export_preflight",
   "lint_chapter_qa", "check_style_guide", "inspect_page_image", "navigate_page", "align_boxes",
-  "distribute_boxes", "apply_style_preset", "ask_user", "recall_output",
+  "distribute_boxes", "apply_style_preset", "ask_user", "list_chapter_pages", "read_script_excerpt",
+  "replace_box_text_exact", "recall_output",
 ]
 
-function makeTools({ onAskUser, extraTools } = {}) {
-  const state = { pages: [], queue: [], presets: [] }
+function makeTools({ onAskUser, extraTools, pages = [], checkpoint = () => {} } = {}) {
+  const state = { pages, queue: [], presets: [] }
   return createAgentTools({
     state,
     byId: () => null,
-    selectedPage: () => null,
-    selectedIndex: () => -1,
-    checkpoint: () => {},
+    selectedPage: () => pages[0] ?? null,
+    selectedIndex: () => pages.length ? 0 : -1,
+    checkpoint,
     render: () => {},
     onAskUser,
     extraTools,
@@ -37,7 +38,7 @@ function readTool(overrides = {}) {
   }
 }
 
-test("the registry describes all 24 built-in tools with their categories, timeouts and sandbox needs", () => {
+test("the registry describes all built-in tools with their categories, timeouts and sandbox needs", () => {
   const tools = makeTools({ onAskUser: async () => ({ cancelled: true }) })
   assert.deepEqual(tools.names(), BUILT_IN_TOOLS)
   assert.deepEqual(tools.definitions().map(({ name }) => name), [
@@ -46,7 +47,7 @@ test("the registry describes all 24 built-in tools with their categories, timeou
 
   assert.deepEqual(BUILT_IN_TOOLS.map((name) => tools.categoryOf(name)), [
     "web", "web", "read", "read", "read", "write", "write", "write", "write", "read",
-    "write", "write", "meta", "plan", "read", "read", "read", "read", "read", "write", "write", "write", "interaction", "read",
+    "write", "write", "meta", "plan", "read", "read", "read", "read", "read", "write", "write", "write", "interaction", "read", "read", "write", "read",
   ])
   assert.equal(tools.timeoutMs("web_search"), 18000)
   assert.equal(tools.timeoutMs("ask_user"), 0)
@@ -212,4 +213,51 @@ test("recall_output is a read-only built-in that pages spilled output and reject
   const missing = await tools.execute("recall_output", { id: "out_99" })
   assert.equal(missing.ok, false)
   assert.match(missing.error, /out_99/)
+})
+
+test("chapter page discovery and script excerpts use bounded offsets and original page numbers", async () => {
+  const boxes = Array.from({ length: 13 }, (_, index) => ({ id: "box-" + index, text: String(index) }))
+  boxes[12].translationStamp = { source: "原文" }
+  const pages = [
+    { id: "p1", name: "Cover.png", boxes: [] },
+    ...Array.from({ length: 13 }, (_, i) => ({ id: "p-" + i, name: `Page ${i + 1}.png`, boxes })),
+  ]
+  const tools = makeTools({ pages })
+  const first = await tools.execute("list_chapter_pages", { nameContains: "PAGE" })
+  assert.equal(first.data.pages[0].pageIndex, 2)
+  assert.equal(first.data.nextOffset, 12)
+  const last = await tools.execute("list_chapter_pages", { nameContains: "PAGE", offset: first.data.nextOffset })
+  assert.deepEqual(last.data, { total: 13, nextOffset: null, pages: [{ pageIndex: 14, name: "Page 13.png", boxCount: 13 }] })
+  const read = await tools.execute("read_script_excerpt", { pageIndex: 2 })
+  assert.equal(read.data.lines.length, 12)
+  assert.equal(read.data.nextOffset, 12)
+  const readLast = await tools.execute("read_script_excerpt", { pageIndex: 2, offset: read.data.nextOffset })
+  assert.deepEqual(readLast.data.lines, [{ index: 13, boxId: "box-12", text: "12", source: "原文" }])
+  assert.equal(readLast.data.nextOffset, null)
+})
+
+test("an exact script edit rejects stale or ambiguous text, honors review, and checkpoints a direct edit", async () => {
+  const box = { id: "line", text: "A, A and B" }
+  const pages = [{ id: "p1", name: "Page.png", boxes: [box] }]
+  let checkpoints = 0
+  const tools = makeTools({ pages, checkpoint: () => { checkpoints++ } })
+  const args = { pageIndex: 1, boxId: box.id, oldText: "B", newText: "C" }
+
+  assert.equal((await tools.execute("replace_box_text_exact", { ...args, oldText: "A" })).ok, false)
+  assert.equal((await tools.execute("replace_box_text_exact", { ...args, oldText: "D" })).ok, false)
+  assert.equal((await tools.execute("replace_box_text_exact", args, { allowEdits: false })).ok, false)
+  assert.equal((await tools.execute("replace_box_text_exact", args, { planMode: true })).ok, false)
+  assert.equal((await tools.execute("replace_box_text_exact", args, { forceWriteApproval: true })).ok, false)
+
+  const session = createReviewSession()
+  tools.beginReview(session)
+  assert.equal((await tools.execute("replace_box_text_exact", args)).data.staged, true)
+  assert.equal(box.text, "A, A and B")
+  assert.equal(session.changes[0].after, "A, A and C")
+  assert.equal(checkpoints, 0)
+
+  tools.endReview()
+  assert.equal((await tools.execute("replace_box_text_exact", args)).ok, true)
+  assert.equal(box.text, "A, A and C")
+  assert.equal(checkpoints, 1)
 })
