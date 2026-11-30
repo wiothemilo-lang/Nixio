@@ -38,6 +38,48 @@ flowchart LR
 - Bản **Desktop** dùng chung renderer đó; `preload.cjs` expose đúng một object `khungThoaiDesktop` với danh sách hàm cố định.
 - Main process spawn tối đa ba vai trò worker từ cùng một executable: `worker` (file), `imageWorker` (pixel) và một worker isolated mới cho mỗi tác vụ trong `TaskQueue` — [desktop/main.cjs](../desktop/main.cjs), [desktop/task-queue.cjs](../desktop/task-queue.cjs).
 
+### 1.1 Workspace manga, Harness và thuật toán ảnh
+
+Nixio dùng một ứng dụng và một trạng thái dự án, không ghép ba sản phẩm độc lập:
+
+| Trách nhiệm | Triển khai hiện có | Giới hạn |
+|---|---|---|
+| Trình bày và tương tác theo hướng IDE | `src/main.js`, các controller workspace/chat, explorer, tab trang, canvas, bảng lệnh và QA | Trang truyện/khung thoại/thuật ngữ là đối tượng làm việc; không đổi thành mô hình source code của Cursor. |
+| Điều phối AI | [src/agent.js](../src/agent.js), [src/agent-tools.js](../src/agent-tools.js), [src/agent-context.js](../src/agent-context.js) và controller chat — Harness v3 phát triển từ ý tưởng DeepSeek Harness | Catalogue, validation, scope, ngân sách, review và replay hiện có vẫn là đường chạy Agent; UI không tạo thêm engine Agent hay state dự án song song. |
+| Render và xử lý ảnh | [src/canvas.js](../src/canvas.js), [src/redraw.js](../src/redraw.js), [src/retouch.js](../src/retouch.js), [src/mask-ops.js](../src/mask-ops.js), cùng worker JS/C# | Các triển khai clean-room PatchMatch và Poisson trong [native/PatchMatchInpaint.cs](../native/PatchMatchInpaint.cs), [native/PoissonBlend.cs](../native/PoissonBlend.cs) ghi rõ cảm hứng PhotoCraft và tài liệu thuật toán; không phải dependency PhotoCraft SDK hay toàn bộ editor PhotoCraft. Web có fallback riêng, không suy ra tương đương native. |
+
+Các thuật toán liên quan PhotoCraft đã có còn nằm trong `src/wand.js`, `src/rank-filter.js`, `src/page-tone.js`, `src/color-to-alpha.js` và hình học chữ của renderer. Chúng tiếp tục phục vụ workflow manga (mask xóa chữ, phục hồi nền, retouch và dàn thoại); không thay thế bằng một engine ảnh mới cho Agent.
+
+### 1.2 Hợp đồng ngữ cảnh chỉ đọc và phạm vi tool
+
+Catalogue [src/agent-tools.js](../src/agent-tools.js) là nguồn xác định tool Agent thực sự gọi được. `get_project_state`, `list_chapter_pages`, `list_boxes`, `search_chapter_text`, `query_terminology`, `read_script_excerpt` cung cấp bối cảnh dự án/chương, thoại, dịch và glossary. Tool `inspect_page_image` chụp trang/crop quanh khung qua cơ chế capture đang có để gửi ảnh cho model hỗ trợ; nó không chạy OCR.
+
+`inspect_editor_state` thuộc nhóm `read`, chỉ nhận `pageIndex` tùy chọn (đếm từ 1; mặc định trang đang mở), từ chối tham số lạ và không sửa project. Kết quả giới hạn như sau:
+
+- Kích thước canvas/ảnh và `originalAvailable`; không có pixel buffer, path, file hay handle native.
+- Tối đa `layerLimit` (24) layer, tên rút gọn 80 ký tự, kind/visible/opacity/active và số nét retouch. Kind chỉ là `cleanup`, `retouch`, `text`; `locked: null` và `layerLockingSupported: false` không phải khóa đang hoạt động.
+- Tối đa 12 khung chọn và 12 khung có cleanup/mask, cùng tổng số và cờ `truncated`. Vùng chọn là hình chữ nhật của khung thoại, không phải selection pixel tùy ý.
+- Cleanup cho biết vùng chữ nhật, mode, số nét mask/wand, expand và feather; không trả nội dung từng nét hay mask bitmap tổng quát. Retouch chỉ có tổng số, số nét hiện và thống kê mode `paint`/`clone`/`inpaint`/`erase`.
+
+Hook `readEditorHistory` nối từ controller chat về `history.entries().slice(-20)`: ngữ cảnh lịch sử phải chỉ đọc và hữu hạn, không truyền snapshot chứa dữ liệu trang/ảnh hoặc cho phép Agent điều khiển playhead. Hiện catalogue chưa đăng ký tool lịch sử riêng; hook này không tự tạo ra khả năng Agent đọc lịch sử. Lịch sử phục vụ review/undo trong UI vẫn là [src/history.js](../src/history.js), không phải một kho lịch sử AI khác.
+
+Các write tool hiện có thao tác trường khung, văn bản, glossary, layout và preset: `update_box`, `create_box`, `delete_box`, `replace_box_text_exact`, `replace_chapter_text`, `autofit_page`, `align_boxes`, `distribute_boxes`, `apply_style_preset`, `update_glossary`. Không suy ra có tool gọi OCR, vẽ retouch, thao tác layer/mask tùy ý hay gateway gọi mọi native operation. Những công cụ ảnh thủ công vẫn tồn tại độc lập với quyền tool của Agent.
+
+### 1.3 Giao dịch review dùng chung renderer và lịch sử
+
+```text
+Yêu cầu → phân giải bối cảnh/scope → kế hoạch khi cần → tool trên draft
+        → diff + preview → áp dụng/từ chối → checkpoint lịch sử
+```
+
+[src/agent-review.js](../src/agent-review.js) clone dữ liệu editable bằng `clonePagesForDraft` nhưng dùng chung ảnh, File và object URL. Review tool sửa draft để tạo diff trường/khung/glossary; draft không thay đổi trang live. Trước preview và apply, controller chốt form đang sửa. `applyAcceptedChanges` kiểm tra project và toàn bộ xung đột của batch trước khi ghi: cập nhật trường so giá trị live với `before`; xóa khung so toàn bộ nội dung khung; thêm khung đòi ID chưa tồn tại; glossary so chuỗi gốc. Khung/trang đã mất hoặc giá trị đã đổi bởi người dùng khiến dòng đó bị đánh dấu xung đột, không ghi đè. Các dòng hợp lệ có thể áp dụng riêng; đây không phải merge tự động hay khóa toàn bộ trang trong lúc review.
+
+`buildReviewPreview` dựng trang đề xuất từ các thay đổi còn chờ/được chọn đã qua kiểm tra xung đột. [src/controllers/agent-preview.js](../src/controllers/agent-preview.js) mở dialog **Hiện tại / Đề xuất** và gọi lại `drawPage(canvas, page)` trong renderer đang dùng. Chỉ một canvas tồn tại khi mở; không snapshot pixel hoặc giữ hai bitmap cho hai phía. Renderer có thể trả Promise cleanup: controller đợi rồi repaint, giới hạn hai lượt render, không lặp vô hạn. Generation check bỏ kết quả cũ khi đổi phía, đóng hoặc mở lại; project khác hoặc project bận bị chặn. Lỗi chỉ hiển thị chuỗi catalogue cố định. Đóng preview đưa kích thước canvas về 1×1, bỏ dialog và tham chiếu trang, trả focus. Preview không commit, không có nút gọi một engine ảnh khác và không render glossary thành ảnh.
+
+Apply tạo checkpoint trên cùng `EditHistory` với chỉnh sửa tay, kèm token `{id, session, revision}` của batch. Nút hoàn tác AI và thông báo gọi `undoCleanupAction(token)`, dùng `checkUndoToken` để chỉ undo đúng checkpoint mới nhất: từ chối nếu có hành động sau, timeline đã di chuyển, token đã undo/hết hạn/khác phiên, form/nudge chưa chốt, gesture hoặc project bận. Không fallback về undo mù hành động mới nhất; từ chối phải giữ nguyên chỉnh sửa tay đến sau. Undo thành công đưa các dòng tương ứng về trạng thái chờ để có thể review lại.
+
+**Raw gốc chỉ sống trong phiên:** xử lý raw giữ `originalFile`, `originalImage`, `originalUrl` dùng chung tham chiếu cho so sánh nguồn và lịch sử trong bộ nhớ. Writer `.khungthoai` chỉ ghi `page.file` hiện tại, không serialize bộ raw gốc riêng; autosave/recovery dùng cùng định dạng và cũng không lưu toàn bộ timeline. Vì vậy không hứa phục hồi scan trước xử lý sau khi đóng/mở lại dự án. Người dùng vẫn cần giữ file scan nguồn; draft/preview dùng chung asset không làm giới hạn này biến mất.
+
 ## 2. Khung RPC KTR1
 
 Giao tiếp renderer ↔ C# không đi qua JSON-RPC mà qua frame nhị phân trên stdio của tiến trình con. Mỗi frame (cả request lẫn reply) có cùng bố cục:
