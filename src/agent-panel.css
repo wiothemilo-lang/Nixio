@@ -1474,3 +1474,18 @@
 #chat-panel .agent-inline-retry {
   margin-left: auto;
 }
+
+.agent-preview-dialog {
+  width: min(900px, calc(100vw - 48px));
+  max-height: calc(100dvh - 48px);
+  padding: 16px;
+}
+
+.agent-preview-heading { margin: 0 0 12px; }
+.agent-preview-controls { display: flex; gap: 8px; margin-bottom: 12px; }
+.agent-preview-controls button[aria-pressed="true"] { border-color: var(--accent); }
+.agent-preview-canvas { display: block; max-width: 100%; max-height: 65dvh; width: auto; height: auto; margin: 0 auto 12px; }
+.agent-preview-canvas[hidden] { display: none; }
+.agent-preview-close { display: block; margin-left: auto; }
+#chat-panel .chat-review-conflict { display: block; color: var(--ap-warning); }
+#chat-panel .chat-review-conflict[hidden] { display: none; }
