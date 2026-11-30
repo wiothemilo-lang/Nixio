@@ -4,6 +4,7 @@ import test from "node:test"
 import { WORKSPACE_PREFS_KEY } from "../src/workspace-ui.js"
 import { THEME_STORAGE_KEY } from "../src/theme.js"
 import { EDITOR_TABS_KEY } from "../src/editor-tabs.js"
+import { setupShortcuts } from "../src/controllers/shortcuts.js"
 
 // A deliberately small DOM: elements keep their attributes, listeners and children, and the
 // document answers the attribute selectors the workbench queries.
@@ -231,6 +232,71 @@ function setup(options = {}) {
   })
   return { ...shell, workbench, state, calls, pages, selectPage }
 }
+
+function installEditorShortcuts(shell) {
+  globalThis.window = shell.win
+  const page = shell.pages[0]
+  const box = { id: "b1", x: 0.5, y: 0.5, w: 0.2, h: 0.2 }
+  page.image = { naturalWidth: 100, naturalHeight: 100 }
+  page.boxes = [box]
+  shell.state.boxId = box.id
+  shell.state.selectedBoxIds = new Set([box.id])
+  const calls = { rendered: 0, deleted: 0, checkpoints: 0 }
+  setupShortcuts({
+    state: shell.state,
+    byId: shell.byId,
+    stage: shell.byId("stage"),
+    gestures: {},
+    selectedPage: () => page,
+    selectedBox: () => page.boxes.find((item) => item.id === shell.state.boxId),
+    projectBusy: () => false,
+    editorSnapshot: () => structuredClone({ pages: shell.pages, boxId: box.id, settings: {} }),
+    formEditing: () => false,
+    renderCanvas: () => calls.rendered++,
+    recordNudge: () => calls.checkpoints++,
+    deleteSelectedBoxes() {
+      calls.deleted++
+      page.boxes = []
+      shell.state.boxId = null
+      shell.state.selectedBoxIds.clear()
+    },
+  })
+  return { box, calls }
+}
+
+test("consumed menu arrows navigate without moving the selected speech bubble", () => {
+  const shell = setup()
+  const { box, calls } = installEditorShortcuts(shell)
+  const before = { ...box }
+  shell.trigger.dispatch("click")
+  shell.proxyItem.focus()
+  const event = shell.popup.dispatch("keydown", { key: "ArrowDown", target: shell.proxyItem })
+  shell.doc.fire("keydown", event)
+  shell.doc.fire("keyup", event)
+
+  assert.equal(event.defaultPrevented, true)
+  assert.equal(shell.doc.activeElement, shell.zenItem)
+  assert.deepEqual(box, before)
+  assert.deepEqual(calls, { rendered: 0, deleted: 0, checkpoints: 0 })
+})
+
+test("consumed Delete closes an inactive tab without deleting the selected speech bubble", () => {
+  const shell = setup()
+  shell.selectPage(shell.pages[1])
+  shell.selectPage(shell.pages[0])
+  const { box, calls } = installEditorShortcuts(shell)
+  const strip = shell.byId("editor-tabs")
+  const target = strip.children.find((tab) => tab.dataset.pageId === "p2").children[0]
+  target.focus()
+  const event = target.dispatch("keydown", { key: "Delete" })
+  shell.doc.fire("keydown", event)
+
+  assert.equal(event.defaultPrevented, true)
+  assert.deepEqual(strip.children.map((tab) => tab.dataset.pageId), ["p1"])
+  assert.equal(shell.state.boxId, box.id)
+  assert.deepEqual(shell.pages[0].boxes, [box])
+  assert.deepEqual(calls, { rendered: 0, deleted: 0, checkpoints: 0 })
+})
 
 test("the shell applies stored layout preferences and keeps the bottom panel folded on short screens", () => {
   const storage = memoryStorage({

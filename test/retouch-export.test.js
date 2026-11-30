@@ -11,6 +11,7 @@ test("an export snapshot waits for and reuses the native inpaint patch", async (
   let completeNative
   let nativeCalls = 0
   let nativeDraws = 0
+  const nativeCanvases = []
   globalThis.khungThoaiDesktop = {
     native(operation, { width, height }) {
       assert.equal(operation, "inpaint")
@@ -28,7 +29,12 @@ test("an export snapshot waits for and reuses the native inpaint patch", async (
       const canvas = { width: 0, height: 0, getContext: () => context }
       const context = {
         save() {}, restore() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {},
-        drawImage(image) { if (image.nativePatch) nativeDraws++ },
+        drawImage(image) {
+          if (image.nativePatch) {
+            nativeDraws++
+            nativeCanvases.push(image)
+          }
+        },
         getImageData(_x, _y, width, height) { return { data: new Uint8ClampedArray(width * height * 4).fill(255) } },
         putImageData() { canvas.nativePatch = true },
       }
@@ -57,6 +63,23 @@ test("an export snapshot waits for and reuses the native inpaint patch", async (
   assert.equal((await exportResult).options.patches.length, 1)
   assert.equal(nativeCalls, 1)
   assert.equal(nativeDraws, 1)
+
+  await t.test("duplicated layers reuse the native patch without copying its pixels", async () => {
+    const { duplicateLayer, layerStrokes } = await import("../src/layers.js")
+    let sourceId = "layer-retouch"
+    for (let index = 0; index < 2; index++) {
+      const copy = duplicateLayer(page, sourceId)
+      const [copiedStroke] = layerStrokes(page, copy)
+      assert.notEqual(copiedStroke, stroke)
+      assert.notEqual(copiedStroke.points, stroke.points)
+      assert.deepEqual(copiedStroke.points, stroke.points)
+      sourceId = copy.id
+    }
+    assert.equal((await nativePageLayers(page)).options.patches.length, 3)
+    assert.equal(nativeCalls, 1)
+    assert.equal(nativeCanvases.length, 3)
+    assert.ok(nativeCanvases.every((canvas) => canvas === nativeCanvases[0]), "copies must draw the original native patch canvas")
+  })
 })
 
 test("an export snapshot waits for and reuses a seamless Poisson clone patch", async (t) => {
@@ -69,6 +92,7 @@ test("an export snapshot waits for and reuses a seamless Poisson clone patch", a
   let completeNative
   let nativeCalls = 0
   let nativeDraws = 0
+  const nativeCanvases = []
   globalThis.khungThoaiDesktop = {
     native(operation, { width, height }, payload) {
       assert.equal(operation, "seamless_clone")
@@ -87,7 +111,12 @@ test("an export snapshot waits for and reuses a seamless Poisson clone patch", a
       const canvas = { width: 0, height: 0, getContext: () => context }
       const context = {
         save() {}, restore() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {},
-        drawImage(image) { if (image.nativePatch) nativeDraws++ },
+        drawImage(image) {
+          if (image.nativePatch) {
+            nativeDraws++
+            nativeCanvases.push(image)
+          }
+        },
         getImageData(_x, _y, width, height) { return { data: new Uint8ClampedArray(width * height * 4).fill(255) } },
         putImageData() { canvas.nativePatch = true },
       }
@@ -116,4 +145,21 @@ test("an export snapshot waits for and reuses a seamless Poisson clone patch", a
   assert.equal((await exportResult).options.patches.length, 1)
   assert.equal(nativeCalls, 1)
   assert.equal(nativeDraws, 1)
+
+  await t.test("duplicated layers reuse the native patch without copying its pixels", async () => {
+    const { duplicateLayer, layerStrokes } = await import("../src/layers.js")
+    let sourceId = "layer-retouch"
+    for (let index = 0; index < 2; index++) {
+      const copy = duplicateLayer(page, sourceId)
+      const [copiedStroke] = layerStrokes(page, copy)
+      assert.notEqual(copiedStroke, stroke)
+      assert.notEqual(copiedStroke.points, stroke.points)
+      assert.deepEqual(copiedStroke.points, stroke.points)
+      sourceId = copy.id
+    }
+    assert.equal((await nativePageLayers(page)).options.patches.length, 3)
+    assert.equal(nativeCalls, 1)
+    assert.equal(nativeCanvases.length, 3)
+    assert.ok(nativeCanvases.every((canvas) => canvas === nativeCanvases[0]), "copies must draw the original native patch canvas")
+  })
 })

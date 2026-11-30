@@ -72,6 +72,7 @@ import { setupLayers } from "./controllers/layers.js"
 import { setupGestures } from "./controllers/gestures.js"
 import { setupShortcuts } from "./controllers/shortcuts.js"
 import { setupChat } from "./controllers/chat.js"
+import { setupAgentPreview } from "./controllers/agent-preview.js"
 import { setupUsage } from "./controllers/usage.js"
 import { setupReplay } from "./controllers/replay.js"
 import { setupLocale } from "./controllers/locale.js"
@@ -2794,6 +2795,7 @@ const exportUi = setupExports({
   changed: () => projects.changed(),
 })
 syncExportProfileSummary = exportUi.syncProfileSummary
+const agentPreview = setupAgentPreview({ byId, t, drawPage, projectBusy, currentProjectId: () => state.projectId })
 chat = setupChat({
   ...shared,
   readEffort: () => normalizeEffort(effortSelect.value),
@@ -2805,7 +2807,9 @@ chat = setupChat({
   onSkillChange: syncTranslationActions,
   registerFontName,
   renderFontOptions,
-  restoreHistory,
+  undoAction: undoCleanupAction,
+  previewReview: agentPreview.open,
+  readEditorHistory: () => history.entries().slice(-20),
   usageLedger,
   replay,
   translationMemory,
