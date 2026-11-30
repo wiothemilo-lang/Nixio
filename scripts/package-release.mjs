@@ -467,7 +467,9 @@ function probeTool(executable, args) {
   return { name: executable, version: version || null, available: true }
 }
 
-export function releaseBuilders({ rootDir = root } = {}) {
+// The probes describe the tools, not the tree they run in: the version list came from a `rootDir`
+// the function never read.
+export function releaseBuilders() {
   return [
     { name: "node", version: process.version, available: true },
     probeTool("dotnet", ["--version"]),
@@ -495,7 +497,7 @@ export async function buildInputManifest({ rootDir = root, version, env = proces
     appVersion: version ?? normalizeVersion(),
     sourceDateEpoch: epoch,
     git,
-    builders: releaseBuilders({ rootDir }),
+    builders: releaseBuilders(),
     inputs,
   }
 }

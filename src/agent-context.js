@@ -339,6 +339,8 @@ export function compactChatHistory(history = [], { keepRecentMessages = 6, maxTo
     return { history: list, compacted: false, foldedMessages: 0, charsSaved: 0 }
   }
 
+  const foldedChars = older.reduce((sum, m) => sum + m.text.length, 0)
+  const header = `Tóm tắt ${older.length} tin nhắn trước đó để tiết kiệm ngữ cảnh:`
   const bullets = []
   for (const msg of older) {
     const clean = msg.text.replace(/\s+/g, " ").trim()
@@ -347,20 +349,34 @@ export function compactChatHistory(history = [], { keepRecentMessages = 6, maxTo
     bullets.push(`- ${msg.role === "user" ? "Người dùng" : "Trợ lý"}: ${snippet}${clean.length > snippet.length ? "…" : ""}`)
   }
 
-  const summaryBody = bullets.slice(-14).join("\n")
+  // The checkpoint replaces the turns it folds, so it has to cost less than they did: the newest
+  // bullets are kept while they fit in that space, and a history too cheap to fold is left alone
+  // instead of being grown by the summary that exists to shrink it.
+  const room = foldedChars - (SUMMARY_OPEN_TAG.length + SUMMARY_CLOSE_TAG.length + header.length + 3)
+  const kept = []
+  let bodyChars = 0
+  for (const bullet of bullets.slice(-14).reverse()) {
+    const cost = bullet.length + (kept.length ? 1 : 0)
+    if (bodyChars + cost > room) break
+    kept.push(bullet)
+    bodyChars += cost
+  }
   const checkpointMessage = {
     role: "assistant",
     compacted: true,
-    text: `${SUMMARY_OPEN_TAG}\nTóm tắt ${older.length} tin nhắn trước đó để tiết kiệm ngữ cảnh:\n${summaryBody}\n${SUMMARY_CLOSE_TAG}`,
+    text: `${SUMMARY_OPEN_TAG}\n${header}\n${kept.reverse().join("\n")}\n${SUMMARY_CLOSE_TAG}`,
   }
 
   const nextHistory = [checkpointMessage, ...recent]
   const nextChars = nextHistory.reduce((sum, m) => sum + m.text.length, 0)
+  if (nextChars >= totalChars) {
+    return { history: list, compacted: false, foldedMessages: 0, charsSaved: 0 }
+  }
   return {
     history: nextHistory,
     compacted: true,
     foldedMessages: older.length,
-    charsSaved: Math.max(0, totalChars - nextChars),
+    charsSaved: totalChars - nextChars,
   }
 }
 

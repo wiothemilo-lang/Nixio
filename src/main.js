@@ -38,7 +38,7 @@ import {
 } from "./page-selection.js"
 import { outlineMarks, showsTransformHandles } from "./selection.js"
 import {
-  clampRect, geometryFromPixels, geometryPixels, resizeHandleLabel, resizeHandles, rotationHandleLabel,
+  clampRect, geometryPixels, resizeHandleLabel, resizeHandles, rotationHandleLabel,
 } from "./keyboard-geometry.js"
 import { applyBoxText, boxLabel, boxTextError } from "./box-text.js"
 import { createTranslationMemoryStore } from "./translation-memory.js"
@@ -1486,7 +1486,10 @@ async function runCleanRawChapter(options = { strength: 0.7, denoise: true, shar
 const rawDialog = byId("raw-cleanup-dialog")
 let rawPreviewSource = null
 function readRawDialogOptions() {
-  const strength = clamp((Number(byId("raw-strength")?.value) ?? 70) / 100, 0, 1)
+  // `??` cannot catch a missing field, because `Number(undefined)` is already a number: the cleaner
+  // would receive NaN strength and turn the page into NaN pixels.
+  const rawStrength = Number(byId("raw-strength")?.value)
+  const strength = clamp((Number.isFinite(rawStrength) ? rawStrength : 70) / 100, 0, 1)
   return {
     strength,
     denoise: Boolean(byId("raw-denoise")?.checked),

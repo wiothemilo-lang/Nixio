@@ -60,6 +60,15 @@ test("project round-trip keeps edit state and original bytes in page order witho
   }
 })
 
+test("a reopened project keeps page names and rewrites byte-for-byte", async () => {
+  const project = sampleProject()
+  const bytes = await writeProject(project).arrayBuffer()
+  const opened = await readProject(new File([bytes], "chapter"))
+  assert.deepEqual(opened.pages.map((page) => page.name), project.pages.map((page) => page.name))
+  const rewritten = await writeProject(opened).arrayBuffer()
+  assert.deepEqual(new Uint8Array(rewritten), new Uint8Array(bytes))
+})
+
 test("a script-only project round-trips without a selected page", async () => {
   const project = { ...sampleProject(), pages: [], currentPage: -1 }
   const opened = await readProject(writeProject(project))

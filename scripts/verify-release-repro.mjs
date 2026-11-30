@@ -47,7 +47,7 @@ export async function verifyReleaseReproducible({
     }
     const outDir = path.join(workDir, runName)
     rmSync(outDir, { recursive: true, force: true })
-    const { artifacts } = await packageRelease({ rid, version: resolvedVersion, outDir })
+    await packageRelease({ rid, version: resolvedVersion, outDir })
     runs.push({ name: runName, outDir, artifacts: await artifactDigests(outDir) })
   }
 

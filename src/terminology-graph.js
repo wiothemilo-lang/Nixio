@@ -267,10 +267,16 @@ export function termSummary(term, graph) {
     translate: term.translate,
     preferred: [...term.preferred],
     forbidden: [...term.forbidden],
-    relations: Object.fromEntries(
-      relationTypes.map((type) => [type, term.relations[type].map((id) => byId.get(id)?.source).filter(Boolean)]),
-    ),
+    relations: relationsOf(term, byId),
   }
+}
+
+// Relation ids become the source strings the prompt shows. The index is passed in so a caller that
+// resolves many terms at once builds it once instead of once per term.
+function relationsOf(term, byId) {
+  return Object.fromEntries(
+    relationTypes.map((type) => [type, term.relations[type].map((id) => byId.get(id)?.source).filter(Boolean)]),
+  )
 }
 
 // Folding the line character by character keeps a link from a normalised match back to the
@@ -365,6 +371,8 @@ export function resolveTerms(graph, line, { sourceLanguage = "", targetLanguage 
   if (!text.trim()) return []
   const targetSide = !sourceLanguage || !targetLanguage || sourceLanguage !== targetLanguage
   const terms = graph?.terms ?? []
+  // Built once per line and handed to every hit: `resolveTerms` runs for each script line, so a
+  // per-hit index turned a large glossary into a per-hit rebuild of the whole map.
   const byId = new Map(terms.map((term) => [term.id, term]))
   const hits = []
   for (const term of terms) {
@@ -387,7 +395,7 @@ export function resolveTerms(graph, line, { sourceLanguage = "", targetLanguage 
       index: best.index,
       rendered,
       reason: matchReason(term, best.kind, best.matched),
-      relations: termSummary(term, graph).relations,
+      relations: relationsOf(term, byId),
     })
   }
   hits.sort((a, b) => a.rank - b.rank || a.index - b.index || b.matched.length - a.matched.length || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))

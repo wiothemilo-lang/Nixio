@@ -98,6 +98,28 @@ test("compactChatHistory folds older messages into a structured checkpoint", () 
   assert.equal(res.history.at(-1).text, history.at(-1).text)
 })
 
+test("compactChatHistory never grows the history it folds", () => {
+  const tiny = Array.from({ length: 20 }, (_, i) => ({
+    role: i % 2 === 0 ? "user" : "assistant",
+    text: `Tin ${i + 1}`,
+  }))
+  const skipped = compactChatHistory(tiny, { force: true })
+  assert.equal(skipped.compacted, false)
+  assert.deepEqual(skipped.history, tiny)
+  assert.equal(skipped.charsSaved, 0)
+
+  const long = Array.from({ length: 12 }, (_, i) => ({
+    role: i % 2 === 0 ? "user" : "assistant",
+    text: `Dòng ${i + 1}: ` + "nội dung dài ".repeat(40),
+  }))
+  const folded = compactChatHistory(long, { keepRecentMessages: 4, force: true })
+  const before = long.reduce((sum, m) => sum + m.text.length, 0)
+  const after = folded.history.reduce((sum, m) => sum + m.text.length, 0)
+  assert.equal(folded.compacted, true)
+  assert.ok(after < before)
+  assert.equal(folded.charsSaved, before - after)
+})
+
 test("Agent Tools v2: todo_write, submit_plan (Plan Mode), check_export_preflight, navigate_page, align/preset", async () => {
   const page1 = {
     id: "p1",

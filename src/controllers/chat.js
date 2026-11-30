@@ -881,12 +881,14 @@ export function setupChat({
         signal: activeController.signal,
         accounting,
       })
-      if (!res.compacted) {
-        statusEl.textContent = "Lịch sử chat còn ngắn, chưa cần nén."
-        return
-      }
+      // A blocked budget explains itself before the "nothing to fold" answer, which would otherwise
+      // hide why the AI summary never ran.
       if (res.budgetBlocked) {
         statusEl.textContent = res.message
+        return
+      }
+      if (!res.compacted) {
+        statusEl.textContent = "Lịch sử chat còn ngắn, chưa cần nén."
         return
       }
       chatHistory = res.history

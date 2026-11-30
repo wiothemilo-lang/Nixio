@@ -1,6 +1,5 @@
 import {
   imageTranslatorForProvider,
-  remainingTranslations,
   scriptAlignerForProvider,
   translateBoxesForProvider,
   translationNotes,

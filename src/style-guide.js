@@ -75,7 +75,6 @@ export const styleGuideFields = [
   },
 ]
 
-const fieldById = new Map(styleGuideFields.map((field) => [field.id, field]))
 const optionByValue = new Map(styleGuideFields.map((field) => [
   field.id,
   new Map((field.options ?? []).map((option) => [option.value, option])),
