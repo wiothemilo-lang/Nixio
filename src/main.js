@@ -22,8 +22,8 @@ import {
   saveGlobalPresets,
   serializePresetsJson,
 } from "./presets.js"
-import { applyTheme, loadTheme, saveTheme } from "./theme.js"
-import { activeToolProfile, readWorkspacePrefs, writeWorkspacePrefs } from "./workspace-ui.js"
+import { applyTheme, loadTheme } from "./theme.js"
+import { activeToolProfile } from "./workspace-ui.js"
 import { formatDate, formatTime, isMessage, msg } from "./i18n.js"
 import { holdFocus } from "./focus.js"
 import { compareMode, toggleCompare } from "./compare.js"
@@ -46,7 +46,7 @@ import { createQaReviewStore } from "./qa-review.js"
 
 import { checkUndoToken, copyEditor, EditHistory, HISTORY_HEAD, HISTORY_START } from "./history.js"
 import { cleanupRectangle, paintCleanupMask } from "./cleanup.js"
-import { translationLabel } from "./translation.js"
+import { translationLabel, translationSignature } from "./translation.js"
 import { resumePending } from "./incremental-translation.js"
 import { allFonts, loadCustomFont, registerFontName, restoreCustomFonts } from "./fonts.js"
 import { alignBoxes, distributeBoxes, duplicateBox, reorderBox } from "./tools.js"
@@ -75,9 +75,12 @@ import { setupChat } from "./controllers/chat.js"
 import { setupUsage } from "./controllers/usage.js"
 import { setupReplay } from "./controllers/replay.js"
 import { setupLocale } from "./controllers/locale.js"
+import { setupWorkbench } from "./controllers/workbench.js"
 import { announce } from "./live-region.js"
 import { CREDENTIAL_SETTINGS_CODES, migrateLegacyCredentials } from "./credential-settings.js"
 import { createUsageLedger } from "./token-accounting.js"
+import { setupCommandPalette } from "./controllers/command-palette.js"
+import { buildNixioCommands, nixioCommandContext } from "./nixio-commands.js"
 
 const history = new EditHistory()
 const ownedUrls = new Set()
@@ -156,13 +159,14 @@ let refreshLocaleViews = () => {}
 const i18n = setupLocale({
   byId,
   onChange: () => {
-    syncThemeButton()
+    workbench?.refreshLocale()
     refreshStatus()
     refreshLocaleViews()
   },
 })
 const t = (key, params) => i18n.t(key, params)
 
+<<<<<<< Updated upstream
 let currentTheme = applyTheme(loadTheme())
 function syncThemeButton() {
   const btn = byId("toggle-theme")
@@ -190,6 +194,14 @@ const settingsPanel = byId("app-settings")
 for (const id of ["open-shortcuts", "check-update"]) {
   byId(id).addEventListener("click", () => settingsPanel.hidePopover())
 }
+=======
+// The saved theme (dark, light or system) is applied before the first paint; the workbench owns
+// the theme controls from then on.
+applyTheme(loadTheme())
+// The IDE shell (src/controllers/workbench.js) is created once every controller it drives exists;
+// render paths call it through this optional reference until then.
+let workbench = null
+>>>>>>> Stashed changes
 let nativeReady = false
 let nativeLanguages = []
 let formEditSnapshot = null
@@ -506,15 +518,18 @@ function syncHistoryPanel() {
   ;(restored ?? byId("history-search")).focus()
 }
 
-function toggleHistoryPanel(open = byId("history-panel").hidden) {
+// The timeline lives in the bottom panel's History tab; `focus: false` is used when the panel tab
+// itself drives the change, so switching tabs does not move the caret into the search box.
+function toggleHistoryPanel(open = byId("history-panel").hidden, { focus = true } = {}) {
   const panel = byId("history-panel")
   const button = byId("history-toggle")
   panel.hidden = !open
   button.setAttribute("aria-expanded", String(open))
+  workbench?.onHistoryToggle(open)
   if (open) {
     syncHistoryPanel()
-    byId("history-search").focus()
-  } else {
+    if (focus) byId("history-search").focus()
+  } else if (focus) {
     button.focus()
   }
 }
@@ -912,7 +927,9 @@ function syncToolControls() {
   byId("open-page-tone").disabled = byId("clean-raw").disabled
   const cleanAllBtn = byId("clean-raw-all")
   if (cleanAllBtn) {
-    cleanAllBtn.textContent = cleanRawController ? "Dừng làm sạch" : "Làm sạch cả chương"
+    // Write the label span, not the button: the icon stays and the label can collapse to icon-only.
+    const label = cleanAllBtn.querySelector?.(".tb-label") ?? cleanAllBtn
+    label.textContent = msg(cleanRawController ? "ide.toolbar.stopClean" : "ide.toolbar.cleanChapter")
     cleanAllBtn.disabled = cleanRawController ? false : (projectBusy() || !state.pages.length)
   }
   const detectBtn = byId("detect-bubbles")
@@ -947,6 +964,7 @@ function renderPages() {
   byId("translate-all").disabled = !count || projectBusy()
   byId("fit-page").disabled = current < 0
   byId("zoom-in").disabled = current < 0
+  byId("fit-width").disabled = current < 0
   byId("zoom-out").disabled = current < 0
   byId("compare-original").disabled = current < 0
   if (byId("split-compare")) byId("split-compare").disabled = current < 0
@@ -981,12 +999,15 @@ function renderPages() {
       state.selectedPageIds.has(page.id),
       page.translationJob?.state ?? "pending",
       translationLabel(page, settings),
+      workbench?.pageStatus(page).status ?? "",
     ]),
+    i18n.locale,
   ])
   if (nextPagesSig !== pagesListSignature) {
     pagesListSignature = nextPagesSig
     byId("pages").replaceChildren(...state.pages.map((page, index) => {
       const li = document.createElement("li")
+      li.dataset.pageName = page.name
       if (state.selectedPageIds.has(page.id)) li.classList.add("page-selected")
       if (current === index) li.dataset.current = "true"
       const check = document.createElement("input")
@@ -1023,11 +1044,20 @@ function renderPages() {
       job.className = "page-job"
       job.dataset.state = page.translationJob?.state ?? "pending"
       job.textContent = translationLabel(page, settings)
-      li.append(check, thumb, button, up, down, remove, job)
+      // The production state is a dot with a spoken label and a tooltip, never colour alone.
+      const pageState = workbench?.pageStatus(page)
+      const dot = document.createElement("span")
+      dot.className = "page-status"
+      dot.dataset.status = pageState?.status ?? "empty"
+      dot.setAttribute("role", "img")
+      dot.setAttribute("aria-label", pageState?.label ?? "")
+      dot.title = pageState?.label ?? ""
+      li.append(check, thumb, button, dot, up, down, remove, job)
       return li
     }))
     restoreFocus()
   }
+  workbench?.applyPageFilter()
   syncPageBulkBar()
 }
 
@@ -1105,6 +1135,49 @@ function syncSplitCompare(page) {
   }
 }
 
+// Fit shows the whole page inside the canvas area and never upscales; a tall webtoon strip fits
+// its width instead, since fitting its height would shrink the text past reading size. Before the
+// first layout (or while the canvas is hidden) the former 720px cap is the fallback.
+const FIT_MARGIN = 24
+const STRIP_ASPECT = 2.5
+
+function fitStageWidth(page, { widthOnly = false } = {}) {
+  const natural = page.image.naturalWidth
+  const box = viewport.getBoundingClientRect()
+  const width = box.width - FIT_MARGIN * 2
+  const height = box.height - FIT_MARGIN * 2
+  if (!(width > 80 && height > 80)) return Math.min(natural, 720)
+  const strip = page.image.naturalHeight / natural > STRIP_ASPECT
+  const scale = widthOnly || strip ? width / natural : Math.min(width / natural, height / page.image.naturalHeight)
+  return Math.max(120, Math.floor(natural * Math.min(scale, widthOnly ? Infinity : 1)))
+}
+
+function applyStageWidth(page) {
+  const fitted = state.fit && !state.zoom
+  const stageWidth = state.zoom
+    ? Math.max(120, Math.round(page.image.naturalWidth * state.zoom))
+    : fitted ? fitStageWidth(page) : page.image.naturalWidth
+  stage.style.width = stageWidth + "px"
+  stage.style.maxWidth = fitted ? "100%" : "none"
+  stage.style.flexShrink = fitted ? "1" : "0"
+}
+
+// Splitter drags and window resizes change the canvas size; a fitted page follows with a width
+// update only (overlays are positioned in percent), once per frame.
+if (typeof ResizeObserver === "function") {
+  let fitFrame = 0
+  new ResizeObserver(() => {
+    if (fitFrame || !state.fit || state.zoom) return
+    fitFrame = requestAnimationFrame(() => {
+      fitFrame = 0
+      const page = selectedPage()
+      if (!page || !state.fit || state.zoom) return
+      applyStageWidth(page)
+      gestures.updateZoomDisplay()
+    })
+  }).observe(viewport)
+}
+
 function renderCanvas() {
   const restoreFocus = holdFocus(overlays)
   gestures.cancelPendingPaint()
@@ -1127,12 +1200,7 @@ function renderCanvas() {
     gestures.updateZoomDisplay()
     return
   }
-  const stageWidth = state.zoom
-    ? Math.max(120, Math.round(page.image.naturalWidth * state.zoom))
-    : Math.min(page.image.naturalWidth, state.fit ? 720 : Infinity)
-  stage.style.width = stageWidth + "px"
-  stage.style.maxWidth = state.fit && !state.zoom ? "100%" : "none"
-  stage.style.flexShrink = state.fit && !state.zoom ? "1" : "0"
+  applyStageWidth(page)
   // The zoom readout reports the measured scale, so it has to run after the stage is resized.
   gestures.updateZoomDisplay()
   paintPreview(page)
@@ -1870,6 +1938,7 @@ function render() {
   renderCanvas()
   renderInspector()
   syncTranslationMemory()
+  workbench?.refresh()
 }
 
 async function openImage(file) {
@@ -2067,6 +2136,16 @@ byId("fit-page").onclick = () => {
   state.fit = !state.fit
   updateFitLabel()
   renderCanvas()
+}
+// Fit width is a computed zoom step, so the zoom buttons and Ctrl+wheel continue from it.
+byId("fit-width").onclick = () => {
+  const page = selectedPage()
+  if (!page) return
+  state.zoom = clamp(fitStageWidth(page, { widthOnly: true }) / page.image.naturalWidth, 0.1, 4)
+  state.fit = false
+  updateFitLabel()
+  renderCanvas()
+  viewport.scrollTop = 0
 }
 // Every path that switches a compare view reports the view the editor ends up in, so turning a
 // toggle off names the restored view instead of claiming the edit view came back.
@@ -2713,7 +2792,7 @@ shortcuts = setupShortcuts({
     owns: (target) => Boolean(target?.closest?.("#pages")),
   },
 })
-setupTasks(byId)
+setupTasks(byId, { onActivity: (active) => workbench?.onTasks(active) })
 setupOcr(shared)
 const layers = setupLayers({
   ...shared, editorSnapshot,
@@ -2744,6 +2823,14 @@ chat = setupChat({
   restoreHistory,
   usageLedger,
   replay,
+  translationMemory,
+  revealBox: ({ pageId, boxId }) => {
+    const page = state.pages.find((item) => item.id === pageId)
+    if (!page) return
+    if (page.id !== state.pageId) selectPage(page)
+    const box = page.boxes.find((item) => item.id === boxId)
+    if (box) selectBox(box)
+  },
 })
 
 // The bulk bar's five actions reuse the single-page/chapter paths: translation goes through the
@@ -2758,33 +2845,22 @@ byId("bulk-delete").onclick = removeSelectedPages
 byId("bulk-select-all").onclick = selectAllPages
 byId("bulk-clear").onclick = clearPageSelection
 
-// Workstation panel collapse toggles, empty canvas launch actions, and segmented alignment controls.
-const workspaceLayout = byId("editor")
-const toggleSidebarBtn = byId("toggle-sidebar")
-const toggleInspectorBtn = byId("toggle-inspector")
-let workspacePrefs = readWorkspacePrefs()
-
-function applyWorkspaceLayoutPrefs() {
-  if (!workspaceLayout) return
-  workspaceLayout.dataset.sidebarCollapsed = String(workspacePrefs.sidebarCollapsed)
-  workspaceLayout.dataset.inspectorCollapsed = String(workspacePrefs.inspectorCollapsed)
-  toggleSidebarBtn?.setAttribute("aria-pressed", String(!workspacePrefs.sidebarCollapsed))
-  toggleInspectorBtn?.setAttribute("aria-pressed", String(!workspacePrefs.inspectorCollapsed))
-}
-
-applyWorkspaceLayoutPrefs()
-if (toggleSidebarBtn) {
-  toggleSidebarBtn.onclick = () => {
-    workspacePrefs = writeWorkspacePrefs({ ...workspacePrefs, sidebarCollapsed: !workspacePrefs.sidebarCollapsed })
-    applyWorkspaceLayoutPrefs()
-  }
-}
-if (toggleInspectorBtn) {
-  toggleInspectorBtn.onclick = () => {
-    workspacePrefs = writeWorkspacePrefs({ ...workspacePrefs, inspectorCollapsed: !workspacePrefs.inspectorCollapsed })
-    applyWorkspaceLayoutPrefs()
-  }
-}
+// The IDE shell: menus, activity bar, sidebar views, splitters, bottom panel, editor tabs, status
+// bar and theme. Every action it offers presses an existing button or calls a controller above.
+workbench = setupWorkbench({
+  byId,
+  t,
+  state,
+  selectPage,
+  selectedPage,
+  projectInfo: projects.projectInfo,
+  translationSignature: () => translationSignature(translation.settings()),
+  setHistoryOpen: (open) => toggleHistoryPanel(open, { focus: false }),
+  collectProblems: exportUi.collectProblems,
+  revealProblem: exportUi.revealProblem,
+  openAgent: () => chat?.open(),
+  importFiles: (files) => importPages(files),
+})
 if (byId("empty-add-images")) byId("empty-add-images").onclick = () => byId("images").click()
 if (byId("empty-open-project")) byId("empty-open-project").onclick = () => byId("open-project").click()
 if (byId("empty-open-library")) byId("empty-open-library").onclick = () => { location.hash = "library" }
@@ -2817,3 +2893,17 @@ setTimeout(() => {
 }, 4000)
 
 render()
+
+// Command palette (Ctrl/Cmd+Shift+P, F1): commands press the existing buttons or call the
+// controllers above, so it adds no new state or guards of its own.
+setupCommandPalette({
+  document,
+  t,
+  getContext: () => nixioCommandContext({ state, selectedPage, projectBusy, locale: () => i18n.locale }),
+  commands: buildNixioCommands({
+    byId,
+    setLocale: (code) => i18n.setLocale(code),
+    openZipExport: (pages) => exportUi.openZipExport(pages),
+    selectedPage,
+  }),
+})
