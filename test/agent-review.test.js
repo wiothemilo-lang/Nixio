@@ -415,3 +415,51 @@ test("a partial accept leaves the other rows open and reject marks only the chos
   assert.equal(page.boxes[0].text, "Mới")
   assert.equal(page.boxes[0].size, 24)
 })
+
+test("review preserves manual edits to the same field but applies independent proposals", () => {
+  const page = makePage()
+  const draft = clonePagesForDraft([page])
+  draft[0].boxes[0].text = "AI"
+  draft[0].boxes[0].size = 32
+  const session = createReviewSession()
+  session.add(diffPages([page], draft))
+  page.boxes[0].text = "Manual"
+  const result = applyAcceptedChanges({ pages: [page], session })
+  assert.equal(page.boxes[0].text, "Manual")
+  assert.equal(page.boxes[0].size, 32)
+  assert.equal(result.conflicted.length, 1)
+  assert.equal(result.conflicted[0].field, "text")
+  assert.equal(result.conflicted[0].status, "pending")
+  assert.equal(result.rejected.length, 0)
+})
+
+test("stale deletions, duplicate additions and changed glossary never overwrite live work", () => {
+  const page = makePage()
+  const draft = clonePagesForDraft([page])
+  draft[0].boxes.splice(0, 1)
+  draft[0].boxes.push({ id: "new", text: "AI" })
+  const session = createReviewSession()
+  session.add(diffPages([page], draft))
+  session.add([{ id: "glossary", kind: "glossary", before: "old", after: "AI" }])
+  page.boxes[0].size = 40
+  page.boxes.push({ id: "new", text: "Manual" })
+  const glossaryField = { value: "Manual" }
+  const result = applyAcceptedChanges({ pages: [page], session, glossaryField })
+  assert.equal(result.applied.length, 0)
+  assert.equal(result.conflicted.length, 3)
+  assert.equal(page.boxes[0].size, 40)
+  assert.equal(page.boxes.at(-1).text, "Manual")
+  assert.equal(glossaryField.value, "Manual")
+})
+
+test("a review cannot apply to another project even when page and box IDs match", () => {
+  const page = makePage()
+  const draft = clonePagesForDraft([page])
+  draft[0].boxes[0].text = "AI"
+  const session = createReviewSession({ projectId: "original" })
+  session.add(diffPages([page], draft))
+  const result = applyAcceptedChanges({ pages: [page], session, projectId: "different" })
+  assert.equal(result.applied.length, 0)
+  assert.equal(result.conflicted.length, 1)
+  assert.equal(page.boxes[0].text, "Cũ")
+})

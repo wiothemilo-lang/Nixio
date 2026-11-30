@@ -2805,7 +2805,7 @@ chat = setupChat({
   onSkillChange: syncTranslationActions,
   registerFontName,
   renderFontOptions,
-  restoreHistory,
+  undoAction: undoCleanupAction,
   usageLedger,
   replay,
   translationMemory,
