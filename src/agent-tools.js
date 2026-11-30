@@ -1,6 +1,6 @@
 import { TOOL_APPROVAL_REJECTED, TOOL_APPROVAL_UNAVAILABLE } from "./agent-pipeline.js"
 import { autoFitBox as defaultAutoFitBox, clamp, makeBox as defaultMakeBox, textOverflows as defaultTextOverflows } from "./canvas.js"
-import { changeWithinScope, clonePagesForDraft, describeChange, diffGlossaryChange, diffPages, isRejectedChange } from "./agent-review.js"
+import { changeKey, changeWithinScope, clonePagesForDraft, describeChange, diffGlossaryChange, diffPages, isRejectedChange } from "./agent-review.js"
 import { lintChapter } from "./linter.js"
 import {
   findTerm,
@@ -178,26 +178,19 @@ export function createAgentTools({
   let reviewRejections = []
   // Edit mode's write boundary (agent-mentions `resolveMentionScope`); null means unrestricted.
   let reviewScope = null
-  // Set while a write tool runs against a draft: nothing may reach the live editor or the history
-  // until the user accepts the change, so every mutating callback is muted.
-  let draft = null
+  let reviewProjectId = null
+  let reviewContext = null
+  const liveContext = {
+    state, byId: liveById, selectedPage: liveSelectedPage, selectedIndex, selectPage,
+    checkpoint: liveCheckpoint, render: liveRender, commitLiveForm: liveCommitLiveForm,
+    readTranslationSettings, registerFontName, renderFontOptions: liveRenderFontOptions,
+  }
 
-  const checkpoint = (...args) => {
-    if (!draft) liveCheckpoint?.(...args)
-  }
-  const render = (...args) => {
-    if (!draft) liveRender?.(...args)
-  }
-  const commitLiveForm = (...args) => {
-    if (!draft) liveCommitLiveForm?.(...args)
-  }
-  const renderFontOptions = (...args) => {
-    if (!draft) liveRenderFontOptions?.(...args)
-  }
-  const byId = (id) => (draft ? draft.fields.get(id) ?? null : liveById(id))
-  const selectedPage = () => (draft ? draft.pages[selectedIndex()] ?? null : liveSelectedPage?.() ?? null)
-
-  const catalog = [
+  // Handlers close over their own dependencies, never a temporarily swapped live state.
+  const createCatalog = ({
+    state, byId, selectedPage, selectedIndex, selectPage, checkpoint = () => {}, render = () => {}, commitLiveForm,
+    readTranslationSettings, registerFontName, renderFontOptions, draft = false,
+  }) => [
     {
       name: "web_search",
       category: "web",
@@ -1332,11 +1325,89 @@ export function createAgentTools({
   // The catalog above is the whole of what this module knows about a tool; permissions, timeouts and
   // dispatch belong to the registry, which validates every entry as it is registered.
   const registry = createToolRegistry(
-    [...catalog, ...(Array.isArray(extraTools) ? extraTools : [])],
+    [...createCatalog(liveContext), ...(Array.isArray(extraTools) ? extraTools : [])],
     { host: { askUser: Boolean(onAskUser) } },
   )
 
+  function projectChanged() {
+    return Boolean(reviewSession) && reviewProjectId != null && reviewProjectId !== state.projectId
+  }
+
+  function assertReview(context) {
+    if (projectChanged() || context !== reviewContext || context.session !== reviewSession) {
+      throw new Error("AGENT_REVIEW_PROJECT_CHANGED")
+    }
+  }
+
+  function workingContext(source, settings, glossary) {
+    const workingState = {
+      ...source,
+      pages: clonePagesForDraft(source.pages),
+      queue: structuredClone(source.queue ?? []),
+      presets: structuredClone(source.presets ?? []),
+      selectedBoxIds: new Set(source.selectedBoxIds ?? []),
+    }
+    const field = glossary === null ? null : { value: glossary, dispatchEvent() {} }
+    const selectedPage = () => workingState.pages.find((page) => page.id === workingState.pageId) ?? null
+    const readSettings = () => ({ ...settings, ...(field && { glossary: field.value }) })
+    const context = {
+      state: workingState,
+      field,
+      readSettings,
+      selectedPage,
+      selectedIndex: () => workingState.pages.indexOf(selectedPage()),
+    }
+    context.tools = new Map(createCatalog({
+      ...context,
+      draft: true,
+      byId: (id) => id === "translation-glossary" ? field : null,
+      readTranslationSettings: readSettings,
+      selectPage: (page) => {
+        workingState.pageId = page.id
+        workingState.boxId = null
+        workingState.selectedBoxIds.clear()
+        if (!projectChanged()) {
+          const livePage = state.pages.find((item) => item.id === page.id)
+          if (livePage) selectPage?.(livePage)
+        }
+      },
+    }).map((tool) => [tool.name, tool]))
+    return context
+  }
+
+  function getReviewContext() {
+    if (reviewContext) return reviewContext
+    if (projectChanged()) throw new Error("AGENT_REVIEW_PROJECT_CHANGED")
+    liveCommitLiveForm?.()
+    if (projectChanged()) throw new Error("AGENT_REVIEW_PROJECT_CHANGED")
+    const settings = structuredClone(readTranslationSettings?.() ?? {})
+    const field = liveById("translation-glossary")
+    const glossary = field ? String(field.value ?? "") : null
+    const source = {
+      pages: state.pages, queue: state.queue, presets: state.presets,
+      projectId: reviewProjectId,
+      pageId: liveSelectedPage?.()?.id ?? state.pageId ?? null,
+      boxId: state.boxId, selectedBoxIds: state.selectedBoxIds,
+      defaultFont: state.defaultFont, layerId: state.layerId,
+    }
+    const working = workingContext(source, settings, glossary)
+    reviewContext = {
+      session: reviewSession,
+      settings,
+      baselinePages: clonePagesForDraft(working.state.pages),
+      baselineGlossary: glossary,
+      working,
+      proposals: [],
+      writes: Promise.resolve(),
+    }
+    return reviewContext
+  }
+
   function getRuntimeSnapshot() {
+    if (projectChanged()) return { projectId: reviewProjectId, unavailable: true, reason: "AGENT_REVIEW_PROJECT_CHANGED" }
+    const context = reviewSession ? getReviewContext().working : liveContext
+    const { state, selectedPage, selectedIndex } = context
+    const readTranslationSettings = context.readSettings ?? liveContext.readTranslationSettings
     const settings = readTranslationSettings?.() ?? {}
     const current = selectedPage?.() ?? null
     const currentIdx = selectedIndex?.() ?? -1
@@ -1370,44 +1441,36 @@ export function createAgentTools({
     }
   }
 
-  // A write tool runs against a cloned draft while a review is open: the live pages, the live
-  // selection and the history stay untouched, and only the difference comes back as proposals.
-  async function runStagedReview(tool, args, { signal, callId = "" } = {}) {
-    liveCommitLiveForm?.()
-    const livePages = state.pages
-    const liveSelectedBoxIds = state.selectedBoxIds
-    const liveBoxId = state.boxId
-    const glossaryField = liveById("translation-glossary")
-    const draftField = glossaryField ? { value: String(glossaryField.value ?? ""), dispatchEvent() {} } : null
-    const fields = new Map()
-    if (draftField) fields.set("translation-glossary", draftField)
-
-    const working = { pages: clonePagesForDraft(livePages), fields }
-    draft = working
-    state.pages = working.pages
-    if (liveSelectedBoxIds) state.selectedBoxIds = new Set([...liveSelectedBoxIds])
-    let outcome
-    try {
-      outcome = await tool.run(args ?? {}, { signal })
-    } finally {
-      draft = null
-      state.pages = livePages
-      state.selectedBoxIds = liveSelectedBoxIds
-      state.boxId = liveBoxId
-    }
-
-    const changes = diffPages(livePages, working.pages, { toolName: tool.name, toolCallId: callId })
-    const glossaryChange = draftField ? diffGlossaryChange(glossaryField.value, draftField.value, { toolName: tool.name, toolCallId: callId }) : null
-    if (glossaryChange) changes.push(glossaryChange)
-    // The scope is checked on the real difference rather than on tool arguments, so every write
-    // tool (bulk replace, autofit, presets) is held to the same boundary without per-tool rules.
-    const outside = changes.filter((change) => !changeWithinScope(reviewScope, change))
+  // Each successful tool advances a private draft; failed or out-of-scope writes discard it.
+  async function runStagedReview(tool, args, { signal, callId = "" } = {}, context) {
+    assertReview(context)
+    if (!context.working.tools.has(tool.name)) throw new Error("AGENT_REVIEW_TOOL_NOT_ISOLATED")
+    const working = workingContext(context.working.state, context.settings, context.working.field?.value ?? null)
+    const outcome = await working.tools.get(tool.name).run(args ?? {}, { signal })
+    assertReview(context)
+    if (signal?.aborted) throw new Error("AGENT_REVIEW_CANCELLED")
+    const proposed = diffPages(context.baselinePages, working.state.pages, { toolName: tool.name, toolCallId: callId })
+    const glossaryChange = working.field ? diffGlossaryChange(context.baselineGlossary, working.field.value, { toolName: tool.name, toolCallId: callId }) : null
+    if (glossaryChange) proposed.push(glossaryChange)
+    const outside = proposed.filter((change) => !changeWithinScope(reviewScope, change))
     if (outside.length) {
       const sample = outside.slice(0, 3).map((change) => describeChange(change)).join("; ")
       throw new Error(`Chế độ Sửa (Edit): ${outside.length} thay đổi nằm ngoài phạm vi người dùng đã chọn nên không được đề xuất (${sample}). Chỉ sửa đúng đối tượng trong edit_scope.`)
     }
+    const previous = new Map(context.proposals.map((change) => [changeKey(change), change]))
+    const changes = proposed.filter((change) => {
+      const before = previous.get(changeKey(change))
+      return !before || JSON.stringify(before.after) !== JSON.stringify(change.after)
+    })
     for (const change of changes) change.blocked = isRejectedChange(reviewRejections, change)
-    reviewSession?.add(changes)
+    const keys = new Set(proposed.map(changeKey))
+    const rows = context.session.changes
+    for (let index = rows.length - 1; index >= 0; index--) {
+      if (rows[index].status !== "applied" && !keys.has(changeKey(rows[index]))) rows.splice(index, 1)
+    }
+    context.session.add(changes)
+    context.proposals = proposed
+    context.working = working
 
     if (!changes.length) {
       return {
@@ -1488,12 +1551,16 @@ export function createAgentTools({
     // only exists alongside a session, because the check runs on the staged difference.
     beginReview(session, { rejections = [], scope = null } = {}) {
       reviewSession = session ?? null
+      reviewProjectId = reviewSession ? reviewSession.projectId ?? state.projectId ?? null : null
+      reviewContext = null
       reviewRejections = Array.isArray(rejections) ? rejections : []
       reviewScope = reviewSession && scope && typeof scope === "object" ? scope : null
       return Boolean(reviewSession)
     },
     endReview() {
       reviewSession = null
+      reviewProjectId = null
+      reviewContext = null
       reviewRejections = []
       reviewScope = null
     },
@@ -1501,6 +1568,8 @@ export function createAgentTools({
       return Boolean(reviewSession)
     },
     async execute(name, args, { allowEdits = true, allowWebSearch = true, planMode = false, confirmBulkEdits = false, forceWriteApproval = false, signal, callId = "" } = {}) {
+      if (projectChanged()) return { ok: false, error: "AGENT_REVIEW_PROJECT_CHANGED" }
+      const activeReview = reviewSession
       const flags = { allowEdits, allowWebSearch, planMode }
       const tool = registry.get(name)
       if (!tool) return { ok: false, error: `Công cụ không tồn tại: ${name}` }
@@ -1529,16 +1598,28 @@ export function createAgentTools({
           }
         }
       }
-      // A write inside a review window runs against a draft and returns the changes it would make,
-      // so the registry still owns validation, timeout and error shaping on both paths.
-      const staged = Boolean(reviewSession) && tool.category === "write"
-      return registry.dispatch(name, args, {
+      if (projectChanged() || activeReview !== reviewSession) return { ok: false, error: "AGENT_REVIEW_PROJECT_CHANGED" }
+      const context = reviewSession ? getReviewContext() : null
+      const result = await registry.dispatch(name, args, {
         flags,
         signal,
-        ...(staged && {
-          run: (target, runArgs, context) => runStagedReview(target, runArgs, { ...context, callId }),
+        ...(context && {
+          run: (entry, validated, meta) => {
+            if (entry.category === "write") {
+              const run = () => runStagedReview(entry, validated, { ...meta, callId }, context)
+              const pending = context.writes.then(run)
+              context.writes = pending.catch(() => {})
+              return pending
+            }
+            const handler = context.working.tools.get(entry.name) ?? entry
+            return handler.run(validated, meta)
+          },
         }),
       })
+      if (context && (projectChanged() || context !== reviewContext)) {
+        return { ok: false, error: "AGENT_REVIEW_PROJECT_CHANGED" }
+      }
+      return result
     },
   }
 }
