@@ -1,7 +1,6 @@
 import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
 import test from "node:test"
-import { addLayer, defaultLayers, layerLimit, removeLayer } from "../src/layers.js"
 import { createQaReviewStore, qaExportOverrideNote } from "../src/qa-review.js"
 
 const desktopCalls = { tasks: [], cancelled: [] }
@@ -101,6 +100,7 @@ function installBrowserGlobals() {
 }
 
 installBrowserGlobals()
+const { addLayer, defaultLayers, layerLimit, removeLayer } = await import("../src/layers.js")
 const controllers = (name) => import(`../src/controllers/${name}.js`)
 
 const baseArguments = (byId, state) => ({
