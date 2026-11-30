@@ -12,7 +12,7 @@
 //     labels: { agent(settings), badge(settings) },
 //     prepareCredential(settings, { vaultKeys, readField }),
 //     callStep({ settings, thread, toolDefs, signal, stream, onDelta }),
-//     conversation: { pruneShape, createThread({ history, systemPrompt, userText }) },
+//     conversation: { pruneShape, createThread({ settings, history, systemPrompt, userText }) },
 //   }
 //
 // `callStep` owns the wire body and the answer decoding; `conversation` owns the message thread, so
@@ -23,7 +23,7 @@
 // `resolve` keeps the fallback the harness always had — an absent or unknown provider id is Gemini —
 // so a settings record written before a provider existed keeps working.
 
-import { geminiEffort, openAiChatOptions } from "./reasoning-effort.js"
+import { geminiEffort, isDeepSeekThinkingModel, openAiChatOptions } from "./reasoning-effort.js"
 import { callProvider, providerCredentialsInMain, validateEndpointUrl } from "./provider-bridge.js"
 import { parseRetryAfterMs } from "./llm-retry.js"
 import { repairJson } from "./json-repair.js"
@@ -539,7 +539,7 @@ async function callOpenAiStep({ settings, thread, toolDefs, signal, stream = fal
       toolCalls = parseTextToolCalls(rawText)
     }
     return {
-      rawMessage: { role: "assistant", content: rawText },
+      rawMessage: { role: "assistant", content: rawText, ...(rawReasoning && { reasoning_content: rawReasoning }) },
       text: rawText.replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "").trim(),
       thought: rawReasoning.trim(),
       toolCalls,
@@ -641,7 +641,8 @@ function createGeminiThread({ history, systemPrompt, userText }) {
 
 // OpenAI-compatible servers take the system prompt as messages[0] and answer each tool call with its
 // own `tool` message; images arrive as a follow-up user turn.
-function createOpenAiThread({ history, systemPrompt, userText }) {
+function createOpenAiThread({ settings, history, systemPrompt, userText }) {
+  const preserveReasoning = isDeepSeekThinkingModel(settings?.llmModel)
   const messages = [
     { role: "system", content: systemPrompt },
     ...history.map((msg) => ({ role: msg.role, content: msg.text })),
@@ -657,9 +658,12 @@ function createOpenAiThread({ history, systemPrompt, userText }) {
       return JSON.stringify(messages).length
     },
     appendAssistant(reply) {
+      // DeepSeek requires the exact reasoning from a tool call in the next request of this turn.
+      const reasoning = reply.rawMessage?.reasoning_content
       messages.push({
         role: "assistant",
         content: reply.text || null,
+        ...(preserveReasoning && typeof reasoning === "string" && { reasoning_content: reasoning }),
         tool_calls: reply.toolCalls.map((tc) => ({
           id: tc.id,
           type: "function",

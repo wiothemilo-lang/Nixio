@@ -134,7 +134,7 @@ test("runAgentTurn spills oversized tool output and recall_output returns the om
         seenThreads.push(thread.messages.filter((message) => message.role === "tool").map((message) => message.content))
         if (step === 1) return { text: "", thought: "", usage: null, toolCalls: [{ id: "c1", name: "big_read", args: {} }] }
         if (step === 2) {
-          return { text: "", thought: "", usage: null, toolCalls: [{ id: "c2", name: "recall_output", args: { id: "out_1", offset: 5500, limit: 10 } }] }
+          return { text: "", thought: "", usage: null, toolCalls: [{ id: "c2", name: "recall_output", args: { id: "out_1", offset: 5500, limit: 12000 } }] }
         }
         return { text: "ok", thought: "", usage: null, toolCalls: [] }
       },
@@ -145,7 +145,9 @@ test("runAgentTurn spills oversized tool output and recall_output returns the om
   assert.match(toolMessages[0], /\[output spilled: id=out_1 /)
   assert.ok(toolMessages[0].length < 9500)
   assert.equal(result.toolTrace[1].ok, true)
-  assert.match(result.toolTrace[1].modelText, /^A{10}\n\[more available/)
+  assert.match(result.toolTrace[1].modelText, /^A{12000}\n\[more available/)
+  assert.equal(result.toolTrace[1].data.nextOffset, 17500)
+  assert.equal(toolMessages[1], result.toolTrace[1].modelText)
   assert.equal(tools.spillStore.size, 1, "the recall result was not spilled again")
 })
 

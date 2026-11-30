@@ -1888,8 +1888,8 @@ async function openImage(file) {
   }
 }
 
-async function importPages(files) {
-  if (projectBusy()) return []
+async function importPages(files, { signal } = {}) {
+  if (projectBusy() || signal?.aborted) return []
   commitLiveFormCheckpoint()
   state.importing = true
   syncProjectActions()
@@ -1907,6 +1907,7 @@ async function importPages(files) {
         rejected.push(file.name)
       }
     }
+    if (signal?.aborted) return []
     if (loaded.length) checkpoint(undefined, { label: `Thêm ${loaded.length} ảnh vào chương`, kind: "page" })
     state.pages.push(...loaded)
     // Clear the importing flag before the post-import render so controls (including the layer stack)
@@ -1938,6 +1939,7 @@ const comicPageLayoutSelect = byId("comic-page-layout")
 const comicPageForm = byId("comic-page-form")
 const comicPageAdd = byId("add-comic-page")
 const comicPageName = byId("comic-page-name")
+let comicPageRequest
 function previewComicPage() {
   drawComicPage(byId("comic-page-preview"), comicPageLayoutSelect.value, 320)
 }
@@ -1945,14 +1947,22 @@ function openComicPageDialog() {
   if (projectBusy() || state.pages.length >= pageLimit || comicPageDialog.open) return
   previewComicPage()
   comicPageDialog.showModal()
+  comicPageRequest?.abort()
+  comicPageRequest = new AbortController()
+  comicPageAdd.disabled = false
 }
 byId("open-comic-page").onclick = openComicPageDialog
 byId("empty-create-comic").onclick = openComicPageDialog
-byId("close-comic-page").onclick = () => comicPageDialog.close()
+byId("close-comic-page").onclick = () => {
+  comicPageRequest?.abort()
+  comicPageDialog.close()
+}
+comicPageDialog.addEventListener("cancel", () => comicPageRequest?.abort())
 comicPageLayoutSelect.onchange = previewComicPage
 comicPageForm.onsubmit = async (event) => {
   event.preventDefault()
-  if (projectBusy() || state.pages.length >= pageLimit || comicPageAdd.disabled) return
+  const request = comicPageRequest
+  if (!request || !comicPageDialog.open || projectBusy() || state.pages.length >= pageLimit || comicPageAdd.disabled) return
   comicPageAdd.disabled = true
   const chapterPages = state.pages
   try {
@@ -1960,16 +1970,16 @@ comicPageForm.onsubmit = async (event) => {
     const canvas = document.createElement("canvas")
     drawComicPage(canvas, comicPageLayoutSelect.value)
     const file = await canvasPageFile(canvas, name + ".png")
-    if (!comicPageDialog.open || state.pages !== chapterPages) return
-    const [page] = await importPages([file])
+    if (request.signal.aborted || !comicPageDialog.open || state.pages !== chapterPages) return
+    const [page] = await importPages([file], { signal: request.signal })
     if (!page) return
     comicPageName.value = ""
     comicPageDialog.close()
     if (selectedPage() !== page) selectPage(page)
   } catch {
-    status(msg("comic.failed"), true)
+    if (!request.signal.aborted) status(msg("comic.failed"), true)
   } finally {
-    comicPageAdd.disabled = false
+    if (request === comicPageRequest) comicPageAdd.disabled = false
   }
 }
 

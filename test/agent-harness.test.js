@@ -644,3 +644,46 @@ test("empty JSON completions respect the retry budget and terminal response sign
   assert.equal(charges, 1)
   assert.equal(result.answer, "Budget reached.")
 })
+
+for (const stream of [false, true]) {
+  test(`DeepSeek receives exact reasoning when its ${stream ? "streamed" : "JSON"} tool call is continued`, async (t) => {
+    const originalFetch = globalThis.fetch
+    t.after(() => { globalThis.fetch = originalFetch })
+    const reasoning = " Read the chapter.\nThen answer. "
+    const toolCall = {
+      id: "call_pages",
+      type: "function",
+      function: { name: "list_chapter_pages", arguments: "{}" },
+    }
+    const requests = []
+    globalThis.fetch = async (_url, options) => {
+      requests.push(JSON.parse(options.body))
+      if (requests.length > 1) {
+        const previous = requests.at(-1).messages.find((message) => message.tool_calls?.length)
+        if (previous?.reasoning_content !== reasoning) return new Response(null, { status: 400 })
+        return Response.json({ choices: [{ message: { content: "Đã đọc chương." } }] })
+      }
+      if (!stream) {
+        return Response.json({ choices: [{ message: { content: null, reasoning_content: reasoning, tool_calls: [toolCall] } }] })
+      }
+      const body = [
+        { choices: [{ delta: { reasoning_content: " Read the chapter.\n" } }] },
+        { choices: [{ delta: { reasoning_content: "Then answer. ", tool_calls: [{ index: 0, ...toolCall }] } }] },
+      ].map((chunk) => "data: " + JSON.stringify(chunk) + "\n\n").join("") + "data: [DONE]\n\n"
+      return new Response(body, { headers: { "content-type": "text/event-stream" } })
+    }
+
+    const result = await runAgentTurn({
+      userMessage: "Liệt kê các trang.",
+      history: [{ role: "assistant", text: "Lời đáp trước.", thought: "Private earlier turn." }],
+      settings: { provider: "openai", baseUrl: "http://localhost:11434/v1", llmModel: "deepseek-v4-pro", effort: "high" },
+      tools: makeHarnessContext().tools,
+      stream,
+      maxRetries: 0,
+    })
+    assert.equal(result.answer, "Đã đọc chương.")
+    assert.equal(requests.length, 2)
+    assert.equal(requests[1].messages.find(({ role }) => role === "tool").tool_call_id, "call_pages")
+    assert.ok(!JSON.stringify(requests).includes("Private earlier turn."))
+  })
+}

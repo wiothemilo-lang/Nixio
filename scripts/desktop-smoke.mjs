@@ -86,6 +86,31 @@ try {
     })
   }, directory)
   await page.waitForFunction(() => document.getElementById("native-status").textContent.includes("sẵn sàng"))
+  await page.locator("#open-comic-page").click()
+  await page.evaluate(() => {
+    const encode = HTMLCanvasElement.prototype.toBlob
+    HTMLCanvasElement.prototype.toBlob = function (callback, ...options) {
+      HTMLCanvasElement.prototype.toBlob = encode
+      globalThis.finishComicPage = () => new Promise((resolve) => {
+        delete globalThis.finishComicPage
+        encode.call(this, (blob) => {
+          callback(blob)
+          resolve()
+        }, ...options)
+      })
+    }
+  })
+  await page.locator("#add-comic-page").click()
+  await page.waitForFunction(() => typeof globalThis.finishComicPage === "function")
+  await page.keyboard.press("Escape")
+  await page.locator("#open-comic-page").click()
+  await page.evaluate(() => globalThis.finishComicPage())
+  await page.waitForFunction(() =>
+    !document.getElementById("add-comic-page").disabled && !document.getElementById("open-project").disabled,
+  )
+  assert.equal(await page.locator("#page-count").textContent(), "0 / 50", "a canceled encoding must never add a page")
+  assert.ok(await page.locator("#comic-page-dialog").isVisible())
+  await page.locator("#close-comic-page").click()
   const png = await readFile(path.join(root, "test/fixtures/comic/english.png"))
   await page.locator("#images").setInputFiles({ name: "01.png", mimeType: "image/png", buffer: png })
   await page.getByText("Đã thêm 1 ảnh.").waitFor()

@@ -14,10 +14,18 @@ export function geminiEffort(model, value) {
   return { generationConfig: { thinkingConfig } }
 }
 
+function modelName(model) {
+  return String(model ?? "").trim().toLowerCase().split("/").at(-1)
+}
+
+export function isDeepSeekThinkingModel(model) {
+  return /^deepseek-(?:flash|v4-(?:flash|pro))$/.test(modelName(model))
+}
+
 export function openAiChatOptions(model, value) {
-  const name = model.toLowerCase().split("/").at(-1)
+  const name = modelName(model)
   const openAiReasoning = /^(gpt-5(?:[.-]|$)|o[134](?:-|$))/.test(name) && !name.includes("-chat-latest")
-  const deepSeek = /^deepseek-(?:flash|v4-(?:flash|pro))$/.test(name)
+  const deepSeek = isDeepSeekThinkingModel(model)
   const legacyO1 = /^o1-(?:mini|preview)(?:-|$)/.test(name)
   const supportsEffort = (openAiReasoning && !legacyO1) || deepSeek || /^gpt-oss(?:[:-]|$)/.test(name)
   const effort = normalizeEffort(value)

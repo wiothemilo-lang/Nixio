@@ -104,6 +104,7 @@ export async function summarizeHistoryWithLlm({
 
   const provider = providers.resolve(settings)
   const thread = provider.conversation.createThread({
+    settings,
     history: [],
     systemPrompt: "Bạn là bộ nén ngữ cảnh cho trình biên tập truyện tranh Nixio.",
     userText: `${transcript}\n\n---\n${directive}`,
@@ -224,6 +225,7 @@ export async function runAgentTurn({
   // The provider owns the message shape; the harness only knows clean chat history
   // ({ role: "user"|"assistant", text }) and the text of this turn.
   const thread = provider.conversation.createThread({
+    settings,
     history: workingHistory,
     systemPrompt,
     userText: `${runtimeReminder}\n\n${promptText}`,
@@ -427,11 +429,13 @@ export async function runAgentTurn({
       const rawModelPayload = entry.ok
         ? (entry.modelText ?? JSON.stringify({ ok: true, summary: entry.summary, data: entry.data }))
         : JSON.stringify({ ok: false, error: entry.error, ...(entry.code && { code: entry.code }) })
-      // Oversized output is parked for `recall_output` rather than lost; a recall result is never
-      // spilled again, and any spill failure falls back to the plain head/tail cut.
-      const spilled = entry.name === recallOutputToolName
-        ? null
-        : spillToolOutput(rawModelPayload, { ...toolOutputLimits, store: spillStore })
+      // A successful recall already has a bounded size. Its next offset assumes the model receives
+      // every character in this page, including any that a generic head/tail cut would omit.
+      if (entry.ok && entry.name === recallOutputToolName) {
+        resolved.push({ ...entry, retained: { text: rawModelPayload, truncated: false, omittedChars: 0 } })
+        continue
+      }
+      const spilled = spillToolOutput(rawModelPayload, { ...toolOutputLimits, store: spillStore })
       const retained = spilled?.spilled
         ? { text: spilled.text, truncated: true, omittedChars: 0 }
         : retainHeadTailText(rawModelPayload, {
