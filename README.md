@@ -24,7 +24,8 @@ Nixio là dự án độc lập, lấy cảm hứng từ Lilyzono nhưng đã đ
 | **Hồ sơ xuất theo nền tảng**: 5 hồ sơ (Bản gốc, NAVER WEBTOON, KakaoPage, Tapas, WEBTOON Canvas) quy định khổ, chiều cao mảnh, lề an toàn, định dạng/chất lượng, cách đặt tên và metadata `manifest.json`; ZIP **tất định byte-for-byte** | Có | Có |
 | **Kế toán token & chi phí**: ghi token thật từ API (kèm ước lượng khi thiếu), bảng giá USD/1M token do người dùng tự nhập, tổng theo model/phiên/trang, cảnh báo theo % hạn mức và **chặn gọi khi vượt hạn mức** | Có | Có |
 | **Thư viện chương** tìm và đề xuất truyện raw từ danh mục trực tuyến được phép, xem trước, nhập ảnh theo thứ tự hoặc tải ZIP | Có | Có |
-| **Đa ngôn ngữ & trợ năng**: giao diện `vi`/`en`/`ja` đổi ngay không tải lại (294 khoá, dự phòng tiếng Việt), ngày giờ theo locale; live region cho trạng thái, tên nút/ô nhập cho trình đọc màn hình và focus ring rõ ràng | Có | Có |
+| **Workspace IDE**: canvas trung tâm, thanh hoạt động, explorer/lớp, tab trang, panel dưới và Agent dock có thể thu gọn/đổi kích thước; bảng lệnh tìm kiếm không dấu; giao diện Tối/Sáng/Hệ thống | Có | Có |
+| **Đa ngôn ngữ & trợ năng**: giao diện `vi`/`en`/`ja` đổi ngay không tải lại (752 khoá, dự phòng tiếng Việt), ngày giờ theo locale; live region cho trạng thái, tên nút/ô nhập cho trình đọc màn hình và focus ring rõ ràng | Có | Có |
 | **Kiểm tra cập nhật & Trung tâm Thông báo** (kiểm tra GitHub Releases theo SemVer 2.0, ghi chú phát hành, bỏ qua phiên bản; toast có nút 1 chạm cho tràn chữ / nhắc lưu / hoàn tác AI / trạng thái mạng) | Có | Có (qua Electron IPC bảo mật & mở liên kết HTTPS ngoài) |
 | OCR cục bộ offline (Tesseract, tiền xử lý phóng lớn/giảm nhiễu/xoay 0–270°, chữ dọc Nhật `jpn_vert`, gom dòng & cửa sổ duyệt kết quả có độ tin cậy) | — | Có |
 | Tìm & thay thế toàn chương, xuất kịch bản (`TXT` / `CSV` / `JSON`), **Glossary & QA Linter 0-token** + rà trước khi xuất (**Export Preflight**) | Có | Có |
@@ -164,7 +165,7 @@ Nixio/
 ├── locales/                    # Catalogue vi/en/ja + registry (thêm ngôn ngữ = một file + một dòng)
 ├── docs/
 │   ├── architecture.md         # Sơ đồ RPC KTR1, máy trạng thái tác vụ/phục hồi, bảng ranh giới tin cậy IPC, checklist thêm operation
-│   ├── i18n.md                 # Catalogue giao diện, data-i18n, ô chọn ngôn ngữ trên header & đường dẫn thêm ngôn ngữ
+│   ├── i18n.md                 # Catalogue giao diện, data-i18n, ô chọn ngôn ngữ trong **Cài đặt** & đường dẫn thêm ngôn ngữ
 │   └── release-reproducibility.md # Các đầu vào build đã pin, manifest digest & phần chưa tái lập
 ├── scripts/
 │   ├── desktop-build.mjs       # Build native C# + Vite + @electron/packager (.app trên macOS)
@@ -187,6 +188,14 @@ Nixio/
 ---
 
 ## Hướng dẫn sử dụng công cụ
+
+### Workspace IDE
+
+- Thanh hoạt động bên trái mở **Dự án**, **Tìm & thay**, **Kịch bản/OCR/Dịch**, **Thuật ngữ**, **Lớp**, **Lịch sử**, **Vấn đề** và **Cài đặt**. Các tab phía trên canvas chuyển giữa những trang đã mở; đóng tab không xoá trang khỏi dự án. Kéo các đường phân cách để đổi kích thước; bố cục được nhớ trên máy.
+- Mở **Bảng lệnh** bằng `Ctrl/Cmd+Shift+P` hoặc `F1`, tìm cả khi không gõ dấu, dùng phím mũi tên và `Enter` để chạy thao tác thật. Lệnh chỉ hiện khi có thể dùng trong ngữ cảnh hiện tại. Các menu **Tệp / Sửa / Xem / Ảnh / Công cụ / AI / Trợ giúp** giữ các tính năng hiện có.
+- `Ctrl/Cmd+B` ẩn/hiện thanh bên; `Ctrl/Cmd+J` mở panel dưới; `Ctrl/Cmd+I` mở Agent; `Ctrl/Cmd+K` rồi `Z` bật chế độ tập trung, `Escape` thoát. **Cài đặt** chọn giao diện **Tối / Sáng / Hệ thống**, ngôn ngữ và nhà cung cấp AI.
+- Agent nằm bên phải với bốn chế độ: **Hỏi** và **Kế hoạch** chỉ đọc; **Sửa** giới hạn phạm vi đã đính kèm; **Agent** chạy công cụ nhiều bước. Gõ `@` để đính kèm trang, khung hoặc ngữ cảnh dự án. Timeline hiển thị hoạt động công cụ, lỗi/thử lại và các thay đổi có thể duyệt, hoàn tác; bấm mục thay đổi để trở về trang/khung liên quan. Gọi AI vẫn cần cấu hình nhà cung cấp hợp lệ.
+
 
 ### 1. Trang truyện, Webtoon, kịch bản và dàn thoại
 1. Thêm tối đa **50 ảnh** `PNG`, `JPEG` hoặc `WebP` (≤ 28 MP/ảnh). Kéo thả hoặc dùng nút `↑` / `↓` để sắp xếp thứ tự trang.
@@ -290,9 +299,9 @@ Nixio/
 - **Hồ sơ xuất theo nền tảng**: chọn trong hộp thoại xuất — **Bản gốc** (PNG, giữ khổ), **NAVER WEBTOON** (800×2000, JPEG .92), **KakaoPage** (720×2000, lề 40/0/40/0), **Tapas** (940×1500, JPEG .9), **WEBTOON Canvas** (800×1600, PNG). App chia mảnh đúng chiều cao, chèn lề an toàn, ghi `manifest.json` mô tả hồ sơ/khổ/nguồn và nén ZIP với tem thời gian cố định để cùng đầu vào cho ra tệp **tất định byte-for-byte**.
 
 ### 7. Mẫu dự án, phong cách dịch, trợ năng & đa ngôn ngữ
-- **Mẫu dự án** (nút **Mẫu dự án…** cạnh thanh tiêu đề): 4 mẫu dựng sẵn — **Manga trắng đen (Nhật → Việt)**, **Manhwa (Hàn → Anh)**, **4-koma (Nhật → Việt)** và **Webtoon dọc (cắt dải)** — cộng tối đa **40 mẫu người dùng**. Một mẫu gói hướng đọc, model, ngôn ngữ nguồn/đích, ghi chú dịch, glossary, mẫu dàn chữ, font và định dạng xuất; **không bao giờ chứa kịch bản** vì đó là nội dung trang. Có thể áp dụng cho dự án đang mở, tạo dự án mới từ mẫu, lưu thiết lập hiện tại thành mẫu, đổi tên/ghi đè/xoá và **xuất/nhập JSON** để chia sẻ trong nhóm.
+- **Mẫu dự án** (**Tệp → Mẫu dự án…**): 4 mẫu dựng sẵn — **Manga trắng đen (Nhật → Việt)**, **Manhwa (Hàn → Anh)**, **4-koma (Nhật → Việt)** và **Webtoon dọc (cắt dải)** — cộng tối đa **40 mẫu người dùng**. Một mẫu gói hướng đọc, model, ngôn ngữ nguồn/đích, ghi chú dịch, glossary, mẫu dàn chữ, font và định dạng xuất; **không bao giờ chứa kịch bản** vì đó là nội dung trang. Có thể áp dụng cho dự án đang mở, tạo dự án mới từ mẫu, lưu thiết lập hiện tại thành mẫu, đổi tên/ghi đè/xoá và **xuất/nhập JSON** để chia sẻ trong nhóm.
 - **Hướng dẫn phong cách dịch của dự án** (nút **Hướng dẫn phong cách…**): 6 nhóm quy tắc — giọng điệu/văn phong, xưng hô & đại từ, kiểu dấu ngoặc kép, cách viết hoa, xử lý SFX và ghi chú tự do. Quy tắc lưu cùng tệp dự án, tự chèn vào mọi lượt dịch và được **QA Linter 0-token** dùng để bắt dấu ngoặc sai quy tắc; công cụ `check_style_guide` cho Trợ lý AI rà cùng lúc.
-- **Đa ngôn ngữ**: ô chọn ngôn ngữ trên header đổi giữa **Tiếng Việt / English / 日本語** ngay lập tức (294 khoá, dự phòng tiếng Việt, ngày giờ theo locale `vi-VN`/`en-GB`/`ja-JP`) và lưu lựa chọn trong `localStorage`. Thêm ngôn ngữ mới chỉ cần một tệp `locales/<mã>.js` + một dòng trong `locales/index.js`; test parity đọc chính `index.html` nên markup và catalogue không thể lệch. Xem [docs/i18n.md](docs/i18n.md).
+- **Đa ngôn ngữ**: ô chọn ngôn ngữ trong **Cài đặt** đổi giữa **Tiếng Việt / English / 日本語** ngay lập tức (752 khoá, dự phòng tiếng Việt, ngày giờ theo locale `vi-VN`/`en-GB`/`ja-JP`) và lưu lựa chọn trong `localStorage`. Thêm ngôn ngữ mới chỉ cần một tệp `locales/<mã>.js` + một dòng trong `locales/index.js`; test parity đọc chính `index.html` nên markup và catalogue không thể lệch. Xem [docs/i18n.md](docs/i18n.md).
 - **Trợ năng**: live region công bố thông báo trạng thái cho trình đọc màn hình, nút/ô nhập có `aria-label`/`data-i18n-aria-label`, và focus được giữ qua mỗi lần dựng lại danh sách nhờ `data-focus-key` (không nhảy về đầu trang).
 
 ---
@@ -333,7 +342,7 @@ Chọn truyện và chương để đọc, chuyển ảnh vào trình biên tậ
 Chạy toàn bộ bộ test bằng Node.js 22.12+:
 
 ```sh
-npm test                 # 112 tệp / 992 test (965 chạy + 27 bỏ qua khi thiếu .NET 10)
+npm test                 # 122 tệp / 1091 test (1064 chạy + 27 bỏ qua khi chưa có native worker)
 npm run test:coverage    # Báo cáo độ phủ + luật phủ controller/tool registry
 npm run test:autosave    # Harness tự lưu trên Chromium thật (Playwright + IndexedDB giả)
 npm run test:visual      # So khớp ảnh chụp giao diện với baseline đã commit
@@ -341,7 +350,7 @@ npm run test:desktop -- --packaged   # Smoke test Electron đóng gói (Playwrig
 npm run eval:agent       # Chấm output AI offline bằng fixture vàng
 ```
 
-- **CI (`.github/workflows/verify.yml`)**: Chạy trên GitHub Actions Node 24 (`ubuntu-latest`, `windows-latest` và `macos-15`), thực thi 112 tệp unit/integration test (Node, gồm 27 test tích hợp worker C# tự bỏ qua khi thiếu .NET), đo độ phủ (`npm run test:coverage`), chạy harness tự lưu trên Chromium thật (`npm run test:autosave`), bộ đối chứng chất lượng ảnh/OCR (`npm run benchmark -- --output artifacts/benchmark.json`), so khớp baseline giao diện biên tập/thư viện trên Linux (`npm run test:visual`), chấm output AI offline bằng fixture vàng (`npm run eval:agent -- --output artifacts/agent-eval.json`, chạy tuần tự sau bước visual) và kiểm thử luồng Electron đóng gói bằng Playwright (`npm run test:desktop -- --packaged`). Xem [nguồn và cách bổ sung mẫu ảnh](test/fixtures/comic/README.md), [quy trình baseline giao diện](test/visual/README.md) và [fixture đánh giá AI](test/eval/fixtures/README.md).
+- **CI (`.github/workflows/verify.yml`)**: Chạy trên GitHub Actions Node 24 (`ubuntu-latest`, `windows-latest` và `macos-15`), thực thi 122 tệp unit/integration test (Node, gồm 27 test tích hợp worker C# tự bỏ qua khi thiếu .NET), đo độ phủ (`npm run test:coverage`), chạy harness tự lưu trên Chromium thật (`npm run test:autosave`), bộ đối chứng chất lượng ảnh/OCR (`npm run benchmark -- --output artifacts/benchmark.json`), so khớp baseline giao diện biên tập/thư viện trên Linux (`npm run test:visual`), chấm output AI offline bằng fixture vàng (`npm run eval:agent -- --output artifacts/agent-eval.json`, chạy tuần tự sau bước visual) và kiểm thử luồng Electron đóng gói bằng Playwright (`npm run test:desktop -- --packaged`). Xem [nguồn và cách bổ sung mẫu ảnh](test/fixtures/comic/README.md), [quy trình baseline giao diện](test/visual/README.md) và [fixture đánh giá AI](test/eval/fixtures/README.md).
 - **CD (`.github/workflows/release.yml`)**: Khi đẩy tag `v*.*.*` (hoặc chạy tay qua `workflow_dispatch`), tự động build, smoke-test trên Linux, Windows & macOS, đóng gói `.deb`, `.rpm`, `.tar.gz`, `.exe` (Inno Setup 6), `.zip`, `.app` + `.dmg` (`macos-15` arm64 và `macos-15-intel` x64, ký Hardened Runtime và notarise khi có secrets `MACOS_CODESIGN_IDENTITY`/`APPLE_ID`/`APPLE_APP_SPECIFIC_PASSWORD`/`APPLE_TEAM_ID`), tạo `SHA256SUMS.txt` và xuất bản GitHub Release.
 
 96 tệp test trong `test/`:
@@ -365,7 +374,7 @@ npm run eval:agent       # Chấm output AI offline bằng fixture vàng
 - `provider-registry.test.js`, `provider-bridge.test.js`, `provider-transport.test.js`, `provider-desktop-wiring.test.js`, `credential-store.test.js`, `credential-ipc.test.js`, `credential-settings.test.js` & `credential-settings-wiring.test.js`: Registry nhà cung cấp, transport dựng request ở main process, kho `safeStorage` (handle hợp lệ, tối đa 8 KiB), hợp đồng khóa ghi-một-chiều và trạng thái trên UI.
 - `templates.test.js` & `project-templates.test.js`: 4 mẫu dựng sẵn, validate không chứa kịch bản, giới hạn 40 mẫu, áp dụng/tạo dự án mới và JSON round-trip.
 - `page-selection.test.js` & `multi-select.test.js`: Chọn dải/toggle, `Ctrl+A` trong danh sách trang, di chuyển nhóm, nhân bản trang và thanh thao tác hàng loạt.
-- `i18n.test.js`: Parity 3 catalogue (294 khoá), nội suy, fallback tiếng Việt, markup `index.html` khớp catalogue và đổi ngôn ngữ không tải lại.
+- `i18n.test.js`: Parity 3 catalogue (752 khoá), nội suy, fallback tiếng Việt, markup `index.html` khớp catalogue và đổi ngôn ngữ không tải lại.
 - `accessibility.test.js`, `focus.test.js`, `live-region-wiring.test.js`, `shortcuts.test.js` & `keyboard-geometry.test.js`: `aria-label`/live region, giữ focus qua lần dựng lại, phím tắt và điều khiển hình học khung hoàn toàn bằng bàn phím.
 - `native-framing.test.js` & `native-negotiation.test.js`: Khung KTR1 (magic, độ dài LE, giới hạn meta/payload) và thương lượng khoảng protocol kèm mã lỗi `NATIVE_PROTOCOL_INCOMPATIBLE`.
 - `release-notes.test.js`, `release-reproducible.test.js`, `release-workflow.test.js` & `ci-gates.test.js`: Ghi chú phát hành khớp tag, digest tái lập, workflow CD và cổng CI (coverage, visual, eval).
