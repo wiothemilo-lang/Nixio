@@ -155,7 +155,7 @@ export function setupChat({
   registerFontName,
   renderFontOptions,
   notify,
-  restoreHistory,
+  undoAction = null,
   usageLedger,
   replay = null,
   // Optional editor hooks. `revealBox({ pageId, boxId })` focuses a box on the canvas; without it
@@ -1027,6 +1027,11 @@ export function setupChat({
   // Applies the changes the user picked as ONE named history action, and remembers what was
   // refused so a later turn cannot quietly propose the same thing again.
   function applyReviewChanges(review, ids, { rejectOthers = true } = {}) {
+    if (projectBusy?.()) {
+      reportBusy()
+      return { applied: [], rejected: [], conflicted: [] }
+    }
+    commitLiveForm?.()
     const before = editorSnapshot?.() ?? null
     const outcome = applyAcceptedChanges({
       pages: state.pages,
@@ -1034,9 +1039,10 @@ export function setupChat({
       ids,
       glossaryField: byId("translation-glossary"),
       rejectOthers,
+      projectId: state.projectId,
     })
     if (outcome.applied.length) {
-      checkpoint(before, { label: reviewActionLabel(outcome.applied, outcome.rejected), kind: "ai" })
+      outcome.actionToken = checkpoint(before, { label: reviewActionLabel(outcome.applied, outcome.rejected), kind: "ai" })
       render?.()
     }
     rememberDecisions(outcome.applied, outcome.rejected)
@@ -1140,7 +1146,10 @@ export function setupChat({
         const rejectBtn = iconButton({ name: "close", label: t("agent.review.rejectOne"), onClick: () => rejectIds([change.id]) })
         rowActions.append(revealBtn, acceptBtn, rejectBtn)
         row.append(checkbox, main, rowActions)
-        rows.set(change.id, { row, checkbox, acceptBtn, rejectBtn })
+        const conflictNote = element("small", "chat-review-conflict", t("agent.review.conflictNote"))
+        conflictNote.hidden = true
+        main.append(conflictNote)
+        rows.set(change.id, { row, checkbox, acceptBtn, rejectBtn, conflictNote })
         list.append(row)
       }
       section.append(groupHead, list)
@@ -1189,13 +1198,14 @@ export function setupChat({
         const status = change?.status ?? "rejected"
         const open = status === "pending" || status === "accepted"
         entry.row.dataset.status = status
+        entry.conflictNote.hidden = !review.changes.find((change) => change.id === id)?.conflict
         entry.checkbox.disabled = !open
         if (status === "rejected") entry.checkbox.checked = false
         entry.acceptBtn.disabled = !open
         entry.rejectBtn.disabled = !open
       }
       for (const button of bulkButtons) button.disabled = !next.pending
-      undoBtn.hidden = !appliedBatches.length || !restoreHistory
+      undoBtn.hidden = !appliedBatches.length || !undoAction
     }
 
     const announceApply = (outcome) => {
@@ -1209,17 +1219,18 @@ export function setupChat({
           title: t("agent.review.notifyTitle"),
           message: t("agent.review.notifyMessage", { message }),
           key: "ai-edits",
-          actions: restoreHistory ? [{ label: t("agent.review.undo"), onClick: () => restoreHistory("undo") }] : [],
+          actions: undoAction && outcome.actionToken ? [{ label: t("agent.review.undo"), onClick: () => undoBatch(outcome) }] : [],
         })
       } else if (outcome.rejected.length) {
         setStatus(t("agent.review.rejected", { count: outcome.rejected.length }))
       }
+      if (outcome.conflicted.length) setStatus(t("agent.review.conflicts", { count: outcome.conflicted.length }))
     }
 
     // Accept-all / reject-all keep the original one-shot semantics: every row is decided at once.
     const settle = (ids) => {
       const outcome = applyReviewChanges(review, ids)
-      if (outcome.applied.length) appliedBatches.push(outcome.applied)
+      if (outcome.applied.length && outcome.actionToken) appliedBatches.push(outcome)
       confirmBar.hidden = true
       refresh()
       announceApply(outcome)
@@ -1251,7 +1262,7 @@ export function setupChat({
       }
       if (!partial) return settle(chosen.map((change) => change.id))
       const outcome = applyReviewChanges(review, chosen.map((change) => change.id), { rejectOthers: false })
-      if (outcome.applied.length) appliedBatches.push(outcome.applied)
+      if (outcome.applied.length && outcome.actionToken) appliedBatches.push(outcome)
       confirmBar.hidden = true
       refresh()
       announceApply(outcome)
@@ -1276,16 +1287,17 @@ export function setupChat({
     applyBtn.onclick = () => acceptIds(checkedIds(), { partial: true })
     rejectSelectedBtn.onclick = () => rejectIds(checkedIds())
     rejectAllBtn.onclick = () => settle([])
-    undoBtn.onclick = () => {
-      const batch = appliedBatches.pop()
-      if (!batch || !restoreHistory) return
-      restoreHistory("undo")
+    function undoBatch(batch) {
+      if (!batch || !appliedBatches.includes(batch) || review.projectId !== state.projectId) return
+      if (!undoAction?.(batch.actionToken)) return
+      appliedBatches.splice(appliedBatches.indexOf(batch), 1)
       // The undone rows are open again: re-applying sets the same proposed values.
-      for (const change of batch) review.setStatus(change.id, "pending")
+      for (const change of batch.applied) review.setStatus(change.id, "pending")
       card.dataset.state = "undone"
       refresh()
-      setStatus(t("agent.review.undone", { count: batch.length }))
+      setStatus(t("agent.review.undone", { count: batch.applied.length }))
     }
+    undoBtn.onclick = () => undoBatch(appliedBatches.at(-1))
     retryBtn.onclick = () => onRetry?.()
 
     card.append(head, scopeLine, groupsEl, confirmBar, actions)
@@ -1926,7 +1938,7 @@ export function setupChat({
     try {
       const confirmBulkEdits = Boolean(confirmBulkInput?.checked)
       const autoApply = !reviewEveryChange()
-      const review = createReviewSession({ turnId: `turn_${Date.now()}` })
+      const review = createReviewSession({ turnId: `turn_${Date.now()}`, projectId: turnProjectId })
       commitLiveForm?.()
       turnBeforeSnapshot = editorSnapshot?.() ?? null
       turnCheckpointRecorded = false

@@ -166,7 +166,7 @@ async function createHarness({ prepareStorage, pages = [], replay = null, t = nu
   const chat = setupChat({
     state,
     byId,
-    checkpoint(snapshot, meta) { checkpoints.push({ snapshot, meta }) },
+    checkpoint(snapshot, meta) { checkpoints.push({ snapshot, meta }); return { id: `edit-${checkpoints.length}` } },
     editorSnapshot: () => ({}),
     render() {},
     selectedPage: () => state.pages[0] ?? null,
@@ -187,7 +187,7 @@ async function createHarness({ prepareStorage, pages = [], replay = null, t = nu
     registerFontName() {},
     renderFontOptions() {},
     notify(notification) { notifications.push(notification) },
-    restoreHistory(direction) { restores.push(direction) },
+    undoAction(token) { restores.push("undo"); return true },
     replay,
     ...(t ? { t } : {}),
   })
