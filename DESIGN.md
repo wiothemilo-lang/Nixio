@@ -93,5 +93,5 @@ Nhánh đã được tích hợp trên `origin/main` có các tính năng tạo 
 - `npm run test:coverage`: controller 79,57% (workbench 88,58%, command palette 97,55%); mọi controller vượt sàn 25%.
 - `npm run build`: pass. `npm run eval:agent`: 5/5 fixture pass; đây không phải lượt gọi nhà cung cấp AI trực tiếp.
 - Kiểm tra Preview tại 1280×720, 1366×768 và 1920×1080, cả Tối/Sáng: không tràn ngang trang; toolbar chuyển thành icon khi canvas hẹp. Đã kiểm tra tab đóng không xoá trang, menu bằng bàn phím và phục hồi focus, tìm lệnh không dấu, bật/tắt panel, splitter bằng bàn phím, chế độ tập trung, ba ngôn ngữ, tạo trang/chỉnh tông và chọn ngữ cảnh `@`.
-- `npm run test:visual`: chưa đạt so với giao diện cũ — editor-light 618.253 pixel khác, editor-dark 824.176, library 824.653 (ngưỡng 40). Ảnh chuẩn được giữ nguyên, chờ duyệt bố cục mới trước khi cập nhật. Kiểm tra thủ công không thay thế gate này.
+- `npm run test:visual`: đạt cả 3 ảnh (editor-light, editor-dark, library), mỗi ảnh 0 pixel khác sau khi cập nhật baseline theo bố cục IDE mới đã được phê duyệt ngày 30/11/2026. Giữ nguyên ngưỡng 40 pixel với sai số mỗi kênh ±8; đã xem lại cả ba ảnh chuẩn trên Linux/Chromium 159.
 - Chưa xác minh bản đóng gói Electron trên Windows/macOS và các operation native thực.
