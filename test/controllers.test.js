@@ -861,6 +861,9 @@ test("Alt+click with the wand adds a restore stroke instead", async () => {
   click(30, 30)
   assert.equal(box.cleanupStrokes[0].mode, "restore")
   assert.match(statuses.at(-1)[0], /status\.wand\.added/)
+  click(30, 30, { shiftKey: true })
+  assert.deepEqual(box.cleanupStrokes[1].wand, { tolerance: 255, contiguous: true, invert: true })
+  assert.equal(box.cleanupStrokes[1].mode, "restore")
 })
 
 test("the wand refuses clicks without a box or outside the cleanup area", async () => {

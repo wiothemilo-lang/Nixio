@@ -10,7 +10,7 @@ import {
   retainHeadTailText,
 } from "./agent-context.js"
 import { RepeatToolGuard } from "./agent-guards.js"
-import { isContextOverflowError, withLlmRetry } from "./llm-retry.js"
+import { isContextOverflowError, retryableContentError, withLlmRetry } from "./llm-retry.js"
 import { createSpillStore, recallOutputToolName, spillToolOutput } from "./tool-spill.js"
 import { providerRegistry } from "./provider-registry.js"
 import { countCall, emptyTotals, estimatePromptChars, normalizeUsage } from "./token-accounting.js"
@@ -252,6 +252,40 @@ export async function runAgentTurn({
     flags: { allowEdits: effectiveAllowEdits, allowWebSearch, planMode, confirmBulkEdits, maxSteps },
   })
 
+  function recordUsage(reply) {
+    if (reply.usage) latestUsage = reply.usage
+    contextBudget = computeContextBudget({
+      promptTokens: latestUsage?.promptTokens || 0,
+      fallbackChars: thread.fallbackChars(),
+      provider: provider.id,
+      model: provider.models.resolve(settings)[0],
+    })
+    const call = accounting?.record?.({
+      provider: provider.id,
+      model: provider.models.resolve(settings)[0],
+      kind: "chat",
+      tokens: normalizeUsage({
+        usage: reply.usage,
+        promptChars: threadPromptChars(thread),
+        completionChars: reply.text.length,
+      }),
+    }) ?? null
+    if (call) turnUsage = countCall(turnUsage, call)
+    emit({
+      type: "usage",
+      usage: latestUsage,
+      budget: contextBudget,
+      accounting: call ? { call, turn: turnUsage } : null,
+    })
+  }
+
+  function stopForBudget(gate) {
+    budgetStopped = true
+    finalAnswer = gate.message
+    emit({ type: "budget", message: gate.message, ...gate.status })
+    emit({ type: "assistant", text: finalAnswer, thought: thoughts.join("\n\n") })
+  }
+
   for (let step = 1; step <= maxSteps; step++) {
     signal?.throwIfAborted()
 
@@ -259,10 +293,7 @@ export async function runAgentTurn({
     // the project limit stops cleanly instead of paying for one more step.
     const gate = accounting?.gate?.()
     if (gate?.blocked) {
-      budgetStopped = true
-      finalAnswer = gate.message
-      emit({ type: "budget", message: gate.message, ...gate.status })
-      emit({ type: "assistant", text: finalAnswer, thought: thoughts.join("\n\n") })
+      stopForBudget(gate)
       break
     }
     stepsUsed = step
@@ -284,10 +315,20 @@ export async function runAgentTurn({
       ? (delta) => emit({ type: "delta", step, text: delta.text || "", thought: delta.thought || "" })
       : undefined
     let reply
+    let emptyResponseGate
     while (!reply) {
       try {
         reply = await withLlmRetry(
-          () => provider.callStep({ settings, thread, toolDefs, signal, stream: streaming, onDelta }),
+          async () => {
+            const result = await provider.callStep({ settings, thread, toolDefs, signal, stream: streaming, onDelta })
+            signal?.throwIfAborted()
+            if (!result.emptyResponse) return result
+            // Empty completions still cost prompt tokens. Record the attempt before retrying.
+            recordUsage(result)
+            emptyResponseGate = accounting?.gate?.()
+            if (emptyResponseGate?.blocked) return result
+            throw retryableContentError("LLM không trả nội dung.")
+          },
           {
             maxRetries,
             signal,
@@ -328,33 +369,11 @@ export async function runAgentTurn({
     }
 
     signal?.throwIfAborted()
-    if (reply.usage) latestUsage = reply.usage
-    // The thread owns which shape carries the system prompt, so it also owns the estimated size.
-    contextBudget = computeContextBudget({
-      promptTokens: latestUsage?.promptTokens || 0,
-      fallbackChars: thread.fallbackChars(),
-      provider: provider.id,
-      model: provider.models.resolve(settings)[0],
-    })
-    // Tokens come from the provider answer when it reported them; only a missing count is estimated
-    // from the text size.
-    const call = accounting?.record?.({
-      provider: provider.id,
-      model: provider.models.resolve(settings)[0],
-      kind: "chat",
-      tokens: normalizeUsage({
-        usage: reply.usage,
-        promptChars: threadPromptChars(thread),
-        completionChars: reply.text.length,
-      }),
-    }) ?? null
-    if (call) turnUsage = countCall(turnUsage, call)
-    emit({
-      type: "usage",
-      usage: latestUsage,
-      budget: contextBudget,
-      accounting: call ? { call, turn: turnUsage } : null,
-    })
+    if (emptyResponseGate?.blocked) {
+      stopForBudget(emptyResponseGate)
+      break
+    }
+    recordUsage(reply)
 
     const { thought, answer } = stripReasoning(reply.text)
     if (reply.thought) thoughts.push(reply.thought)

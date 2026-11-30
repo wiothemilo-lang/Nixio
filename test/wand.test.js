@@ -92,3 +92,14 @@ test("invalid input yields an empty or blank mask instead of throwing", () => {
   }
   assert.equal(magicWand(data, 2, 2, 1.9, 0.2, { tolerance: NaN, antiAlias: false })[1], 1)
 })
+
+test("inverse wand selection complements hard and feathered coverage inside the region", () => {
+  const data = image(3, 1, (x) => [100 * x, 0, 0, 255])
+  for (const antiAlias of [false, true]) {
+    const options = { tolerance: 0, antiAlias }
+    const original = magicWand(data, 3, 1, 0, 0, options)
+    const inverse = magicWand(data, 3, 1, 0, 0, { ...options, invert: true })
+    assert.deepEqual(inverse, original.map((coverage) => 1 - coverage))
+  }
+  assert.deepEqual(Array.from(magicWand(data, 3, 1, -1, 0, { invert: true })), [0, 0, 0])
+})

@@ -251,7 +251,7 @@ export const messages = {
   "ui.status.boxes": "{count} 枠",
   "ui.status.selected": "{count} 件選択",
   "ui.tool.wand": "自動選択ツール",
-  "ui.tool.wandTitle": "自動選択: クリックで同色領域を保護（Alt+クリックで消去範囲に追加）",
+  "ui.tool.wandTitle": "自動選択: クリックで同色領域を保護（Alt+クリックで消去範囲に追加、Shift+クリックで選択範囲を反転）",
   "ui.wand.contiguous": "隣接領域のみ",
   "ui.wand.tolerance": "許容値",
 }

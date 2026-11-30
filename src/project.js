@@ -77,10 +77,12 @@ function projectStroke(stroke) {
       !stroke.points.every((point) => isFraction(point?.x) && isFraction(point.y))) throw invalidProject()
   const wand = stroke.wand
   if (wand !== undefined && (!Number.isInteger(wand?.tolerance) || wand.tolerance < 0 || wand.tolerance > 255 ||
-      typeof wand.contiguous !== "boolean")) throw invalidProject()
+      typeof wand.contiguous !== "boolean" || (wand.invert !== undefined && typeof wand.invert !== "boolean"))) throw invalidProject()
   return {
     mode: stroke.mode, size: stroke.size, points: stroke.points.map(({ x, y }) => ({ x, y })),
-    ...(wand && { wand: { tolerance: wand.tolerance, contiguous: wand.contiguous } }),
+    ...(wand && { wand: {
+      tolerance: wand.tolerance, contiguous: wand.contiguous, ...(wand.invert && { invert: true }),
+    } }),
   }
 }
 

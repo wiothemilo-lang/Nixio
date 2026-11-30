@@ -450,6 +450,8 @@ async function callOpenAiStep({ settings, thread, toolDefs, signal, stream = fal
     let rawText = ""
     let rawReasoning = ""
     let usage = null
+    let finishReason
+    let refused = false
     const toolMap = new Map()
     // OpenAI-compatible servers may omit `index` on streamed tool_call fragments (valid per
     // spec) or send `id` only on the first fragment. Alias both hints to a single slot so later
@@ -494,8 +496,11 @@ async function callOpenAiStep({ settings, thread, toolDefs, signal, stream = fal
           totalTokens: Number(chunk.usage.total_tokens || 0),
         }
       }
-      const delta = chunk?.choices?.[0]?.delta
+      const choice = chunk?.choices?.[0]
+      finishReason = choice?.finish_reason ?? finishReason
+      const delta = choice?.delta
       if (!delta) return
+      refused ||= Boolean(delta.refusal)
       if (typeof delta.reasoning_content === "string" && delta.reasoning_content) {
         rawReasoning += delta.reasoning_content
         onDelta?.({ text: "", thought: delta.reasoning_content })
@@ -538,6 +543,7 @@ async function callOpenAiStep({ settings, thread, toolDefs, signal, stream = fal
       thought: rawReasoning.trim(),
       toolCalls,
       usage,
+      emptyResponse: isEmptyOpenAiResponse(finishReason, rawText, rawReasoning, toolMap.size, refused),
     }
   }
 
@@ -550,11 +556,12 @@ async function callOpenAiStep({ settings, thread, toolDefs, signal, stream = fal
       totalTokens: Number(payload.usage.total_tokens || 0),
     }
     : null
-  const message = payload.choices?.[0]?.message ?? {}
+  const choice = payload.choices?.[0]
+  const message = choice?.message ?? {}
   const rawText = Array.isArray(message.content)
     ? message.content.filter((p) => p?.type === "text" && p.text).map((p) => p.text).join("\n")
     : String(message.content ?? "")
-  const rawReasoning = typeof message.reasoning_content === "string" ? message.reasoning_content.trim() : ""
+  const rawReasoning = typeof message.reasoning_content === "string" ? message.reasoning_content : ""
 
   let toolCalls = []
   if (Array.isArray(message.tool_calls) && message.tool_calls.length) {
@@ -572,10 +579,16 @@ async function callOpenAiStep({ settings, thread, toolDefs, signal, stream = fal
   return {
     rawMessage: message,
     text: rawText.replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "").trim(),
-    thought: rawReasoning,
+    thought: rawReasoning.trim(),
     toolCalls,
     usage,
+    emptyResponse: isEmptyOpenAiResponse(choice?.finish_reason, rawText, rawReasoning, message.tool_calls?.length, message.refusal),
   }
+}
+
+// DeepSeek Harness retries an empty completion only when nothing was generated or streamed.
+function isEmptyOpenAiResponse(finishReason, text, reasoning, toolCount, refused) {
+  return (finishReason == null || finishReason === "stop") && !text && !reasoning && !toolCount && !refused
 }
 
 function geminiToolResponse(entry) {

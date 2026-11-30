@@ -250,7 +250,10 @@ export function setupGestures({
       target.cleanupStrokes ??= []
       target.cleanupStrokes.push({
         mode: addRegion ? "restore" : "erase", size: .01, points: [origin],
-        wand: { tolerance, contiguous: Boolean(byId("wand-contiguous").checked) },
+        wand: {
+          tolerance, contiguous: Boolean(byId("wand-contiguous").checked),
+          ...(event.shiftKey && { invert: true }),
+        },
       })
       checkpoint(before, { label: t("ui.tool.wand"), kind: "cleanup" })
       render()

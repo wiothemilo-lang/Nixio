@@ -14,7 +14,15 @@ function matches(data, index, target, limit) {
     Math.abs(data[offset + 3] - target[3]) <= limit
 }
 
-export function magicWand(rgba, width, height, seedX, seedY, { tolerance = 32, contiguous = true, antiAlias = true } = {}) {
+function finishCoverage(mask, invert) {
+  // As in PhotoCraft's inverse selection, complement coverage within the supplied region.
+  if (invert) {
+    for (let index = 0; index < mask.length; index++) mask[index] = 1 - mask[index]
+  }
+  return mask
+}
+
+export function magicWand(rgba, width, height, seedX, seedY, { tolerance = 32, contiguous = true, antiAlias = true, invert = false } = {}) {
   const valid = Number.isInteger(width) && Number.isInteger(height) && width > 0 && height > 0 &&
     rgba?.length === width * height * 4
   if (!valid) return new Float32Array(0)
@@ -50,7 +58,7 @@ export function magicWand(rgba, width, height, seedX, seedY, { tolerance = 32, c
   } else {
     for (let index = 0; index < mask.length; index++) if (matches(rgba, index, target, limit)) mask[index] = 1
   }
-  if (!antiAlias) return mask
+  if (!antiAlias) return finishCoverage(mask, invert)
   const selected = new Float32Array(mask)
   for (let index = 0; index < mask.length; index++) {
     if (selected[index] !== 0) continue
@@ -77,5 +85,5 @@ export function magicWand(rgba, width, height, seedX, seedY, { tolerance = 32, c
     const coverage = Math.min(Math.max(1 - over / fringeLevels, 0), 1) * Math.min(Math.max(alpha, 0), 1)
     mask[index] = Math.round(coverage * 255) / 255
   }
-  return mask
+  return finishCoverage(mask, invert)
 }

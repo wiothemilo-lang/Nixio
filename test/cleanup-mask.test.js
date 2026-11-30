@@ -122,4 +122,6 @@ test("wandStrokeImage turns wand coverage into white pixels with matching alpha"
   assert.deepEqual(Array.from(image.subarray(0, 8)), [255, 255, 255, 255, 255, 255, 255, 255])
   assert.equal(image[11], 0)
   assert.equal(image[8], 255)
+  const inverse = wandStrokeImage(pixels, 3, 1, 0, 0, { tolerance: 0, contiguous: true, invert: true })
+  assert.deepEqual([inverse[3], inverse[7], inverse[11]], [0, 0, 255])
 })

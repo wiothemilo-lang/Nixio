@@ -111,7 +111,7 @@ test("cleanup feather and wand strokes round-trip, while old boxes stay free of 
   const plain = await readProject(writeProject(project))
   assert.equal("cleanupFeather" in plain.pages[0].boxes[0], false)
   box.cleanupFeather = 12
-  box.cleanupStrokes = [{ mode: "erase", size: .01, points: [{ x: .3, y: .4 }], wand: { tolerance: 40, contiguous: false } }]
+  box.cleanupStrokes = [{ mode: "erase", size: .01, points: [{ x: .3, y: .4 }], wand: { tolerance: 40, contiguous: false, invert: true } }]
   const opened = await readProject(writeProject(project))
   assert.equal(opened.pages[0].boxes[0].cleanupFeather, 12)
   assert.deepEqual(opened.pages[0].boxes[0].cleanupStrokes, box.cleanupStrokes)
@@ -126,7 +126,7 @@ test("cleanup feather and wand settings outside their bounds make the project in
     project.pages[0].boxes[0].cleanupFeather = feather
     assert.throws(() => writeProject(project), `feather ${feather}`)
   }
-  for (const wand of [{ tolerance: 256, contiguous: true }, { tolerance: -1, contiguous: true }, { tolerance: 1.5, contiguous: true }, { tolerance: 10 }, null]) {
+  for (const wand of [{ tolerance: 256, contiguous: true }, { tolerance: -1, contiguous: true }, { tolerance: 1.5, contiguous: true }, { tolerance: 10 }, { tolerance: 10, contiguous: true, invert: "true" }, null]) {
     const project = sampleProject()
     project.pages[0].boxes[0].cleanupStrokes = [{ mode: "erase", size: .01, points: [{ x: .3, y: .4 }], wand }]
     assert.throws(() => writeProject(project))

@@ -251,7 +251,7 @@ export const messages = {
   "ui.status.boxes": "{count} boxes",
   "ui.status.selected": "{count} selected",
   "ui.tool.wand": "Magic wand selection",
-  "ui.tool.wandTitle": "Magic wand: click to protect a same-colour region (Alt+click to add it to the cleanup area)",
+  "ui.tool.wandTitle": "Magic wand: click to protect a same-colour region (Alt+click to add it to the cleanup area, Shift+click to invert the selection)",
   "ui.wand.contiguous": "Contiguous only",
   "ui.wand.tolerance": "Tolerance",
 }

@@ -563,3 +563,84 @@ test("a host without needsApproval still gates writes after an untrusted read, a
   assert.equal(await approvalOf("delete_box", { confirmBulkEdits: true }), true)
   assert.equal(await approvalOf("list_boxes", { confirmBulkEdits: true }), false, "reads are never gated by the bulk switch")
 })
+
+test("an empty OpenAI stream is retried within the same agent step and accounted for", async (t) => {
+  const originalFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = originalFetch })
+  const events = []
+  const charges = []
+  let requests = 0
+  globalThis.fetch = async () => {
+    requests++
+    const chunks = requests === 1
+      ? [{ choices: [{ finish_reason: "stop" }] }, { choices: [], usage: { prompt_tokens: 30 } }]
+      : [{ choices: [{ delta: { content: "Đã trả lời." } }] }]
+    const body = chunks.map((chunk) => "data: " + JSON.stringify(chunk) + "\n\n").join("") + "data: [DONE]\n\n"
+    return new Response(body, { headers: { "content-type": "text/event-stream" } })
+  }
+
+  const { tools } = makeHarnessContext()
+  const result = await runAgentTurn({
+    userMessage: "Xin chào",
+    settings: { provider: "openai", baseUrl: "http://localhost:11434/v1", llmModel: "deepseek-reasoner" },
+    tools,
+    stream: true,
+    maxRetries: 1,
+    onEvent: (event) => events.push(event),
+    accounting: { record: (call) => { charges.push(call) } },
+  })
+  assert.equal(result.answer, "Đã trả lời.")
+  assert.equal(requests, 2)
+  assert.equal(charges.length, 2)
+  assert.equal(charges[0].tokens.promptTokens, 30)
+  assert.equal(events.filter(({ type }) => type === "step").length, 1)
+  assert.equal(events.filter(({ type }) => type === "retry").length, 1)
+  assert.deepEqual(events.filter(({ type }) => type === "delta").map(({ text }) => text), ["Đã trả lời."])
+})
+
+test("empty JSON completions respect the retry budget and terminal response signals", async (t) => {
+  const originalFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = originalFetch })
+  const { tools } = makeHarnessContext()
+  const turn = {
+    userMessage: "Xin chào",
+    settings: { provider: "openai", baseUrl: "http://localhost:11434/v1", llmModel: "deepseek-reasoner" },
+    tools,
+    maxRetries: 0,
+  }
+  const respond = (choice) => {
+    globalThis.fetch = async () => Response.json({ choices: [choice] })
+  }
+
+  respond({ finish_reason: "stop", message: { content: null } })
+  await assert.rejects(() => runAgentTurn(turn), { message: "LLM không trả nội dung.", retryable: true })
+
+  for (const choice of [
+    { finish_reason: "stop", message: { content: " " } },
+    { finish_reason: "stop", message: { reasoning_content: "Thinking" } },
+    { finish_reason: "stop", message: { refusal: "Refused" } },
+    { finish_reason: "length", message: {} },
+    { finish_reason: "content_filter", message: {} },
+  ]) {
+    respond(choice)
+    await runAgentTurn(turn)
+  }
+
+  let charges = 0
+  let requests = 0
+  globalThis.fetch = async () => {
+    requests++
+    return Response.json({ choices: [{ message: {} }] })
+  }
+  const result = await runAgentTurn({
+    ...turn,
+    maxRetries: 1,
+    accounting: {
+      record: () => { charges++ },
+      gate: () => ({ blocked: charges > 0, message: "Budget reached." }),
+    },
+  })
+  assert.equal(requests, 1)
+  assert.equal(charges, 1)
+  assert.equal(result.answer, "Budget reached.")
+})

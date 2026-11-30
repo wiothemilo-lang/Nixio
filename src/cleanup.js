@@ -8,8 +8,8 @@ const hasWandStroke = (box) => Boolean(box.cleanupStrokes?.some((stroke) => stro
 const hasMaskAdjust = (box) => Boolean(box.cleanupExpand || box.cleanupFeather)
 
 // White RGBA whose alpha is the wand coverage, ready to composite onto the mask canvas.
-export function wandStrokeImage(rgba, width, height, seedX, seedY, { tolerance, contiguous }) {
-  const coverage = magicWand(rgba, width, height, seedX, seedY, { tolerance, contiguous })
+export function wandStrokeImage(rgba, width, height, seedX, seedY, { tolerance, contiguous, invert }) {
+  const coverage = magicWand(rgba, width, height, seedX, seedY, { tolerance, contiguous, invert })
   const out = new Uint8ClampedArray(coverage.length * 4).fill(255)
   for (let index = 0; index < coverage.length; index++) out[index * 4 + 3] = Math.round(coverage[index] * 255)
   return out

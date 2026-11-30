@@ -251,7 +251,7 @@ export const messages = {
   "ui.status.boxes": "{count} khung",
   "ui.status.selected": "{count} đang chọn",
   "ui.tool.wand": "Đũa phép chọn vùng",
-  "ui.tool.wandTitle": "Đũa phép: bấm để bảo vệ vùng cùng màu (Alt+bấm để thêm vùng xóa)",
+  "ui.tool.wandTitle": "Đũa phép: bấm để bảo vệ vùng cùng màu (Alt+bấm để thêm vùng xóa, Shift+bấm để đảo vùng chọn)",
   "ui.wand.contiguous": "Chỉ vùng liền kề",
   "ui.wand.tolerance": "Dung sai",
 }
