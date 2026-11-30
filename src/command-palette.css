@@ -1,0 +1,167 @@
+/* Command palette (Ctrl/Cmd+Shift+P, F1). Colours resolve through the workbench tokens first, then
+   the legacy style.css tokens, then literal fallbacks so the palette stays legible either way. */
+#command-palette {
+  --cp-bg: var(--bg-elevated, var(--surface-raised, #ffffff));
+  --cp-border: var(--border-strong, #d4d4d8);
+  --cp-text: var(--text-primary, var(--ink, #18181b));
+  --cp-text-2: var(--text-secondary, #52525b);
+  --cp-muted: var(--text-muted, var(--muted, #71717a));
+  --cp-hover: var(--bg-hover, var(--surface-hover, #f4f4f5));
+  --cp-active: var(--bg-active, var(--surface-selected, #e4e4e7));
+  --cp-accent: var(--accent, #2563eb);
+  --cp-mark: var(--accent, #2563eb);
+  --cp-backdrop: rgba(24, 24, 27, 0.18);
+  --cp-shadow: 0 8px 24px rgba(24, 24, 27, 0.14);
+  position: fixed;
+  inset: 0;
+  width: min(560px, calc(100vw - 32px));
+  max-height: min(60vh, 520px);
+  margin: min(12vh, 96px) auto auto;
+  padding: 0;
+  gap: 0;
+  border: 1px solid var(--cp-border);
+  border-radius: var(--radius-md, 6px);
+  background: var(--cp-bg);
+  color: var(--cp-text);
+  box-shadow: var(--cp-shadow);
+  font-family: var(--font-ui, var(--font-sans, system-ui, sans-serif));
+  font-size: var(--fs-ui, 12.5px);
+  overflow: hidden;
+}
+
+:root[data-theme="dark"] #command-palette {
+  --cp-bg: var(--bg-elevated, #2c2c30);
+  --cp-border: var(--border-strong, #414148);
+  --cp-text: var(--text-primary, #e4e4e7);
+  --cp-text-2: var(--text-secondary, #a1a1aa);
+  --cp-muted: var(--text-muted, #71717a);
+  --cp-hover: var(--bg-hover, #303035);
+  --cp-active: var(--bg-active, #37373d);
+  --cp-accent: var(--accent, #60a5fa);
+  --cp-mark: var(--accent, #60a5fa);
+  --cp-backdrop: rgba(0, 0, 0, 0.32);
+  --cp-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+
+#command-palette[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+#command-palette::backdrop {
+  background: var(--cp-backdrop, rgba(0, 0, 0, 0.2));
+}
+
+#command-palette .command-palette-input {
+  flex: none;
+  width: 100%;
+  height: 34px;
+  margin: 0;
+  padding: 0 12px;
+  border: 0;
+  border-bottom: 1px solid var(--cp-border);
+  border-radius: 0;
+  background: transparent;
+  color: var(--cp-text);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+  box-shadow: none;
+}
+
+#command-palette .command-palette-input::placeholder {
+  color: var(--cp-muted);
+}
+
+#command-palette .command-palette-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+#command-palette .command-palette-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 4px;
+  color: var(--cp-text);
+  cursor: pointer;
+  user-select: none;
+}
+
+#command-palette .command-palette-option:hover {
+  background: var(--cp-hover);
+}
+
+#command-palette .command-palette-option[aria-selected="true"] {
+  background: var(--cp-active);
+  box-shadow: inset 2px 0 0 var(--cp-accent);
+}
+
+#command-palette .command-palette-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+#command-palette .command-palette-title mark {
+  background: none;
+  color: var(--cp-mark);
+  font-weight: 600;
+}
+
+#command-palette .command-palette-category {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  color: var(--cp-muted);
+  font-size: var(--fs-small, 11px);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+#command-palette .command-palette-kbd {
+  flex: none;
+  padding: 1px 5px;
+  border: 1px solid var(--cp-border);
+  border-radius: 3px;
+  color: var(--cp-text-2);
+  background: transparent;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--fs-small, 11px);
+  line-height: 1.4;
+}
+
+#command-palette .command-palette-empty {
+  margin: 0;
+  padding: 10px 12px;
+  color: var(--cp-muted);
+}
+
+#command-palette .command-palette-hint {
+  flex: none;
+  margin: 0;
+  padding: 4px 12px;
+  border-top: 1px solid var(--cp-border);
+  color: var(--cp-muted);
+  font-size: var(--fs-small, 11px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  #command-palette[open] {
+    animation: command-palette-in 90ms ease-out;
+  }
+}
+
+@keyframes command-palette-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}

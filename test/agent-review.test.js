@@ -2,15 +2,20 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import {
   applyAcceptedChanges,
+  changeWithinScope,
   clonePagesForDraft,
   createReviewSession,
   describeChange,
   diffGlossaryChange,
   diffPages,
   explainNoChanges,
+  groupChangesByPage,
   isRejectedChange,
   recordRejections,
+  rejectChanges,
   reviewActionLabel,
+  reviewNeedsConfirmation,
+  textChangeOf,
 } from "../src/agent-review.js"
 import { createAgentTools } from "../src/agent-tools.js"
 import { runAgentTurn } from "../src/agent-harness.js"
@@ -102,6 +107,24 @@ test("a review session accepts part of a turn and leaves the rejected fields unt
   assert.equal(session.summary().applied, 1)
   assert.equal(session.summary().rejected, 1)
   assert.equal(reviewActionLabel(outcome.applied, outcome.rejected), "Chấp nhận 1/2 thay đổi từ Trợ lý AI")
+})
+
+test("two tool calls that reuse a call id still stage distinct, separately reviewable changes", () => {
+  const live = makePage()
+  const first = clonePagesForDraft([live])
+  first[0].boxes[0].text = "Mới"
+  const second = clonePagesForDraft([live])
+  second[0].boxes[0].size = 32
+  const session = createReviewSession()
+  session.add(diffPages([live], first, { toolName: "update_box", toolCallId: "gem_1_1700000000000" }))
+  session.add(diffPages([live], second, { toolName: "update_box", toolCallId: "gem_1_1700000000000" }))
+
+  const ids = session.changes.map((change) => change.id)
+  assert.equal(new Set(ids).size, 2, "each change keeps its own id")
+  const outcome = applyAcceptedChanges({ pages: [live], session, ids: [ids[0]] })
+  assert.equal(outcome.applied.length, 1)
+  assert.equal(live.boxes[0].text, "Mới")
+  assert.equal(live.boxes[0].size, 24, "only the accepted change is applied")
 })
 
 test("an accepted turn applies as one step and an untouched box survives rejection", () => {
@@ -262,7 +285,7 @@ test("runAgentTurn stages tool edits instead of applying them", async (t) => {
 
 test("a turn that changes nothing always names a reason", () => {
   assert.match(explainNoChanges({ planMode: true }), /Chế độ Kế hoạch/)
-  assert.match(explainNoChanges({ allowEdits: false }), /tắt "Cho phép sửa khung/)
+  assert.match(explainNoChanges({ allowEdits: false }), /Chế độ Hỏi \(Ask\) chỉ đọc/)
   assert.match(explainNoChanges({ writeCalls: 0 }), /không gọi công cụ ghi nào/)
   assert.match(explainNoChanges({ writeCalls: 1 }), /không tạo ra khác biệt/)
   assert.match(explainNoChanges({ blocked: 2 }), /2 thay đổi trùng/)
@@ -318,4 +341,77 @@ test("a staged font never teaches the picker a family the user has not accepted 
   assert.equal(direct.ok, true)
   assert.deepEqual(registered, ["Be Vietnam Pro"])
   assert.equal(page.boxes[0].font, "Be Vietnam Pro")
+})
+
+test("an Edit-mode scope rejects a staged write that leaves the chosen boxes", async () => {
+  const page = makePage()
+  const state = { pages: [page], presets: [], pageId: "p1", boxId: "b1", selectedBoxIds: new Set(["b1"]), queue: [] }
+  const { tools } = makeTools(state, page)
+  const session = createReviewSession()
+  tools.beginReview(session, { scope: { pages: { p1: ["b1"] }, glossary: false } })
+
+  const inside = await tools.execute("update_box", { boxId: "b1", text: "Mới" }, { callId: "c1" })
+  assert.equal(inside.ok, true)
+  assert.equal(session.summary().pending, 1)
+
+  const outside = await tools.execute("update_box", { boxId: "b2", text: "Ngoài phạm vi" }, { callId: "c2" })
+  assert.equal(outside.ok, false)
+  assert.match(outside.error, /ngoài phạm vi/)
+  assert.equal(session.summary().total, 1, "nothing outside the scope is staged")
+  assert.equal(page.boxes[1].text, "Xoá đi", "the live page is untouched")
+
+  const deleted = await tools.execute("delete_box", { boxId: "b2" }, { callId: "c3" })
+  assert.equal(deleted.ok, false)
+
+  tools.endReview()
+  const free = createReviewSession()
+  tools.beginReview(free)
+  const unrestricted = await tools.execute("update_box", { boxId: "b2", text: "Tự do" }, { callId: "c4" })
+  assert.equal(unrestricted.ok, true, "ending the review drops the scope")
+})
+
+test("scope, confirmation and grouping helpers describe the review honestly", () => {
+  const scope = { pages: { p1: ["b1"], p2: null }, glossary: false }
+  assert.equal(changeWithinScope(null, { pageId: "x" }), true)
+  assert.equal(changeWithinScope(scope, { kind: "modified", pageId: "p1", boxId: "b1" }), true)
+  assert.equal(changeWithinScope(scope, { kind: "modified", pageId: "p1", boxId: "b2" }), false)
+  assert.equal(changeWithinScope(scope, { kind: "added", pageId: "p1", boxId: "b9" }), false)
+  assert.equal(changeWithinScope(scope, { kind: "added", pageId: "p2", boxId: "b9" }), true)
+  assert.equal(changeWithinScope(scope, { kind: "glossary" }), false)
+  assert.equal(changeWithinScope({ ...scope, glossary: true }, { kind: "glossary" }), true)
+
+  const many = Array.from({ length: 21 }, (_, index) => ({ kind: "modified", pageId: `p${index % 3}`, boxId: `b${index}` }))
+  assert.deepEqual(reviewNeedsConfirmation(many), { required: true, count: 21, pages: 3, boxes: 21, removals: 0 })
+  assert.equal(reviewNeedsConfirmation(many.slice(0, 5)).required, false)
+  assert.equal(reviewNeedsConfirmation([{ kind: "removed", pageId: "p1", boxId: "b1" }]).required, true, "a deletion always asks")
+
+  const groups = groupChangesByPage([
+    { kind: "glossary", pageId: "" },
+    { kind: "modified", pageId: "p2", pageIndex: 2 },
+    { kind: "modified", pageId: "p1", pageIndex: 1 },
+    { kind: "added", pageId: "p2", pageIndex: 2 },
+  ])
+  assert.deepEqual(groups.map((group) => [group.key, group.changes.length]), [["p1", 1], ["p2", 2], ["glossary", 1]])
+
+  assert.deepEqual(textChangeOf({ kind: "modified", field: "text", before: "Cũ", after: "Mới" }), { before: "Cũ", after: "Mới" })
+  assert.deepEqual(textChangeOf({ kind: "removed", before: { text: "Xoá" } }), { before: "Xoá", after: "" })
+  assert.equal(textChangeOf({ kind: "modified", field: "size", before: 1, after: 2 }), null)
+})
+
+test("a partial accept leaves the other rows open and reject marks only the chosen rows", () => {
+  const page = makePage()
+  const session = createReviewSession()
+  session.add([
+    { id: "a", kind: "modified", pageId: "p1", boxId: "b1", field: "text", before: "Cũ", after: "Mới" },
+    { id: "b", kind: "modified", pageId: "p1", boxId: "b1", field: "size", before: 24, after: 30 },
+    { id: "c", kind: "modified", pageId: "p1", boxId: "b2", field: "text", before: "Xoá đi", after: "Giữ" },
+  ])
+  const outcome = applyAcceptedChanges({ pages: [page], session, ids: ["a"], rejectOthers: false })
+  assert.deepEqual(outcome.applied.map((change) => change.id), ["a"])
+  assert.deepEqual(outcome.rejected, [])
+  assert.deepEqual(session.changes.map((change) => change.status), ["applied", "pending", "pending"])
+  assert.deepEqual(rejectChanges(session, ["b", "a"]).map((change) => change.id), ["b"], "an applied row cannot be rejected")
+  assert.deepEqual(session.changes.map((change) => change.status), ["applied", "rejected", "pending"])
+  assert.equal(page.boxes[0].text, "Mới")
+  assert.equal(page.boxes[0].size, 24)
 })

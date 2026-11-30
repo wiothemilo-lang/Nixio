@@ -181,7 +181,8 @@ test("bulk translate and export reuse the existing page-array paths (#74)", () =
   assert.match(exports, /zipPages = pages \? \[\.\.\.pages\] : null/)
   assert.match(exports, /const pages = zipPages \?\? state\.pages/)
   assert.match(exports, /id="zip-name"|byId\("zip-name"\)/)
-  assert.match(exports, /return \{ openZipExport, syncProfileSummary \}/)
+  // The controller also hands the IDE Problems panel its read-only checks, after the export API.
+  assert.match(exports, /return \{ openZipExport, syncProfileSummary[,} ]/)
   assert.match(main, /translation\.translatePages\(selectedPagesInOrder\(\)\)/)
   assert.match(main, /exportUi\.openZipExport\(selectedPagesInOrder\(\)\)/)
   assert.match(main, /syncExportProfileSummary = exportUi\.syncProfileSummary/)
