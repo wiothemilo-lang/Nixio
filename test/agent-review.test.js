@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import {
   applyAcceptedChanges,
+  buildReviewPreview,
   changeWithinScope,
   clonePagesForDraft,
   createReviewSession,
@@ -414,4 +415,101 @@ test("a partial accept leaves the other rows open and reject marks only the chos
   assert.deepEqual(session.changes.map((change) => change.status), ["applied", "rejected", "pending"])
   assert.equal(page.boxes[0].text, "Mới")
   assert.equal(page.boxes[0].size, 24)
+})
+
+test("review refuses a replaced scan without cloning or altering either image", () => {
+  const original = { naturalWidth: 800, naturalHeight: 1200 }
+  const page = makePage()
+  page.image = original
+  const session = createReviewSession({ pages: [page] })
+  const draft = clonePagesForDraft([page])
+  draft[0].boxes[0].text = "AI"
+  session.add(diffPages([page], draft))
+  const replacement = { naturalWidth: 800, naturalHeight: 1200 }
+  page.image = replacement
+  assert.equal(buildReviewPreview({ pages: [page], session, pageId: page.id }), null)
+  const result = applyAcceptedChanges({ pages: [page], session })
+  assert.equal(result.applied.length, 0)
+  assert.equal(result.conflicted.length, 1)
+  assert.equal(page.image, replacement)
+  page.image = original
+  assert.equal(applyAcceptedChanges({ pages: [page], session }).applied.length, 1)
+})
+
+test("review preserves manual edits to the same field but applies independent proposals", () => {
+  const page = makePage()
+  const draft = clonePagesForDraft([page])
+  draft[0].boxes[0].text = "AI"
+  draft[0].boxes[0].size = 32
+  const session = createReviewSession()
+  session.add(diffPages([page], draft))
+  page.boxes[0].text = "Manual"
+  const result = applyAcceptedChanges({ pages: [page], session })
+  assert.equal(page.boxes[0].text, "Manual")
+  assert.equal(page.boxes[0].size, 32)
+  assert.equal(result.conflicted.length, 1)
+  assert.equal(result.conflicted[0].field, "text")
+  assert.equal(result.conflicted[0].status, "pending")
+  assert.equal(result.rejected.length, 0)
+})
+
+test("stale deletions, duplicate additions and changed glossary never overwrite live work", () => {
+  const page = makePage()
+  const draft = clonePagesForDraft([page])
+  draft[0].boxes.splice(0, 1)
+  draft[0].boxes.push({ id: "new", text: "AI" })
+  const session = createReviewSession()
+  session.add(diffPages([page], draft))
+  session.add([{ id: "glossary", kind: "glossary", before: "old", after: "AI" }])
+  page.boxes[0].size = 40
+  page.boxes.push({ id: "new", text: "Manual" })
+  const glossaryField = { value: "Manual" }
+  const result = applyAcceptedChanges({ pages: [page], session, glossaryField })
+  assert.equal(result.applied.length, 0)
+  assert.equal(result.conflicted.length, 3)
+  assert.equal(page.boxes[0].size, 40)
+  assert.equal(page.boxes.at(-1).text, "Manual")
+  assert.equal(glossaryField.value, "Manual")
+})
+
+test("a review cannot apply to another project even when page and box IDs match", () => {
+  const page = makePage()
+  const draft = clonePagesForDraft([page])
+  draft[0].boxes[0].text = "AI"
+  const session = createReviewSession({ projectId: "original" })
+  session.add(diffPages([page], draft))
+  const result = applyAcceptedChanges({ pages: [page], session, projectId: "different" })
+  assert.equal(result.applied.length, 0)
+  assert.equal(result.conflicted.length, 1)
+  assert.equal(page.boxes[0].text, "Cũ")
+})
+
+
+test("drafts share original scans just like editor history instead of cloning image objects", () => {
+  const page = makePage()
+  const originalImage = { decode() {} }
+  const originalFile = { name: "original.png" }
+  Object.assign(page, { originalImage, originalFile, originalUrl: "blob:original" })
+  const [draft] = clonePagesForDraft([page])
+  assert.equal(draft.originalImage, originalImage)
+  assert.equal(draft.originalFile, originalFile)
+  assert.equal(draft.originalUrl, "blob:original")
+  assert.notEqual(draft.boxes, page.boxes)
+})
+
+test("visual review builds a proposal with the shared scan without changing live state or decisions", () => {
+  const page = makePage()
+  const draft = clonePagesForDraft([page])
+  draft[0].boxes[0].text = "AI"
+  const session = createReviewSession({ projectId: "p" })
+  session.add(diffPages([page], draft))
+  const preview = buildReviewPreview({ pages: [page], session, pageId: page.id, projectId: "p" })
+  assert.equal(preview.page, page)
+  assert.equal(preview.proposedPage.image, page.image)
+  assert.equal(preview.proposedPage.boxes[0].text, "AI")
+  assert.equal(page.boxes[0].text, "Cũ")
+  assert.equal(session.changes[0].status, "pending")
+  page.boxes[0].text = "Manual"
+  assert.equal(buildReviewPreview({ pages: [page], session, pageId: page.id, projectId: "p" }), null)
+  assert.equal(buildReviewPreview({ pages: [page], session, pageId: page.id, projectId: "other" }), null)
 })
