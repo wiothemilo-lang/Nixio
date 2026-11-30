@@ -5,6 +5,8 @@
 // controller turns a reviewed session into live state. Rejected changes are remembered per
 // project so an identical proposal is surfaced instead of being silently applied again.
 
+import { copyEditor } from "./history.js"
+
 // Every box field a tool may rewrite. Order is the order the review card lists them in.
 export const CHANGE_FIELDS = [
   "text", "size", "font", "color", "align",
@@ -50,16 +52,7 @@ const CHANGE_STATUSES = ["pending", "accepted", "applied", "rejected"]
 // A draft is a throwaway copy of the pages a write tool mutates. Images, files and object URLs
 // stay shared so a draft never duplicates a page bitmap.
 export function clonePagesForDraft(pages = []) {
-  return (pages ?? []).map((page) => {
-    const { image, file, url, ...data } = page ?? {}
-    let copy
-    try {
-      copy = structuredClone(data)
-    } catch {
-      copy = JSON.parse(JSON.stringify(data ?? {}))
-    }
-    return { ...copy, image, file, url }
-  })
+  return copyEditor({ pages: pages ?? [] }).pages
 }
 
 function sameValue(a, b) {
@@ -201,8 +194,9 @@ export function describeChange(change) {
 }
 
 /** Collects the changes of one AI turn until the user reviews them. */
-export function createReviewSession({ turnId = "", at = Date.now() } = {}) {
+export function createReviewSession({ turnId = "", projectId = null, pages = null, at = Date.now() } = {}) {
   const changes = []
+  const images = pages ? new Map(pages.map((page) => [page.id, page.image])) : null
 
   const find = (id) => changes.find((change) => change.id === id) ?? null
   const summary = () => {
@@ -216,8 +210,12 @@ export function createReviewSession({ turnId = "", at = Date.now() } = {}) {
 
   return {
     turnId,
+    projectId,
     at,
     changes,
+    matchesPage(page) {
+      return !images || Boolean(page && images.has(page.id) && images.get(page.id) === page.image)
+    },
     /** Adds staged changes, collapsing repeats of the same field into one row. */
     add(list = []) {
       for (const incoming of list ?? []) {
@@ -291,6 +289,23 @@ function pageOf(pages, pageId) {
   return (pages ?? []).find((page) => page.id === pageId) ?? null
 }
 
+function unchanged(left, right) {
+  if (left === right) return true
+  if (!left || !right || typeof left !== "object" || typeof right !== "object") return sameValue(left, right)
+  const keys = new Set([...Object.keys(left), ...Object.keys(right)])
+  return [...keys].every((key) => unchanged(left[key], right[key]))
+}
+
+function reviewConflict(pages, change, glossaryField) {
+  if (change.kind === "glossary") return !glossaryField || !sameValue(glossaryField.value, change.before)
+  const page = pageOf(pages, change.pageId)
+  if (!page) return true
+  const box = page.boxes?.find((item) => item.id === change.boxId)
+  if (change.kind === "added") return Boolean(box)
+  if (!box) return true
+  return change.kind === "removed" ? !unchanged(box, change.before) : !sameValue(box[change.field], change.before)
+}
+
 function applyOne(pages, change, glossaryField) {
   if (change.kind === "glossary") {
     if (!glossaryField) return false
@@ -326,11 +341,17 @@ function applyOne(pages, change, glossaryField) {
  * "every change that is not already rejected". Rows that were not chosen are marked rejected so
  * the caller can record them and the card can show the final state of each row.
  */
-export function applyAcceptedChanges({ pages = [], session, ids = null, glossaryField = null, rejectOthers = true } = {}) {
+export function applyAcceptedChanges({ pages = [], session, ids = null, glossaryField = null, rejectOthers = true, projectId = null } = {}) {
   const wanted = ids ? new Set(ids) : null
   const applied = []
   const rejected = []
-  if (!session) return { applied, rejected }
+  const conflicted = []
+  if (!session) return { applied, rejected, conflicted }
+  const wrongProject = session.projectId != null && session.projectId !== projectId
+  // Check the whole batch before applying any row; a deletion may share a box with another row.
+  const conflicts = new Set(session.changes.filter((change) => wrongProject
+    || (change.kind !== "glossary" && session.matchesPage?.(pageOf(pages, change.pageId)) === false)
+    || reviewConflict(pages, change, glossaryField)))
   for (const change of session.changes) {
     if (change.status === "applied") continue
     const chosen = wanted ? wanted.has(change.id) : change.status !== "rejected"
@@ -341,6 +362,12 @@ export function applyAcceptedChanges({ pages = [], session, ids = null, glossary
       rejected.push(change)
       continue
     }
+    if (conflicts.has(change)) {
+      change.conflict = true
+      conflicted.push(change)
+      continue
+    }
+    change.conflict = false
     if (applyOne(pages, change, glossaryField)) {
       change.status = "applied"
       applied.push(change)
@@ -349,7 +376,24 @@ export function applyAcceptedChanges({ pages = [], session, ids = null, glossary
       rejected.push(change)
     }
   }
-  return { applied, rejected }
+  return { applied, rejected, conflicted }
+}
+
+export function buildReviewPreview({ pages = [], session, pageId, ids = null, projectId = null } = {}) {
+  const page = pageOf(pages, pageId)
+  if (!page || !session || session.matchesPage?.(page) === false || (session.projectId != null && session.projectId !== projectId)) return null
+  const wanted = ids ? new Set(ids) : null
+  const changes = session.changes.filter((change) => change.pageId === pageId
+    && ["pending", "accepted"].includes(change.status) && (!wanted || wanted.has(change.id)))
+  if (!changes.length) return null
+  const [proposedPage] = clonePagesForDraft([page])
+  const result = applyAcceptedChanges({
+    pages: [proposedPage],
+    session: { projectId, changes: structuredClone(changes) },
+    projectId,
+  })
+  if (!result.applied.length || result.conflicted.length) return null
+  return { projectId, page, proposedPage }
 }
 
 // --- Rejection memory -------------------------------------------------------------------------
