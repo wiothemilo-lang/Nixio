@@ -1,8 +1,9 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { redrawLayout } from "../src/redraw.js"
+import { EditHistory } from "../src/history.js"
 
-function installCanvasMocks(redrawTexture, { native, paperSpeckles = false } = {}) {
+function installCanvasMocks(redrawTexture, { native, paperSpeckles = false, drawImage = () => {} } = {}) {
   const originalDocument = globalThis.document
   const originalImageData = globalThis.ImageData
   const originalDesktop = globalThis.khungThoaiDesktop
@@ -22,7 +23,7 @@ function installCanvasMocks(redrawTexture, { native, paperSpeckles = false } = {
         height: 0,
         getContext() {
           return {
-            drawImage() {},
+            drawImage,
             getImageData: (_x, _y, w, h) => {
               const data = new Uint8ClampedArray(w * h * 4)
               for (let index = 0; index < data.length; index += 4) {
@@ -229,3 +230,56 @@ test("preview and export layouts share the same canvas fallback when workers are
   assert.equal(preview.patches.length, 1)
   assert.equal(exported.patches.length, 1)
 })
+
+test("queued redraws retain their source image when the page image changes and undo reuses the original cache", async (t) => {
+  const sampledImages = []
+  let calls = 0
+  const restore = installCanvasMocks(async ({ inner }) => {
+    calls++
+    return patchBytes(inner)
+  }, { drawImage: (image) => sampledImages.push(image) })
+  t.after(restore)
+
+  const image = freshImage()
+  const replacement = { naturalWidth: 400, naturalHeight: 400 }
+  const page = cleanupPage(image, "auto")
+  const editor = { pages: [page] }
+  const history = new EditHistory()
+  history.record(editor)
+  const original = redrawLayout(page)
+  page.image = replacement
+  const changed = redrawLayout(page)
+  await Promise.all([original.pending, changed.pending])
+
+  assert.deepEqual(sampledImages, [image, replacement])
+  assert.equal(original.patches[0].left, 20)
+  assert.equal(changed.patches[0].left, 40)
+  const restored = history.undo(editor)
+  assert.equal(restored.pages[0].image, image)
+  assert.equal(redrawLayout(restored.pages[0]), original)
+  const redone = history.redo(restored)
+  assert.equal(redrawLayout(redone.pages[0]), changed)
+  assert.equal(calls, 2, "undo and redo must reuse the patch for the matching image")
+})
+
+for (const key of [null, "cleanupRect", "originalBox"]) {
+  test(`queued redraws copy ${key ?? "box"} geometry before mutation and undo`, async (t) => {
+    const restore = installCanvasMocks(async ({ inner }) => patchBytes(inner))
+    t.after(restore)
+    const box = { x: .125, y: .25, w: .25, h: .125, cleanup: true }
+    if (key) box[key] = { x: box.x, y: box.y, w: box.w, h: box.h }
+    const rectangle = key ? box[key] : box
+    const page = { image: freshImage(), boxes: [box] }
+    const editor = { pages: [page] }
+    const history = new EditHistory()
+    history.record(editor)
+    const layout = redrawLayout(page)
+    Object.assign(rectangle, { x: .5, y: .5, w: .125, h: .25 })
+    await layout.pending
+
+    const [{ left, top, patch }] = layout.patches
+    assert.deepEqual([left, top, patch.width, patch.height], [25, 50, 50, 25])
+    const restored = history.undo(editor)
+    assert.equal(redrawLayout(restored.pages[0]), layout, "undo must not reuse a patch computed with the mutated geometry")
+  })
+}
