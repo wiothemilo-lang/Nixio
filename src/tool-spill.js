@@ -100,9 +100,11 @@ export function spillToolOutput(
 export function recallSpilledOutput(store, { id, offset = 0, limit = recallDefaultLimit } = {}) {
   const value = store?.get(id)
   if (value === null || value === undefined) return null
-  const start = Math.min(Math.max(0, Math.floor(Number(offset) || 0)), value.length)
+  let start = Math.min(Math.max(0, Math.floor(Number(offset) || 0)), value.length)
+  if (start > 0 && /[\udc00-\udfff]/.test(value[start] ?? "") && /[\ud800-\udbff]/.test(value[start - 1])) start--
   const size = Math.min(recallMaxLimit, Math.max(1, Math.floor(Number(limit) || recallDefaultLimit)))
-  const text = safeSlice(value, start, start + size)
+  // A one-unit page can start on a surrogate pair. Return that whole code point so paging advances.
+  const text = safeSlice(value, start, start + size) || (start < value.length ? safeSlice(value, start, start + 2) : "")
   const end = start + text.length
   return { text, offset: start, nextOffset: end < value.length ? end : null, totalChars: value.length }
 }

@@ -81,3 +81,22 @@ test("pruneOldToolResults shortens a spilled preview but keeps its recall notice
   assert.ok(messages[0].content.length < spilled.text.length)
   assert.match(messages[0].content, /\[output spilled: id=out_1 [^\]]*recall_output[^\]]*\]$/)
 })
+
+test("recall pages advance past a surrogate pair even at a limit of one", () => {
+  const store = createSpillStore()
+  const id = store.put("A😀B😀")
+  let offset = 0
+  let text = ""
+  for (let page = 0; page < 4; page++) {
+    const result = recallSpilledOutput(store, { id, offset, limit: 1 })
+    assert.ok(result.text)
+    assert.ok(result.nextOffset === null || result.nextOffset > offset)
+    text += result.text
+    offset = result.nextOffset
+  }
+  assert.equal(offset, null)
+  assert.equal(text, "A😀B😀")
+  assert.deepEqual(recallSpilledOutput(store, { id, offset: 2, limit: 1 }), {
+    text: "😀", offset: 1, nextOffset: 3, totalChars: 6,
+  })
+})
