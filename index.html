@@ -614,6 +614,7 @@
           <p class="library-lead">Nhập danh mục JSON của bạn để tìm truyện, đọc chương và tải ảnh về.</p>
         </div>
         <div class="library-header-cta">
+          <button type="button" id="open-comic-discovery" class="button" data-i18n="library.discovery.open">AI tìm truyện raw</button>
           <label for="catalog-file" class="button primary file-label">Nhập danh mục JSON</label>
           <input id="catalog-file" type="file" accept=".json,application/json" class="sr-only">
         </div>
@@ -630,6 +631,10 @@
         <div class="library-col library-col-actions">
           <h2 class="library-subhead" data-i18n="ui.library.chapterHeading">Chương &amp; thao tác</h2>
           <label class="field" for="chapter-select">Chương<select id="chapter-select" disabled></select></label>
+          <div id="library-chapter-source" class="muted" hidden>
+            <a id="library-source-link" target="_blank" rel="noopener noreferrer" data-i18n="library.discovery.sourceLink">Xem nguồn truyện</a>
+            <p id="library-source-details"></p>
+          </div>
           <div class="form-actions library-chapter-actions">
             <button type="button" id="read-chapter" class="button primary" disabled>Đọc chương</button>
             <button type="button" id="import-chapter" class="button" disabled>Đưa vào biên tập</button>
@@ -643,6 +648,29 @@
       <div id="reader-images"></div>
     </section>
   </main>
+
+  <dialog id="comic-discovery-dialog" aria-labelledby="comic-discovery-title">
+    <h2 id="comic-discovery-title" data-i18n="library.discovery.open">AI tìm truyện raw</h2>
+    <form id="comic-discovery-form" class="discovery-form">
+      <label class="field" for="comic-discovery-query">
+        <span data-i18n="library.discovery.query">Tên truyện, thể loại hoặc ngôn ngữ</span>
+        <input id="comic-discovery-query" type="search" required maxlength="160">
+      </label>
+      <label class="field" for="comic-discovery-source">
+        <span data-i18n="library.discovery.source">URL danh mục JSON từ nguồn được phép</span>
+        <input id="comic-discovery-source" type="url" placeholder="https://" required maxlength="2048">
+      </label>
+      <label class="choice">
+        <input id="comic-discovery-permission" type="checkbox" required>
+        <span data-i18n="library.discovery.permission">Nguồn này cho phép mình tải ảnh truyện tự động.</span>
+      </label>
+      <p id="comic-discovery-status" class="muted" role="status"></p>
+      <div class="form-actions">
+        <button id="comic-discovery-submit" type="submit" class="button primary" data-i18n="library.discovery.search">Tìm và đề xuất</button>
+        <button id="close-comic-discovery" type="button" class="button" data-i18n="dialog.close">Đóng</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="project-library">
     <h2 data-i18n="projectLibrary.title">Dự án gần đây và phục hồi</h2>

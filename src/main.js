@@ -1888,7 +1888,7 @@ async function openImage(file) {
   }
 }
 
-async function importPages(files, { signal } = {}) {
+async function importPages(files, { signal, requireAll = false } = {}) {
   if (projectBusy() || signal?.aborted) return []
   commitLiveFormCheckpoint()
   state.importing = true
@@ -1907,7 +1907,7 @@ async function importPages(files, { signal } = {}) {
         rejected.push(file.name)
       }
     }
-    if (signal?.aborted) return []
+    if (signal?.aborted || (requireAll && rejected.length)) return []
     if (loaded.length) checkpoint(undefined, { label: `Thêm ${loaded.length} ảnh vào chương`, kind: "page" })
     state.pages.push(...loaded)
     // Clear the importing flag before the post-import render so controls (including the layer stack)
@@ -2044,11 +2044,17 @@ dropzone.ondrop = (event) => {
   dropzone.classList.remove("dragging")
   importPages([...event.dataTransfer.files])
 }
-setupLibrary(async (files) => {
-  const pages = await importPages(files)
-  if (!pages.length) throw new Error("Không còn chỗ hoặc không đọc được ảnh.")
+setupLibrary(async (files, { remote, target } = {}) => {
+  if (remote && target !== state.projectId) throw new Error("importFailed")
+  const pages = await importPages(files, { requireAll: remote })
+  if (!pages.length) throw new Error(remote ? "importFailed" : "Không còn chỗ hoặc không đọc được ảnh.")
   selectPage(pages[0])
   location.hash = "editor"
+}, {
+  t,
+  searchConfig: () => chat?.readSearchConfig(),
+  rankComics: (query, candidates, signal) => chat?.rankComics(query, candidates, signal),
+  getImportTarget: () => state.projectId,
 })
 
 byId("prev-page").onclick = () => changePage(-1)

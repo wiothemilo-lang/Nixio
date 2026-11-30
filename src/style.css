@@ -3435,6 +3435,19 @@ details > summary:hover::after {
   height: 32px;
 }
 
+.discovery-form {
+  display: grid;
+  gap: 12px;
+}
+
+.discovery-form p {
+  margin: 0;
+}
+
+#library-chapter-source {
+  overflow-wrap: anywhere;
+}
+
 /* Reader Mode */
 .reader {
   min-height: calc(100dvh - var(--header-h, 48px));
