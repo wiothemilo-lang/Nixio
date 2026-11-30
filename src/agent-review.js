@@ -201,7 +201,7 @@ export function describeChange(change) {
 }
 
 /** Collects the changes of one AI turn until the user reviews them. */
-export function createReviewSession({ turnId = "", at = Date.now() } = {}) {
+export function createReviewSession({ turnId = "", projectId = null, at = Date.now() } = {}) {
   const changes = []
 
   const find = (id) => changes.find((change) => change.id === id) ?? null
@@ -216,6 +216,7 @@ export function createReviewSession({ turnId = "", at = Date.now() } = {}) {
 
   return {
     turnId,
+    projectId,
     at,
     changes,
     /** Adds staged changes, collapsing repeats of the same field into one row. */
@@ -291,6 +292,23 @@ function pageOf(pages, pageId) {
   return (pages ?? []).find((page) => page.id === pageId) ?? null
 }
 
+function unchanged(left, right) {
+  if (left === right) return true
+  if (!left || !right || typeof left !== "object" || typeof right !== "object") return sameValue(left, right)
+  const keys = new Set([...Object.keys(left), ...Object.keys(right)])
+  return [...keys].every((key) => unchanged(left[key], right[key]))
+}
+
+function reviewConflict(pages, change, glossaryField) {
+  if (change.kind === "glossary") return !glossaryField || !sameValue(glossaryField.value, change.before)
+  const page = pageOf(pages, change.pageId)
+  if (!page) return true
+  const box = page.boxes?.find((item) => item.id === change.boxId)
+  if (change.kind === "added") return Boolean(box)
+  if (!box) return true
+  return change.kind === "removed" ? !unchanged(box, change.before) : !sameValue(box[change.field], change.before)
+}
+
 function applyOne(pages, change, glossaryField) {
   if (change.kind === "glossary") {
     if (!glossaryField) return false
@@ -326,11 +344,15 @@ function applyOne(pages, change, glossaryField) {
  * "every change that is not already rejected". Rows that were not chosen are marked rejected so
  * the caller can record them and the card can show the final state of each row.
  */
-export function applyAcceptedChanges({ pages = [], session, ids = null, glossaryField = null, rejectOthers = true } = {}) {
+export function applyAcceptedChanges({ pages = [], session, ids = null, glossaryField = null, rejectOthers = true, projectId = null } = {}) {
   const wanted = ids ? new Set(ids) : null
   const applied = []
   const rejected = []
-  if (!session) return { applied, rejected }
+  const conflicted = []
+  if (!session) return { applied, rejected, conflicted }
+  const wrongProject = session.projectId !== null && session.projectId !== projectId
+  // Check the whole batch before applying any row; a deletion may share a box with another row.
+  const conflicts = new Set(session.changes.filter((change) => wrongProject || reviewConflict(pages, change, glossaryField)))
   for (const change of session.changes) {
     if (change.status === "applied") continue
     const chosen = wanted ? wanted.has(change.id) : change.status !== "rejected"
@@ -341,6 +363,12 @@ export function applyAcceptedChanges({ pages = [], session, ids = null, glossary
       rejected.push(change)
       continue
     }
+    if (conflicts.has(change)) {
+      change.conflict = true
+      conflicted.push(change)
+      continue
+    }
+    change.conflict = false
     if (applyOne(pages, change, glossaryField)) {
       change.status = "applied"
       applied.push(change)
@@ -349,7 +377,7 @@ export function applyAcceptedChanges({ pages = [], session, ids = null, glossary
       rejected.push(change)
     }
   }
-  return { applied, rejected }
+  return { applied, rejected, conflicted }
 }
 
 // --- Rejection memory -------------------------------------------------------------------------
