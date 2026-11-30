@@ -1,6 +1,6 @@
 import { TOOL_APPROVAL_REJECTED, TOOL_APPROVAL_UNAVAILABLE } from "./agent-pipeline.js"
 import { autoFitBox as defaultAutoFitBox, clamp, makeBox as defaultMakeBox, textOverflows as defaultTextOverflows } from "./canvas.js"
-import { clonePagesForDraft, describeChange, diffGlossaryChange, diffPages, isRejectedChange } from "./agent-review.js"
+import { changeWithinScope, clonePagesForDraft, describeChange, diffGlossaryChange, diffPages, isRejectedChange } from "./agent-review.js"
 import { lintChapter } from "./linter.js"
 import {
   findTerm,
@@ -176,6 +176,8 @@ export function createAgentTools({
   let currentPlan = null
   let reviewSession = null
   let reviewRejections = []
+  // Edit mode's write boundary (agent-mentions `resolveMentionScope`); null means unrestricted.
+  let reviewScope = null
   // Set while a write tool runs against a draft: nothing may reach the live editor or the history
   // until the user accepts the change, so every mutating callback is muted.
   let draft = null
@@ -1397,6 +1399,13 @@ export function createAgentTools({
     const changes = diffPages(livePages, working.pages, { toolName: tool.name, toolCallId: callId })
     const glossaryChange = draftField ? diffGlossaryChange(glossaryField.value, draftField.value, { toolName: tool.name, toolCallId: callId }) : null
     if (glossaryChange) changes.push(glossaryChange)
+    // The scope is checked on the real difference rather than on tool arguments, so every write
+    // tool (bulk replace, autofit, presets) is held to the same boundary without per-tool rules.
+    const outside = changes.filter((change) => !changeWithinScope(reviewScope, change))
+    if (outside.length) {
+      const sample = outside.slice(0, 3).map((change) => describeChange(change)).join("; ")
+      throw new Error(`Chế độ Sửa (Edit): ${outside.length} thay đổi nằm ngoài phạm vi người dùng đã chọn nên không được đề xuất (${sample}). Chỉ sửa đúng đối tượng trong edit_scope.`)
+    }
     for (const change of changes) change.blocked = isRejectedChange(reviewRejections, change)
     reviewSession?.add(changes)
 
@@ -1474,15 +1483,19 @@ export function createAgentTools({
       currentPlan = null
     },
     // Opens the review window for one turn. Until endReview() every write tool stages its effect
-    // instead of applying it; `rejections` is the project's memory of refused changes.
-    beginReview(session, { rejections = [] } = {}) {
+    // instead of applying it; `rejections` is the project's memory of refused changes. `scope`
+    // (Edit mode) rejects any staged write whose difference leaves the user's chosen targets; it
+    // only exists alongside a session, because the check runs on the staged difference.
+    beginReview(session, { rejections = [], scope = null } = {}) {
       reviewSession = session ?? null
       reviewRejections = Array.isArray(rejections) ? rejections : []
+      reviewScope = reviewSession && scope && typeof scope === "object" ? scope : null
       return Boolean(reviewSession)
     },
     endReview() {
       reviewSession = null
       reviewRejections = []
+      reviewScope = null
     },
     isReviewing() {
       return Boolean(reviewSession)
