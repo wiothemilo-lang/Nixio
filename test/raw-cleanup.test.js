@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
+import { cleanupStrengthPercent } from "../src/raw-cleanup.js"
+
 const width = 8
 const height = 8
 const pixels = new Uint8ClampedArray(width * height * 4).fill(255)
@@ -59,6 +61,16 @@ function installWorker(t, { reply = false } = {}) {
   }
   return workers
 }
+
+test("a strength field that is missing or unreadable falls back to 70%", () => {
+  for (const value of [undefined, null, "", NaN, "abc", Infinity, {}]) {
+    assert.equal(cleanupStrengthPercent(value), 70)
+  }
+  assert.equal(cleanupStrengthPercent(0), 0)
+  assert.equal(cleanupStrengthPercent(100), 100)
+  assert.equal(cleanupStrengthPercent("12"), 12)
+  assert.equal(cleanupStrengthPercent(undefined, 40), 40)
+})
 
 test("a worker message that cannot be deserialized settles the raw cleanup instead of hanging it", async (t) => {
   installCanvas(t)

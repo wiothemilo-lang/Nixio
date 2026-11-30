@@ -50,7 +50,7 @@ import { translationLabel } from "./translation.js"
 import { resumePending } from "./incremental-translation.js"
 import { allFonts, loadCustomFont, registerFontName, restoreCustomFonts } from "./fonts.js"
 import { alignBoxes, distributeBoxes, duplicateBox, reorderBox } from "./tools.js"
-import { cleanRawPageImage, cleanRawPixels, despeckleRadius } from "./raw-cleanup.js"
+import { cleanRawPageImage, cleanRawPixels, cleanupStrengthPercent, despeckleRadius } from "./raw-cleanup.js"
 import { createNotificationCenter } from "./notifications.js"
 import {
   APP_VERSION,
@@ -1486,10 +1486,7 @@ async function runCleanRawChapter(options = { strength: 0.7, denoise: true, shar
 const rawDialog = byId("raw-cleanup-dialog")
 let rawPreviewSource = null
 function readRawDialogOptions() {
-  // `??` cannot catch a missing field, because `Number(undefined)` is already a number: the cleaner
-  // would receive NaN strength and turn the page into NaN pixels.
-  const rawStrength = Number(byId("raw-strength")?.value)
-  const strength = clamp((Number.isFinite(rawStrength) ? rawStrength : 70) / 100, 0, 1)
+  const strength = clamp(cleanupStrengthPercent(byId("raw-strength")?.value) / 100, 0, 1)
   return {
     strength,
     denoise: Boolean(byId("raw-denoise")?.checked),
