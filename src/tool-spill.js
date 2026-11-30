@@ -8,11 +8,15 @@ export const recallOutputToolName = "recall_output"
 export const recallDefaultLimit = 6000
 export const recallMaxLimit = 12000
 
+function splitsSurrogatePair(text, offset) {
+  const high = text.charCodeAt(offset - 1)
+  const low = text.charCodeAt(offset)
+  return high >= 0xD800 && high <= 0xDBFF && low >= 0xDC00 && low <= 0xDFFF
+}
+
 function safeSlice(text, start, end) {
-  let from = start
-  let to = end
-  if (from > 0 && /[\uDC00-\uDFFF]/.test(text[from] ?? "")) from++
-  if (to < text.length && /[\uD800-\uDBFF]/.test(text[to - 1] ?? "")) to--
+  const from = splitsSurrogatePair(text, start) ? start + 1 : start
+  const to = splitsSurrogatePair(text, end) ? end - 1 : end
   return text.slice(from, Math.max(from, to))
 }
 
@@ -101,10 +105,11 @@ export function recallSpilledOutput(store, { id, offset = 0, limit = recallDefau
   const value = store?.get(id)
   if (value === null || value === undefined) return null
   let start = Math.min(Math.max(0, Math.floor(Number(offset) || 0)), value.length)
-  if (start > 0 && /[\udc00-\udfff]/.test(value[start] ?? "") && /[\ud800-\udbff]/.test(value[start - 1])) start--
+  if (splitsSurrogatePair(value, start)) start--
   const size = Math.min(recallMaxLimit, Math.max(1, Math.floor(Number(limit) || recallDefaultLimit)))
+  let end = Math.min(start + size, value.length)
   // A one-unit page can start on a surrogate pair. Return that whole code point so paging advances.
-  const text = safeSlice(value, start, start + size) || (start < value.length ? safeSlice(value, start, start + 2) : "")
-  const end = start + text.length
+  if (splitsSurrogatePair(value, end)) end += end === start + 1 ? 1 : -1
+  const text = value.slice(start, end)
   return { text, offset: start, nextOffset: end < value.length ? end : null, totalChars: value.length }
 }

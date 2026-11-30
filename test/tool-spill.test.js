@@ -100,3 +100,14 @@ test("recall pages advance past a surrogate pair even at a limit of one", () => 
     text: "😀", offset: 1, nextOffset: 3, totalChars: 6,
   })
 })
+
+test("recall preserves unpaired UTF-16 code units and their offsets", () => {
+  const store = createSpillStore()
+  const id = store.put("A\uDC00\uD800B")
+  assert.deepEqual(recallSpilledOutput(store, { id, offset: 1, limit: 1 }), {
+    text: "\uDC00", offset: 1, nextOffset: 2, totalChars: 4,
+  })
+  assert.deepEqual(recallSpilledOutput(store, { id, offset: 2, limit: 1 }), {
+    text: "\uD800", offset: 2, nextOffset: 3, totalChars: 4,
+  })
+})
