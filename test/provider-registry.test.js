@@ -38,8 +38,8 @@ function providerEntry(overrides = {}) {
 }
 
 test("the built-in providers are described with endpoint, credential, models and capabilities", () => {
-  assert.deepEqual(providerRegistry.ids(), ["gemini", "openai"])
-  assert.equal(providerRegistry.size, 2)
+  assert.deepEqual(providerRegistry.ids(), ["gemini", "openai", "anthropic", "chatgpt"])
+  assert.equal(providerRegistry.size, 4)
 
   const gemini = providerRegistry.get("gemini")
   assert.equal(gemini.label, "Gemini")
@@ -67,6 +67,8 @@ test("the built-in providers are described with endpoint, credential, models and
   assert.deepEqual(PROVIDER_SHAPES, {
     gemini: { endpointKind: "fixed", pruneShape: "gemini" },
     openai: { endpointKind: "user", pruneShape: "openai" },
+    anthropic: { endpointKind: "fixed", pruneShape: "openai" },
+    responses: { endpointKind: "fixed", pruneShape: "openai" },
   })
   assert.deepEqual(ENDPOINT_KINDS, ["fixed", "user"])
 })
@@ -76,11 +78,13 @@ test("resolve keeps the Gemini fallback for an absent or unknown provider", () =
   assert.equal(resolveProvider({ provider: "gemini" }).id, "gemini")
   assert.equal(resolveProvider({}).id, "gemini")
   assert.equal(resolveProvider(undefined).id, "gemini")
-  assert.equal(resolveProvider({ provider: "anthropic" }).id, "gemini")
+  assert.equal(resolveProvider({ provider: "bedrock" }).id, "gemini")
+  assert.equal(resolveProvider({ provider: "anthropic" }).id, "anthropic")
+  assert.equal(resolveProvider({ provider: "chatgpt" }).id, "chatgpt")
   assert.equal(resolveProvider("openai").id, "openai")
   assert.equal(providerRegistry.has("gemini"), true)
-  assert.equal(providerRegistry.has("anthropic"), false)
-  assert.equal(providerRegistry.get("anthropic"), null)
+  assert.equal(providerRegistry.has("bedrock"), false)
+  assert.equal(providerRegistry.get("bedrock"), null)
 })
 
 test("model lists come from the registry instead of a table in each adapter", () => {
@@ -91,7 +95,12 @@ test("model lists come from the registry instead of a table in each adapter", ()
 
   assert.deepEqual(providerModels("openai", { llmModel: "qwen2.5:7b" }), ["qwen2.5:7b"])
   assert.throws(() => providerModels("openai", {}), /Hãy nhập tên Model LLM ở mục Dịch ảnh & LLM/)
-  assert.deepEqual(providerModels("anthropic", {}), [])
+  assert.deepEqual(providerModels("bedrock", {}), [])
+  assert.deepEqual(providerModels("anthropic", {}), ["claude-sonnet-5-5"])
+  assert.deepEqual(providerModels("anthropic", { anthropicModel: "claude-opus-5-5" }), ["claude-opus-5-5"])
+  assert.deepEqual(providerModels("anthropic", { anthropicModel: "bad model/../" }), ["claude-sonnet-5-5"])
+  assert.deepEqual(providerModels("chatgpt", {}), [])
+  assert.deepEqual(providerModels("chatgpt", { chatgptModel: "gpt-6.2-sol" }), ["gpt-6.2-sol"])
 })
 
 test("labels keep the wording each surface already showed", () => {
@@ -151,7 +160,7 @@ test("registration rejects a provider that cannot work", () => {
   assert.throws(() => createProviderRegistry([providerEntry({ callStep: null })]), /has no step handler/)
   assert.throws(() => createProviderRegistry([providerEntry({ prepareCredential: null })]), /has no credential handler/)
   assert.throws(() => createProviderRegistry([providerEntry({ models: {} })]), /needs a model list resolver/)
-  assert.throws(() => createProviderRegistry([providerEntry({ shape: "anthropic" })]), /unknown transport shape/)
+  assert.throws(() => createProviderRegistry([providerEntry({ shape: "carrier-pigeon" })]), /unknown transport shape/)
 
   // Endpoint type mismatch: the transport owns the destination, so the two must agree.
   assert.throws(
