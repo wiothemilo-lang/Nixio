@@ -26,7 +26,7 @@ Nixio là dự án độc lập, lấy cảm hứng từ Lilyzono; workspace the
 | **Kế toán token & chi phí**: ghi token thật từ API (kèm ước lượng khi thiếu), bảng giá USD/1M token do người dùng tự nhập, tổng theo model/phiên/trang, cảnh báo theo % hạn mức và **chặn gọi khi vượt hạn mức** | Có | Có |
 | **Thư viện chương** tìm và đề xuất truyện raw từ danh mục trực tuyến được phép, xem trước, nhập ảnh theo thứ tự hoặc tải ZIP | Có | Có |
 | **Workspace IDE**: canvas trung tâm, thanh hoạt động, explorer/lớp, tab trang, panel dưới và Agent dock có thể thu gọn/đổi kích thước; bảng lệnh tìm kiếm không dấu; giao diện Tối/Sáng/Hệ thống | Có | Có |
-| **Đa ngôn ngữ & trợ năng**: giao diện `vi`/`en`/`ja` đổi ngay không tải lại (815 khoá, dự phòng tiếng Việt), ngày giờ theo locale; live region cho trạng thái, tên nút/ô nhập cho trình đọc màn hình và focus ring rõ ràng | Có | Có |
+| **Đa ngôn ngữ & trợ năng**: giao diện `vi`/`en`/`ja` đổi ngay không tải lại (828 khoá, dự phòng tiếng Việt), ngày giờ theo locale; live region cho trạng thái, tên nút/ô nhập cho trình đọc màn hình và focus ring rõ ràng | Có | Có |
 | **Kiểm tra cập nhật & Trung tâm Thông báo** (kiểm tra GitHub Releases theo SemVer 2.0, ghi chú phát hành, bỏ qua phiên bản; toast có nút 1 chạm cho tràn chữ / nhắc lưu / hoàn tác AI / trạng thái mạng) | Có | Có (qua Electron IPC bảo mật & mở liên kết HTTPS ngoài) |
 | OCR cục bộ offline (Tesseract, tiền xử lý phóng lớn/giảm nhiễu/xoay 0–270°, chữ dọc Nhật `jpn_vert`, gom dòng & cửa sổ duyệt kết quả có độ tin cậy) | — | Có |
 | Tìm & thay thế toàn chương, xuất kịch bản (`TXT` / `CSV` / `JSON`), **Glossary & QA Linter 0-token** + rà trước khi xuất (**Export Preflight**) | Có | Có |
@@ -171,7 +171,7 @@ Nixio/
 │   ├── agent-review.js, agent-replay.js, token-accounting.js  # Duyệt từng thay đổi (diff trên bản nháp), ghi/phát lại lượt chạy & sổ token/chi phí kèm hạn mức
 │   ├── web-search.js           # Client tìm kiếm web & chuẩn hóa nội dung an toàn
 │   ├── notifications.js        # NotificationStore & Trung tâm Thông báo + Toast có nút hành động
-│   ├── updater.js              # Kiểm tra cập nhật SemVer 2.0 (Web & Desktop)
+│   ├── updater.js              # Kiểm tra cập nhật phía web (cooldown, bỏ qua phiên bản, gọi bridge khi có)
 │   ├── project.js, history.js, web-storage.js, chat-storage.js, fonts.js, io.js, library.js, ocr.js, placement.js, native.js
 │   ├── layers.js, export-presets.js  # Stack lớp mỗi trang (cleanup/retouch/text) & 5 hồ sơ xuất nền tảng với ZIP tất định
 │   ├── page-selection.js, keyboard-geometry.js, compare.js, focus.js, live-region.js  # Chọn nhiều trang, điều khiển khung bằng phím, so sánh gốc, focus & live region
@@ -182,7 +182,8 @@ Nixio/
 │   ├── native-worker.cjs, worker.cjs, task-queue.cjs, project-files.cjs, recovery-catalog.cjs
 │   ├── credential-store.cjs, credential-ipc.cjs, provider-transport.cjs  # Kho khóa safeStorage & transport provider trong main process (không nhận URL/method/header từ renderer)
 │   ├── web-search.cjs          # DuckDuckGo + Jisho + Wikipedia (DNS IP Pinning chống SSRF/DNS Rebinding & decompression bomb)
-│   ├── updater.cjs             # Kiểm tra GitHub Releases API phía tiến trình chính
+│   ├── updater.cjs, update-download.cjs, core-update.cjs, core-package.cjs, bootstrap.cjs  # Kiểm tra bản phát hành, tải & kiểm tra SHA-256, chọn gói nhẹ trong hồ sơ, khoá phiên bản lõi và tự quay về bản trước
+│   ├── updater-core.mjs        # ESM dùng chung với renderer: SemVer 2.0, allowlist URL GitHub, digest, trần 40 tệp
 │   └── assets/
 │       ├── icon.svg                        # Icon vector ứng dụng
 │       ├── entitlements.mac.plist          # Hardened Runtime entitlements cho .app macOS
@@ -319,9 +320,10 @@ Nixio/
 - **Kiểm tra cập nhật & Trung tâm Thông báo**:
   - Bấm **Cập nhật** trên thanh tiêu đề (hoặc để app tự kiểm tra âm thầm 24 giờ/lần khi khởi động) để so sánh SemVer 2.0 với GitHub Releases (`wiothemilo-lang/Nixio`), xem ghi chú phát hành, danh sách tệp tải và tùy chọn **Bỏ qua bản này**.
   - Trên Desktop, chọn **Tải và kiểm tra** cho gói phù hợp hệ điều hành và kiến trúc. Nixio tải vào tệp tạm, kiểm tra kích thước và SHA-256 từ GitHub Releases rồi mới công bố gói. Có thể hủy tải và thử lại.
-  - Trên Windows và Linux x64, khi bản mới dùng cùng Electron, chọn **Tải bản cập nhật nhẹ**, rồi **Sao lưu và khởi động lại**. Nixio giữ Electron, gói OCR và ứng dụng đã cài. Bản cập nhật chỉ thay mã ứng dụng và bộ xử lý ảnh trong hồ sơ người dùng.
+  - Trên Windows, macOS và Linux (x64 hoặc arm64), khi bản mới dùng cùng Electron, chọn **Tải bản cập nhật nhẹ**, rồi **Sao lưu và khởi động lại**. Nixio giữ Electron, gói OCR và ứng dụng đã cài. Bản cập nhật chỉ thay mã ứng dụng và bộ xử lý ảnh trong hồ sơ người dùng.
+  - Gói nhẹ phải khớp chữ ký Ed25519 của khoá phát hành đã commit (`desktop/release-key.pub`) ngoài SHA-256: bản bị thay byte, ký bằng khoá khác hoặc không có chữ ký thì Nixio chỉ mở thư mục cài đặt và nói rõ lý do.
   - Nixio đọc lại bản sao dự án trước khi cập nhật, kể cả thay đổi chưa lưu thủ công. Ứng dụng mở lại dự án từ bản sao sau khi khởi động lại và tự quay về bản chạy được nếu bản mới khởi động lỗi. Dùng **Cập nhật → Sao lưu và quay về phiên bản trước** để quay lại thủ công, kể cả khi mạng bị ngắt.
-  - Bản đầu tiên hỗ trợ cập nhật nhẹ cần được cài bằng gói đầy đủ. macOS và các bản thay Electron vẫn dùng **Sao lưu và mở thư mục cài đặt** để cài gói đúng nền tảng. Sau cập nhật nhẹ, trình quản lý gói của hệ điều hành vẫn ghi phiên bản của gói đã cài. Phiên bản thực tế hiển thị trong Nixio.
+  - Bản đầu tiên hỗ trợ cập nhật nhẹ cần được cài bằng gói đầy đủ; bản thay Electron (hoặc thay bộ OCR đi kèm) vẫn dùng **Sao lưu và mở thư mục cài đặt** để cài gói đúng nền tảng. Sau cập nhật nhẹ, trình quản lý gói của hệ điều hành vẫn ghi phiên bản của gói đã cài. Phiên bản thực tế hiển thị trong Nixio.
   - **Trung tâm Thông báo** (nút **Thông báo** có huy hiệu chưa đọc + toast góc dưới phải tự ẩn, tạm dừng khi rê chuột): Tự động cảnh báo **khung tràn chữ** kèm nút 1 chạm **Khớp cỡ cả trang**, **nhắc lưu dự án** khi có nhiều chỉnh sửa chưa lưu ra tệp `.khungthoai`, báo hoàn tất xuất/dịch hàng loạt, báo chỉnh sửa của Trợ lý AI kèm nút **Hoàn tác**, phát hiện mất/có lại kết nối mạng và nhắc bản tự lưu phục hồi.
 
 ### 6. Dự án `.khungthoai`, tự lưu và xuất tệp
@@ -337,7 +339,7 @@ Nixio/
 ### 7. Mẫu dự án, phong cách dịch, trợ năng & đa ngôn ngữ
 - **Mẫu dự án** (**Tệp → Mẫu dự án…**): 4 mẫu dựng sẵn — **Manga trắng đen (Nhật → Việt)**, **Manhwa (Hàn → Anh)**, **4-koma (Nhật → Việt)** và **Webtoon dọc (cắt dải)** — cộng tối đa **40 mẫu người dùng**. Một mẫu gói hướng đọc, model, ngôn ngữ nguồn/đích, ghi chú dịch, glossary, mẫu dàn chữ, font và định dạng xuất; **không bao giờ chứa kịch bản** vì đó là nội dung trang. Có thể áp dụng cho dự án đang mở, tạo dự án mới từ mẫu, lưu thiết lập hiện tại thành mẫu, đổi tên/ghi đè/xoá và **xuất/nhập JSON** để chia sẻ trong nhóm.
 - **Hướng dẫn phong cách dịch của dự án** (nút **Hướng dẫn phong cách…**): 6 nhóm quy tắc — giọng điệu/văn phong, xưng hô & đại từ, kiểu dấu ngoặc kép, cách viết hoa, xử lý SFX và ghi chú tự do. Quy tắc lưu cùng tệp dự án, tự chèn vào mọi lượt dịch và được **QA Linter 0-token** dùng để bắt dấu ngoặc sai quy tắc; công cụ `check_style_guide` cho Trợ lý AI rà cùng lúc.
-- **Đa ngôn ngữ**: ô chọn ngôn ngữ trong **Cài đặt** đổi giữa **Tiếng Việt / English / 日本語** ngay lập tức (815 khoá, dự phòng tiếng Việt, ngày giờ theo locale `vi-VN`/`en-GB`/`ja-JP`) và lưu lựa chọn trong `localStorage`. Thêm ngôn ngữ mới chỉ cần một tệp `locales/<mã>.js` + một dòng trong `locales/index.js`; test parity đọc chính `index.html` nên markup và catalogue không thể lệch. Xem [docs/i18n.md](docs/i18n.md).
+- **Đa ngôn ngữ**: ô chọn ngôn ngữ trong **Cài đặt** đổi giữa **Tiếng Việt / English / 日本語** ngay lập tức (828 khoá, dự phòng tiếng Việt, ngày giờ theo locale `vi-VN`/`en-GB`/`ja-JP`) và lưu lựa chọn trong `localStorage`. Thêm ngôn ngữ mới chỉ cần một tệp `locales/<mã>.js` + một dòng trong `locales/index.js`; test parity đọc chính `index.html` nên markup và catalogue không thể lệch. Xem [docs/i18n.md](docs/i18n.md).
 - **Trợ năng**: live region công bố thông báo trạng thái cho trình đọc màn hình, nút/ô nhập có `aria-label`/`data-i18n-aria-label`, và focus được giữ qua mỗi lần dựng lại danh sách nhờ `data-focus-key` (không nhảy về đầu trang).
 
 ---
@@ -411,7 +413,7 @@ npm run eval:agent       # Chấm output AI offline bằng fixture vàng
 - `provider-registry.test.js`, `provider-bridge.test.js`, `provider-transport.test.js`, `provider-desktop-wiring.test.js`, `credential-store.test.js`, `credential-ipc.test.js`, `credential-settings.test.js` & `credential-settings-wiring.test.js`: Registry nhà cung cấp, transport dựng request ở main process, kho `safeStorage` (handle hợp lệ, tối đa 8 KiB), hợp đồng khóa ghi-một-chiều và trạng thái trên UI.
 - `templates.test.js` & `project-templates.test.js`: 4 mẫu dựng sẵn, validate không chứa kịch bản, giới hạn 40 mẫu, áp dụng/tạo dự án mới và JSON round-trip.
 - `page-selection.test.js` & `multi-select.test.js`: Chọn dải/toggle, `Ctrl+A` trong danh sách trang, di chuyển nhóm, nhân bản trang và thanh thao tác hàng loạt.
-- `i18n.test.js`: Parity 3 catalogue (815 khoá), nội suy, fallback tiếng Việt, markup `index.html` khớp catalogue và đổi ngôn ngữ không tải lại.
+- `i18n.test.js`: Parity 3 catalogue (828 khoá), nội suy, fallback tiếng Việt, markup `index.html` khớp catalogue và đổi ngôn ngữ không tải lại.
 - `accessibility.test.js`, `focus.test.js`, `live-region-wiring.test.js`, `shortcuts.test.js` & `keyboard-geometry.test.js`: `aria-label`/live region, giữ focus qua lần dựng lại, phím tắt và điều khiển hình học khung hoàn toàn bằng bàn phím.
 - `native-framing.test.js` & `native-negotiation.test.js`: Khung KTR1 (magic, độ dài LE, giới hạn meta/payload) và thương lượng khoảng protocol kèm mã lỗi `NATIVE_PROTOCOL_INCOMPATIBLE`.
 - `release-notes.test.js`, `release-reproducible.test.js`, `release-workflow.test.js` & `ci-gates.test.js`: Ghi chú phát hành khớp tag, digest tái lập, workflow CD và cổng CI (coverage, visual, eval).

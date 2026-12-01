@@ -225,6 +225,18 @@ jobs:
         with:
           path: release-assets
           merge-multiple: true
+      - name: Sign lightweight update packages
+        env:
+          NXUPDATE_SIGNING_KEY: ${{ secrets.NXUPDATE_SIGNING_KEY }}
+        run: |
+          # Without a key the release still ships; the app then offers only the installer, which is
+          # verified by digest but not proven to come from a maintainer-held key.
+          if [ -z "$NXUPDATE_SIGNING_KEY" ]; then
+            echo "::warning::NXUPDATE_SIGNING_KEY chưa đặt — bản này không có chữ ký cho gói cập nhật nhẹ."
+            exit 0
+          fi
+          node scripts/sign-release.mjs release-assets
+          echo "SIGNED=yes" >> "$GITHUB_ENV"
       - name: Generate SHA256SUMS.txt
         working-directory: release-assets
         run: |
@@ -248,13 +260,24 @@ jobs:
             echo "No .rpm artifact was uploaded; refusing to write release notes that point at nothing."
             exit 1
           fi
+          # The core package is only built when the tag matches package.json, so the note about
+          # lightweight updates is dropped instead of advertising a package this release lacks.
+          CORE_NOTE=""
+          if ls release-assets/*.nxupdate >/dev/null 2>&1; then
+            CORE_NOTE='Trên Windows/macOS/Linux, bản Nixio đã hỗ trợ cập nhật nhẹ có thể tải gói `.nxupdate` ngay trong ứng dụng khi dùng cùng phiên bản Electron.'
+            if [ "$SIGNED" = "yes" ]; then
+              CORE_NOTE="$CORE_NOTE Gói nhẹ được ký Ed25519; ứng dụng kiểm tra chữ ký trước khi cài."
+            else
+              CORE_NOTE="$CORE_NOTE Gói nhẹ của bản này chưa được ký nên ứng dụng chỉ mở thư mục cài đặt; hãy dùng gói cài đặt đầy đủ sau khi đối chiếu SHA256SUMS.txt."
+            fi
+          fi
 
           cat << EOF > release-notes.md
           # Nixio ${TAG}
 
           Bản phát hành chính thức **Nixio ${TAG}** — ứng dụng biên tập, xóa chữ (redraw), OCR, dịch thuật và dàn thoại truyện tranh/manga với lõi xử lý ảnh **C#/.NET 10** tự chứa, hỗ trợ **Windows 10/11**, **macOS 12+ (Apple Silicon & Intel)**, **Ubuntu / Debian-based Linux** và **Fedora Linux**.
 
-          Trên Windows/Linux x64, bản Nixio đã hỗ trợ cập nhật nhẹ có thể tải gói \`.nxupdate\` ngay trong ứng dụng khi dùng cùng phiên bản Electron.
+          $CORE_NOTE
 
           ## Tải về theo hệ điều hành
 

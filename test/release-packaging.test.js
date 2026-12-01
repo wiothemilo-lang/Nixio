@@ -1,5 +1,8 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import { readFile, readdir } from "node:fs/promises"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
 import {
   buildDebianControl,
   buildDebianPostinst,
@@ -11,6 +14,23 @@ import {
   normalizeVersion,
   rpmVersionParts,
 } from "../scripts/package-release.mjs"
+
+const root = fileURLToPath(new URL("..", import.meta.url))
+
+test("the packaged app keeps every module its main process requires", async () => {
+  // The packager drops src/, so a main-process module that reaches into it loads fine in dev and
+  // dies only in the shipped app.
+  const ignore = /ignore: (\/\^.*\/),\n/.exec(await readFile(path.join(root, "scripts/desktop-build.mjs"), "utf8"))[1]
+  const excluded = new RegExp(ignore.slice(1, ignore.lastIndexOf("/")))
+  assert.equal(excluded.test("/src/updater-core.js"), true)
+  assert.equal(excluded.test("/desktop/updater-core.mjs"), false)
+
+  const directory = path.join(root, "desktop")
+  for (const file of (await readdir(directory)).filter((name) => name.endsWith(".cjs"))) {
+    const source = await readFile(path.join(directory, file), "utf8")
+    assert.doesNotMatch(source, /require\("\.\.\/src\//, file)
+  }
+})
 
 test("normalizeVersion and rpmVersionParts handle stable and prerelease semver", () => {
   assert.equal(normalizeVersion("v1.0.0"), "1.0.0")

@@ -59,6 +59,7 @@ import {
   checkAppUpdate,
   dismissUpdateVersion,
   formatBytes,
+  isCoreAsset,
   openExternalUrl,
 } from "./updater.js"
 
@@ -2594,7 +2595,7 @@ const updateProgress = byId("update-progress")
 const updateReveal = byId("update-reveal")
 const updateCancel = byId("update-cancel-download")
 const updateRollback = byId("update-rollback")
-const isCoreUpdate = (name) => name?.endsWith(".nxupdate")
+const isCoreUpdate = isCoreAsset
 let coreUpdateState = null
 const updateDesktop = globalThis.window?.khungThoaiDesktop
 const updateErrorKeys = new Set([
@@ -2727,6 +2728,7 @@ function showUpdateDialog(result) {
   byId("update-dismiss-version").hidden = !result.hasUpdate
   if (stagedUpdate) showUpdateProgress(isCoreUpdate(stagedUpdate) ? "verifiedCore" : "verified")
   else if (result.coreUpdateFailed) showUpdateProgress("coreUpdateFailed", { version: result.latestVersion })
+  else if (result.coreUnverified) showUpdateProgress("coreUnverified")
   else if (!result.ok) showUpdateProgress("checkOffline")
   syncUpdateDialog()
   if (!updateDialog.open) updateDialog.showModal()

@@ -25,7 +25,7 @@ contextBridge.exposeInMainWorld("khungThoaiDesktop", {
   fetchUrl: (url, options) => invoke("fetch-url", url, options),
   abortRequest: (id) => invoke("abort-request", id),
   appInfo: () => invoke("app-info"),
-  checkUpdate: () => invoke("check-update"),
+  checkUpdate: (force) => invoke("check-update", force === true),
   stageUpdate: (name) => invoke("update-stage", name),
   cancelUpdate: () => invoke("update-cancel"),
   revealUpdate: (name, backupId) => invoke("update-reveal", name, backupId),

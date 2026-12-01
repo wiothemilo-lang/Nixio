@@ -4,17 +4,30 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import {
+  APP_VERSION,
   RELEASES_PAGE_URL,
   checkAppUpdate,
   compareSemver,
   dismissUpdateVersion,
   formatBytes,
+  isCoreAsset,
   normalizeReleasePayload,
   parseSemver,
 } from "../src/updater.js"
 
 const require = createRequire(import.meta.url)
 const desktopUpdater = require("../desktop/updater.cjs")
+const corePackage = require("../desktop/core-package.cjs")
+const { version: packagedVersion } = require("../package.json")
+const release = (tag, extra = {}) => ({
+  tag_name: "v" + tag,
+  name: "Nixio " + tag,
+  html_url: `https://github.com/wiothemilo-lang/Nixio/releases/tag/v${tag}`,
+  published_at: "2026-12-01T00:00:00Z",
+  body: "Release " + tag,
+  assets: [],
+  ...extra,
+})
 
 function memoryStorage() {
   const map = new Map()
@@ -59,6 +72,51 @@ test("normalizeReleasePayload sanitizes non-GitHub URLs and detects update", () 
   assert.equal(result.release.url, RELEASES_PAGE_URL)
   assert.equal(result.release.assets[0].downloadUrl, "https://github.com/wiothemilo-lang/Nixio/releases/download/v1.3.0/app.zip")
   assert.equal(result.release.assets[1].downloadUrl, RELEASES_PAGE_URL)
+})
+
+test("the renderer and main normalise a release with one shared rule set", () => {
+  const installer = "Nixio-1.4.2-win-x64-setup.exe"
+  const core = corePackage.coreAssetName("1.4.2", { platform: "win32", arch: "x64", electron: "45.5.0" })
+  const installerOnly = "Nixio-1.4.2-massive.bin"
+  const assetFor = (name, index) => ({
+    name,
+    size: index + 1,
+    browser_download_url: `https://github.com/wiothemilo-lang/Nixio/releases/download/v1.4.2/${name}`,
+  })
+  const signed = { ...assetFor(installerOnly, 2), digest: "sha256:" + "a".repeat(64) }
+
+  // Same input, same output: no field may exist on only one side.
+  const payload = release("1.4.2", { assets: [assetFor(installer, 0), signed] })
+  const web = normalizeReleasePayload(payload, "1.4.1")
+  const desktop = desktopUpdater.normalizeReleasePayload(payload, "1.4.1")
+  assert.deepEqual({ ...web, checkedAt: null }, { ...desktop, checkedAt: null })
+  assert.equal(web.release.assets[1].digest, "sha256:" + "a".repeat(64))
+  assert.equal(web.release.assets[0].digest, undefined)
+
+  // Only main can install a core package, so the web build must not offer it as a plain download.
+  const withCore = release("1.4.2", { assets: [assetFor(installer, 0), assetFor(core, 1)] })
+  assert.deepEqual(normalizeReleasePayload(withCore, "1.4.1").release.assets.map((asset) => asset.name), [installer])
+  assert.deepEqual(desktopUpdater.normalizeReleasePayload(withCore, "1.4.1").release.assets.map((asset) => asset.name), [installer, core])
+  assert.equal(isCoreAsset(core), true)
+  assert.equal(core.endsWith(corePackage.extension), true)
+})
+
+test("the asset cap keeps every installer and core package a release can carry", () => {
+  const assets = Array.from({ length: 45 }, (_, index) => ({
+    name: `Nixio-1.4.2-part-${index}.zip`,
+    size: index + 1,
+    browser_download_url: `https://github.com/wiothemilo-lang/Nixio/releases/download/v1.4.2/Nixio-1.4.2-part-${index}.zip`,
+  }))
+  const web = normalizeReleasePayload(release("1.4.2", { assets }), "1.4.1")
+  const desktop = desktopUpdater.normalizeReleasePayload(release("1.4.2", { assets }), "1.4.1")
+  assert.equal(web.release.assets.length, 40)
+  assert.equal(desktop.release.assets.length, 40)
+  assert.equal(web.release.assets[39].name, "Nixio-1.4.2-part-39.zip")
+})
+
+test("the packaged version is the updater's only version source", () => {
+  assert.equal(APP_VERSION, packagedVersion)
+  assert.equal(normalizeReleasePayload(release("1.4.2")).currentVersion, packagedVersion)
 })
 
 test("checkAppUpdate respects cooldown, dismissed version, force override, and offline errors", async () => {

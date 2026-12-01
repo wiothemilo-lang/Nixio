@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
-import { readFile } from "node:fs/promises"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import os from "node:os"
 import test from "node:test"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -56,6 +57,55 @@ test("the release notes take the RPM file name from the artifacts and every name
   assert.match(publish, /\| \*\*Fedora Linux \(x64\)\*\* \| \\`\$\{RPM_FILE\}\\` \|/)
   // And the notes are not published until their file names are checked against the assets.
   assert.match(publish, /node scripts\/check-release-notes\.mjs release-notes\.md release-assets/)
+})
+
+test("the lightweight-update sentence only appears when a core package was built", async () => {
+  const blocks = await jobs()
+  const publish = joined(blocks, "publish")
+  // The core package is only produced when the tag matches package.json, so the paragraph cannot be
+  // hardcoded: it would promise a download the release does not carry.
+  assert.match(publish, /if ls release-assets\/\*\.nxupdate >\/dev\/null 2>&1; then/)
+  assert.match(publish, /CORE_NOTE='Trên Windows\/macOS\/Linux/)
+  assert.match(publish, /^\s{10}\$CORE_NOTE$/m)
+  // The claim about a signature is only made when the package was actually signed.
+  assert.match(publish, /SIGNED=yes/)
+  assert.match(publish, /Gói nhẹ của bản này chưa được ký/)
+
+  // Both shapes of the guard, run under the same shell options as the publish step.
+  const { spawnSync } = await import("node:child_process")
+  const run = (directory) => spawnSync("bash", ["-eo", "pipefail", "-c", [
+    'CORE_NOTE=""',
+    `if ls ${directory}/*.nxupdate >/dev/null 2>&1; then`,
+    "  CORE_NOTE='lightweight update'",
+    "fi",
+    "cat << EOF",
+    "Body",
+    "$CORE_NOTE",
+    "## Downloads",
+    "EOF",
+  ].join("\n")], { encoding: "utf8" })
+  const empty = run("/nonexistent-dir")
+  assert.equal(empty.status, 0, empty.stderr)
+  assert.doesNotMatch(empty.stdout, /lightweight update/)
+
+  const folder = await mkdtemp(path.join(os.tmpdir(), "nixio-core-note-"))
+  await writeFile(path.join(folder, "Nixio-1.2.0-win-x64-core-e45.5.0.nxupdate"), "x")
+  const built = run(folder)
+  await rm(folder, { recursive: true, force: true })
+  assert.equal(built.status, 0, built.stderr)
+  assert.match(built.stdout, /lightweight update/)
+})
+
+test("core packages are signed with the release key before the checksums are collected", async () => {
+  const blocks = await jobs()
+  const publish = joined(blocks, "publish")
+  assert.match(publish, /NXUPDATE_SIGNING_KEY: \$\{\{ secrets\.NXUPDATE_SIGNING_KEY \}\}/)
+  assert.match(publish, /node scripts\/sign-release\.mjs release-assets/)
+  // Signatures are assets too, so they have to be hashed.
+  assert.ok(publish.indexOf("scripts/sign-release.mjs") < publish.indexOf("sha256sum * > SHA256SUMS.txt"),
+    "signing must run before SHA256SUMS.txt is generated")
+  // Without the secret the release still ships, and the notes say what that means.
+  assert.match(publish, /if \[ -z "\$NXUPDATE_SIGNING_KEY" \]/)
 })
 
 test("a missing RPM artifact still prints why the notes were refused (#review)", { skip: process.platform === "win32" ? "The release publish step runs in bash." : undefined }, async () => {

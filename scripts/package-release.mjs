@@ -20,6 +20,7 @@ import {
 } from "node:fs"
 import { pipeline } from "node:stream/promises"
 import corePackage from "../desktop/core-package.cjs"
+import { normalizeVersion as normalizeReleaseVersion, rpmVersionParts } from "../desktop/updater-core.mjs"
 import { spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import path from "node:path"
@@ -34,18 +35,10 @@ export const INNO_APP_ID = "{{7B6A2E3F-9C4D-4E5A-8B1F-4A9E6D2C8F01}"
 export const HOMEPAGE = "https://github.com/wiothemilo-lang/Nixio"
 
 export function normalizeVersion(raw = pkg.version) {
-  const clean = String(raw || pkg.version || "1.0.0").trim().replace(/^v/i, "")
-  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(clean)) {
-    throw new Error(`Invalid release version: ${raw}`)
-  }
-  return clean
+  return normalizeReleaseVersion(raw || pkg.version)
 }
 
-export function rpmVersionParts(version) {
-  const [base, pre] = normalizeVersion(version).split("-", 2)
-  const release = pre ? `0.1.${pre.replace(/[^0-9A-Za-z.]/g, "_")}` : "1"
-  return { version: base, release }
-}
+export { rpmVersionParts }
 
 export function buildDesktopEntry() {
   return [
@@ -458,6 +451,10 @@ const MANIFEST_INPUT_GLOBS = [
   "index.html",
   "desktop/assets/icon.svg",
   "desktop/core-package.cjs",
+  "desktop/updater-core.mjs",
+  "desktop/release-signature.cjs",
+  "desktop/release-key.pub",
+  "scripts/sign-release.mjs",
   ".github/workflows/release.yml",
   "scripts/desktop-build.mjs",
   "scripts/package-release.mjs",
@@ -800,7 +797,7 @@ export async function packageRelease({ rid, version, outDir = path.join(root, "r
       : packageMac({ version: resolvedVersion, arch, sourceDir, outDir })
 
   // The envelope version must match the application manifest embedded in app.asar.
-  if (family !== "osx" && resolvedVersion === pkg.version) {
+  if (resolvedVersion === pkg.version) {
     const electron = readFileSync(path.join(sourceDir, "version"), "utf8").trim().replace(/^v/, "")
     const core = await packageCoreUpdate({
       version: resolvedVersion,

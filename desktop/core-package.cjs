@@ -2,43 +2,41 @@ const { createHash } = require("node:crypto")
 // Electron's patched filesystem exposes app.asar as a directory. Verify the raw archive.
 const coreFiles = process.versions.electron ? require("original-fs") : require("node:fs")
 const { closeSync, fstatSync, openSync, readSync } = coreFiles
+const { coreExtension, newerVersion, validVersion } = require("./updater-core.mjs")
 
-const extension = ".nxupdate"
+// The renderer, the release parser and this package format must spell the extension the same way.
+const extension = coreExtension
 const magic = Buffer.from("NIXIOCORE1\n")
 const maxManifestSize = 4096
 const maxPartSize = 48 * 1024 * 1024
 const maxCoreSize = magic.length + 4 + maxManifestSize + 2 * maxPartSize
 const parts = Object.freeze(["app", "worker"])
 
-const validVersion = (version) => typeof version === "string" && version.length <= 26 &&
-  /^(?:0|[1-9]\d{0,7})\.(?:0|[1-9]\d{0,7})\.(?:0|[1-9]\d{0,7})$/.test(version)
-
-function newerVersion(version, current) {
-  if (!validVersion(version) || !validVersion(current)) return false
-  const numbers = version.split(".").map(Number)
-  const baseline = current.split(".").map(Number)
-  const different = numbers.findIndex((number, index) => number !== baseline[index])
-  return different !== -1 && numbers[different] > baseline[different]
-}
-
 function workerName(platform) {
   return "KhungThoai.Redraw" + (platform === "win32" ? ".exe" : "")
 }
 
+// The manifest pins platform, architecture and Electron, so every pair the packaged app can start
+// on may be offered a core package; a mismatch is refused at stage time anyway.
+const platformWords = Object.freeze({ win32: "win", darwin: "mac", linux: "linux" })
+
 function coreAssetName(version, { platform, arch, electron }) {
-  if (arch !== "x64" || !["win32", "linux"].includes(platform) ||
+  const word = platformWords[platform]
+  if (!word || !["x64", "arm64"].includes(arch) ||
       !validVersion(version) || !validVersion(electron)) return null
-  return `Nixio-${version}-${platform === "win32" ? "win" : "linux"}-x64-core-e${electron}${extension}`
+  return `Nixio-${version}-${word}-${arch}-core-e${electron}${extension}`
 }
+
+const validParts = (manifest) => parts.every((part) => {
+  const entry = manifest[part]
+  return Number.isSafeInteger(entry?.size) && entry.size > 0 && entry.size <= maxPartSize &&
+    typeof entry.sha256 === "string" && /^[a-f0-9]{64}$/.test(entry.sha256)
+})
 
 function validManifest(manifest, version, runtime) {
   return manifest?.version === version && manifest.platform === runtime.platform &&
     manifest.arch === runtime.arch && manifest.electron === runtime.electron &&
-    Boolean(coreAssetName(version, runtime)) && parts.every((part) => {
-      const entry = manifest[part]
-      return Number.isSafeInteger(entry?.size) && entry.size > 0 && entry.size <= maxPartSize &&
-        typeof entry.sha256 === "string" && /^[a-f0-9]{64}$/.test(entry.sha256)
-    })
+    Boolean(coreAssetName(version, runtime)) && validParts(manifest)
 }
 
 function packageHeader(manifest) {
@@ -49,6 +47,8 @@ function packageHeader(manifest) {
   return Buffer.concat([magic, length, json])
 }
 
+// Without a version and runtime only the framing is checked, which is what the release signer needs
+// before the archive is ever installed.
 function readPackage(fd, version, runtime) {
   const invalid = () => new Error("updateIntegrityFailed")
   const prefix = Buffer.alloc(magic.length + 4)
@@ -60,7 +60,7 @@ function readPackage(fd, version, runtime) {
   if (readSync(fd, bytes, 0, length, prefix.length) !== length) throw invalid()
   let manifest
   try { manifest = JSON.parse(bytes.toString("utf8")) } catch { throw invalid() }
-  if (!validManifest(manifest, version, runtime)) throw invalid()
+  if (version ? !validManifest(manifest, version, runtime) : !validParts(manifest)) throw invalid()
   const offset = prefix.length + length
   if (fstatSync(fd).size !== offset + manifest.app.size + manifest.worker.size) throw invalid()
   return { manifest, offset, header: Buffer.concat([prefix, bytes]) }

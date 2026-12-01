@@ -98,8 +98,12 @@ test("wrong release digest, invalid runtime and truncated packages never become 
   await assert.rejects(manager.stage(candidate.file, candidate), { message: "updateIntegrityFailed" })
   assert.equal(manager.state().pending, null)
   assert.deepEqual(await readdir(manager.directory), [])
-  assert.equal(coreAssetName("1.4.2", { ...runtime, arch: "arm64" }), null)
-  assert.equal(coreAssetName("1.4.2", { ...runtime, platform: "darwin" }), null)
+  // Every pair the packaged app can start on gets a name; the manifest pins it at stage time.
+  assert.equal(coreAssetName("1.4.2", { ...runtime, arch: "arm64" }), "Nixio-1.4.2-linux-arm64-core-e45.5.0.nxupdate")
+  assert.equal(coreAssetName("1.4.2", { ...runtime, platform: "darwin", arch: "arm64" }), "Nixio-1.4.2-mac-arm64-core-e45.5.0.nxupdate")
+  assert.equal(coreAssetName("1.4.2-beta.1", runtime), "Nixio-1.4.2-beta.1-linux-x64-core-e45.5.0.nxupdate")
+  assert.equal(coreAssetName("1.4.2", { ...runtime, electron: "45.5.0-beta" }), "Nixio-1.4.2-linux-x64-core-e45.5.0-beta.nxupdate")
+  assert.equal(coreAssetName("1.4.2", { ...runtime, arch: "ia32" }), null)
 })
 
 test("altered core bytes and obsolete overlays fall back to the installed application", async (t) => {
@@ -119,4 +123,19 @@ test("altered core bytes and obsolete overlays fall back to the installed applic
   const installedUpgrade = updater("1.4.3")
   assert.equal(installedUpgrade.select(), null)
   assert.equal(installedUpgrade.state().active, null)
+})
+
+test("a prerelease core is staged, replaced by its successor and by the stable release", async (t) => {
+  const { artifact, updater } = await fixture(t)
+  const manager = updater("1.4.1")
+  for (const version of ["1.4.2-beta.1", "1.4.2-beta.2", "1.4.2"]) {
+    const candidate = await artifact(version)
+    await manager.stage(candidate.file, candidate)
+    assert.equal(updater().select().version, version)
+    manager.healthy(version)
+  }
+  assert.equal(manager.state().active, "1.4.2")
+  // SemVer 2.0: a prerelease never displaces the release it belongs to.
+  const older = await artifact("1.4.2-beta.1")
+  await assert.rejects(manager.stage(older.file, older), { message: "updateUnavailable" })
 })

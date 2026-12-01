@@ -6,7 +6,8 @@ const { coreAssetName } = require("./core-package.cjs")
 const { version } = require("../package.json")
 
 function canLoadUserCode() {
-  if (process.platform === "linux") {
+  if (process.platform !== "win32") {
+    // A root-run app must not execute code a normal user can rewrite in the profile.
     return process.getuid() > 0 && process.getuid() === process.geteuid() && process.getgid() === process.getegid()
   }
   // An elevated process must never run executable code from a medium-integrity profile.

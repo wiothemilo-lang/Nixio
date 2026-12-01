@@ -6,6 +6,7 @@ const { TaskQueue } = require("./task-queue.cjs")
 const { ProjectFiles } = require("./project-files.cjs")
 const { webSearch, fetchUrl, isSafePublicHttpsUrl } = require("./web-search.cjs")
 const { checkForUpdates } = require("./updater.cjs")
+const { CheckThrottle } = require("./update-throttle.cjs")
 const { UpdateDownload } = require("./update-download.cjs")
 const { coreAssetName, extension } = require("./core-package.cjs")
 const { version } = require("../package.json")
@@ -125,6 +126,7 @@ function startApplication() {
       if (contents && !contents.isDestroyed()) contents.send("khung-thoai:update-progress", percent)
     },
   })
+  const throttle = new CheckThrottle(app.getPath("userData"))
   const trusted = (event) => event.sender === mainWindow?.webContents && !event.senderFrame?.parent &&
     event.senderFrame?.url.split("#", 1)[0] === entry
   const handle = (channel, action, onError) => ipcMain.handle(channel, trustedChannel(trusted, action, onError))
@@ -196,10 +198,23 @@ function startApplication() {
     arch: process.arch,
     isPackaged: app.isPackaged,
   }))
-  handle("khung-thoai:check-update", async () => {
+  handle("khung-thoai:check-update", async (force) => {
+    if (!throttle.allows(force)) {
+      return { ok: true, skipped: true, reason: "cooldown", currentVersion: version, hasUpdate: false }
+    }
     const result = await checkForUpdates(version)
+    if (result.ok) throttle.record()
     const failed = boot.manager?.state().failed
-    return { ...result, verifiedPackages: updates.select(result, failed), coreUpdateFailed: Boolean(failed && failed === result.latestVersion) }
+    const verifiedPackages = await updates.select(result, failed)
+    const wanted = boot.manager && coreAssetName(result.latestVersion, boot.manager.runtime)
+    return {
+      ...result,
+      verifiedPackages,
+      coreUpdateFailed: Boolean(failed && failed === result.latestVersion),
+      // The release carries a core package for this runtime that did not survive verification.
+      coreUnverified: Boolean(wanted && verifiedPackages.length && !verifiedPackages.includes(wanted) &&
+        result.release?.assets?.some((asset) => asset.name === wanted)),
+    }
   })
   handle("khung-thoai:update-state", () => {
     const state = boot.manager?.state()

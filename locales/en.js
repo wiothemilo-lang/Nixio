@@ -790,6 +790,7 @@ export const messages = {
   "update.appliedMessage": "Nixio is running version v{version}.",
   "update.rollbackTitle": "Returned to the previous version",
   "update.coreUpdateFailed": "Nixio returned to a working version after trying v{version}. You can use the full installer.",
+  "update.coreUnverified": "The lightweight package in this release is not signed by the release key. Use the full installer.",
   "update.updateApplyFailed": "Could not apply the update. Check available disk space and write permissions, then try again.",
   "update.dialog.offline": "Nixio updates",
   "update.checkOffline": "The update check failed. You can still return to the previous version.",

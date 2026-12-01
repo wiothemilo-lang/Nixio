@@ -790,6 +790,7 @@ export const messages = {
   "update.appliedMessage": "Nixio đang chạy phiên bản v{version}.",
   "update.rollbackTitle": "Đã quay về phiên bản trước",
   "update.coreUpdateFailed": "Nixio đã quay về phiên bản ổn định sau khi thử v{version}. Bạn có thể dùng gói cài đặt đầy đủ.",
+  "update.coreUnverified": "Gói cập nhật nhẹ của bản này chưa có chữ ký hợp lệ. Hãy dùng gói cài đặt đầy đủ.",
   "update.updateApplyFailed": "Không thể áp dụng bản cập nhật. Kiểm tra dung lượng và quyền ghi rồi thử lại.",
   "update.dialog.offline": "Cập nhật Nixio",
   "update.checkOffline": "Chưa kiểm tra được bản mới. Bạn vẫn có thể quay về phiên bản trước.",

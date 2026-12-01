@@ -6,37 +6,96 @@ const path = require("node:path")
 const { Transform } = require("node:stream")
 const { pipeline } = require("node:stream/promises")
 const { resolvePublicAddress } = require("./web-search.cjs")
-const { coreAssetName, extension, maxCoreSize } = require("./core-package.cjs")
+const { coreAssetName, extension, maxCoreSize, validVersion } = require("./core-package.cjs")
+const signature = require("./release-signature.cjs")
+const { rpmVersionParts } = require("./updater-core.mjs")
 const { REPO_SLUG } = require("./updater.cjs")
 
 const maxPackageBytes = 512 * 1024 * 1024
+const maxSignatureBytes = 256
 const cdnHosts = new Set(["release-assets.githubusercontent.com", "objects.githubusercontent.com"])
 const redirects = new Set([301, 302, 303, 307, 308])
+// Leftovers of a crashed download: a partial file, and any core package that is not the one being
+// staged. Installer downloads are kept until their own version is replaced.
+const partialDownload = /\.[a-f0-9-]+\.part$/
+const staleCore = new RegExp(extension.replace(/\./g, "\\.") + "$")
 
 function releasePackageNames(version, platform, arch) {
-  if (!/^\d+\.\d+\.\d+$/.test(version)) return []
+  if (!validVersion(version)) return []
+  // An RPM name splits a prerelease version into version and release, and the packager names the
+  // file the same way, so the rule is shared instead of guessed here.
+  const { version: rpmVersion, release: rpmRelease } = rpmVersionParts(version)
   if (platform === "win32" && arch === "x64") return [
     `Nixio-${version}-win-x64-setup.exe`, `Nixio-${version}-win-x64-portable.zip`,
   ]
   if (platform === "darwin" && ["x64", "arm64"].includes(arch)) return [`Nixio-${version}-mac-${arch}.dmg`]
   if (platform === "linux" && arch === "x64") return [
-    `nixio_${version}_amd64.deb`, `nixio-${version}-1.x86_64.rpm`, `nixio-${version}-linux-x64.tar.gz`,
+    `nixio_${version}_amd64.deb`, `nixio-${rpmVersion}-${rpmRelease}.x86_64.rpm`, `nixio-${version}-linux-x64.tar.gz`,
   ]
   return []
 }
 
-function verifiedAssets(result, platform, arch, core, failed) {
+function releaseUrl(tagName, name) {
+  // Compare the same normalised form the release parser produced, so a name GitHub encodes
+  // differently is matched instead of silently dropped.
+  return new URL(`https://github.com/${REPO_SLUG}/releases/download/${tagName}/${name}`).toString()
+}
+
+// The signature is small and read before anything is installed, so it goes through the same pinned
+// transport and redirect allowlist as the package itself.
+async function readSignature(url, { request, lookup, signal }) {
+  const response = await packageResponse({ url }, signal, request, lookup)
+  if (response.statusCode !== 200) {
+    response.destroy()
+    throw new Error("updateSignatureFailed")
+  }
+  const chunks = []
+  let size = 0
+  for await (const chunk of response) {
+    size += chunk.length
+    if (size > maxSignatureBytes) {
+      response.destroy()
+      throw new Error("updateSignatureFailed")
+    }
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks).toString("utf8").trim()
+}
+
+// A core package is code the app starts instead of the installed one, so a matching SHA-256 is not
+// enough: the digest also has to be signed by the release key. An unsigned or foreign release key
+// falls back to the installer, which the user still gets verified by digest.
+async function verifiedAssets(result, platform, arch, core, failed, {
+  request = requestPackage, lookup = resolvePublicAddress, key = signature.publicKey(),
+  signal = AbortSignal.timeout(10000),
+} = {}) {
   if (!result?.hasUpdate || result.release?.tagName !== "v" + result.latestVersion) return []
   const names = releasePackageNames(result.latestVersion, platform, arch)
   const preferred = core && failed !== result.latestVersion && coreAssetName(result.latestVersion, core)
   if (preferred) names.unshift(preferred)
-  return names.flatMap((name) => {
+  const verified = []
+  for (const name of names) {
     const asset = result.release.assets.find((item) => item.name === name)
-    const url = `https://github.com/${REPO_SLUG}/releases/download/${result.release.tagName}/${name}`
+    const url = releaseUrl(result.release.tagName, name)
     if (asset?.downloadUrl !== url || !/^sha256:[a-f0-9]{64}$/.test(asset.digest ?? "") ||
-        !Number.isSafeInteger(asset.size) || asset.size <= 0 || asset.size > (name === preferred ? maxCoreSize : maxPackageBytes)) return []
-    return [{ ...asset, url, ...(name === preferred && { version: result.latestVersion }) }]
-  })
+        !Number.isSafeInteger(asset.size) || asset.size <= 0 || asset.size > (name === preferred ? maxCoreSize : maxPackageBytes)) continue
+    const candidate = { ...asset, url, ...(name === preferred && { version: result.latestVersion }) }
+    if (name === preferred) {
+      const digest = asset.digest.slice(7)
+      const signed = result.release.assets.some((item) => item.name === name + ".sig" && item.size <= maxSignatureBytes)
+      if (!key || !signed) continue
+      try {
+        const encoded = await readSignature(releaseUrl(result.release.tagName, name + ".sig"), { request, lookup, signal })
+        const payload = signature.corePayload({ version: result.latestVersion, platform, arch, electron: core.electron, sha256: digest })
+        if (!signature.verifyPayload(key, payload, encoded)) continue
+      } catch {
+        continue
+      }
+      candidate.signed = true
+    }
+    verified.push(candidate)
+  }
+  return verified
 }
 
 function requestPackage(url, address, signal) {
@@ -145,8 +204,8 @@ class UpdateDownload {
     this.handingOff = false
   }
 
-  select(result, failed) {
-    if (result?.ok) this.available = verifiedAssets(result, this.platform, this.arch, this.core, failed)
+  async select(result, failed) {
+    if (result?.ok) this.available = await verifiedAssets(result, this.platform, this.arch, this.core, failed)
     return this.available.map(({ name }) => name)
   }
 
@@ -195,7 +254,7 @@ class UpdateDownload {
 
   async pruneCoreDownloads(keep) {
     const files = await readdir(this.directory).catch(() => [])
-    await Promise.all(files.filter((file) => file !== keep && /\.nxupdate(?:\.[a-f0-9-]+\.part)?$/.test(file))
+    await Promise.all(files.filter((file) => file !== keep && (partialDownload.test(file) || staleCore.test(file)))
       .map((file) => unlink(path.join(this.directory, file)).catch(() => {})))
   }
 
