@@ -361,6 +361,9 @@ export function compactChatHistory(history = [], { keepRecentMessages = 6, maxTo
     kept.push(bullet)
     bodyChars += cost
   }
+  if (!kept.length) {
+    return { history: list, compacted: false, foldedMessages: 0, charsSaved: 0 }
+  }
   const checkpointMessage = {
     role: "assistant",
     compacted: true,

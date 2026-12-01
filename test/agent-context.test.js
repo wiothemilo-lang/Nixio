@@ -120,6 +120,20 @@ test("compactChatHistory never grows the history it folds", () => {
   assert.equal(folded.charsSaved, before - after)
 })
 
+test("compactChatHistory preserves history when no summary bullets fit", () => {
+  for (const length of [90, 100]) {
+    const history = Array.from({ length: 4 }, (_, i) => ({
+      role: i % 2 === 0 ? "user" : "assistant",
+      text: "x".repeat(length),
+    }))
+    const result = compactChatHistory(history, { keepRecentMessages: 2, force: true })
+    assert.equal(result.compacted, false)
+    assert.deepEqual(result.history, history)
+    assert.equal(result.foldedMessages, 0)
+    assert.equal(result.charsSaved, 0)
+  }
+})
+
 test("Agent Tools v2: todo_write, submit_plan (Plan Mode), check_export_preflight, navigate_page, align/preset", async () => {
   const page1 = {
     id: "p1",
