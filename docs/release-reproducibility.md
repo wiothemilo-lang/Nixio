@@ -33,6 +33,8 @@ SOURCE_DATE_EPOCH=1700000000 node scripts/package-release.mjs linux-x64
 
 Khi phân phối qua GitHub Releases, updater Desktop sử dụng thuộc tính `digest` và `size` của tài sản đúng release để kiểm tra gói đã tải. `SHA256SUMS.txt` vẫn được công bố để kiểm tra tải thủ công.
 
+Với bản ổn định trùng phiên bản nguồn, Windows/Linux x64 cũng xuất gói `.nxupdate` định danh đúng phiên bản Electron của bản đóng gói. Gói ghi manifest UTF-8 và hai tệp `app.asar` và worker C# theo thứ tự cố định, với độ dài và SHA-256 cho từng tệp. Không chép Electron, OCR đi kèm, timestamp hoặc đường dẫn máy build vào gói. Gói được đưa vào `SHA256SUMS.txt` và bộ đối chiếu Linux. Khi thay Electron hoặc định dạng gói lõi, chọn gói cài đặt đầy đủ. Tăng định danh định dạng trong tên gói nếu bootstrap cũ không đọc được định dạng mới.
+
 ## Phần còn chưa tái lập (và lý do)
 
 - **Electron binary**: `@electron/packager` tải zip Electron từ GitHub Releases theo version trong `package-lock.json`. Version được pin nhưng nội dung zip phụ thuộc upstream (trên thực tế release GitHub bất biến, song repo không hash-pin zip).

@@ -114,4 +114,4 @@ class RecoveryCatalog {
   }
 }
 
-module.exports = { RecoveryCatalog, validId }
+module.exports = { RecoveryCatalog, validId, validSnapshot }

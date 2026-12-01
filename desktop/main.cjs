@@ -7,6 +7,8 @@ const { ProjectFiles } = require("./project-files.cjs")
 const { webSearch, fetchUrl, isSafePublicHttpsUrl } = require("./web-search.cjs")
 const { checkForUpdates } = require("./updater.cjs")
 const { UpdateDownload } = require("./update-download.cjs")
+const { coreAssetName, extension } = require("./core-package.cjs")
+const { version } = require("../package.json")
 const { CredentialStore } = require("./credential-store.cjs")
 const { CREDENTIAL_CHANNELS, CredentialService, sanitizeCredentialError, trustedChannel } = require("./credential-ipc.cjs")
 const { PROVIDER_CHANNELS, ProviderTransport, providerChannel, sanitizeProviderError } = require("./provider-transport.cjs")
@@ -25,11 +27,8 @@ const policy = [
   "form-action 'none'",
 ].join("; ")
 
-protocol.registerSchemesAsPrivileged([
-  { scheme: "app", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
-])
-
 function workerExecutable() {
+  if (boot.worker) return boot.worker
   const platform = { win32: "win", darwin: "osx", linux: "linux" }[process.platform]
   const rid = platform + "-" + process.arch
   const directory = app.isPackaged
@@ -38,6 +37,7 @@ function workerExecutable() {
   return path.join(directory, "KhungThoai.Redraw" + (platform === "win" ? ".exe" : ""))
 }
 
+let boot
 let worker
 let imageWorker
 let tasks
@@ -89,19 +89,37 @@ function createWindow() {
     event.preventDefault()
     mainWindow.webContents.send("khung-thoai:closing")
   })
-  mainWindow.once("ready-to-show", () => mainWindow.show())
+  if (boot.healthy) {
+    contents.once("render-process-gone", boot.restartPrevious)
+    contents.once("did-fail-load", (_event, _code, _description, _url, isMainFrame) => {
+      if (isMainFrame && boot.healthy) boot.restartPrevious()
+    })
+  }
+  mainWindow.once("ready-to-show", () => { if (!boot.healthy) mainWindow.show() })
   mainWindow.on("closed", () => { providerTransport?.cancelAll(); updates?.cancel(); mainWindow = null })
   mainWindow.loadURL(entry)
 }
 
-app.whenReady().then(() => {
-  worker = new NativeWorker(workerExecutable())
-  imageWorker = new NativeWorker(workerExecutable())
-  tasks = new TaskQueue(() => new NativeWorker(workerExecutable(), { isolated: true }), (update) => {
+function start(context) {
+  boot = context
+  app.whenReady().then(startApplication).catch((error) => {
+    if (boot.healthy) boot.restartPrevious()
+    else console.error(error)
+  })
+}
+
+function startApplication() {
+  const workerOptions = boot.worker
+    ? { ocrDirectory: path.join(process.resourcesPath, "native-worker", "ocr") }
+    : {}
+  worker = new NativeWorker(workerExecutable(), workerOptions)
+  imageWorker = new NativeWorker(workerExecutable(), workerOptions)
+  tasks = new TaskQueue(() => new NativeWorker(workerExecutable(), { ...workerOptions, isolated: true }), (update) => {
     if (mainWindow && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.send("khung-thoai:task", update)
   })
   projects = new ProjectFiles(worker, app.getPath("userData"), () => mainWindow, dialog, (options, data) => tasks.submit(require("node:crypto").randomUUID(), "png", options, data))
   updates = new UpdateDownload(app.getPath("userData"), {
+    core: boot.manager?.runtime,
     progress: (percent) => {
       const contents = mainWindow?.webContents
       if (contents && !contents.isDestroyed()) contents.send("khung-thoai:update-progress", percent)
@@ -173,23 +191,77 @@ app.whenReady().then(() => {
   handle("khung-thoai:fetch-url", (url, options) => cancelable(options, (signal) => fetchUrl(url, { ...options, signal })))
   handle("khung-thoai:abort-request", (id) => { egressRequests.get(id)?.abort(); return true })
   handle("khung-thoai:app-info", () => ({
-    version: app.getVersion(),
+    version,
     platform: process.platform,
     arch: process.arch,
     isPackaged: app.isPackaged,
   }))
   handle("khung-thoai:check-update", async () => {
-    const result = await checkForUpdates(app.getVersion())
-    return { ...result, verifiedPackages: updates.select(result) }
+    const result = await checkForUpdates(version)
+    const failed = boot.manager?.state().failed
+    return { ...result, verifiedPackages: updates.select(result, failed), coreUpdateFailed: Boolean(failed && failed === result.latestVersion) }
   })
-  const updateErrors = new Set(["updateUnavailable", "updateCanceled", "updateIntegrityFailed", "updateBackupFailed"])
+  handle("khung-thoai:update-state", () => {
+    const state = boot.manager?.state()
+    return { canRollback: Boolean(state?.active && !state.pending && !state.booting), failedVersion: state?.failed ?? null }
+  })
+  let confirmingBoot = false
+  let bootResultSent = false
+  const bootResult = (applied = false) => {
+    if (bootResultSent) return null
+    bootResultSent = true
+    let recovery
+    try { recovery = boot.manager?.takeRecovery() } catch {}
+    return { applied, version, failed: boot.failed, recovery }
+  }
+  handle("khung-thoai:update-ready", async () => {
+    if (confirmingBoot) return
+    if (!boot.healthy) return bootResult()
+    confirmingBoot = true
+    try {
+      await worker.call("capabilities")
+      const applied = boot.healthy()
+      boot.healthy = null
+      mainWindow.webContents.removeListener("render-process-gone", boot.restartPrevious)
+      mainWindow.show()
+      return bootResult(applied)
+    } catch {
+      boot.restartPrevious()
+    }
+  })
+  const updateErrors = new Set(["updateUnavailable", "updateCanceled", "updateIntegrityFailed", "updateBackupFailed", "updateApplyFailed"])
   const updateError = (error) => updateErrors.has(error?.message) ? error.message : "updateDownloadFailed"
   handle("khung-thoai:update-stage", (name) => updates.stage(name), updateError)
   handle("khung-thoai:update-cancel", () => updates.cancel(), updateError)
   handle("khung-thoai:update-reveal", async (name, backupId) => {
+    if (typeof name !== "string" || name.endsWith(extension)) throw new Error("updateUnavailable")
     if (!(await projects.updateBackupReady(backupId))) throw new Error("updateBackupFailed")
-    await updates.reveal(name, (file) => shell.showItemInFolder(file))
+    await updates.handoff(name, (file) => shell.showItemInFolder(file))
   }, updateError)
+  let applying = false
+  const restartForUpdate = async (backupId, prepare) => {
+    if (!boot.manager || applying || boot.healthy) throw new Error("updateUnavailable")
+    applying = true
+    try {
+      const recovery = await projects.updateBackupReference(backupId)
+      if (!recovery) throw new Error("updateBackupFailed")
+      await prepare(recovery)
+      app.relaunch()
+      closeApproved = true
+      app.quit()
+    } catch (error) {
+      throw new Error(updateErrors.has(error?.message) ? error.message : "updateApplyFailed")
+    } finally {
+      applying = false
+    }
+  }
+  handle("khung-thoai:update-apply", (name, backupId) => restartForUpdate(backupId, (recovery) =>
+    updates.handoff(name, async (file, asset) => {
+      if (coreAssetName(asset.version, boot.manager.runtime) !== name) throw new Error("updateUnavailable")
+      await boot.manager.stage(file, asset, recovery)
+      await updates.discard(file)
+    })), updateError)
+  handle("khung-thoai:update-rollback", (backupId) => restartForUpdate(backupId, (recovery) => boot.manager.rollback(recovery)), updateError)
   handle("khung-thoai:open-external", async (url) => {
     const safe = isSafePublicHttpsUrl(url)
     if (!safe) throw new Error("Chỉ cho phép mở liên kết HTTPS công khai.")
@@ -214,9 +286,16 @@ app.whenReady().then(() => {
 
   createWindow()
   app.on("activate", () => { if (!mainWindow) createWindow() })
-})
+  app.on("second-instance", () => {
+    if (!mainWindow || boot.healthy) return
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.focus()
+  })
+}
 
 app.on("will-quit", () => { tasks?.close(); imageWorker?.close(); worker?.close() })
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit()
 })
+
+module.exports = { start }

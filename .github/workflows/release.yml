@@ -69,7 +69,7 @@ jobs:
       - run: npm run desktop:package -- linux-x64
       - name: Smoke test packaged Linux app
         run: xvfb-run -a npm run test:desktop -- --packaged
-      - name: Build .deb (Debian/Ubuntu), .rpm (Fedora), and .tar.gz
+      - name: Build Linux installers and lightweight update
         run: node scripts/package-release.mjs linux-x64 "${{ needs.meta.outputs.version }}"
       - uses: actions/upload-artifact@v7
         with:
@@ -108,7 +108,7 @@ jobs:
       - run: npm run desktop:package -- win-x64
       - name: Smoke test packaged Windows app
         run: npm run test:desktop -- --packaged
-      - name: Build Windows Setup (.exe) and Portable (.zip)
+      - name: Build Windows installers and lightweight update
         run: node scripts/package-release.mjs win-x64 "${{ needs.meta.outputs.version }}"
       - uses: actions/upload-artifact@v7
         with:
@@ -253,6 +253,8 @@ jobs:
           # Nixio ${TAG}
 
           Bản phát hành chính thức **Nixio ${TAG}** — ứng dụng biên tập, xóa chữ (redraw), OCR, dịch thuật và dàn thoại truyện tranh/manga với lõi xử lý ảnh **C#/.NET 10** tự chứa, hỗ trợ **Windows 10/11**, **macOS 12+ (Apple Silicon & Intel)**, **Ubuntu / Debian-based Linux** và **Fedora Linux**.
+
+          Trên Windows/Linux x64, bản Nixio đã hỗ trợ cập nhật nhẹ có thể tải gói \`.nxupdate\` ngay trong ứng dụng khi dùng cùng phiên bản Electron.
 
           ## Tải về theo hệ điều hành
 

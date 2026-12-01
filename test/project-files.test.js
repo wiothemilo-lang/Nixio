@@ -85,9 +85,11 @@ test("an update backup becomes restorable only after a complete matching readbac
   assert.equal(await files.updateBackupReady(update.id), true)
   const [snapshot] = await files.catalog.snapshots(files.activeId)
   assert.equal(snapshot.kind, "update")
+  assert.deepEqual(await files.updateBackupReference(update.id), { projectId: files.activeId, snapshotId: snapshot.id })
   assert.deepEqual(await readFile(await files.catalog.resolve(files.activeId, snapshot.id)), bytes)
   await files.activate(randomUUID())
   assert.equal(await files.updateBackupReady(update.id), false)
+  assert.equal(await files.updateBackupReference(update.id), null)
 })
 
 test("opening a sibling project backup creates a recovery session", async (t) => {

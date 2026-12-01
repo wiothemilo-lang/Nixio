@@ -1,0 +1,122 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import os from "node:os"
+import path from "node:path"
+import { createHash } from "node:crypto"
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
+import corePackage from "../desktop/core-package.cjs"
+import updates from "../desktop/core-update.cjs"
+import { packageCoreUpdate } from "../scripts/package-release.mjs"
+
+const { coreAssetName, workerName } = corePackage
+const { CoreUpdate } = updates
+const runtime = { platform: "linux", arch: "x64", electron: "45.5.0" }
+
+async function fixture(t) {
+  const root = await mkdtemp(path.join(os.tmpdir(), "nixio-core-test-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const resources = path.join(root, "resources")
+  const worker = path.join(resources, "native-worker")
+  await mkdir(worker, { recursive: true })
+  await writeFile(path.join(resources, "app.asar"), "test asar")
+  await writeFile(path.join(worker, workerName(runtime.platform)), "test worker")
+
+  const artifact = async (version, target = runtime) => {
+    const file = await packageCoreUpdate({ version, runtime: target, resources, outDir: root })
+    const content = await readFile(file)
+    const digest = "sha256:" + createHash("sha256").update(content).digest("hex")
+    return { file, version, digest, content }
+  }
+  const updater = (base = "1.4.1", options = runtime) => new CoreUpdate(root, options, base)
+  return { artifact, root, updater }
+}
+
+test("core packages are deterministic and boot only after verified staging", async (t) => {
+  const { artifact, updater } = await fixture(t)
+  const first = await artifact("1.4.2")
+  const second = await artifact("1.4.2")
+  assert.deepEqual(first.content, second.content)
+  const manager = updater()
+  assert.equal(manager.select(), null)
+  await manager.stage(first.file, first)
+  assert.equal(manager.state().pending, "1.4.2")
+  const trial = updater().select()
+  assert.equal(trial.version, "1.4.2")
+  assert.equal(await readFile(trial.app, "utf8"), "test asar")
+  assert.equal(await readFile(trial.worker, "utf8"), "test worker")
+  assert.equal(manager.healthy(trial.version), true)
+  assert.equal(updater().select().version, trial.version)
+  assert.equal(manager.healthy(trial.version), false)
+  assert.deepEqual((await readdir(manager.directory)).sort(), ["1.4.2", "state.json"])
+})
+
+test("an interrupted trial falls back to the preceding core then the embedded version", async (t) => {
+  const { artifact, updater } = await fixture(t)
+  const manager = updater()
+  for (const version of ["1.4.2", "1.4.3", "1.4.4"]) {
+    const candidate = await artifact(version)
+    await manager.stage(candidate.file, candidate)
+    assert.equal(updater().select().version, version)
+    if (version !== "1.4.4") manager.healthy(version)
+  }
+  assert.equal(updater().select().version, "1.4.3")
+  assert.equal(manager.state().failed, "1.4.4")
+  assert.equal(updater().select().version, "1.4.2")
+  assert.equal(updater().select(), null)
+  assert.equal(manager.state().failed, "1.4.4")
+  assert.deepEqual(await readdir(manager.directory), ["state.json"])
+})
+
+test("manual rollback retains a known working version and blocks re-offering the rejected core", async (t) => {
+  const { artifact, updater } = await fixture(t)
+  const manager = updater()
+  for (const version of ["1.4.2", "1.4.3"]) {
+    const candidate = await artifact(version)
+    await manager.stage(candidate.file, candidate)
+    manager.healthy(manager.select().version)
+  }
+  manager.rollback()
+  assert.equal(updater().select().version, "1.4.2")
+  assert.equal(manager.healthy("1.4.2"), false)
+  const rejected = await artifact("1.4.3")
+  await assert.rejects(manager.stage(rejected.file, rejected), { message: "updateUnavailable" })
+  manager.rollback()
+  assert.equal(updater().select(), null)
+  assert.equal(manager.state().failed, "1.4.3")
+})
+
+test("wrong release digest, invalid runtime and truncated packages never become pending", async (t) => {
+  const { artifact, updater } = await fixture(t)
+  const candidate = await artifact("1.4.2")
+  const manager = updater()
+  await assert.rejects(manager.stage(candidate.file, { ...candidate, digest: "sha256:" + "0".repeat(64) }), {
+    message: "updateIntegrityFailed",
+  })
+  const mismatch = updater("1.4.1", { ...runtime, electron: "46.0.0" })
+  await assert.rejects(mismatch.stage(candidate.file, candidate), { message: "updateIntegrityFailed" })
+  await writeFile(candidate.file, candidate.content.subarray(0, -1))
+  await assert.rejects(manager.stage(candidate.file, candidate), { message: "updateIntegrityFailed" })
+  assert.equal(manager.state().pending, null)
+  assert.deepEqual(await readdir(manager.directory), [])
+  assert.equal(coreAssetName("1.4.2", { ...runtime, arch: "arm64" }), null)
+  assert.equal(coreAssetName("1.4.2", { ...runtime, platform: "darwin" }), null)
+})
+
+test("altered core bytes and obsolete overlays fall back to the installed application", async (t) => {
+  const { artifact, updater } = await fixture(t)
+  const candidate = await artifact("1.4.2")
+  const manager = updater()
+  await manager.stage(candidate.file, candidate)
+  const trial = manager.select()
+  manager.healthy(trial.version)
+  await writeFile(trial.app, "bad bytes")
+  assert.equal(updater().select(), null)
+  assert.equal(manager.state().failed, "1.4.2")
+
+  const next = await artifact("1.4.3")
+  await manager.stage(next.file, next)
+  manager.healthy(manager.select().version)
+  const installedUpgrade = updater("1.4.3")
+  assert.equal(installedUpgrade.select(), null)
+  assert.equal(installedUpgrade.state().active, null)
+})

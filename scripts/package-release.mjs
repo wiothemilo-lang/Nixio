@@ -1,9 +1,10 @@
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import {
   chmodSync,
   closeSync,
   cpSync,
   createReadStream,
+  createWriteStream,
   existsSync,
   lutimesSync,
   mkdirSync,
@@ -11,11 +12,14 @@ import {
   readdirSync,
   readFileSync,
   readSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs"
+import { pipeline } from "node:stream/promises"
+import corePackage from "../desktop/core-package.cjs"
 import { spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import path from "node:path"
@@ -453,6 +457,7 @@ const MANIFEST_INPUT_GLOBS = [
   "vite.config.js",
   "index.html",
   "desktop/assets/icon.svg",
+  "desktop/core-package.cjs",
   ".github/workflows/release.yml",
   "scripts/desktop-build.mjs",
   "scripts/package-release.mjs",
@@ -742,6 +747,35 @@ function packageMac({ version, arch, sourceDir, outDir }) {
   return [dmgFile, zipFile]
 }
 
+export async function packageCoreUpdate({ version, runtime, resources, outDir }) {
+  const { coreAssetName, workerName, packageHeader, parts, validManifest } = corePackage
+  const name = coreAssetName(version, runtime)
+  if (!name) return null
+  const files = {
+    app: path.join(resources, "app.asar"),
+    worker: path.join(resources, "native-worker", workerName(runtime.platform)),
+  }
+  const manifest = { version, ...runtime }
+  for (const part of parts) {
+    const file = files[part]
+    manifest[part] = { size: statSync(file).size, sha256: await sha256File(file) }
+  }
+  if (!validManifest(manifest, version, runtime)) throw new Error("Desktop core package exceeds its supported size.")
+  async function* contents() {
+    yield packageHeader(manifest)
+    for (const part of parts) yield* createReadStream(files[part])
+  }
+  const target = path.join(outDir, name)
+  const temporary = target + "." + randomUUID() + ".part"
+  try {
+    await pipeline(contents(), createWriteStream(temporary, { flags: "wx" }))
+    renameSync(temporary, target)
+    return target
+  } finally {
+    rmSync(temporary, { force: true })
+  }
+}
+
 export async function packageRelease({ rid, version, outDir = path.join(root, "release-dist") } = {}) {
   const resolvedVersion = normalizeVersion(version || process.env.RELEASE_VERSION || pkg.version)
   const defaultFamily = { win32: "win", darwin: "osx", linux: "linux" }[process.platform] ?? "linux"
@@ -765,6 +799,17 @@ export async function packageRelease({ rid, version, outDir = path.join(root, "r
       ? packageWindows({ version: resolvedVersion, arch, sourceDir, outDir })
       : packageMac({ version: resolvedVersion, arch, sourceDir, outDir })
 
+  // The envelope version must match the application manifest embedded in app.asar.
+  if (family !== "osx" && resolvedVersion === pkg.version) {
+    const electron = readFileSync(path.join(sourceDir, "version"), "utf8").trim().replace(/^v/, "")
+    const core = await packageCoreUpdate({
+      version: resolvedVersion,
+      runtime: { platform: platformName, arch, electron },
+      resources: path.join(sourceDir, "resources"),
+      outDir,
+    })
+    if (core) artifacts.push(core)
+  }
   const manifest = await buildInputManifest({ version: resolvedVersion, sourceDateEpoch })
   writeFileSync(path.join(outDir, "release-manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8")
   return { artifacts, manifest }

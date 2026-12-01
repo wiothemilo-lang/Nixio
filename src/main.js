@@ -2593,9 +2593,12 @@ let stagedUpdate = null
 const updateProgress = byId("update-progress")
 const updateReveal = byId("update-reveal")
 const updateCancel = byId("update-cancel-download")
+const updateRollback = byId("update-rollback")
+const isCoreUpdate = (name) => name?.endsWith(".nxupdate")
+let coreUpdateState = null
 const updateDesktop = globalThis.window?.khungThoaiDesktop
 const updateErrorKeys = new Set([
-  "updateUnavailable", "updateCanceled", "updateIntegrityFailed", "updateBackupFailed", "updateBusy",
+  "updateUnavailable", "updateCanceled", "updateIntegrityFailed", "updateBackupFailed", "updateApplyFailed", "updateBusy",
 ])
 
 function showUpdateProgress(key, params) {
@@ -2608,6 +2611,11 @@ function syncUpdateDialog() {
   for (const button of byId("update-assets").querySelectorAll("button")) button.disabled = busy
   updateReveal.hidden = !stagedUpdate
   updateReveal.disabled = busy
+  const handoffKey = isCoreUpdate(stagedUpdate) ? "update.backupAndRestart" : "update.backupAndOpen"
+  updateReveal.dataset.i18n = handoffKey
+  updateReveal.textContent = t(handoffKey)
+  updateRollback.hidden = !coreUpdateState?.canRollback
+  updateRollback.disabled = busy
   updateCancel.hidden = updatePhase !== "download"
   for (const id of ["update-close", "update-dismiss-version", "update-open-release"]) byId(id).disabled = busy
 }
@@ -2625,7 +2633,7 @@ async function stageUpdatePackage(name) {
   try {
     await updateDesktop.stageUpdate(name)
     stagedUpdate = name
-    showUpdateProgress("verified")
+    showUpdateProgress(isCoreUpdate(stagedUpdate) ? "verifiedCore" : "verified")
   } catch (error) {
     showUpdateError(error)
   } finally {
@@ -2639,15 +2647,21 @@ updateDesktop?.onUpdateProgress?.((percent) => {
 })
 updateCancel.onclick = () => updateDesktop?.cancelUpdate?.().catch(showUpdateError)
 updateDialog.addEventListener("cancel", (event) => { if (updatePhase) event.preventDefault() })
-updateReveal.onclick = async () => {
-  if (updatePhase || !stagedUpdate) return
+async function finishUpdate(action) {
+  if (updatePhase) return
   updatePhase = "backup"
   syncUpdateDialog()
   showUpdateProgress("backingUp")
   try {
     const backupId = await projects.createUpdateBackup()
-    await updateDesktop.revealUpdate(stagedUpdate, backupId)
-    showUpdateProgress("folderOpened")
+    if (action === "reveal") {
+      await updateDesktop.revealUpdate(stagedUpdate, backupId)
+      showUpdateProgress("folderOpened")
+    } else {
+      showUpdateProgress("restarting")
+      if (action === "apply") await updateDesktop.applyUpdate(stagedUpdate, backupId)
+      else await updateDesktop.rollbackUpdate(backupId)
+    }
   } catch (error) {
     if (["updateUnavailable", "updateIntegrityFailed"].includes(error?.message)) stagedUpdate = null
     showUpdateError(error)
@@ -2657,6 +2671,11 @@ updateReveal.onclick = async () => {
   }
 }
 
+updateReveal.onclick = () => {
+  if (stagedUpdate) return finishUpdate(isCoreUpdate(stagedUpdate) ? "apply" : "reveal")
+}
+updateRollback.onclick = () => finishUpdate("rollback")
+
 function showUpdateDialog(result) {
   if (!updateDialog || !result || updatePhase) return
   if (activeUpdateResult?.latestVersion !== result.latestVersion) stagedUpdate = null
@@ -2665,7 +2684,7 @@ function showUpdateDialog(result) {
   const release = result.release ?? {}
   byId("update-dialog-title").textContent = result.hasUpdate
     ? t("update.dialog.available", { version: result.latestVersion })
-    : t("update.dialog.latest")
+    : t(result.ok ? "update.dialog.latest" : "update.dialog.offline")
   const dateText = release.publishedAt
     ? " · " + t("update.dialog.released", { date: formatDate(i18n.locale, release.publishedAt) })
     : ""
@@ -2675,13 +2694,15 @@ function showUpdateDialog(result) {
   byId("update-notes").textContent = release.notes
     || (result.hasUpdate
       ? t("update.dialog.notesHint")
-      : t("update.dialog.notesLatest"))
+      : result.ok ? t("update.dialog.notesLatest") : "")
 
   const assetsEl = byId("update-assets")
-  const assets = Array.isArray(release.assets) ? release.assets : []
+  const verified = new Set(result.verifiedPackages ?? [])
+  const assets = (release.assets ?? [])
+    .filter((asset) => !isCoreUpdate(asset.name) || (updateDesktop?.applyUpdate && verified.has(asset.name)))
+    .sort((a, b) => Number(isCoreUpdate(b.name)) - Number(isCoreUpdate(a.name)))
   assetsEl.hidden = !result.hasUpdate || !assets.length
   if (!assetsEl.hidden) {
-    const verified = new Set(result.verifiedPackages ?? [])
     assetsEl.replaceChildren(
       ...assets.map((asset) => {
         const btn = document.createElement("button")
@@ -2689,7 +2710,8 @@ function showUpdateDialog(result) {
         btn.className = "button"
         const nameSpan = document.createElement("span")
         const canVerify = updateDesktop?.stageUpdate && verified.has(asset.name)
-        nameSpan.textContent = canVerify ? t("update.downloadVerified", { name: asset.name }) : "↓ " + asset.name
+        nameSpan.textContent = isCoreUpdate(asset.name)
+          ? t("update.downloadCore") : canVerify ? t("update.downloadVerified", { name: asset.name }) : "↓ " + asset.name
         const sizeSpan = document.createElement("span")
         sizeSpan.className = "muted"
         sizeSpan.textContent = formatBytes(asset.size)
@@ -2703,7 +2725,9 @@ function showUpdateDialog(result) {
     )
   }
   byId("update-dismiss-version").hidden = !result.hasUpdate
-  if (stagedUpdate) showUpdateProgress("verified")
+  if (stagedUpdate) showUpdateProgress(isCoreUpdate(stagedUpdate) ? "verifiedCore" : "verified")
+  else if (result.coreUpdateFailed) showUpdateProgress("coreUpdateFailed", { version: result.latestVersion })
+  else if (!result.ok) showUpdateProgress("checkOffline")
   syncUpdateDialog()
   if (!updateDialog.open) updateDialog.showModal()
 }
@@ -2733,6 +2757,7 @@ async function runUpdateCheck({ force = false } = {}) {
     if (result.skipped) return
     if (!result.ok) {
       if (force) {
+        if (coreUpdateState?.canRollback) showUpdateDialog(result)
         status(result.error || t("status.update.checkFailed"), true)
         notify({
           kind: "warning",
@@ -2763,6 +2788,7 @@ async function runUpdateCheck({ force = false } = {}) {
       })
       if (force) showUpdateDialog(result)
     } else if (force) {
+      if (coreUpdateState?.canRollback) showUpdateDialog(result)
       status(msg("status.update.latest", { version: result.currentVersion }))
       notify({
         kind: "success",
@@ -3028,3 +3054,21 @@ setupCommandPalette({
     selectedPage,
   }),
 })
+
+updateDesktop?.updateReady?.().then(async (outcome) => {
+  coreUpdateState = await updateDesktop.updateState()
+  syncUpdateDialog()
+  if (outcome?.applied) notify({
+    kind: "success",
+    title: t("update.appliedTitle"),
+    message: t("update.appliedMessage", { version: outcome.version }),
+    key: "app-update-applied",
+  })
+  if (outcome?.failed) notify({
+    kind: "warning",
+    title: t("update.rollbackTitle"),
+    message: t("update.coreUpdateFailed", { version: outcome.failed }),
+    key: "app-update-rollback",
+  })
+  if (outcome?.recovery) await projects.resumeAfterUpdate(outcome.recovery)
+}).catch(() => {})

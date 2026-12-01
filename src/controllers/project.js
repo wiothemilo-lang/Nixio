@@ -714,6 +714,7 @@ export function setupProjects({
       autosaving = false
     }
   }
+  let nativeStartup
   if (desktop?.native) {
     byId("local-processing").hidden = false
     // Nixio #107: the line changes once the worker answers, so it is a live region; an OCR error
@@ -725,7 +726,7 @@ export function setupProjects({
       element.textContent = text
     }
     setNativeStatus("Đang kiểm tra worker C#…")
-    nativeCapabilities()
+    nativeStartup = nativeCapabilities()
       .then(async (capabilities) => {
         nativeReady = Boolean(capabilities)
         const nativeLanguages = capabilities?.languages ?? []
@@ -1030,6 +1031,11 @@ export function setupProjects({
     return false
   }
 
+  async function resumeAfterUpdate(reference) {
+    await nativeStartup
+    if (nativeReady) await openNativeProject(reference)
+  }
+
   async function createUpdateBackup() {
     if (projectBusy() || hasGesture()) throw new Error("updateBusy")
     commitLiveForm?.()
@@ -1084,6 +1090,7 @@ export function setupProjects({
   return {
     projectInfo,
     createUpdateBackup,
+    resumeAfterUpdate,
     changed() {
       revision++
       refreshDirty()

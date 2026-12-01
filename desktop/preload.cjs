@@ -29,6 +29,10 @@ contextBridge.exposeInMainWorld("khungThoaiDesktop", {
   stageUpdate: (name) => invoke("update-stage", name),
   cancelUpdate: () => invoke("update-cancel"),
   revealUpdate: (name, backupId) => invoke("update-reveal", name, backupId),
+  applyUpdate: (name, backupId) => invoke("update-apply", name, backupId),
+  rollbackUpdate: (backupId) => invoke("update-rollback", backupId),
+  updateState: () => invoke("update-state"),
+  updateReady: () => invoke("update-ready"),
   onUpdateProgress: (callback) => ipcRenderer.on("khung-thoai:update-progress", (_event, percent) => callback(percent)),
   openExternal: (url) => invoke("open-external", url),
   // The model catalogue: one fixed document under userData, edited from the settings screen.

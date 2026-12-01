@@ -107,7 +107,7 @@ function normalizeReleasePayload(payload, currentVersion) {
   const assets = Array.isArray(payload?.assets)
     ? payload.assets
       .filter((asset) => asset && typeof asset.name === "string" && asset.browser_download_url)
-      .slice(0, 12)
+      .slice(0, 40)
       .map((asset) => ({
         name: asset.name.slice(0, 180),
         size: Number(asset.size) || 0,

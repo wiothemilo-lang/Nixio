@@ -155,6 +155,12 @@ class ProjectFiles {
     return backup === this.updateBackup && info?.isFile() && info.size === backup.size
   }
 
+  async updateBackupReference(id) {
+    if (!(await this.updateBackupReady(id)) || this.updateBackup?.id !== id) return null
+    const { projectId, file } = this.updateBackup
+    return { projectId, snapshotId: path.basename(file) }
+  }
+
   async activate(id, candidate) {
     if (!validId(id)) throw new Error("Mã dự án không hợp lệ.")
     this.activeId = id

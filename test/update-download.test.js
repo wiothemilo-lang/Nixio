@@ -86,10 +86,10 @@ test("the updater re-verifies a staged package before revealing it and rejects m
   await writeFile(file, data)
   assert.deepEqual(await updater.stage(name), { name })
   const revealed = []
-  await updater.reveal(name, (target) => revealed.push(target))
+  await updater.handoff(name, (target) => revealed.push(target))
   assert.deepEqual(revealed, [file])
   await writeFile(file, Buffer.alloc(data.length))
-  await assert.rejects(updater.reveal(name, () => assert.fail("corrupt file revealed")), { message: "updateIntegrityFailed" })
+  await assert.rejects(updater.handoff(name, () => assert.fail("corrupt file revealed")), { message: "updateIntegrityFailed" })
 })
 
 test("canceling while DNS is pending releases the updater without a partial package", async (t) => {
@@ -114,4 +114,14 @@ test("canceling while DNS is pending releases the updater without a partial pack
   updater.cancel()
   await assert.rejects(downloading, { message: "updateCanceled" })
   assert.deepEqual(await readdir(path.join(directory, "updates")), [])
+})
+
+test("only the current Electron runtime gets the verified core asset and a failed core is suppressed", () => {
+  const coreName = "Nixio-1.4.2-win-x64-core-e45.5.0.nxupdate"
+  const coreUrl = url.replace(name, coreName)
+  const release = result([asset, { ...asset, name: coreName, url: coreUrl, downloadUrl: coreUrl }])
+  const runtime = { platform: "win32", arch: "x64", electron: "45.5.0" }
+  assert.deepEqual(verifiedAssets(release, "win32", "x64", runtime).map((item) => item.name), [coreName, name])
+  assert.deepEqual(verifiedAssets(release, "win32", "x64", runtime, "1.4.2"), [asset])
+  assert.deepEqual(verifiedAssets(release, "win32", "x64", { ...runtime, electron: "46.0.0" }), [asset])
 })

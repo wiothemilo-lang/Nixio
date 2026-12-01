@@ -1,11 +1,12 @@
 const { createHash, randomUUID } = require("node:crypto")
 const { createReadStream, createWriteStream } = require("node:fs")
-const { mkdir, rename, stat, unlink } = require("node:fs/promises")
+const { mkdir, readdir, rename, stat, unlink } = require("node:fs/promises")
 const https = require("node:https")
 const path = require("node:path")
 const { Transform } = require("node:stream")
 const { pipeline } = require("node:stream/promises")
 const { resolvePublicAddress } = require("./web-search.cjs")
+const { coreAssetName, extension, maxCoreSize } = require("./core-package.cjs")
 const { REPO_SLUG } = require("./updater.cjs")
 
 const maxPackageBytes = 512 * 1024 * 1024
@@ -24,15 +25,17 @@ function releasePackageNames(version, platform, arch) {
   return []
 }
 
-function verifiedAssets(result, platform, arch) {
+function verifiedAssets(result, platform, arch, core, failed) {
   if (!result?.hasUpdate || result.release?.tagName !== "v" + result.latestVersion) return []
   const names = releasePackageNames(result.latestVersion, platform, arch)
+  const preferred = core && failed !== result.latestVersion && coreAssetName(result.latestVersion, core)
+  if (preferred) names.unshift(preferred)
   return names.flatMap((name) => {
     const asset = result.release.assets.find((item) => item.name === name)
     const url = `https://github.com/${REPO_SLUG}/releases/download/${result.release.tagName}/${name}`
     if (asset?.downloadUrl !== url || !/^sha256:[a-f0-9]{64}$/.test(asset.digest ?? "") ||
-        !Number.isSafeInteger(asset.size) || asset.size <= 0 || asset.size > maxPackageBytes) return []
-    return [{ ...asset, url }]
+        !Number.isSafeInteger(asset.size) || asset.size <= 0 || asset.size > (name === preferred ? maxCoreSize : maxPackageBytes)) return []
+    return [{ ...asset, url, ...(name === preferred && { version: result.latestVersion }) }]
   })
 }
 
@@ -84,8 +87,15 @@ async function fileDigest(file) {
 async function downloadPackage(asset, directory, {
   signal, progress = () => {}, request = requestPackage, lookup = resolvePublicAddress,
 }) {
+  signal.throwIfAborted()
   await mkdir(directory, { recursive: true, mode: 0o700 })
   const destination = path.join(directory, asset.name)
+  if ((await stat(destination).catch(() => null))?.size === asset.size &&
+      "sha256:" + await fileDigest(destination).catch(() => "") === asset.digest) {
+    signal.throwIfAborted()
+    progress(100)
+    return destination
+  }
   const temporary = destination + "." + randomUUID() + ".part"
   try {
     const response = await packageResponse(asset, signal, request, lookup)
@@ -122,31 +132,34 @@ async function downloadPackage(asset, directory, {
 }
 
 class UpdateDownload {
-  constructor(directory, { platform = process.platform, arch = process.arch, progress, download = downloadPackage } = {}) {
+  constructor(directory, { platform = process.platform, arch = process.arch, core, progress, download = downloadPackage } = {}) {
     this.directory = path.join(directory, "updates")
     this.platform = platform
     this.arch = arch
+    this.core = core
     this.progress = progress
     this.download = download
     this.available = []
     this.staged = null
     this.active = null
+    this.handingOff = false
   }
 
-  select(result) {
-    if (result?.ok) this.available = verifiedAssets(result, this.platform, this.arch)
+  select(result, failed) {
+    if (result?.ok) this.available = verifiedAssets(result, this.platform, this.arch, this.core, failed)
     return this.available.map(({ name }) => name)
   }
 
   async stage(name) {
     const asset = this.available.find((candidate) => candidate.name === name)
-    if (!asset || this.active) throw new Error("updateUnavailable")
+    if (!asset || this.active || this.handingOff) throw new Error("updateUnavailable")
     const controller = new AbortController()
     this.active = controller
     this.staged = null
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15 * 60 * 1000)])
       const file = await this.download(asset, this.directory, { signal, progress: this.progress })
+      await this.pruneCoreDownloads(name)
       signal.throwIfAborted()
       this.staged = { file, asset }
       return { name }
@@ -160,17 +173,35 @@ class UpdateDownload {
 
   cancel() { this.active?.abort() }
 
-  async reveal(name, showFile) {
+  async handoff(name, useFile) {
     const staged = this.staged
-    if (this.active || staged?.asset.name !== name) throw new Error("updateUnavailable")
-    const { file, asset } = staged
-    if ((await stat(file).catch(() => null))?.size !== asset.size ||
-        "sha256:" + await fileDigest(file) !== asset.digest) {
-      this.staged = null
-      throw new Error("updateIntegrityFailed")
+    const stillAvailable = () => this.available.some((asset) => asset.name === name && asset.digest === staged?.asset.digest)
+    if (this.active || this.handingOff || staged?.asset.name !== name || !stillAvailable()) throw new Error("updateUnavailable")
+    this.handingOff = true
+    try {
+      const { file, asset } = staged
+      // Core extraction verifies the original release digest on the same byte stream it installs.
+      if (!name.endsWith(extension) && ((await stat(file).catch(() => null))?.size !== asset.size ||
+          "sha256:" + await fileDigest(file).catch(() => "") !== asset.digest)) {
+        this.staged = null
+        throw new Error("updateIntegrityFailed")
+      }
+      if (!stillAvailable()) throw new Error("updateUnavailable")
+      await useFile(file, asset)
+    } finally {
+      this.handingOff = false
     }
-    if (this.staged !== staged) throw new Error("updateUnavailable")
-    showFile(file)
+  }
+
+  async pruneCoreDownloads(keep) {
+    const files = await readdir(this.directory).catch(() => [])
+    await Promise.all(files.filter((file) => file !== keep && /\.nxupdate(?:\.[a-f0-9-]+\.part)?$/.test(file))
+      .map((file) => unlink(path.join(this.directory, file)).catch(() => {})))
+  }
+
+  async discard(file) {
+    if (this.staged?.file === file) this.staged = null
+    await unlink(file).catch(() => {})
   }
 }
 

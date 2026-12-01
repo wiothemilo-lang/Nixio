@@ -319,7 +319,9 @@ Nixio/
 - **Kiểm tra cập nhật & Trung tâm Thông báo**:
   - Bấm **Cập nhật** trên thanh tiêu đề (hoặc để app tự kiểm tra âm thầm 24 giờ/lần khi khởi động) để so sánh SemVer 2.0 với GitHub Releases (`wiothemilo-lang/Nixio`), xem ghi chú phát hành, danh sách tệp tải và tùy chọn **Bỏ qua bản này**.
   - Trên Desktop, chọn **Tải và kiểm tra** cho gói phù hợp hệ điều hành và kiến trúc. Nixio tải vào tệp tạm, kiểm tra kích thước và SHA-256 từ GitHub Releases rồi mới công bố gói. Có thể hủy tải và thử lại.
-  - Chọn **Sao lưu và mở thư mục cài đặt**. Nixio ghi và đọc lại bản sao của dự án đang mở, kể cả thay đổi chưa lưu thủ công, rồi mở thư mục chứa gói đã kiểm tra. Đóng Nixio và dùng trình cài đặt của hệ điều hành. Trang phát hành vẫn có hướng dẫn và gói dành cho các cấu hình khác.
+  - Trên Windows và Linux x64, khi bản mới dùng cùng Electron, chọn **Tải bản cập nhật nhẹ**, rồi **Sao lưu và khởi động lại**. Nixio giữ Electron, gói OCR và ứng dụng đã cài. Bản cập nhật chỉ thay mã ứng dụng và bộ xử lý ảnh trong hồ sơ người dùng.
+  - Nixio đọc lại bản sao dự án trước khi cập nhật, kể cả thay đổi chưa lưu thủ công. Ứng dụng mở lại dự án từ bản sao sau khi khởi động lại và tự quay về bản chạy được nếu bản mới khởi động lỗi. Dùng **Cập nhật → Sao lưu và quay về phiên bản trước** để quay lại thủ công, kể cả khi mạng bị ngắt.
+  - Bản đầu tiên hỗ trợ cập nhật nhẹ cần được cài bằng gói đầy đủ. macOS và các bản thay Electron vẫn dùng **Sao lưu và mở thư mục cài đặt** để cài gói đúng nền tảng. Sau cập nhật nhẹ, trình quản lý gói của hệ điều hành vẫn ghi phiên bản của gói đã cài. Phiên bản thực tế hiển thị trong Nixio.
   - **Trung tâm Thông báo** (nút **Thông báo** có huy hiệu chưa đọc + toast góc dưới phải tự ẩn, tạm dừng khi rê chuột): Tự động cảnh báo **khung tràn chữ** kèm nút 1 chạm **Khớp cỡ cả trang**, **nhắc lưu dự án** khi có nhiều chỉnh sửa chưa lưu ra tệp `.khungthoai`, báo hoàn tất xuất/dịch hàng loạt, báo chỉnh sửa của Trợ lý AI kèm nút **Hoàn tác**, phát hiện mất/có lại kết nối mạng và nhắc bản tự lưu phục hồi.
 
 ### 6. Dự án `.khungthoai`, tự lưu và xuất tệp

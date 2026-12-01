@@ -73,7 +73,7 @@ export function normalizeReleasePayload(payload, currentVersion = APP_VERSION) {
   const notes = rawBody.length > 4000 ? rawBody.slice(0, 4000) + "…" : rawBody
   const assets = Array.isArray(payload?.assets)
     ? payload.assets
-      .filter((asset) => asset && typeof asset.name === "string" && asset.browser_download_url)
+      .filter((asset) => asset && typeof asset.name === "string" && asset.browser_download_url && !asset.name.endsWith(".nxupdate"))
       .slice(0, 12)
       .map((asset) => ({
         name: asset.name.slice(0, 180),
