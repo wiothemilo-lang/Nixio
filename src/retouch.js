@@ -23,10 +23,36 @@ function inpaintGeometry(stroke) {
 }
 
 export function waitForNativeRetouch(page) {
+  ensureNativeRetouch(page)
   return Promise.all((page.retouchStrokes ?? []).flatMap((stroke) => {
     const pending = inpaintEntry(page, stroke)?.pending
     return pending ? [pending] : []
   }))
+}
+
+const nativeAttempts = new WeakMap()
+
+// Strokes restored from a saved project or applied from an AI review never went through a brush
+// gesture, so their native patch is requested here. Each origin is tried once per image and
+// geometry, so a stroke the worker cannot patch is not resent on every repaint.
+export function ensureNativeRetouch(page) {
+  if (!(globalThis.khungThoaiDesktop ?? desktop)?.native || !page?.image) return null
+  const pending = []
+  for (const stroke of page.retouchStrokes ?? []) {
+    if (!strokeVisible(stroke) || !(stroke.mode === "inpaint" || (stroke.mode === "clone" && stroke.seamless))) continue
+    const existing = inpaintEntry(page, stroke)
+    if (existing) {
+      if (existing.pending) pending.push(existing.pending)
+      continue
+    }
+    const origin = strokeOrigins.get(stroke) ?? stroke
+    const geometry = inpaintGeometry(stroke)
+    const attempt = nativeAttempts.get(origin)
+    if (attempt?.image === page.image && attempt.geometry === geometry) continue
+    nativeAttempts.set(origin, { image: page.image, geometry })
+    pending.push(stroke.mode === "inpaint" ? prepareNativeInpaint(page, stroke) : prepareNativeClone(page, stroke))
+  }
+  return pending.length ? Promise.all(pending).then((results) => results.some(Boolean)) : null
 }
 
 const isFraction = (value) => Number.isFinite(value) && value >= 0 && value <= 1

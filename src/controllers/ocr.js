@@ -18,6 +18,53 @@ export function setupOcr({
 }) {
   let review
   const dialog = byId("ocr-review")
+
+  function panelSettings() {
+    return {
+      scale: Number(byId("ocr-scale").value),
+      denoise: byId("ocr-denoise").checked,
+      language: byId("local-ocr-language").value,
+      psm: Number(byId("local-ocr-layout").value),
+      rotation: Number(byId("ocr-rotation").value),
+      direction: byId("direction").value,
+      group: byId("ocr-group").checked,
+    }
+  }
+
+  // The panel and the agent read text through this one native pipeline, so both see the same lines.
+  async function recognize(page, region, settings) {
+    const sample = imagePixels(page.image, region)
+    const { result } = await runNativeTask("ocr", {
+      width: sample.width,
+      height: sample.height,
+      scale: settings.scale,
+      denoise: settings.denoise,
+      language: settings.language,
+      psm: settings.psm,
+      rotation: settings.rotation,
+    }, sample.pixels)
+    const lines = result.lines.map((line) => ({ ...line, box: mapOcrBox(line.box, sample, page.image) }))
+    return groupOcrLines(lines, { vertical: settings.psm === 5, direction: settings.direction, group: settings.group })
+  }
+
+  // The agent gets lines only; placing them goes through its reviewed write tools, never a direct apply.
+  async function recognizeForAgent({ page, region = null, language = "", psm = null } = {}) {
+    const languages = [...(byId("local-ocr-language").options ?? [])].map((option) => option.value)
+    if (!languages.length) throw new Error("OCR_UNAVAILABLE")
+    if (language && !languages.includes(language)) throw new Error("OCR_LANGUAGE_UNAVAILABLE")
+    if (!page?.image || projectBusy()) throw new Error("OCR_BUSY")
+    const settings = { ...panelSettings(), ...(language && { language }), ...(psm !== null && { psm }) }
+    if (!settings.language) settings.language = languages[0]
+    state.processingNative = true
+    renderPages()
+    try {
+      return { language: settings.language, psm: settings.psm, lines: await recognize(page, region, settings) }
+    } finally {
+      state.processingNative = false
+      render()
+    }
+  }
+
   async function localProcessing(preview) {
     const page = selectedPage()
     if (!page || projectBusy()) return
@@ -28,22 +75,18 @@ export function setupOcr({
     renderPages()
     status(preview ? "Đang tiền xử lý ảnh…" : "Đang nhận dạng chữ trên máy…")
     try {
-      const sample = imagePixels(page.image, crop)
-      const options = {
-        width: sample.width,
-        height: sample.height,
-        scale: Number(byId("ocr-scale").value),
-        denoise: byId("ocr-denoise").checked,
-        language: byId("local-ocr-language").value,
-        psm: Number(byId("local-ocr-layout").value),
-        rotation: Number(byId("ocr-rotation").value),
-      }
-      const { result, data } = await runNativeTask(
-        preview ? "preprocess" : "ocr",
-        options,
-        sample.pixels,
-      )
+      const settings = panelSettings()
       if (preview) {
+        const sample = imagePixels(page.image, crop)
+        const { result, data } = await runNativeTask("preprocess", {
+          width: sample.width,
+          height: sample.height,
+          scale: settings.scale,
+          denoise: settings.denoise,
+          language: settings.language,
+          psm: settings.psm,
+          rotation: settings.rotation,
+        }, sample.pixels)
         const canvas = byId("ocr-preview-canvas")
         canvas.width = result.width
         canvas.height = result.height
@@ -63,18 +106,7 @@ export function setupOcr({
         // Nixio #107: the modal makes the status line inert, so the result is announced separately.
         announce("Đã tạo ảnh tiền xử lý OCR.")
       } else {
-        const lines = result.lines.map((line) => ({
-          ...line,
-          box: mapOcrBox(line.box, sample, page.image),
-        }))
-        review = {
-          page,
-          lines: groupOcrLines(lines, {
-            vertical: options.psm === 5,
-            direction: byId("direction").value,
-            group: byId("ocr-group").checked,
-          }),
-        }
+        review = { page, lines: await recognize(page, crop, settings) }
         byId("ocr-review-lines").replaceChildren(
           ...review.lines.map((line, index) => {
             const row = document.createElement("label")
@@ -173,4 +205,5 @@ export function setupOcr({
   })
   byId("preview-ocr").onclick = () => localProcessing(true)
   byId("run-local-ocr").onclick = () => localProcessing(false)
+  return { recognize: recognizeForAgent }
 }

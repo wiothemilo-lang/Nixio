@@ -1,10 +1,31 @@
 import { desktop } from "./native.js"
+import { rankFilter } from "./rank-filter.js"
+
+export const despeckleRadiusLimit = 3
+
+export function despeckleRadius(value) {
+  const radius = Number(value)
+  return Number.isFinite(radius) ? Math.min(Math.max(Math.round(radius), 0), despeckleRadiusLimit) : 0
+}
+
+// Optional median pass for dust and scanner speckle. It runs last, on the output of any engine
+// (the native worker does not know it), and radius 0 returns the input result untouched.
+export function despeckleResult(result, width, height, radius) {
+  const reach = despeckleRadius(radius)
+  if (!reach) return result
+  const data = rankFilter(result.data, width, height, { radius: reach, shape: "disc", percentile: 50 })
+  return { ...result, data }
+}
 
 /**
  * Pure-JS fallback of Smart Manga Raw Page Cleanup (Auto Levels + Edge-Preserving
  * Bilateral Denoise + Gentle Unsharp Mask), matching native/RawCleanup.cs.
  */
-export function cleanRawPixels(rgba, width, height, { strength = 0.7, denoise = true, sharpen = true } = {}) {
+export function cleanRawPixels(rgba, width, height, options = {}) {
+  return despeckleResult(cleanRawCore(rgba, width, height, options), width, height, options?.despeckle)
+}
+
+function cleanRawCore(rgba, width, height, { strength = 0.7, denoise = true, sharpen = true } = {}) {
   const pixelCount = width * height
   if (!rgba || rgba.length !== pixelCount * 4 || pixelCount <= 0) {
     throw new Error("Dữ liệu ảnh không hợp lệ để làm sạch raw.")
@@ -212,7 +233,8 @@ export function runCleanRawInWebWorker(rgba, width, height, options, timeoutMs =
  * Clean a page's raw image using the C# native worker when available, else JS Web Worker / sync fallback.
  * Returns a new PNG File ready to replace `page.file` (fully Undoable via checkpoint()).
  */
-export async function cleanRawPageImage(page, { strength = 0.7, denoise = true, sharpen = true } = {}) {
+export async function cleanRawPageImage(page, { strength = 0.7, denoise = true, sharpen = true, despeckle = 0 } = {}) {
+  const extras = despeckleRadius(despeckle) ? { despeckle } : {}
   const width = page.image.naturalWidth
   const height = page.image.naturalHeight
   const canvas = document.createElement("canvas")
@@ -234,7 +256,7 @@ export async function cleanRawPageImage(page, { strength = 0.7, denoise = true, 
         new Uint8Array(imageData.data.buffer, imageData.data.byteOffset, imageData.data.byteLength),
       )
       if (response?.data?.length === imageData.data.length) {
-        cleanedRgba = new Uint8ClampedArray(response.data)
+        cleanedRgba = despeckleResult({ data: new Uint8ClampedArray(response.data) }, width, height, despeckle).data
         meta = response.result
         engine = "native-cs"
       }
@@ -244,7 +266,7 @@ export async function cleanRawPageImage(page, { strength = 0.7, denoise = true, 
   }
 
   if (!cleanedRgba) {
-    const workerRes = await runCleanRawInWebWorker(imageData.data, width, height, { strength, denoise, sharpen })
+    const workerRes = await runCleanRawInWebWorker(imageData.data, width, height, { strength, denoise, sharpen, ...extras })
     if (workerRes?.data?.length === imageData.data.length) {
       cleanedRgba = workerRes.data
       meta = workerRes
@@ -253,7 +275,7 @@ export async function cleanRawPageImage(page, { strength = 0.7, denoise = true, 
   }
 
   if (!cleanedRgba) {
-    const res = cleanRawPixels(imageData.data, width, height, { strength, denoise, sharpen })
+    const res = cleanRawPixels(imageData.data, width, height, { strength, denoise, sharpen, ...extras })
     cleanedRgba = res.data
     meta = res
   }

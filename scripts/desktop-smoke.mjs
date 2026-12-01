@@ -71,6 +71,28 @@ const watchdog = setTimeout(() => {
   process.exit(1)
 }, Number(process.env.DESKTOP_SMOKE_TIMEOUT_MS ?? 6 * 60 * 1000))
 watchdog.unref()
+
+// The IDE workspace keeps controls in menus, inactive sidebar views and collapsed sections, so the
+// smoke opens them the way a user would before acting, instead of reaching past hidden markup.
+async function reveal(selector) {
+  const target = page.locator(selector).first()
+  if (await target.isVisible()) return target
+  const triggers = await target.evaluate((element) => {
+    const found = []
+    const view = element.closest("[data-sidebar-view]")
+    if (view?.hidden) found.push(`.activity-item[data-activity="${view.dataset.sidebarView}"]`)
+    const popup = element.closest(".menu-popup")
+    if (popup?.id) found.push(`[data-menu-trigger][aria-controls="${popup.id}"]`)
+    for (let node = element.parentElement; node; node = node.parentElement) {
+      if (node.tagName === "DETAILS" && !node.open) node.open = true
+    }
+    return found
+  })
+  for (const trigger of triggers) await page.locator(trigger).click()
+  await target.waitFor({ state: "visible" })
+  return target
+}
+
 try {
   page = await app.firstWindow()
   page.setDefaultTimeout(20000)
@@ -86,20 +108,45 @@ try {
     })
   }, directory)
   await page.waitForFunction(() => document.getElementById("native-status").textContent.includes("sẵn sàng"))
+  await (await reveal("#open-comic-page")).click()
+  await page.evaluate(() => {
+    const encode = HTMLCanvasElement.prototype.toBlob
+    HTMLCanvasElement.prototype.toBlob = function (callback, ...options) {
+      HTMLCanvasElement.prototype.toBlob = encode
+      globalThis.finishComicPage = () => new Promise((resolve) => {
+        delete globalThis.finishComicPage
+        encode.call(this, (blob) => {
+          callback(blob)
+          resolve()
+        }, ...options)
+      })
+    }
+  })
+  await page.locator("#add-comic-page").click()
+  await page.waitForFunction(() => typeof globalThis.finishComicPage === "function")
+  await page.keyboard.press("Escape")
+  await (await reveal("#open-comic-page")).click()
+  await page.evaluate(() => globalThis.finishComicPage())
+  await page.waitForFunction(() =>
+    !document.getElementById("add-comic-page").disabled && !document.getElementById("open-project").disabled,
+  )
+  assert.equal(await page.locator("#page-count").textContent(), "0 / 50", "a canceled encoding must never add a page")
+  assert.ok(await page.locator("#comic-page-dialog").isVisible())
+  await page.locator("#close-comic-page").click()
   const png = await readFile(path.join(root, "test/fixtures/comic/english.png"))
   await page.locator("#images").setInputFiles({ name: "01.png", mimeType: "image/png", buffer: png })
   await page.getByText("Đã thêm 1 ảnh.").waitFor()
-  await page.locator("#local-ocr-language").selectOption("eng")
-  await page.locator("#local-ocr-layout").selectOption("6")
-  await page.locator("#run-local-ocr").click()
+  await (await reveal("#local-ocr-language")).selectOption("eng")
+  await (await reveal("#local-ocr-layout")).selectOption("6")
+  await (await reveal("#run-local-ocr")).click()
   await page.locator("#ocr-review").waitFor({ state: "visible" })
   assert.match(await page.locator("#ocr-review-lines textarea").first().inputValue(), /HELLO WORLD/)
   await page.locator("#ocr-review-lines textarea").first().fill("Reviewed dialogue")
   await page.locator("#apply-ocr").click()
   assert.match(await page.locator("#boxes").textContent(), /Reviewed dialogue/)
-  await page.locator("#boxes button").first().click()
+  await (await reveal("#boxes button")).click()
   assert.match(await page.locator("#project-dirty").textContent(), /Còn thay đổi/)
-  await page.locator("#save-project").click()
+  await (await reveal("#save-project")).click()
   await page.getByText("Đã lưu dự án vào máy.").waitFor()
   assert.match(await page.locator("#project-dirty").textContent(), /Đã lưu/)
   assert.ok((await stat(path.join(directory, "chapter.khungthoai"))).size > 100)
@@ -115,12 +162,12 @@ try {
     } catch (error) { return error.message.includes("hủy") }
   })
   assert.equal(cancelled, true)
-  await page.locator("[data-export=png]").click()
+  await (await reveal("[data-export=png]")).click()
   if (await page.locator("#preflight-dialog").isVisible()) await page.locator("#continue-export").click()
   await page.getByText("Đã tạo tệp xuất.").waitFor()
   const output = await waitForArtifact(() => app.evaluate(() => globalThis.downloads[0]), "PNG download completion")
   assert.equal((await readFile(output)).subarray(0, 8).toString("hex"), "89504e470d0a1a0a")
-  await page.locator("#export-all").click()
+  await (await reveal("#export-all")).click()
   await page.locator("#zip-dialog button[value=export]").click()
   if (await page.locator("#preflight-dialog").isVisible()) await page.locator("#continue-export").click()
   await page.getByText("Đã tạo tệp xuất.").waitFor()
@@ -141,12 +188,13 @@ try {
       status: document.getElementById("autosave-status").textContent,
     }
   })
-  await page.locator("#box-text").fill("Recover this latest edit")
-  await page.locator("#box-form button[type=submit]").click()
+  await (await reveal("#box-text")).fill("Recover this latest edit")
+  await (await reveal("#box-form button[type=submit]")).click()
   const snapshotId = await waitForFreshAutosave(beforeAutosave)
   await page.reload()
-  await page.locator("#recover-project").waitFor({ state: "visible" })
-  await page.locator("#recent-projects-button").click()
+  await page.locator("#recover-project:not([hidden])").waitFor({ state: "attached" })
+  await reveal("#recover-project")
+  await (await reveal("#recent-projects-button")).click()
   await page.locator("#project-library").waitFor({ state: "visible" })
   // Opening the dialog is not the same as filling it: showLibrary awaits projectList(), and the
   // previous render can stay in the DOM long enough to answer a text assertion with stale rows.

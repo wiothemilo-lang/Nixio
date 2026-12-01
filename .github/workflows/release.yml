@@ -274,18 +274,14 @@ jobs:
           - **Windows 10/11**: Cài [UB-Mannheim Tesseract](https://github.com/UB-Mannheim/tesseract/wiki) hoặc \`winget install UB-Mannheim.TesseractOCR\`
 
           ## Điểm nổi bật trong ${TAG}
-          - **Giao diện Pro Workstation (Figma / Clip Studio style)**:
-            - Tân trang toàn bộ Light Mode (xám lạnh / trắng tinh khiết) và Dark Mode (matte graphite) với điểm nhấn emerald mảnh, bố cục 3 cột cố định tối ưu diện tích bàn vẽ lưới chấm và thanh tiêu đề 48px siêu gọn.
-            - **Thanh công cụ dọc 44px (Tool Rail)** bám cạnh trái bàn vẽ với 11 icon SVG nét mảnh đồng bộ 2 chiều, ẩn/hiện cỡ cọ theo ngữ cảnh và nhóm thuộc tính Inspector thu gọn dạng Accordion.
-          - **Trợ lý AI Vision & Glossary/QA Linter 0-token**:
-            - **AI Vision (\`inspect_page_image\`)**: Trợ lý AI Agent có thể soi trực tiếp vùng ảnh trang truyện đa phương thức (Gemini \`inlineData\` & OpenAI \`image_url\`) để đối chiếu biểu cảm, SFX, ngữ cảnh tranh và tự tỉa ảnh cũ tiết kiệm token.
-            - **Glossary & QA Linter 0-token (\`lint_chapter_qa\`)**: Rà tức thì chữ chưa dịch, lệch từ điển thuật ngữ, placeholder còn sót và lỗi dấu câu (kèm \`autoFixPunctuation\`), tích hợp thẳng vào Export Preflight và 21 công cụ Agent.
-          - **Webtoon & Redraw Pro (C#/.NET 10)**:
-            - **Ghép & Cắt Webtoon**: Hộp thoại chuyên biệt ghép dọc dải trang thành dải Webtoon dài và cắt thông minh dọc khoảng trống (smart gutter slicing) không làm đứt khung tranh.
-            - **C# Auto Content-Aware Cleanup (\`content_aware_cleanup\`)**: Chọn trực tiếp chế độ lấp nền thông minh PatchMatch C# ngay trên từng khung thoại.
-            - **Xem trước Xử lý Raw 60fps**: Hộp thoại kéo ngưỡng làm sạch raw trực quan theo thời gian thực trước khi áp dụng cho trang hoặc cả chương.
-          - **Hạ tầng CI/CD Node 24**: Nâng cấp toàn bộ GitHub Actions lên các bản major hỗ trợ Node 24 (\`checkout@v7\`, \`setup-node@v7\`, \`setup-dotnet@v6\`, \`upload-artifact@v7\`, \`download-artifact@v8\`).
-          - **Bản macOS chính thức (.app/.dmg)**: Ma trận \`macos-15\` (arm64) và \`macos-15-intel\` (x64) đóng gói \`.app\` + \`.dmg\` + \`.zip\`, ký Hardened Runtime bằng \`CODESIGN_IDENTITY\` và notarise bằng \`xcrun notarytool\` khi có \`APPLE_ID\`, \`APPLE_APP_SPECIFIC_PASSWORD\`, \`APPLE_TEAM_ID\`.
+          - **Workspace kiểu IDE lấy canvas làm trung tâm**: explorer và tab trang truyện, thanh hoạt động, bảng dưới, bảng lệnh (Ctrl+Shift+P) và dock Trợ lý AI co giãn được; menu Tệp/Sửa/Xem đầy đủ, hoạt động cả khi cửa sổ hẹp.
+          - **Trợ lý AI chỉnh ảnh thật, qua duyệt an toàn** (35 công cụ):
+            - Xóa chữ và vá nền bằng pipeline có sẵn (tô nền bong bóng hoặc inpainting PatchMatch, nới và làm mềm vùng xóa), vẽ nét retouch (inpaint, tô màu, tẩy, sao chép nền Poisson), thêm/xóa/chỉnh lớp.
+            - **OCR cục bộ cho Agent** (bản Desktop) qua cùng pipeline Tesseract/C# của bảng OCR.
+            - Mọi đề xuất có **xem trước Hiện tại / Đề xuất** trên canvas thật. Đề xuất cũ không bao giờ ghi đè chỉnh sửa tay, và **Hoàn tác** chỉ gỡ đúng lượt áp dụng AI.
+          - **Làm truyện từ Photoshop**: nhập tệp \`.psd\`. Lớp ảnh thành trang, lớp chữ thành khung thoại chỉnh sửa được; PSD phức tạp dùng ảnh ghép sẵn và tự bật xóa chữ gốc.
+          - **Sửa lỗi chất lượng ảnh**: nét inpaint/sao chép nền của dự án mở lại hoặc do AI áp dụng nay được dựng lại bằng lõi C# thay vì rơi về đường JS; redraw không còn lưu bản vá sai khi ảnh/khung đổi trong lúc chờ; nhân bản lớp giữ bản vá native.
+          - **Sửa lỗi phím tắt**: phím mũi tên và Delete trong menu/tab không còn dịch hoặc xóa nhầm khung thoại đang chọn.
 
           Kiểm tra toàn vẹn tệp bằng \`SHA256SUMS.txt\`.
           EOF

@@ -2,6 +2,8 @@
 // learned from DeepSeek Harness (system-prompt, runtime-context, time-context,
 // output-retention, compaction-tool-result-pruner, plan-mode) and optimized for Nixio.
 
+import { spillNoticeMarker } from "./tool-spill.js"
+
 export const PRUNE_MARKER = "\n…[Đã rút gọn nội dung công cụ cũ để tiết kiệm ngữ cảnh]…\n"
 export const SUMMARY_OPEN_TAG = "<compacted-summary>"
 export const SUMMARY_CLOSE_TAG = "</compacted-summary>"
@@ -52,6 +54,18 @@ export function retainHeadTailText(
     keptChars: safeHead + safeTail,
     omittedChars: omitted,
   }
+}
+
+// A spill notice is the only way back to the omitted text, so pruning shortens the preview around it
+// and never the notice itself.
+function retainKeepingSpillNotice(text, options) {
+  const start = text.indexOf(spillNoticeMarker)
+  const close = start < 0 ? -1 : text.indexOf("]", start)
+  if (close < 0) return retainHeadTailText(text, options)
+  const notice = text.slice(start, close + 1)
+  const retained = retainHeadTailText(text.slice(0, start) + text.slice(close + 1), options)
+  if (!retained.truncated) return { ...retained, text }
+  return { ...retained, text: `${retained.text}\n${notice}` }
 }
 
 /**
@@ -151,7 +165,7 @@ export function buildLayeredSystemPrompt({
             "- Sau khi có đủ thông tin, HÃY gọi công cụ `submit_plan` với bản kế hoạch Markdown rõ ràng (bắt đầu bằng tiêu đề `# ...`), nêu rõ từng bước cụ thể, các khung/trang sẽ chạm tới và rủi ro (nếu có) để người dùng duyệt trước khi bấm \"Thực thi kế hoạch\".",
           ].join("\n")
         : allowEdits
-          ? "# Quyền Chỉnh sửa: BẬT\nBạn được phép dùng `update_box`, `create_box`, `delete_box`, `replace_chapter_text`, `update_glossary`, `autofit_page`, `align_boxes`, `distribute_boxes`, `apply_style_preset` và `navigate_page`. Mỗi công cụ ghi chỉ ĐỀ XUẤT thay đổi: người dùng duyệt từng thay đổi trong khung chat trước khi nó được áp dụng, nên đừng nói là đã sửa xong. Sau khi xong, tóm tắt ngắn các thay đổi đã đề xuất."
+          ? "# Quyền Chỉnh sửa: BẬT\nBạn được phép dùng `update_box`, `create_box`, `delete_box`, `replace_chapter_text`, `update_glossary`, `autofit_page`, `align_boxes`, `distribute_boxes`, `apply_style_preset`, `update_layer`, `add_layer`, `remove_layer`, `add_retouch_stroke` và `navigate_page`. Xóa chữ gốc dùng chính pipeline ảnh của Nixio qua `update_box` (`cleanup`, `cleanupMode`: `auto` cho nền bong bóng, `content-aware` để vá nền tranh bằng inpainting; `cleanupExpand`, `cleanupFeather`). Vết bẩn, SFX hay chữ đè nét vẽ ngoài khung thì dùng `add_retouch_stroke` (inpaint/paint/erase/clone, `points` hoặc `region`), có thể vào một lớp retouch mới tạo bằng `add_layer`. Đọc `inspect_editor_state` trước để biết lớp, vùng xóa và mask hiện có. Trên bản Desktop, `run_ocr` đọc chữ gốc; đặt chữ đọc được bằng `create_box`/`update_box`. Mỗi công cụ ghi chỉ ĐỀ XUẤT thay đổi: người dùng xem trước trên canvas và duyệt từng thay đổi trong khung chat trước khi nó được áp dụng, nên đừng nói là đã sửa xong. `undo_last_ai_apply` chỉ dùng khi người dùng yêu cầu hoàn tác; nó luôn hỏi xác nhận và từ chối nếu sau đó đã có chỉnh sửa khác. Sau khi xong, tóm tắt ngắn các thay đổi đã đề xuất."
           : "# Quyền Chỉnh sửa: CHỈ ĐỌC\nChỉ phân tích, kiểm tra lỗi và đề xuất; không gọi công cụ chỉnh sửa.",
     },
   ]
@@ -216,8 +230,11 @@ export function pruneOldToolResults(
     thresholdChars = 1400,
     headChars = 550,
     tailChars = 320,
+    // Overflow recovery must shrink results a routine pass already shortened once.
+    reprune = false,
   } = {},
 ) {
+  const alreadyPruned = (text) => !reprune && text.includes(PRUNE_MARKER)
   let prunedCount = 0
   let charsSaved = 0
 
@@ -232,8 +249,8 @@ export function pruneOldToolResults(
     for (let k = 0; k < cutoff; k++) {
       const idx = toolIndices[k]
       const original = messages[idx].content
-      if (original.includes(PRUNE_MARKER)) continue
-      const retained = retainHeadTailText(original, { thresholdChars, headChars, tailChars })
+      if (alreadyPruned(original)) continue
+      const retained = retainKeepingSpillNotice(original, { thresholdChars, headChars, tailChars })
       if (retained.truncated) {
         messages[idx] = { ...messages[idx], content: retained.text }
         prunedCount++
@@ -278,8 +295,8 @@ export function pruneOldToolResults(
     const part = messages[msgIdx].parts[partIdx]
     const resp = part.functionResponse.response
     const rawText = typeof resp.content === "string" ? resp.content : JSON.stringify(resp)
-    if (rawText.includes(PRUNE_MARKER)) continue
-    const retained = retainHeadTailText(rawText, { thresholdChars, headChars, tailChars })
+    if (alreadyPruned(rawText)) continue
+    const retained = retainKeepingSpillNotice(rawText, { thresholdChars, headChars, tailChars })
     if (retained.truncated) {
       const nextParts = [...messages[msgIdx].parts]
       nextParts[partIdx] = {
