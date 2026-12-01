@@ -5,7 +5,8 @@ import { createAgentTools } from "../src/agent-tools.js"
 import { createToolRegistry, DEFAULT_TOOL_TIMEOUT_MS, TOOL_CATEGORIES, validateToolArgs } from "../src/tool-registry.js"
 
 const BUILT_IN_TOOLS = [
-  "web_search", "fetch_url", "get_project_state", "list_boxes", "search_chapter_text",
+  "web_search", "fetch_url", "get_project_state", "inspect_editor_state", "update_layer", "read_edit_history",
+  "list_boxes", "search_chapter_text",
   "update_box", "create_box", "delete_box", "replace_chapter_text", "query_terminology",
   "update_glossary", "autofit_page", "todo_write", "submit_plan", "check_export_preflight",
   "lint_chapter_qa", "check_style_guide", "inspect_page_image", "navigate_page", "align_boxes",
@@ -46,7 +47,7 @@ test("the registry describes all built-in tools with their categories, timeouts 
   ])
 
   assert.deepEqual(BUILT_IN_TOOLS.map((name) => tools.categoryOf(name)), [
-    "web", "web", "read", "read", "read", "write", "write", "write", "write", "read",
+    "web", "web", "read", "read", "write", "read", "read", "read", "write", "write", "write", "write", "read",
     "write", "write", "meta", "plan", "read", "read", "read", "read", "read", "write", "write", "write", "interaction", "read", "read", "write", "read",
   ])
   assert.equal(tools.timeoutMs("web_search"), 18000)

@@ -134,6 +134,8 @@ test("duplicating a layer copies its strokes, deleting a layer deletes them, and
   assert.notEqual(copied[0], stroke)
   assert.equal(copied[0].layerId, copy.id)
   assert.deepEqual(copied[0].points, stroke.points)
+  assert.notEqual(copied[0].points, stroke.points)
+  assert.notEqual(copied[0].points[0], stroke.points[0])
 
   assert.equal(removeLayer(page, copy.id), true)
   assert.deepEqual(layerStrokes(page, copy), [])
