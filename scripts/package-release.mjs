@@ -140,10 +140,20 @@ export function buildDebianPostrm() {
 
 export function buildRpmSpec({ version, sourceDir, iconPath, arch = "x86_64", sourceDateEpoch }) {
   const { version: rpmVer, release: rpmRel } = rpmVersionParts(version)
+  const pinned = Number.isInteger(sourceDateEpoch)
   return [
     "%define _build_id_links none",
     "%global debug_package %{nil}",
     "%global __strip /bin/true",
+    // rpm otherwise stamps the wall-clock build time and the runner's hostname into the header, so
+    // two builds of the same commit differ even when every payload byte matches.
+    ...(pinned
+      ? [
+          "%define use_source_date_epoch_as_buildtime 1",
+          "%define clamp_mtime_to_source_date_epoch 1",
+          "%define _buildhost reproducible",
+        ]
+      : []),
     `Name:           ${PACKAGE_ID}`,
     `Version:        ${rpmVer}`,
     `Release:        ${rpmRel}`,
@@ -167,9 +177,6 @@ export function buildRpmSpec({ version, sourceDir, iconPath, arch = "x86_64", so
     `mkdir -p %{buildroot}/usr/share/icons/hicolor/scalable/apps`,
     `mkdir -p %{buildroot}/usr/share/mime/packages`,
     `cp -a "${sourceDir}/." "%{buildroot}/opt/${PACKAGE_ID}/"`,
-    ...(Number.isInteger(sourceDateEpoch)
-      ? [`find "%{buildroot}" -exec touch -h -d "@${sourceDateEpoch}" {} +`]
-      : []),
     `cat << 'EOF' > "%{buildroot}/usr/bin/${PACKAGE_ID}"`,
     buildLinuxLauncher().trimEnd(),
     "EOF",
@@ -181,6 +188,11 @@ export function buildRpmSpec({ version, sourceDir, iconPath, arch = "x86_64", so
     `cat << 'EOF' > "%{buildroot}/usr/share/mime/packages/${PACKAGE_ID}.xml"`,
     buildMimeXml().trimEnd(),
     "EOF",
+    // Last in %install, so the launcher, desktop entry, icon and MIME file written above get the
+    // pinned time too instead of the moment the build ran.
+    ...(pinned
+      ? [`find "%{buildroot}" -exec touch -h -d "@${sourceDateEpoch}" {} +`]
+      : []),
     "",
     "%post",
     `if [ -f "/opt/${PACKAGE_ID}/chrome-sandbox" ]; then`,

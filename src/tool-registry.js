@@ -22,7 +22,7 @@ export const TOOL_CATEGORIES = Object.freeze(["read", "write", "web", "meta", "p
 
 // Host callbacks a tool cannot run without; the registry only exposes such a tool when the caller
 // registered the hook.
-export const TOOL_HOST_HOOKS = Object.freeze(["askUser"])
+export const TOOL_HOST_HOOKS = Object.freeze(["askUser", "ocr", "undoReview"])
 
 export const DEFAULT_TOOL_TIMEOUT_MS = 12000
 
@@ -79,6 +79,11 @@ function normalizeTool(entry) {
   if (category === "interaction" && !sandbox.host.length) {
     throw registryError(`interaction tool "${name}" must declare the host hook it needs.`)
   }
+  // A direct write acts on already-applied editor history, so it cannot be staged in a draft and
+  // always needs a human decision first.
+  if (entry.direct !== undefined && (typeof entry.direct !== "boolean" || (entry.direct && category !== "write"))) {
+    throw registryError(`tool "${name}" direct must be a boolean on a write tool.`)
+  }
   return Object.freeze({
     name,
     description,
@@ -87,6 +92,7 @@ function normalizeTool(entry) {
     timeoutMs,
     isConcurrencySafe: entry.isConcurrencySafe === true,
     requiresApproval: entry.requiresApproval,
+    direct: entry.direct === true,
     sandbox,
     run: entry.run,
   })

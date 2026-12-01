@@ -1,41 +1,97 @@
-# Giao diện Nixio — Monochrome Studio
+# Giao diện Nixio — IDE biên tập truyện tranh
 
-Nixio áp dụng hệ thống thiết kế **Monochrome Studio** lấy cảm hứng từ sự kỷ luật thị giác của Vercel Geist và cấu trúc bàn làm việc sáng tạo mật độ cao của Figma ở cả hai chế độ Sáng và Tối được hiệu chỉnh độc lập. Trang truyện tranh và bản dịch luôn là trung tâm thị giác duy nhất; toàn bộ khung giao diện sử dụng thang xám trung tính thuần (không ám xanh lam, không màu nhấn trang trí, không hiệu ứng kính mờ hay thẻ lồng nhiều lớp).
+Nixio dùng bố cục **IDE**: khung làm việc lấy cảm hứng từ Cursor/VS Code (thanh tiêu đề có menu,
+thanh hoạt động, thanh bên, nhóm biên tập có tab, bảng dưới, khung Trợ lý AI và thanh trạng thái),
+còn bàn vẽ trang truyện luôn là trung tâm. Không gradient trang trí, không kính mờ, không thẻ lồng
+nhau; phân tách bằng viền `1px`, bo `4–6px`, bóng chỉ dành cho bề mặt nổi (menu, hộp thoại, toast).
 
-## Hệ thống token màu sắc
+## Bố cục
 
-| Vai trò | Light | Dark |
-|---|---|---|
-| Nền ứng dụng (`--bg`) | `#FAFAFA` | `#000000` |
-| Nền bàn vẽ (`--canvas-bg`) | `#EEEEEE` | `#101010` |
-| Lưới chấm bàn vẽ (`--canvas-dot`) | `#D6D6D6` | `#262626` |
-| Bề mặt panel (`--surface`) | `#FFFFFF` | `#0A0A0A` |
-| Bề mặt cấp 2 (`--surface-2`) | `#F5F5F5` | `#141414` |
-| Trạng thái di chuột (`--surface-hover`) | `#F0F0F0` | `#1C1C1C` |
-| Trạng thái đang chọn (`--surface-selected`) | `#EAEAEA` | `#262626` |
-| Viền hairline (`--border` / `--border-strong`) | `#E5E5E5` / `#D4D4D4` | `#262626` / `#404040` |
-| Chữ chính (`--ink`) | `#171717` | `#EDEDED` |
-| Chữ phụ (`--muted` / `--subtle`) | `#666666` / `#737373` | `#A3A3A3` / `#858585` |
-| Hành động chính (`--action-primary` / `--action-primary-ink`) | `#171717` / `#FFFFFF` | `#EDEDED` / `#0A0A0A` |
-| Tiêu điểm & chọn trên canvas (`--accent` / `--accent-text`) | `#2580F5` / `#171717` | `#60A5FA` / `var(--accent)` |
-| Thành công (`--success`) | `#15803D` | `#4ADE80` |
-| Cảnh báo (`--warn`) | `#A16207` | `#FBBF24` |
-| Lỗi / xóa (`--danger`) | `#DC2626` | `#F87171` |
-| Thông tin (`--info`) | `#1D4ED8` | `#60A5FA` |
+```text
+┌ Thanh tiêu đề 36px: logo · Tệp Sửa Xem Ảnh Công cụ AI Trợ giúp · [Trung tâm lệnh] · bố cục, giao diện, cài đặt ┐
+│ Hoạt   │ Thanh bên (kéo được)   │ Tab trang · điều hướng trang            │ Trợ lý AI (kéo được, │
+│ động   │  Dự án / Kịch bản & dịch│ Thanh công cụ theo ngữ cảnh (1 hàng)    │  ẩn/hiện, neo phải)  │
+│ 40px   │  / Thuật ngữ / Cài đặt  │ Thanh công cụ dọc │ Bàn vẽ              │                      │
+│        │ ─ Lớp & thuộc tính ─   │ Bảng dưới: Tác vụ · Vấn đề · Lịch sử    │                      │
+└ Thanh trạng thái 24px: lỗi/cảnh báo · dự án · trang · trạng thái · kích thước · zoom · ngôn ngữ · AI · thông báo ┘
+```
 
-### Kỷ luật sử dụng màu
-- **Khung ứng dụng hoàn toàn đơn sắc**: logo, điều hướng phân đoạn, nút hành động chính, thanh công cụ dọc, danh sách trang, bảng thuộc tính và Trợ lý AI dùng độ tương phản sắc độ (`#171717` / `#EDEDED`) và viền hairline `1px` thay cho màu thương hiệu sặc sỡ.
-- **Màu chức năng có kiểm soát**: chỉ xuất hiện ở trạng thái ngữ nghĩa thật (lỗi, cảnh báo, thành công, nút xóa nguy hiểm), tiêu điểm bàn phím `:focus-visible`, và lớp chọn/tay kéo trên bàn vẽ (`--accent` và `#0284C7` cho chọn nhiều khung) để luôn nổi bật rõ ràng trên nền trang truyện đen trắng.
-- **Tương phản WCAG 2.2 AA**: chế độ Sáng tách `--accent-text` (`#171717`) khỏi `--accent` (`#2580F5`) để mọi chữ nhấn đều đạt tương phản > 14:1 trên `--surface`, `--surface-2` và `--accent-soft`.
+- `body` là một CSS grid duy nhất (`--header-h` / `1fr` / `--status-h`); `#editor` và `#library` cùng
+  chiếm ô giữa, `#chat-panel` là cột neo bên phải. Không phần nào tự tính chiều cao theo `100dvh`.
+- Thanh bên, Trợ lý AI, bảng dưới và khung Lớp & thuộc tính đổi kích thước bằng thanh kéo
+  (`role="separator"`, phím mũi tên 8px, Shift 32px, Home/End), thu gọn được và lưu trong
+  `localStorage` (`nixio-workspace-ui-v1`, xem `src/workspace-ui.js`). Tab trang lưu theo dự án
+  (`nixio-editor-tabs-v1`), không ghi vào tệp `.khungthoai`.
+- Logic bố cục thuần nằm ở `src/workbench-layout.js`; DOM và phím tắt ở
+  `src/controllers/workbench.js`; trạng thái trang (chấm màu trong cây) suy ra ở `src/page-status.js`.
+- **Thích ứng:** dưới `1200px` Trợ lý AI nổi đè lên bàn vẽ thay vì chiếm cột; các cột neo co về mức
+  tối thiểu trước khi bàn vẽ hẹp hơn `420px`; cửa sổ thấp hơn `820px` mở bảng dưới ở trạng thái thu
+  gọn; `≤ 1020px` thanh bên nổi; `≤ 640px` thanh công cụ dọc chuyển ngang (`aria-orientation`).
+- **Chế độ tập trung** (`Ctrl+K Z`, thoát bằng Esc) chỉ giữ bàn vẽ, thanh công cụ dọc và thanh
+  trạng thái; **Phóng to bàn vẽ** ẩn thanh bên, bảng dưới và Trợ lý AI tạm thời.
 
-## Kiểu chữ, mật độ và bố cục
+## Phím tắt của khung
 
-- **Kiểu chữ**: ưu tiên Geist / Inter cài sẵn trên hệ thống, nối tiếp font gốc hỗ trợ đầy đủ tiếng Việt, tiếng Anh và tiếng Nhật (`-apple-system`, `Segoe UI`, `Hiragino Sans`, `Yu Gothic UI`, `Noto Sans`); cỡ cơ sở `13 px`. Mọi chỉ số kỹ thuật (tọa độ, kích thước, tỷ lệ thu phóng, số trang, bộ đếm token/chi phí, thời gian thực thi công cụ) dùng `--font-mono` kèm `font-variant-numeric: tabular-nums`.
-- **Thanh tiêu đề (`48 px`)**: nhãn Nixio đơn sắc, điều hướng phân đoạn `Biên tập / Thư viện chương`, nút thu gọn 2 cột bên, trạng thái dự án tinh gọn không đóng khung pill, cụm tiện ích nhẹ và nút `Xuất cả lượt` tương phản đảo màu.
-- **Desktop (`> 1020 px`)**: 3 cột cố định theo `calc(100dvh - var(--header-h, 48px))` với `--sidebar-w: 272px` (`244px` ở `≤ 1280px`), thanh công cụ dọc `42px` chia nhóm (Điều hướng / Nhận diện & Mặt nạ / Chỉnh sửa ảnh), bàn vẽ lưới chấm `20px` trung tính, thanh trạng thái đáy `26px`, và `--inspector-w: 304px` (`276px` ở `≤ 1280px`). Hai cột bên có thanh kéo đổi kích thước và trạng thái thu gọn lưu cục bộ qua `src/workspace-ui.js`.
-- **Trung bình (`≤ 1020 px`)**: bàn vẽ đẩy lên đầu (`order: -1`), hai cột bên xếp dưới theo dòng chảy dọc không tràn ngang.
-- **Di động (`≤ 640 px`)**: thanh hành động tiêu đề cuộn ngang gọn trên một hàng; thanh công cụ chuyển sang hàng ngang phía trên bàn vẽ (`aria-orientation="horizontal"`).
-- **Trợ lý AI (Harness v3)**: ngăn kéo bên phải (`412px` tiêu chuẩn, `560px` mở rộng) tách rõ ngăn cấu hình thu gọn, danh sách việc cần làm, chuỗi hội thoại đơn sắc, dấu vết gọi công cụ `.tool-trace`, thẻ kế hoạch/hỏi đáp/phê duyệt/duyệt thay đổi, bảng chi phí token và trình phát lại phiên.
-- **Thư viện chương, Trình đọc & Hộp thoại**: lưới truyện tối giản, trình đọc giữ thanh điều khiển dính đầu trang và tôn vinh trang truyện; tất cả `<dialog>` dùng chung giải phẫu bo `12px`, tự cuộn trên màn hình ngắn (`max-height: calc(100dvh - 32px)`) và tôn trọng `prefers-reduced-motion`.
+| Phím | Tác dụng |
+|---|---|
+| `Ctrl/Cmd+B` | Ẩn/hiện thanh bên |
+| `Ctrl/Cmd+J` | Ẩn/hiện bảng dưới |
+| `Ctrl/Cmd+I` | Ẩn/hiện Trợ lý AI |
+| `Ctrl/Cmd+Shift+E` | Mở Dự án |
+| `Ctrl/Cmd+Shift+M` | Mở/đóng tab Vấn đề |
+| `Ctrl/Cmd+O`, `Ctrl/Cmd+S` | Mở / lưu dự án |
+| `Ctrl/Cmd+K` rồi `Z` | Chế độ tập trung |
+| `Ctrl/Cmd+Shift+P` | Bảng lệnh (nút Trung tâm lệnh phát sự kiện `nixio:command-palette`) |
 
-Nguồn triển khai nằm trong [index.html](index.html), [src/style.css](src/style.css) và [src/workspace-ui.js](src/workspace-ui.js). Kiến trúc tiến trình, giao thức RPC và ranh giới tin cậy được mô tả trong [docs/architecture.md](docs/architecture.md).
+Các phím cũ (`Ctrl+Z/Y`, `Ctrl+H/F`, `Ctrl+Shift+H`, `\`, `?`, Space…) giữ nguyên ở
+`src/controllers/shortcuts.js`.
+
+## Token
+
+Mọi màu, khoảng cách, cỡ chữ và bo góc đọc từ token ở đầu `src/style.css`; hai bộ token Sáng/Tối
+được hiệu chỉnh riêng (Sáng không phải bản đảo màu của Tối). Chế độ **Hệ thống** theo
+`prefers-color-scheme` và tự đổi khi hệ điều hành đổi (`src/theme.js`). Giao diện chỉ đổi biến CSS,
+không bao giờ chạm vào điểm ảnh của trang.
+
+| Vai trò | Token | Sáng | Tối |
+|---|---|---|---|
+| Khung ứng dụng (tiêu đề, hoạt động, trạng thái) | `--bg` | `#F3F3F5` | `#18181B` |
+| Thanh bên, bảng | `--surface` | `#FAFAFA` | `#202023` |
+| Bề mặt phụ (ô nhập, dải tab) | `--surface-2` | `#F0F0F2` | `#252528` |
+| Bề mặt nổi (menu, hộp thoại) | `--surface-raised` | `#FFFFFF` | `#2C2C30` |
+| Di chuột / đang chọn | `--surface-hover` / `--surface-selected` | `#E8E8EC` / `#DFE1E6` | `#303035` / `#37373D` |
+| Bàn vẽ / lưới chấm | `--canvas-bg` / `--canvas-dot` | `#E6E6EA` / `#D2D2D8` | `#141416` / `#232327` |
+| Viền mảnh / đậm | `--border` / `--border-strong` | `#E2E2E6` / `#CFCFD5` | `#303036` / `#414148` |
+| Chữ chính / phụ / mờ | `--ink` / `--muted` / `--subtle` | `#18181B` / `#52525B` / `#66666F` | `#E4E4E7` / `#A1A1AA` / `#93939C` |
+| Tiêu điểm, tay nắm, chỉ báo | `--accent` | `#3B82F6` | `#60A5FA` |
+| Chữ nhấn (đạt WCAG AA) | `--accent-text` | `#1D4ED8` | `var(--accent)` |
+| Hành động chính | `--action-primary` | `#2563EB` | `#2563EB` |
+| Thành công / cảnh báo / lỗi | `--success` / `--warn` / `--danger` | `#15803D` / `#92400E` / `#B91C1C` | `#4ADE80` / `#FBBF24` / `#F87171` |
+
+- Khoảng cách `--space-1…5` = `4/6/8/12/16px`; chiều cao điều khiển `--control-h-sm/--control-h`
+  = `22/26px`; bo `--radius-xs/sm` = `4px`, `--radius-md` = `6px`, `--radius-lg` = `8px`.
+- Cỡ chữ: `--fs-xs` 11px (tiêu đề bảng, trạng thái), `--fs-sm` 12px (menu, nút), `--fs-md` 13px
+  (nội dung), `--fs-agent` 13.5px (hội thoại AI). Phông giao diện `--font-sans` (Inter → Geist → phông
+  hệ thống có đủ tiếng Việt, Nhật; Hàn/Trung rơi về `system-ui`), tách biệt với phông dàn chữ trên trang.
+  Mọi họ phông đều phải ghim trong `test/visual/fontconfig.conf`.
+- Chữ chỉ dùng `--accent-text`, không dùng `--accent` (test `accessibility.test.js` kiểm tra tương
+  phản và quy tắc này). Màu trạng thái chỉ xuất hiện ở trạng thái thật và luôn đi kèm nhãn hoặc
+  tooltip, không bao giờ là tín hiệu duy nhất.
+- `prefers-reduced-motion` tắt chuyển động; vòng tiêu điểm `:focus-visible` 2px `--accent` ở mọi
+  điều khiển.
+
+Nguồn: [index.html](index.html), [src/style.css](src/style.css),
+[src/controllers/workbench.js](src/controllers/workbench.js),
+[src/workbench-layout.js](src/workbench-layout.js). Kiến trúc tiến trình và ranh giới tin cậy:
+[docs/architecture.md](docs/architecture.md).
+
+## Kiểm chứng tích hợp
+
+Nhánh đã được tích hợp trên `origin/main` có các tính năng tạo trang truyện, chỉnh tông ảnh và khám phá nguồn raw được phép; giữ lại toàn bộ các luồng này trong shell mới.
+
+- `npm test`: 1.099 test, 1.072 pass, 0 fail, 27 native integration test skip khi chưa có worker đã build.
+- `npm run test:coverage`: controller 79,57% (workbench 88,58%, command palette 97,55%); mọi controller vượt sàn 25%.
+- `npm run build`: pass. `npm run eval:agent`: 5/5 fixture pass; đây không phải lượt gọi nhà cung cấp AI trực tiếp.
+- Kiểm tra Preview tại 1280×720, 1366×768 và 1920×1080, cả Tối/Sáng: không tràn ngang trang; toolbar chuyển thành icon khi canvas hẹp. Đã kiểm tra tab đóng không xoá trang, menu bằng bàn phím và phục hồi focus, tìm lệnh không dấu, bật/tắt panel, splitter bằng bàn phím, chế độ tập trung, ba ngôn ngữ, tạo trang/chỉnh tông và chọn ngữ cảnh `@`.
+- `npm run test:visual`: đạt cả 3 ảnh (editor-light, editor-dark, library), mỗi ảnh 0 pixel khác sau khi cập nhật baseline theo bố cục IDE mới đã được phê duyệt ngày 30/11/2026. Giữ nguyên ngưỡng 40 pixel với sai số mỗi kênh ±8; đã xem lại cả ba ảnh chuẩn trên Linux/Chromium 159.
+- Chưa xác minh bản đóng gói Electron trên Windows/macOS và các operation native thực.

@@ -5,13 +5,17 @@ import { createAgentTools } from "../src/agent-tools.js"
 import { createToolRegistry, DEFAULT_TOOL_TIMEOUT_MS, TOOL_CATEGORIES, validateToolArgs } from "../src/tool-registry.js"
 
 const BUILT_IN_TOOLS = [
-  "web_search", "fetch_url", "get_project_state", "list_boxes", "search_chapter_text",
+  "web_search", "fetch_url", "get_project_state", "inspect_editor_state", "update_layer", "read_edit_history",
+  "run_ocr", "add_retouch_stroke", "add_layer", "remove_layer", "undo_last_ai_apply",
+  "list_boxes", "search_chapter_text",
   "update_box", "create_box", "delete_box", "replace_chapter_text", "query_terminology",
   "update_glossary", "autofit_page", "todo_write", "submit_plan", "check_export_preflight",
   "lint_chapter_qa", "check_style_guide", "inspect_page_image", "navigate_page", "align_boxes",
   "distribute_boxes", "apply_style_preset", "ask_user", "list_chapter_pages", "read_script_excerpt",
   "replace_box_text_exact", "recall_output",
 ]
+// Offered only when the host registers OCR or the review undo hook.
+const HOST_GATED_TOOLS = ["run_ocr", "undo_last_ai_apply"]
 
 function makeTools({ onAskUser, extraTools, pages = [], checkpoint = () => {} } = {}) {
   const state = { pages, queue: [], presets: [] }
@@ -42,11 +46,11 @@ test("the registry describes all built-in tools with their categories, timeouts 
   const tools = makeTools({ onAskUser: async () => ({ cancelled: true }) })
   assert.deepEqual(tools.names(), BUILT_IN_TOOLS)
   assert.deepEqual(tools.definitions().map(({ name }) => name), [
-    ...BUILT_IN_TOOLS.filter((name) => name !== "submit_plan"),
+    ...BUILT_IN_TOOLS.filter((name) => name !== "submit_plan" && !HOST_GATED_TOOLS.includes(name)),
   ])
 
   assert.deepEqual(BUILT_IN_TOOLS.map((name) => tools.categoryOf(name)), [
-    "web", "web", "read", "read", "read", "write", "write", "write", "write", "read",
+    "web", "web", "read", "read", "write", "read", "read", "write", "write", "write", "write", "read", "read", "write", "write", "write", "write", "read",
     "write", "write", "meta", "plan", "read", "read", "read", "read", "read", "write", "write", "write", "interaction", "read", "read", "write", "read",
   ])
   assert.equal(tools.timeoutMs("web_search"), 18000)
@@ -151,6 +155,14 @@ test("an extra tool joins definitions() through createAgentTools on the same ter
   // It cannot shadow or duplicate a built-in, and it is still validated.
   assert.throws(() => makeTools({ extraTools: [readTool({ name: "list_boxes" })] }), /duplicate tool "list_boxes"/)
   assert.throws(() => makeTools({ extraTools: [readTool({ name: "broken", run: null })] }), /has no handler/)
+})
+
+test("a direct tool must be a write and keeps the flag through registration", () => {
+  assert.throws(() => createToolRegistry([readTool({ direct: true })]), /direct/)
+  assert.throws(() => createToolRegistry([readTool({ category: "write", direct: "yes" })]), /direct/)
+  const registry = createToolRegistry([readTool({ name: "undo_thing", category: "write", direct: true })])
+  assert.equal(registry.get("undo_thing").direct, true)
+  assert.equal(createToolRegistry([readTool()]).get("read_thing").direct, false)
 })
 
 test("registry construction rejects entries that cannot work", () => {

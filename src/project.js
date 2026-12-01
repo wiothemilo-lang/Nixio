@@ -87,6 +87,7 @@ function projectStroke(stroke) {
 }
 
 export const cleanupFeatherLimit = 32
+export const cleanupExpandLimit = 8
 
 // The stamp an incremental box job leaves behind: which source line the text came from, which
 // glossary pairs applied, and the digest of every other input. It has to survive a save exactly,
@@ -106,7 +107,7 @@ function projectStamp(stamp) {
 function projectBox(box) {
   const { text, cleanup = false, cleanupMode = "auto", originalBox, cleanupRect, cleanupStrokes, cleanupExpand = 0, cleanupFeather = 0, translationStamp } = box ?? {}
   if (!isText(text) || typeof cleanup !== "boolean" || !["auto", "content-aware"].includes(cleanupMode) ||
-      !Number.isInteger(cleanupExpand) || Math.abs(cleanupExpand) > 8 ||
+      !Number.isInteger(cleanupExpand) || Math.abs(cleanupExpand) > cleanupExpandLimit ||
       !Number.isInteger(cleanupFeather) || cleanupFeather < 0 || cleanupFeather > cleanupFeatherLimit ||
       (cleanupStrokes !== undefined && !Array.isArray(cleanupStrokes))) throw invalidProject()
   const stamp = projectStamp(translationStamp)

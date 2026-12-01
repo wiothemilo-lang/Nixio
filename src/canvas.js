@@ -2,7 +2,7 @@ import { psdFontName } from "./fonts.js"
 import { compositedLayers, hasVisibleLayer, layersNativeFriendly, strokeVisible } from "./layers.js"
 import { nativeCapabilities, runNativeTask } from "./native.js"
 import { paintRedraw, redrawLayout } from "./redraw.js"
-import { paintRetouchStrokes, waitForNativeRetouch } from "./retouch.js"
+import { ensureNativeRetouch, paintRetouchStrokes, waitForNativeRetouch } from "./retouch.js"
 import { fitBoxFontSize } from "./tools.js"
 
 export const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
@@ -396,8 +396,10 @@ export function drawPage(canvas, page, options) {
     return null
   }
   const redraw = redrawLayout(page)
+  const native = ensureNativeRetouch(page)
   paintPage(canvas, page, redraw.patches, options)
-  return redraw.pending
+  // Callers repaint once this settles, which is when a missing native retouch patch arrives.
+  return native ? Promise.all([redraw.pending, native]) : redraw.pending
 }
 
 function hexToRgb(hex) {
