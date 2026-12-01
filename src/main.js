@@ -2809,7 +2809,7 @@ shortcuts = setupShortcuts({
   },
 })
 setupTasks(byId, { onActivity: (active) => workbench?.onTasks(active) })
-setupOcr(shared)
+const ocr = setupOcr(shared)
 const layers = setupLayers({
   ...shared, editorSnapshot,
   commitLiveForm: commitLiveFormCheckpoint,
@@ -2838,6 +2838,7 @@ chat = setupChat({
   registerFontName,
   renderFontOptions,
   undoAction: undoCleanupAction,
+  runOcr: ocr.recognize,
   previewReview: agentPreview.open,
   readEditorHistory: () => history.entries().slice(-20),
   usageLedger,

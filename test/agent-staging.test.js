@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { applyAcceptedChanges, createReviewSession } from "../src/agent-review.js"
-import { createAgentTools } from "../src/agent-tools.js"
+import { applyAcceptedChanges, createReviewSession, reviewNeedsConfirmation } from "../src/agent-review.js"
+import { createAgentTools, regionPath } from "../src/agent-tools.js"
 import { defaultLayers } from "../src/layers.js"
 import { validateToolArgs } from "../src/tool-registry.js"
 
@@ -361,4 +361,115 @@ test("a staged deletion still applies when the box carries fields the review doe
   assert.equal(outcome.conflicted.length, 0)
   assert.equal(outcome.applied.length, 1)
   assert.equal(state.pages[0].boxes.length, 0)
+})
+
+test("run_ocr reads lines through the host pipeline, maps regions and flags overlapping boxes", async () => {
+  const requests = []
+  const { tools, state, calls } = setup({
+    runOcr: async (request) => {
+      requests.push(request)
+      return { language: "jpn", lines: [
+        { text: "こんにちは", confidence: 91.4, box: [100, 200, 400, 300] },
+        { text: "  ", box: [0, 0, 10, 10] },
+        { text: "ドン", box: [700, 800, 900, 950] },
+      ] }
+    },
+  })
+  const result = await tools.execute("run_ocr", { boxId: "b1", layout: "vertical", language: "jpn_vert" })
+  assert.equal(result.ok, true, result.error)
+  assert.deepEqual(requests[0].region, { x: .1, y: .2, w: .3, h: .1 })
+  assert.equal(requests[0].psm, 5)
+  assert.equal(requests[0].language, "jpn_vert")
+  assert.equal(requests[0].page, state.pages[0].image ? requests[0].page : null)
+  assert.equal(result.data.total, 2)
+  assert.deepEqual(result.data.lines[0], { text: "こんにちは", region: { x: .1, y: .2, w: .3, h: .1 }, confidence: 91, overlapsBoxId: "b1" })
+  assert.equal(result.data.lines[1].overlapsBoxId, undefined)
+  assert.equal(calls.checkpoint, 0, "OCR never writes to the project")
+})
+
+test("run_ocr is hidden without a host and reports a stable reason when OCR is unavailable", async () => {
+  const { tools: bare } = setup()
+  assert.equal(bare.definitions().some(({ name }) => name === "run_ocr"), false)
+  const { tools } = setup({ runOcr: async () => { throw new Error("OCR_UNAVAILABLE") } })
+  assert.match((await tools.execute("run_ocr", {})).error, /bản Desktop/)
+  assert.match((await tools.execute("run_ocr", { region: { x: .9, y: 0, w: .5, h: .5 } })).error, /region/)
+})
+
+test("a staged retouch stroke is reviewed, applied without its proposal id and rejected when invalid", async () => {
+  const { tools, state, session } = setup()
+  const result = await tools.execute("add_retouch_stroke", { mode: "inpaint", region: { x: .1, y: .2, w: .3, h: .1 }, sizePx: 40 })
+  assert.equal(result.ok, true, result.error)
+  assert.equal(state.pages[0].retouchStrokes, undefined, "the live page has no stroke until it is applied")
+  const row = session.changes.find((change) => change.kind === "stroke")
+  assert.equal(row.after.mode, "inpaint")
+  assert.ok(row.after.points.length >= 2)
+  assert.ok(row.after.points.every(({ x, y }) => x >= .1 && x <= .4 && y >= .2 && y <= .3))
+  assert.equal(row.after.proposalId, undefined)
+  const outcome = applyAcceptedChanges({ pages: state.pages, session, projectId: "project-a" })
+  assert.equal(outcome.conflicted.length, 0)
+  const [stroke] = state.pages[0].retouchStrokes
+  assert.equal(stroke.mode, "inpaint")
+  assert.equal(stroke.layerId, "layer-retouch")
+  assert.equal("proposalId" in stroke, false)
+  assert.match((await tools.execute("add_retouch_stroke", { mode: "paint", points: [{ x: .5, y: .5 }] })).error, /color/)
+  assert.match((await tools.execute("add_retouch_stroke", { mode: "inpaint" })).error, /points/)
+})
+
+test("a stroke into a layer added in the same turn applies after the layer, and alone it conflicts", async () => {
+  const { tools, state, session } = setup()
+  const added = await tools.execute("add_layer", { kind: "retouch", name: "Vá nền AI" })
+  assert.equal(added.ok, true, added.error)
+  const layerId = added.data.proposed.layerId
+  assert.equal((await tools.execute("add_retouch_stroke", { mode: "paint", color: "#ffffff", points: [{ x: .2, y: .2 }], layerId })).ok, true)
+  const layerRow = session.changes.find((change) => change.kind === "layerAdded")
+  const strokeRow = session.changes.find((change) => change.kind === "stroke")
+  assert.equal(layerRow.after.index, 2, "a retouch layer lands just below the text layer")
+  assert.equal(session.changes.some((change) => change.kind === "layer" && change.field === "position"), false)
+  const alone = applyAcceptedChanges({ pages: state.pages, session, ids: [strokeRow.id], rejectOthers: false, projectId: "project-a" })
+  assert.equal(alone.conflicted.length, 1, "the stroke needs its layer")
+  const both = applyAcceptedChanges({ pages: state.pages, session, ids: [layerRow.id, strokeRow.id], projectId: "project-a" })
+  assert.equal(both.applied.length, 2)
+  assert.deepEqual(state.pages[0].layers.map((layer) => layer.id), ["layer-cleanup", "layer-retouch", layerId, "layer-text"])
+  assert.equal(state.pages[0].retouchStrokes[0].layerId, layerId)
+})
+
+test("removing a layer needs confirmation and conflicts once the user paints into it", async () => {
+  const { tools, state, session } = setup()
+  assert.equal(tools.requiresApproval("remove_layer", { layerId: "layer-retouch" }), true)
+  assert.equal((await tools.execute("remove_layer", { layerId: "layer-retouch" })).ok, true)
+  const row = session.changes.find((change) => change.kind === "layerRemoved")
+  assert.deepEqual(reviewNeedsConfirmation([row]), { required: true, count: 1, pages: 1, boxes: 0, removals: 1 })
+  state.pages[0].retouchStrokes = [{ mode: "erase", size: .01, points: [{ x: .5, y: .5 }], layerId: "layer-retouch" }]
+  const outcome = applyAcceptedChanges({ pages: state.pages, session, projectId: "project-a" })
+  assert.equal(outcome.conflicted.length, 1)
+  assert.equal(state.pages[0].retouchStrokes.length, 1, "the manual stroke survives")
+})
+
+test("undo_last_ai_apply is a direct write that always asks first and reports the host outcome", async () => {
+  const decisions = []
+  let outcome = { ok: true, count: 3 }
+  const undos = []
+  const { tools, session } = setup({
+    undoLastAiApply: () => { undos.push(true); return outcome },
+    onApproveTool: async ({ name }) => { decisions.push(name); return { approved: decisions.length !== 2 } },
+  })
+  const done = await tools.execute("undo_last_ai_apply", {})
+  assert.equal(done.ok, true, done.error)
+  assert.equal(done.data.undone, 3)
+  assert.equal(session.changes.length, 0, "an undo is never staged as a proposal")
+  const refused = await tools.execute("undo_last_ai_apply", {})
+  assert.equal(refused.ok, false)
+  assert.equal(undos.length, 1, "a declined approval never reaches the host")
+  outcome = { ok: false, reason: "UNDO_REFUSED" }
+  assert.match((await tools.execute("undo_last_ai_apply", {})).error, /chỉnh sửa khác/)
+  assert.equal((await tools.execute("undo_last_ai_apply", {}, { allowEdits: false })).ok, false)
+  assert.deepEqual(decisions, ["undo_last_ai_apply", "undo_last_ai_apply", "undo_last_ai_apply"])
+})
+
+test("regionPath zigzags inside the rectangle within the point budget", () => {
+  const path = regionPath({ x: .2, y: .3, w: .4, h: .2 }, .05, .05)
+  assert.ok(path.length >= 4 && path.length <= 200)
+  assert.ok(path.every(({ x, y }) => x >= .2 && x <= .6 && y >= .3 && y <= .5))
+  assert.equal(regionPath({ x: .9, y: 0, w: .5, h: .1 }, .05, .05), null)
+  assert.ok(regionPath({ x: 0, y: 0, w: 1, h: 1 }, .0001, .0001).length <= 200)
 })

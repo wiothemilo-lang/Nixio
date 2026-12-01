@@ -795,6 +795,32 @@ test("AI edits wait for per-change approval and land as one named history action
   assert.match(byClass(card, "chat-badge")[0].textContent, /Đã áp dụng 2/)
 })
 
+test("the agent's undo tool asks first, then undoes exactly the applied AI batch through its token", async () => {
+  const page = reviewPage()
+  const tokens = []
+  const harness = await createHarness({ pages: [page], undoAction: (token) => { tokens.push(token); return true } })
+  harness.setFetch((index) => (index === 0 ? geminiCall("update_box", { boxId: "b1", text: "Mới" }) : geminiText("Đã đề xuất.")))
+  harness.submit("Đổi lời thoại khung 1")
+  await drain()
+  const card = harness.reviewCard()
+  byButtonLabel(card, "Áp dụng mục đã chọn")[0].click()
+  assert.equal(harness.reviewRows()[0].dataset.status, "applied")
+
+  // The harness counts fetches across turns, so this turn keeps its own count.
+  let undoTurnCalls = 0
+  harness.setFetch(() => (undoTurnCalls++ === 0 ? geminiCall("undo_last_ai_apply", {}) : geminiText("Đã hoàn tác.")))
+  harness.submit("Hoàn tác thay đổi AI vừa rồi")
+  await drain()
+  assert.deepEqual(tokens, [], "nothing is undone before the user approves")
+  const approve = byButtonLabel(harness.byId("chat-messages"), "Chấp nhận").at(-1)
+  assert.ok(approve, "the undo asks for approval")
+  approve.click()
+  await drain()
+  assert.deepEqual(tokens, [{ id: "edit-1" }], "the undo targets the token of the applied batch")
+  const rows = byClass(card, "chat-review-item")
+  assert.equal(rows[0].dataset.status, "pending", "the undone rows reopen for review")
+})
+
 test("rejecting a change keeps the project untouched and remembers the refusal", async () => {
   const page = reviewPage()
   const harness = await createHarness({ pages: [page] })

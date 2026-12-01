@@ -6,7 +6,8 @@
 // project so an identical proposal is surfaced instead of being silently applied again.
 
 import { copyEditor } from "./history.js"
-import { ensurePageLayers, layerOpacity, layerVisible, pageLayers } from "./layers.js"
+import { addLayer, addStroke, ensurePageLayers, layerOpacity, layerStrokes, layerVisible, pageLayers, removeLayer } from "./layers.js"
+import { validateRetouchStroke } from "./retouch.js"
 import { cleanupRectangle } from "./cleanup.js"
 
 // Every box field a tool may rewrite. Order is the order the review card lists them in.
@@ -27,6 +28,8 @@ export const LAYER_FIELD_LABELS = {
   name: "Tên lớp",
   position: "Thứ tự",
 }
+
+const STROKE_MODE_LABELS = { paint: "cọ vẽ", inpaint: "inpaint", erase: "tẩy", clone: "sao chép nền" }
 
 export const FIELD_LABELS = {
   text: "Nội dung",
@@ -100,8 +103,14 @@ function snapshotBox(box) {
 // field collapse into a single row whose `before` stays the live value and whose `after` is latest.
 export function changeKey(change) {
   // Box keys keep their historical shape because remembered rejections are stored by key.
-  const target = change?.kind === "layer" ? `layer:${change.layerId ?? ""}` : change?.boxId ?? ""
+  const target = change?.kind === "stroke"
+    ? `stroke:${change.strokeId ?? ""}`
+    : ["layer", "layerAdded", "layerRemoved"].includes(change?.kind) ? `layer:${change.layerId ?? ""}` : change?.boxId ?? ""
   return [change?.pageId ?? "", target, change?.field ?? "", change?.kind ?? ""].join("|")
+}
+
+function snapshotLayer(layer) {
+  return { id: layer.id, kind: layer.kind, name: layer.name, visible: layerVisible(layer), opacity: layerOpacity(layer) }
 }
 
 function layerValue(page, layer, field) {
@@ -164,12 +173,35 @@ export function diffPages(beforePages = [], afterPages = [], { toolName = "", to
       push({ ...base, kind: "removed", field: "", boxId: box.id, boxText: box.text, before: snapshotBox(box), after: null })
     }
 
-    // Tools never add or delete layers, so only layers present on both sides are compared.
+    // Added layers come first so a stroke proposed into a new layer applies after its layer exists.
     const liveLayers = pageLayers(livePage)
-    for (const layer of pageLayers(afterPage)) {
+    const afterLayers = pageLayers(afterPage)
+    const liveLayerIds = new Set(liveLayers.map((layer) => layer.id))
+    const afterLayerIds = new Set(afterLayers.map((layer) => layer.id))
+    afterLayers.forEach((layer, index) => {
+      if (liveLayerIds.has(layer.id)) return
+      push({
+        ...base, kind: "layerAdded", field: "", boxId: "", layerId: layer.id, layerName: layer.name,
+        before: null, after: { ...snapshotLayer(layer), index },
+      })
+    })
+    liveLayers.forEach((layer, index) => {
+      if (afterLayerIds.has(layer.id)) return
+      push({
+        ...base, kind: "layerRemoved", field: "", boxId: "", layerId: layer.id, layerName: layer.name,
+        before: { ...snapshotLayer(layer), index, strokeCount: layerStrokes(livePage, layer).length }, after: null,
+      })
+    })
+    // Positions are compared among layers on both sides, so adding one layer does not report every
+    // layer above it as moved.
+    const shared = (layers) => layers.filter((layer) => liveLayerIds.has(layer.id) && afterLayerIds.has(layer.id)).map((layer) => layer.id)
+    const liveOrder = shared(liveLayers)
+    const afterOrder = shared(afterLayers)
+    for (const layer of afterLayers) {
       const liveLayer = liveLayers.find((item) => item.id === layer.id)
       if (!liveLayer) continue
       for (const field of LAYER_FIELDS) {
+        if (field === "position" && liveOrder.indexOf(layer.id) === afterOrder.indexOf(layer.id)) continue
         const before = layerValue(livePage, liveLayer, field)
         const after = layerValue(afterPage, layer, field)
         if (sameValue(before, after)) continue
@@ -184,6 +216,17 @@ export function diffPages(beforePages = [], afterPages = [], { toolName = "", to
           after: normalizeValue(field, after),
         })
       }
+    }
+
+    // Only strokes a tool proposed carry `proposalId`; applying one strips it, so it never persists.
+    const liveProposals = new Set((livePage.retouchStrokes ?? []).map((stroke) => stroke.proposalId).filter(Boolean))
+    for (const stroke of afterPage.retouchStrokes ?? []) {
+      if (!stroke.proposalId || liveProposals.has(stroke.proposalId)) continue
+      const { proposalId, ...data } = stroke
+      push({
+        ...base, kind: "stroke", field: "", boxId: "", strokeId: proposalId, layerId: stroke.layerId ?? "",
+        before: null, after: structuredClone(data),
+      })
     }
   }
 
@@ -244,6 +287,16 @@ export function describeChange(change) {
   if (change.kind === "layer") {
     const label = LAYER_FIELD_LABELS[change.field] ?? change.field
     return `${page} · Lớp "${clip(change.layerName, 24)}" · ${label}: ${showValue(change.field, change.before)} → ${showValue(change.field, change.after)}`
+  }
+  if (change.kind === "layerAdded") return `${page} · Thêm lớp "${clip(change.layerName, 24)}" (${change.after?.kind ?? ""})`
+  if (change.kind === "layerRemoved") {
+    const strokes = change.before?.strokeCount ? ` cùng ${change.before.strokeCount} nét vẽ` : ""
+    return `${page} · Xóa lớp "${clip(change.layerName, 24)}"${strokes}`
+  }
+  if (change.kind === "stroke") {
+    const stroke = change.after ?? {}
+    const mode = STROKE_MODE_LABELS[stroke.mode] ?? stroke.mode
+    return `${page} · Nét ${mode}${stroke.color ? ` ${stroke.color}` : ""} · ${stroke.points?.length ?? 0} điểm`
   }
   const label = FIELD_LABELS[change.field] ?? change.field
   return `${page} · ${label}: ${showValue(change.field, change.before)} → ${showValue(change.field, change.after)}`
@@ -352,13 +405,27 @@ function unchanged(left, right) {
   return [...keys].every((key) => unchanged(left[key], right[key]))
 }
 
-function reviewConflict(pages, change, glossaryField) {
+function reviewConflict(pages, change, glossaryField, addedLayerIds = new Set()) {
   if (change.kind === "glossary") return !glossaryField || !sameValue(glossaryField.value, change.before)
   const page = pageOf(pages, change.pageId)
   if (!page) return true
   if (change.kind === "layer") {
     const layer = pageLayers(page).find((item) => item.id === change.layerId)
     return !layer || !sameValue(layerValue(page, layer, change.field), change.before)
+  }
+  if (change.kind === "layerAdded") return pageLayers(page).some((item) => item.id === change.layerId)
+  if (change.kind === "layerRemoved") {
+    // A layer the user renamed, restyled or painted into since the proposal is not the one reviewed.
+    const layer = pageLayers(page).find((item) => item.id === change.layerId)
+    if (!layer) return true
+    const { index, strokeCount, ...reviewed } = change.before ?? {}
+    return !unchanged(snapshotLayer(layer), reviewed) || layerStrokes(page, layer).length !== strokeCount
+  }
+  if (change.kind === "stroke") {
+    // The stroke paints into a retouch layer that has to exist now or arrive in the same batch.
+    const target = change.after?.layerId
+    return !validateRetouchStroke(change.after)
+      || !(pageLayers(page).some((item) => item.id === target && item.kind === "retouch") || addedLayerIds.has(target))
   }
   const box = page.boxes?.find((item) => item.id === change.boxId)
   if (change.kind === "added") return Boolean(box)
@@ -397,6 +464,20 @@ function applyOne(pages, change, glossaryField) {
   const page = pageOf(pages, change.pageId)
   if (!page) return false
   if (change.kind === "layer") return applyLayer(page, change)
+  if (change.kind === "layerAdded") {
+    const { id, kind, name, visible, opacity, index } = change.after ?? {}
+    const layer = addLayer(page, kind, { id, name, index })
+    if (!layer) return false
+    layer.visible = visible !== false
+    layer.opacity = Math.min(1, Math.max(0, Number.isFinite(opacity) ? opacity : 1))
+    return true
+  }
+  if (change.kind === "layerRemoved") return removeLayer(page, change.layerId)
+  if (change.kind === "stroke") {
+    const stroke = validateRetouchStroke(change.after)
+    if (!stroke || !pageLayers(page).some((item) => item.id === stroke.layerId && item.kind === "retouch")) return false
+    return Boolean(addStroke(page, stroke, stroke.layerId))
+  }
   if (change.kind === "added") {
     if (!change.after) return false
     const box = { ...change.after }
@@ -434,9 +515,11 @@ export function applyAcceptedChanges({ pages = [], session, ids = null, glossary
   if (!session) return { applied, rejected, conflicted }
   const wrongProject = session.projectId != null && session.projectId !== projectId
   // Check the whole batch before applying any row; a deletion may share a box with another row.
+  const chosenNow = (change) => change.status !== "applied" && (wanted ? wanted.has(change.id) : change.status !== "rejected")
+  const addedLayerIds = new Set(session.changes.filter((change) => change.kind === "layerAdded" && chosenNow(change)).map((change) => change.layerId))
   const conflicts = new Set(session.changes.filter((change) => wrongProject
     || (change.kind !== "glossary" && session.matchesPage?.(pageOf(pages, change.pageId)) === false)
-    || reviewConflict(pages, change, glossaryField)))
+    || reviewConflict(pages, change, glossaryField, addedLayerIds)))
   for (const change of session.changes) {
     if (change.status === "applied") continue
     const chosen = wanted ? wanted.has(change.id) : change.status !== "rejected"
@@ -609,7 +692,7 @@ export function reviewNeedsConfirmation(changes = [], { threshold = reviewConfir
   const list = (changes ?? []).filter(Boolean)
   const pages = new Set(list.filter((change) => change.pageId).map((change) => change.pageId))
   const boxes = new Set(list.filter((change) => change.boxId).map((change) => `${change.pageId}|${change.boxId}`))
-  const removals = list.filter((change) => change.kind === "removed").length
+  const removals = list.filter((change) => change.kind === "removed" || change.kind === "layerRemoved").length
   return { required: list.length > threshold || removals > 0, count: list.length, pages: pages.size, boxes: boxes.size, removals }
 }
 
