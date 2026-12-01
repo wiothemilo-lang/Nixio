@@ -90,7 +90,7 @@ Node 22.12+, `node:test` + `node:assert/strict`; tên test là câu mô tả hà
 
 | Vị trí | Vấn đề | Hướng xử lý |
 |---|---|---|
-| `src/updater.js` | `APP_VERSION = "1.3.0"` trùng `package.json` | Bump cùng lúc với release notes |
+| `src/updater.js` | `APP_VERSION = "1.4.0"` trùng `package.json` | Bump cùng lúc với release notes |
 | 27 test native | Bị skip khi thiếu `dotnet` | Không coi là đã kiểm chứng native |
 
 Đã đối chiếu tài liệu Google ngày 28/11/2026: `gemini-3.1-flash-lite` và `gemini-3.5-flash-lite` đều là model stable, không còn là lệch đã biết. Nhãn "Harness v2.5" đã được sửa thành v3 ở `src/agent-context.js` và `src/controllers/chat.js`.
