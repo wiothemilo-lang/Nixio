@@ -9,6 +9,7 @@ const { checkForUpdates } = require("./updater.cjs")
 const { CredentialStore } = require("./credential-store.cjs")
 const { CREDENTIAL_CHANNELS, CredentialService, sanitizeCredentialError, trustedChannel } = require("./credential-ipc.cjs")
 const { PROVIDER_CHANNELS, ProviderTransport, providerChannel, sanitizeProviderError } = require("./provider-transport.cjs")
+const { CHATGPT_CHANNELS, ChatGptAuth, sanitizeChatGptError } = require("./chatgpt-auth.cjs")
 
 const origin = "app://khung-thoai"
 const entry = origin + "/index.html"
@@ -105,10 +106,23 @@ app.whenReady().then(() => {
   // accept a newly typed key and return status plus opaque handles.
   const credentialStore = new CredentialStore({ userData: app.getPath("userData"), safeStorage, platform: process.platform })
   const credentials = new CredentialService({ store: credentialStore })
+  // ChatGPT sign-in tokens use their own OS-protected directory, so the API-key channels can never
+  // name, list or remove them; the browser opener only ever receives the fixed authorize URL.
+  const chatgpt = new ChatGptAuth({
+    store: new CredentialStore({
+      userData: app.getPath("userData"),
+      safeStorage,
+      platform: process.platform,
+      directoryName: "oauth-sessions",
+      maxSecretLength: 32 * 1024,
+    }),
+    openExternal: (url) => shell.openExternal(url),
+  })
   // Provider traffic is built in main from a provider name and an operation, so a selected-provider
   // call is never a generic privileged fetch. Frames reach only the window that opened the stream.
   providerTransport = new ProviderTransport({
     credentials: credentialStore,
+    chatgpt,
     emit: (senderKey, payload) => {
       const id = Number(senderKey.slice(1))
       const contents = Number.isInteger(id) ? webContents.fromId(id) : null
@@ -118,6 +132,11 @@ app.whenReady().then(() => {
   handle(CREDENTIAL_CHANNELS.status, (provider, endpoint) => credentials.status(provider, endpoint), sanitizeCredentialError)
   handle(CREDENTIAL_CHANNELS.save, (provider, endpoint, secret) => credentials.save(provider, endpoint, secret), sanitizeCredentialError)
   handle(CREDENTIAL_CHANNELS.remove, (provider, endpoint) => credentials.remove(provider, endpoint), sanitizeCredentialError)
+  handle(CHATGPT_CHANNELS.status, () => chatgpt.status(), sanitizeChatGptError)
+  handle(CHATGPT_CHANNELS.signIn, () => chatgpt.signIn(), sanitizeChatGptError)
+  handle(CHATGPT_CHANNELS.cancel, () => chatgpt.cancel(), sanitizeChatGptError)
+  handle(CHATGPT_CHANNELS.signOut, () => chatgpt.signOut(), sanitizeChatGptError)
+  handle(CHATGPT_CHANNELS.models, () => chatgpt.models(), sanitizeChatGptError)
   const provider = (channel, action) => ipcMain.handle(channel, providerChannel(trusted, action, sanitizeProviderError))
   provider(PROVIDER_CHANNELS.request, (senderKey, request) => providerTransport.execute(senderKey, request))
   provider(PROVIDER_CHANNELS.stream, (senderKey, request) => providerTransport.stream(senderKey, request))

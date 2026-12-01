@@ -406,3 +406,26 @@ test("status reports the proven provider without throwing", async (t) => {
   const bare = new CredentialStore({ userData: darwin.userData, platform: "darwin" })
   assert.deepEqual(await bare.status(), { supported: false, provider: null, reason: "api-unavailable" })
 })
+
+test("an OAuth session store keeps its own directory and a larger, bounded secret limit", async (t) => {
+  const base = await prepare(t, { platform: "darwin" })
+  const sessions = new CredentialStore({
+    userData: base.userData,
+    safeStorage: base.safeStorage,
+    platform: "darwin",
+    directoryName: "oauth-sessions",
+    maxSecretLength: 32 * 1024,
+  })
+  const record = "j".repeat(20000)
+  await sessions.save("chatgpt-session", record)
+  assert.equal(await sessions.read("chatgpt-session"), record)
+  // The API-key store neither lists nor reads the session record.
+  assert.deepEqual(await base.store.list(), [])
+  assert.equal(await base.store.read("chatgpt-session"), null)
+  assert.equal((await errorOf(sessions.save("chatgpt-session", "j".repeat(40000)))).code, CREDENTIAL_CODES.INVALID_SECRET)
+  assert.equal((await errorOf(base.store.save("gemini", "a".repeat(9000)))).code, CREDENTIAL_CODES.INVALID_SECRET)
+
+  const { safeStorage } = fakeSafeStorage()
+  assert.throws(() => new CredentialStore({ userData: os.tmpdir(), safeStorage, directoryName: "../escape" }), TypeError)
+  assert.throws(() => new CredentialStore({ userData: os.tmpdir(), safeStorage, maxSecretLength: 1024 * 1024 }), TypeError)
+})

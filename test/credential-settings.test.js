@@ -118,7 +118,7 @@ test("the renderer canonicalizer matches the main-process credential scope", () 
 
 test("the contract states write-only keys and the keyless OpenAI-compatible default", () => {
   assert.equal(CREDENTIAL_SETTINGS_CONTRACT.storageKey, "khung-thoai-llm-config")
-  assert.deepEqual(CREDENTIAL_SETTINGS_CONTRACT.persistedFields, ["provider", "baseUrl", "llmModel"])
+  assert.deepEqual(CREDENTIAL_SETTINGS_CONTRACT.persistedFields, ["provider", "baseUrl", "llmModel", "anthropicModel", "chatgptModel"])
   assert.equal(CREDENTIAL_SETTINGS_CONTRACT.keyHandling.direction, "write-only")
   assert.equal(CREDENTIAL_SETTINGS_CONTRACT.keyHandling.readback, "never")
   assert.equal(CREDENTIAL_SETTINGS_CONTRACT.keyHandling.browserFallback, "session-only")
