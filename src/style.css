@@ -691,6 +691,12 @@ kbd {
   user-select: none;
 }
 
+/* The header is its own stacking context, so an open menu's z-index cannot beat the narrow-window
+   sidebar drawer unless the whole header rises while that menu is open. */
+.app-header:has(.menu-popup:not([hidden])) {
+  z-index: var(--z-popover);
+}
+
 .titlebar-left,
 .titlebar-right {
   display: flex;
