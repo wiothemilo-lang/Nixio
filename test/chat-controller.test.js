@@ -129,7 +129,7 @@ function sessionHistory() {
   ]
 }
 
-async function createHarness({ prepareStorage, pages = [], replay = null, t = null } = {}) {
+async function createHarness({ prepareStorage, pages = [], replay = null, t = null, undoAction = null, previewReview = null } = {}) {
   installBrowserGlobals()
   prepareStorage?.()
   const elements = new Map()
@@ -166,7 +166,7 @@ async function createHarness({ prepareStorage, pages = [], replay = null, t = nu
   const chat = setupChat({
     state,
     byId,
-    checkpoint(snapshot, meta) { checkpoints.push({ snapshot, meta }) },
+    checkpoint(snapshot, meta) { checkpoints.push({ snapshot, meta }); return { id: `edit-${checkpoints.length}` } },
     editorSnapshot: () => ({}),
     render() {},
     selectedPage: () => state.pages[0] ?? null,
@@ -187,7 +187,8 @@ async function createHarness({ prepareStorage, pages = [], replay = null, t = nu
     registerFontName() {},
     renderFontOptions() {},
     notify(notification) { notifications.push(notification) },
-    restoreHistory(direction) { restores.push(direction) },
+    undoAction: undoAction ?? ((token) => { restores.push("undo"); return true }),
+    previewReview,
     replay,
     ...(t ? { t } : {}),
   })
@@ -1135,4 +1136,56 @@ test("the implicit page chip can be dismissed and Escape closes the mention menu
   input.dispatch("keydown", { key: "Escape", preventDefault() { prevented = true } })
   assert.equal(prevented, true, "the panel's own Escape handler sees a handled event")
   assert.equal(menu.hidden, true)
+})
+
+
+test("accepting stale AI proposals preserves manual edits and reports a conflict", async () => {
+  const page = reviewPage()
+  const harness = await createHarness({ pages: [page] })
+  harness.setFetch((index) => index === 0 ? geminiCall("update_box", { boxId: "b1", text: "AI" }) : geminiText("Đề xuất"))
+  harness.submit("Sửa câu")
+  await drain()
+  page.boxes[0].text = "Manual"
+  byAriaLabel(harness.reviewRows()[0], "Chấp nhận thay đổi này")[0].click()
+  assert.equal(page.boxes[0].text, "Manual")
+  assert.equal(harness.checkpoints.length, 0)
+  assert.match(harness.status(), /dữ liệu đã đổi/)
+  assert.equal(byClass(harness.reviewRows()[0], "chat-review-conflict")[0].hidden, false)
+  assert.equal(harness.reviewRows()[0].dataset.status, "pending")
+})
+
+test("review buttons refuse busy projects and safe undo failure keeps applied rows unchanged", async () => {
+  const tokens = []
+  const page = reviewPage()
+  const harness = await createHarness({ pages: [page], undoAction: (token) => { tokens.push(token); return false } })
+  harness.setFetch((index) => index === 0 ? geminiCall("update_box", { boxId: "b1", text: "AI" }) : geminiText("Đề xuất"))
+  harness.submit("Sửa câu")
+  await drain()
+  const accept = byAriaLabel(harness.reviewRows()[0], "Chấp nhận thay đổi này")[0]
+  harness.setBusy(true)
+  accept.click()
+  assert.equal(page.boxes[0].text, "Cũ")
+  harness.setBusy(false)
+  accept.click()
+  const undo = byButtonLabel(harness.reviewCard(), "Hoàn tác")[0]
+  undo.click()
+  assert.equal(tokens[0].id, "edit-1")
+  assert.equal(harness.reviewRows()[0].dataset.status, "applied")
+  assert.equal(undo.hidden, false)
+  harness.notifications.at(-1).actions[0].onClick()
+  assert.deepEqual(tokens[1], tokens[0], "notification addresses the same exact action")
+})
+
+test("review preview uses selected proposals without applying them to the canvas state", async () => {
+  const previews = []
+  const page = reviewPage()
+  const harness = await createHarness({ pages: [page], previewReview: (preview) => previews.push(preview) })
+  harness.setFetch((index) => index === 0 ? geminiCall("update_box", { boxId: "b1", text: "AI" }) : geminiText("Đề xuất"))
+  harness.submit("Sửa câu")
+  await drain()
+  byButtonLabel(harness.reviewCard(), "Xem trước chỉnh sửa")[0].click()
+  assert.equal(previews[0].proposedPage.boxes[0].text, "AI")
+  assert.equal(page.boxes[0].text, "Cũ")
+  assert.equal(harness.checkpoints.length, 0)
+  assert.equal(harness.reviewRows()[0].dataset.status, "pending")
 })

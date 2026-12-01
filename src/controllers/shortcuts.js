@@ -105,6 +105,7 @@ export function setupShortcuts({
   }
 
   document.addEventListener("keydown", (event) => {
+    if (event.defaultPrevented) return
     if (document.querySelector("dialog[open]")) return
     const editingText = Boolean(event.target.closest("input, textarea, select, [contenteditable]"))
     const key = event.key.toLowerCase()

@@ -1,3 +1,5 @@
+import { shareInpaintOrigins } from "./retouch.js"
+
 // The ordered layer stack of a page. Every effect the editor stacks over the scan is a named layer,
 // and a retouch layer owns the strokes painted into it, so hiding, reordering or deleting one layer
 // never touches another. A project that predates layers opens as the default stack — one implicit
@@ -221,8 +223,9 @@ export function duplicateLayer(page, id) {
   const owned = layerStrokes(page, source)
   if (owned.length) {
     page.retouchStrokes ??= []
-    for (const stroke of owned) {
-      const clone = structuredClone(stroke)
+    const copies = owned.map((stroke) => structuredClone(stroke))
+    shareInpaintOrigins(owned, copies)
+    for (const clone of copies) {
       clone.layerId = copy.id
       page.retouchStrokes.push(clone)
     }
