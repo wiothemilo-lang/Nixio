@@ -307,6 +307,9 @@ jobs:
           - **Làm truyện từ Photoshop**: nhập tệp \`.psd\`. Lớp ảnh thành trang, lớp chữ thành khung thoại chỉnh sửa được; PSD phức tạp dùng ảnh ghép sẵn và tự bật xóa chữ gốc.
           - **Sửa lỗi chất lượng ảnh**: nét inpaint/sao chép nền của dự án mở lại hoặc do AI áp dụng nay được dựng lại bằng lõi C# thay vì rơi về đường JS; redraw không còn lưu bản vá sai khi ảnh/khung đổi trong lúc chờ; nhân bản lớp giữ bản vá native.
           - **Sửa lỗi phím tắt**: phím mũi tên và Delete trong menu/tab không còn dịch hoặc xóa nhầm khung thoại đang chọn.
+          - **Luồng cập nhật chắc hơn**: hộp thoại chỉ liệt kê bộ cài đặt và gói nhẹ đã qua kiểm (không còn nút tải cho tệp `.sig`, `SHA256SUMS.txt` hay manifest); bản phát hành đặt tag không có tiền tố `v` vẫn tải được gói nhẹ; mốc kiểm tra nằm ở tương lai (đồng hồ bị chỉnh lùi) không còn khoá nút kiểm tra; bản có gói nhẹ bị từ chối nay nói rõ lý do.
+          - **Ký gói nhẹ khắt khe hơn**: script ký từ chối khoá không khớp `desktop/release-key.pub` và gói có tên lệch manifest — hai trường hợp trước đây ứng dụng bỏ qua trong im lặng; bước đóng gói lõi cũng đọc đúng bố cục bundle macOS.
+          - **Khôi phục sau cập nhật**: mở lại dự án sau khi cập nhật thất bại nay báo rõ và trỏ về Khôi phục thay vì im lặng.
 
           Kiểm tra toàn vẹn tệp bằng \`SHA256SUMS.txt\`.
           EOF

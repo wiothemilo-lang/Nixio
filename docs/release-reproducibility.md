@@ -26,8 +26,8 @@ Chạy tay:
 
 ```sh
 npm run desktop:package -- linux-x64          # cần desktop-dist/ sẵn có
-node scripts/verify-release-repro.mjs linux-x64 1.4.1          # chỉ so packaging
-node scripts/verify-release-repro.mjs linux-x64 1.4.1 --app    # build app 2 lần + package 2 lần
+node scripts/verify-release-repro.mjs linux-x64 1.4.2          # chỉ so packaging
+node scripts/verify-release-repro.mjs linux-x64 1.4.2 --app    # build app 2 lần + package 2 lần
 SOURCE_DATE_EPOCH=1700000000 node scripts/package-release.mjs linux-x64
 ```
 
