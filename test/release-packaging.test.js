@@ -86,9 +86,14 @@ test("Inno Setup script generates Windows 10/11 64-bit installer with stable App
 test("core packages read the app where the packager actually put it", async (t) => {
   // macOS keeps the payload inside the bundle; Windows and Linux keep a resources directory beside
   // the binary. The core package must follow the same layout or the release job fails to build one.
-  assert.equal(appResources("/out/Nixio-darwin-arm64", "osx"), "/out/Nixio-darwin-arm64/Nixio.app/Contents/Resources")
-  assert.equal(appResources("/out/Nixio-linux-x64", "linux"), "/out/Nixio-linux-x64/resources")
-  assert.equal(appResources("/out/Nixio-win-x64", "win"), "/out/Nixio-win-x64/resources")
+  const out = path.join(path.sep, "out")
+  assert.equal(
+    appResources(path.join(out, "Nixio-darwin-arm64"), "osx"),
+    path.join(out, "Nixio-darwin-arm64", "Nixio.app", "Contents", "Resources"),
+  )
+  for (const family of ["linux", "win"]) {
+    assert.equal(appResources(path.join(out, `Nixio-${family}-x64`), family), path.join(out, `Nixio-${family}-x64`, "resources"))
+  }
 
   // The pinned Electron version is read from the build output, then from the installed Electron for
   // platforms whose output has no version file, and never guessed.
