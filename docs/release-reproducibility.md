@@ -31,6 +31,8 @@ node scripts/verify-release-repro.mjs linux-x64 1.4.1 --app    # build app 2 l�
 SOURCE_DATE_EPOCH=1700000000 node scripts/package-release.mjs linux-x64
 ```
 
+Khi phân phối qua GitHub Releases, updater Desktop sử dụng thuộc tính `digest` và `size` của tài sản đúng release để kiểm tra gói đã tải. `SHA256SUMS.txt` vẫn được công bố để kiểm tra tải thủ công.
+
 ## Phần còn chưa tái lập (và lý do)
 
 - **Electron binary**: `@electron/packager` tải zip Electron từ GitHub Releases theo version trong `package-lock.json`. Version được pin nhưng nội dung zip phụ thuộc upstream (trên thực tế release GitHub bất biến, song repo không hash-pin zip).

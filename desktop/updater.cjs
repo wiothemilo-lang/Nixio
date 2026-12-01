@@ -112,6 +112,7 @@ function normalizeReleasePayload(payload, currentVersion) {
         name: asset.name.slice(0, 180),
         size: Number(asset.size) || 0,
         downloadUrl: safeGitHubUrl(asset.browser_download_url, RELEASES_PAGE_URL),
+        ...(/^sha256:[a-f0-9]{64}$/.test(asset.digest ?? "") && { digest: asset.digest }),
       }))
     : []
 

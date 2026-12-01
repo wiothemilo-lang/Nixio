@@ -207,6 +207,12 @@ stateDiagram-v2
 - Đọc snapshot cũ đi qua `catalog.resolve(projectId, snapshotId)` — ID snapshot phải khớp pattern chặt, không nhận path tự do ([desktop/recovery-catalog.cjs:73-81](../desktop/recovery-catalog.cjs)).
 - Web (và desktop chưa có worker): cùng nhịp 20 giây nhưng ghi snapshot IndexedDB (`saveWebSnapshot`), không qua worker. Khóa gồm `snapshot:<savedAt>:<projectId>:<writer>:<epoch>` cho blob và `meta:` cùng hậu tố cho bản ghi nhẹ. **Mỗi page instance sở hữu một slot**: một lần ghi thay đúng slot của nó theo epoch. Các lần tải lại và các tab nhân bản có epoch riêng, kể cả khi dùng cùng writer trong `sessionStorage`. Toàn bộ việc quét khóa, quyết định và ghi/xóa diễn ra trong **một transaction readwrite**, nên hai tab không thể chen giữa. Giới hạn 8 bản tổng và 3 bản mỗi dự án chỉ chặn session mới: khi không còn chỗ an toàn, lần ghi bị từ chối (`capacity`/`project-capacity`), các bản đã lưu giữ nguyên và phiên khởi tạo vẫn ở trạng thái chưa lưu. Bản ghi `latest` của phiên bản cũ được chuyển vào khóa mới trong cùng transaction rồi xóa, không bị dọn để lấy chỗ; bản ghi của bản nháp trước đó (khóa không có `epoch`) vẫn đọc được và được tính vào giới hạn; `fonts` không bị chạm. `onversionchange` đóng kết nối và mở lại khi tab khác nâng cấp schema, `onblocked` trả lý do `blocked` để UI hướng dẫn đóng tab cũ; `BroadcastChannel` chỉ để làm mới danh sách, không phải điều kiện đúng đắn — trước khi đóng, controller đọc lại đúng bản ghi thay vì tin thông báo.
 
+### 4.4 Chuẩn bị cập nhật Desktop
+
+- Main xác định gói theo tên tài sản của đúng release và hệ điều hành/kiến trúc. Gói cần URL GitHub đúng repo, kích thước và digest SHA-256 do API của release công bố. Tải streaming vào tệp `.part`, dùng HTTPS đã pin DNS, kiểm tra host chuyển hướng, rồi đổi tên sau khi xác minh. Renderer nhận tên và tiến độ, không nhận đường dẫn.
+- `update-backup` dùng chung phiên ghi KTR1 và định dạng `.khungthoai`. Worker commit vào đích tạm. Main đọc lại kích thước và SHA-256 trước khi công bố snapshot `update-…`. Giữ 3 bản trước cập nhật mỗi dự án, độc lập với 10 mốc tự lưu thường. Danh sách phục hồi đọc được cả các mốc cũ và bản `.bak` cạnh tệp lưu tay.
+- Renderer khóa thao tác trong lúc lưu và kiểm tra `{projectId, generation, revision}`. Main chỉ mở thư mục chứa gói đã xác minh khi nhận ID của bản sao đã kiểm tra thuộc dự án đang hoạt động. Người dùng đóng Nixio và cài bằng gói hệ điều hành.
+
 ## 5. Ranh giới tin cậy IPC
 
 Mô tả theo hướng phòng thủ: mỗi hàng là một điểm mà dữ liệu vượt ranh giới, kèm kiểm soát thực tế trong mã.

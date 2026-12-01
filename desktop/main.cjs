@@ -6,6 +6,7 @@ const { TaskQueue } = require("./task-queue.cjs")
 const { ProjectFiles } = require("./project-files.cjs")
 const { webSearch, fetchUrl, isSafePublicHttpsUrl } = require("./web-search.cjs")
 const { checkForUpdates } = require("./updater.cjs")
+const { UpdateDownload } = require("./update-download.cjs")
 const { CredentialStore } = require("./credential-store.cjs")
 const { CREDENTIAL_CHANNELS, CredentialService, sanitizeCredentialError, trustedChannel } = require("./credential-ipc.cjs")
 const { PROVIDER_CHANNELS, ProviderTransport, providerChannel, sanitizeProviderError } = require("./provider-transport.cjs")
@@ -43,6 +44,7 @@ let tasks
 let projects
 let providerTransport
 let mainWindow
+let updates
 let closeApproved = false
 
 function localFile(url) {
@@ -88,7 +90,7 @@ function createWindow() {
     mainWindow.webContents.send("khung-thoai:closing")
   })
   mainWindow.once("ready-to-show", () => mainWindow.show())
-  mainWindow.on("closed", () => { providerTransport?.cancelAll(); mainWindow = null })
+  mainWindow.on("closed", () => { providerTransport?.cancelAll(); updates?.cancel(); mainWindow = null })
   mainWindow.loadURL(entry)
 }
 
@@ -99,6 +101,12 @@ app.whenReady().then(() => {
     if (mainWindow && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.send("khung-thoai:task", update)
   })
   projects = new ProjectFiles(worker, app.getPath("userData"), () => mainWindow, dialog, (options, data) => tasks.submit(require("node:crypto").randomUUID(), "png", options, data))
+  updates = new UpdateDownload(app.getPath("userData"), {
+    progress: (percent) => {
+      const contents = mainWindow?.webContents
+      if (contents && !contents.isDestroyed()) contents.send("khung-thoai:update-progress", percent)
+    },
+  })
   const trusted = (event) => event.sender === mainWindow?.webContents && !event.senderFrame?.parent &&
     event.senderFrame?.url.split("#", 1)[0] === entry
   const handle = (channel, action, onError) => ipcMain.handle(channel, trustedChannel(trusted, action, onError))
@@ -143,7 +151,10 @@ app.whenReady().then(() => {
   handle("khung-thoai:project-read", (id) => projects.read(id))
   handle("khung-thoai:project-discard-open", (id) => projects.discardOpen(id))
   handle("khung-thoai:project-cancel-read", (id) => projects.cancelRead(id))
-  handle("khung-thoai:project-begin", (mode, name, projectId) => {
+  handle("khung-thoai:project-begin", (mode, name, projectId, expectedSize) => {
+    if (mode === "update-backup") {
+      return projects.begin(mode, name, projectId, expectedSize).catch(() => { throw new Error("updateBackupFailed") })
+    }
     if (!["autosave", "project", "zip"].includes(mode)) throw new Error("Invalid save mode.")
     return projects.begin(mode, name, projectId)
   })
@@ -167,7 +178,18 @@ app.whenReady().then(() => {
     arch: process.arch,
     isPackaged: app.isPackaged,
   }))
-  handle("khung-thoai:check-update", () => checkForUpdates(app.getVersion()))
+  handle("khung-thoai:check-update", async () => {
+    const result = await checkForUpdates(app.getVersion())
+    return { ...result, verifiedPackages: updates.select(result) }
+  })
+  const updateErrors = new Set(["updateUnavailable", "updateCanceled", "updateIntegrityFailed", "updateBackupFailed"])
+  const updateError = (error) => updateErrors.has(error?.message) ? error.message : "updateDownloadFailed"
+  handle("khung-thoai:update-stage", (name) => updates.stage(name), updateError)
+  handle("khung-thoai:update-cancel", () => updates.cancel(), updateError)
+  handle("khung-thoai:update-reveal", async (name, backupId) => {
+    if (!(await projects.updateBackupReady(backupId))) throw new Error("updateBackupFailed")
+    await updates.reveal(name, (file) => shell.showItemInFolder(file))
+  }, updateError)
   handle("khung-thoai:open-external", async (url) => {
     const safe = isSafePublicHttpsUrl(url)
     if (!safe) throw new Error("Chỉ cho phép mở liên kết HTTPS công khai.")

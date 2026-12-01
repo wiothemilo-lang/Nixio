@@ -150,6 +150,22 @@ try {
   await page.getByText("Đã lưu dự án vào máy.").waitFor()
   assert.match(await page.locator("#project-dirty").textContent(), /Đã lưu/)
   assert.ok((await stat(path.join(directory, "chapter.khungthoai"))).size > 100)
+  const savedBytes = await readFile(path.join(directory, "chapter.khungthoai"))
+  const protectedCopy = await page.evaluate(async (bytes) => {
+    const desktop = window.khungThoaiDesktop
+    const [project] = await desktop.projectList()
+    const backup = await desktop.projectBegin("update-backup", project.title, project.id, bytes.length)
+    await desktop.projectWrite(backup.id, "fileAppend", {}, new Uint8Array(bytes))
+    const result = await desktop.projectWrite(backup.id, "fileCommit")
+    const [updated] = await desktop.projectList()
+    const snapshot = updated.snapshots.find(({ kind }) => kind === "update")
+    const restore = await desktop.projectOpen({ projectId: updated.id, snapshotId: snapshot.id })
+    const contents = await desktop.projectRead(restore.id)
+    return { id: result.backupId, recovery: restore.recovery, bytes: [...new Uint8Array(contents)] }
+  }, [...savedBytes])
+  assert.ok(protectedCopy.id)
+  assert.equal(protectedCopy.recovery, true)
+  assert.deepEqual(Buffer.from(protectedCopy.bytes), savedBytes)
   // Cancellation affects only the isolated image task, then the renderer can run another task.
   const cancelled = await page.evaluate(async () => {
     const id = crypto.randomUUID()

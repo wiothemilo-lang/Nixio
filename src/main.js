@@ -2588,8 +2588,79 @@ function notifyOverflowIfAny(page, sourceLabel = "") {
 
 const updateDialog = byId("update-dialog")
 let activeUpdateResult = null
+let updatePhase = null
+let stagedUpdate = null
+const updateProgress = byId("update-progress")
+const updateReveal = byId("update-reveal")
+const updateCancel = byId("update-cancel-download")
+const updateDesktop = globalThis.window?.khungThoaiDesktop
+const updateErrorKeys = new Set([
+  "updateUnavailable", "updateCanceled", "updateIntegrityFailed", "updateBackupFailed", "updateBusy",
+])
+
+function showUpdateProgress(key, params) {
+  updateProgress.hidden = false
+  updateProgress.textContent = t("update." + key, params)
+}
+
+function syncUpdateDialog() {
+  const busy = updatePhase !== null
+  for (const button of byId("update-assets").querySelectorAll("button")) button.disabled = busy
+  updateReveal.hidden = !stagedUpdate
+  updateReveal.disabled = busy
+  updateCancel.hidden = updatePhase !== "download"
+  for (const id of ["update-close", "update-dismiss-version", "update-open-release"]) byId(id).disabled = busy
+}
+
+function showUpdateError(error) {
+  showUpdateProgress(updateErrorKeys.has(error?.message) ? error.message : "updateDownloadFailed")
+}
+
+async function stageUpdatePackage(name) {
+  if (updatePhase) return
+  stagedUpdate = null
+  updatePhase = "download"
+  syncUpdateDialog()
+  showUpdateProgress("downloadProgress", { percent: 0 })
+  try {
+    await updateDesktop.stageUpdate(name)
+    stagedUpdate = name
+    showUpdateProgress("verified")
+  } catch (error) {
+    showUpdateError(error)
+  } finally {
+    updatePhase = null
+    syncUpdateDialog()
+  }
+}
+
+updateDesktop?.onUpdateProgress?.((percent) => {
+  if (updatePhase === "download") showUpdateProgress("downloadProgress", { percent })
+})
+updateCancel.onclick = () => updateDesktop?.cancelUpdate?.().catch(showUpdateError)
+updateDialog.addEventListener("cancel", (event) => { if (updatePhase) event.preventDefault() })
+updateReveal.onclick = async () => {
+  if (updatePhase || !stagedUpdate) return
+  updatePhase = "backup"
+  syncUpdateDialog()
+  showUpdateProgress("backingUp")
+  try {
+    const backupId = await projects.createUpdateBackup()
+    await updateDesktop.revealUpdate(stagedUpdate, backupId)
+    showUpdateProgress("folderOpened")
+  } catch (error) {
+    if (["updateUnavailable", "updateIntegrityFailed"].includes(error?.message)) stagedUpdate = null
+    showUpdateError(error)
+  } finally {
+    updatePhase = null
+    syncUpdateDialog()
+  }
+}
+
 function showUpdateDialog(result) {
-  if (!updateDialog || !result) return
+  if (!updateDialog || !result || updatePhase) return
+  if (activeUpdateResult?.latestVersion !== result.latestVersion) stagedUpdate = null
+  updateProgress.hidden = true
   activeUpdateResult = result
   const release = result.release ?? {}
   byId("update-dialog-title").textContent = result.hasUpdate
@@ -2610,18 +2681,21 @@ function showUpdateDialog(result) {
   const assets = Array.isArray(release.assets) ? release.assets : []
   assetsEl.hidden = !result.hasUpdate || !assets.length
   if (!assetsEl.hidden) {
+    const verified = new Set(result.verifiedPackages ?? [])
     assetsEl.replaceChildren(
       ...assets.map((asset) => {
         const btn = document.createElement("button")
         btn.type = "button"
         btn.className = "button"
         const nameSpan = document.createElement("span")
-        nameSpan.textContent = "↓ " + asset.name
+        const canVerify = updateDesktop?.stageUpdate && verified.has(asset.name)
+        nameSpan.textContent = canVerify ? t("update.downloadVerified", { name: asset.name }) : "↓ " + asset.name
         const sizeSpan = document.createElement("span")
         sizeSpan.className = "muted"
         sizeSpan.textContent = formatBytes(asset.size)
         btn.append(nameSpan, sizeSpan)
         btn.onclick = () => {
+          if (canVerify) return stageUpdatePackage(asset.name)
           openExternalUrl(asset.downloadUrl).catch(() => {})
         }
         return btn
@@ -2629,7 +2703,9 @@ function showUpdateDialog(result) {
     )
   }
   byId("update-dismiss-version").hidden = !result.hasUpdate
-  updateDialog.showModal()
+  if (stagedUpdate) showUpdateProgress("verified")
+  syncUpdateDialog()
+  if (!updateDialog.open) updateDialog.showModal()
 }
 
 byId("update-open-release").onclick = () => {

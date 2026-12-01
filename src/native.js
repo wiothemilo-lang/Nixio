@@ -90,15 +90,14 @@ export async function nativeCapabilities(refresh = false) {
 }
 
 export async function saveDesktopProject(blob, mode, name, projectId) {
-  const transfer = await desktop.projectBegin(mode, name, projectId)
+  const transfer = await desktop.projectBegin(mode, name, projectId, mode === "update-backup" ? blob.size : undefined)
   if (!transfer) return false
   try {
     for (let offset = 0; offset < blob.size; offset += 4 * 1024 * 1024) {
       const data = new Uint8Array(await blob.slice(offset, offset + 4 * 1024 * 1024).arrayBuffer())
       await desktop.projectWrite(transfer.id, "fileAppend", {}, data)
     }
-    await desktop.projectWrite(transfer.id, "fileCommit")
-    return true
+    return (await desktop.projectWrite(transfer.id, "fileCommit")) ?? true
   } catch (error) {
     await desktop.projectWrite(transfer.id, "fileCancel").catch(() => {})
     throw error

@@ -1,7 +1,8 @@
 const { RecoveryCatalog, validId } = require("./recovery-catalog.cjs")
-const { stat } = require("node:fs/promises")
+const { rename, stat, unlink } = require("node:fs/promises")
 const path = require("node:path")
-const { randomUUID } = require("node:crypto")
+const { createHash, randomUUID } = require("node:crypto")
+const { fileDigest } = require("./update-download.cjs")
 
 class ProjectFiles {
   constructor(worker, directory, window, dialog, encodePng) {
@@ -16,6 +17,7 @@ class ProjectFiles {
     this.readers = new Map()
     this.writers = new Map()
     this.projectPath = null
+    this.updateBackup = null
   }
 
   async status() {
@@ -26,10 +28,10 @@ class ProjectFiles {
   async open(mode) {
     let file
     let projectId
-    const isRecovery = typeof mode === "object" && Boolean(mode?.snapshotId)
+    const isRecovery = Boolean(mode?.snapshotId || mode?.backup === true)
     if (typeof mode === "object" && mode?.projectId) {
       projectId = mode.projectId
-      file = await this.catalog.resolve(mode.projectId, mode.snapshotId)
+      file = await this.catalog.resolve(mode.projectId, mode.snapshotId, mode.backup === true)
     } else if (mode === "recovery" || mode === "backup") file = this.recovery + (mode === "backup" ? ".bak" : "")
     else {
       const selection = await this.dialog.showOpenDialog(this.window(), {
@@ -63,10 +65,13 @@ class ProjectFiles {
     } catch (error) { await this.cancelRead(id).catch(() => {}); throw error }
   }
 
-  async begin(mode, name, projectId = this.activeId) {
+  async begin(mode, name, projectId = this.activeId, expectedSize) {
     if (!validId(projectId)) throw new Error("Mã dự án không hợp lệ.")
+    const update = mode === "update-backup"
+    if (update && (projectId !== this.activeId || !Number.isSafeInteger(expectedSize) || expectedSize < 16 ||
+        [...this.writers.values()].some((item) => item.mode === mode))) throw new Error("updateBackupFailed")
     const title = String(name || "Nixio").replace(/\.khungthoai$/i, "")
-    let file = mode === "autosave" ? await this.catalog.prepare(projectId) : null
+    let file = mode === "autosave" || update ? await this.catalog.prepare(projectId, { update }) : null
     if (!file) {
       const selection = await this.dialog.showSaveDialog(this.window(), {
         defaultPath: mode === "project" && this.projectPath ? this.projectPath : path.basename(String(name || "nixio.khungthoai")),
@@ -75,9 +80,13 @@ class ProjectFiles {
       if (selection.canceled) return null
       file = selection.filePath
     }
-    const { result } = await this.worker.call(mode === "zip" ? "zipBegin" : "fileBegin", { path: file, backup: mode === "project" })
+    const target = update ? file + ".pending" : file
+    const { result } = await this.worker.call(mode === "zip" ? "zipBegin" : "fileBegin", { path: target, backup: mode === "project" })
     const id = randomUUID()
-    this.writers.set(id, { nativeId: result.id, file, mode, projectId, title })
+    this.writers.set(id, {
+      nativeId: result.id, file, mode, projectId, title,
+      ...(update && { target, expectedSize, received: 0, hash: createHash("sha256"), writing: false }),
+    })
     return { id }
   }
 
@@ -86,6 +95,7 @@ class ProjectFiles {
     if (!item) throw new Error("Phiên ghi tệp đã kết thúc.")
     const allowed = item.mode === "zip" ? ["zipPage", "fileCommit", "fileCancel"] : ["fileAppend", "fileCommit", "fileCancel"]
     if (!allowed.includes(operation)) throw new Error("Thao tác ghi tệp không hợp lệ.")
+    if (item.mode === "update-backup") return this.writeUpdateBackup(id, item, operation, data)
     if (operation === "zipPage" && this.encodePng) {
       const response = await this.encodePng(options, data)
       data = response.data
@@ -102,9 +112,53 @@ class ProjectFiles {
     return response.result
   }
 
+  async writeUpdateBackup(id, item, operation, data) {
+    if (item.writing) throw new Error("updateBackupFailed")
+    item.writing = true
+    try {
+      if (operation === "fileAppend") {
+        if (!(data instanceof Uint8Array) || !data.byteLength || item.received + data.byteLength > item.expectedSize) {
+          throw new Error("updateBackupFailed")
+        }
+        await this.worker.call(operation, { id: item.nativeId }, data)
+        item.hash.update(data)
+        item.received += data.byteLength
+        return {}
+      }
+      if (operation === "fileCancel") {
+        await this.worker.call("fileCancel", { id: item.nativeId })
+        return {}
+      }
+      if (item.received !== item.expectedSize) throw new Error("updateBackupFailed")
+      await this.worker.call("fileCommit", { id: item.nativeId })
+      if ((await stat(item.target)).size !== item.expectedSize || await fileDigest(item.target) !== item.hash.digest("hex") ||
+          item.projectId !== this.activeId || this.writers.get(id) !== item) throw new Error("updateBackupFailed")
+      await rename(item.target, item.file)
+      await this.catalog.committed(item.projectId, item.title, null, { update: true })
+      this.updateBackup = { id, projectId: item.projectId, file: item.file, size: item.expectedSize }
+      return { backupId: id }
+    } catch {
+      await this.worker.call("fileCancel", { id: item.nativeId }).catch(() => {})
+      this.writers.delete(id)
+      await unlink(item.target).catch(() => {})
+      throw new Error("updateBackupFailed")
+    } finally {
+      item.writing = false
+      if (operation !== "fileAppend") this.writers.delete(id)
+    }
+  }
+
+  async updateBackupReady(id) {
+    const backup = this.updateBackup
+    if (!backup || backup.id !== id || backup.projectId !== this.activeId) return false
+    const info = await stat(backup.file).catch(() => null)
+    return backup === this.updateBackup && info?.isFile() && info.size === backup.size
+  }
+
   async activate(id, candidate) {
     if (!validId(id)) throw new Error("Mã dự án không hợp lệ.")
     this.activeId = id
+    this.updateBackup = null
     const metadata = await this.catalog.metadata(id)
     this.projectPath = this.candidates.get(candidate) ?? metadata.path
     this.candidates.delete(candidate)
