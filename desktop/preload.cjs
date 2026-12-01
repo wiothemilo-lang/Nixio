@@ -31,6 +31,12 @@ contextBridge.exposeInMainWorld("khungThoaiDesktop", {
   // Write-only: the key travels in and only a status and an opaque handle come back.
   credentialSave: (provider, endpoint, secret) => invoke("credential-save", provider, endpoint, secret),
   credentialRemove: (provider, endpoint) => invoke("credential-remove", provider, endpoint),
+  // Sign in with ChatGPT runs entirely in main; only account status and model names come back.
+  chatgptStatus: () => invoke("chatgpt-status"),
+  chatgptSignIn: () => invoke("chatgpt-sign-in"),
+  chatgptCancel: () => invoke("chatgpt-cancel"),
+  chatgptSignOut: () => invoke("chatgpt-sign-out"),
+  chatgptModels: () => invoke("chatgpt-models"),
   // Selected-provider traffic runs in main. The renderer names a provider and an operation, never a
   // URL, a method or a header, and the key is attached in main.
   providerRequest: (request) => invoke("provider-request", request),

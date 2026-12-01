@@ -21,6 +21,8 @@ const DEFAULT_TIMEOUT_MS = 120000
 const MIN_TIMEOUT_MS = 1000
 const MAX_TIMEOUT_MS = 600000
 const CHAT_PATH = "/chat/completions"
+const ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
+const ANTHROPIC_VERSION = "2023-06-01"
 
 // Mirrors the codes in desktop/provider-transport.cjs; a test asserts the two lists stay equal.
 export const PROVIDER_BRIDGE_CODES = Object.freeze({
@@ -111,9 +113,22 @@ function browserCall(spec) {
   const signal = spec.signal ? AbortSignal.any([spec.signal, timeoutSignal]) : timeoutSignal
   let url
   let headers
+  if (spec.provider === "chatgpt") {
+    // OAuth tokens never exist in a browser tab; Sign in with ChatGPT is a desktop feature.
+    return Promise.reject(new Error("Sign in with ChatGPT needs the desktop app."))
+  }
   if (spec.provider === "gemini") {
     url = geminiUrl(spec.model, stream)
     headers = { "Content-Type": "application/json", "x-goog-api-key": spec.key }
+  } else if (spec.provider === "anthropic") {
+    url = ANTHROPIC_URL
+    headers = {
+      "Content-Type": "application/json",
+      "x-api-key": String(spec.key || "").trim(),
+      "anthropic-version": ANTHROPIC_VERSION,
+      // Required by Anthropic for calls made from a browser page with the user's own key.
+      "anthropic-dangerous-direct-browser-access": "true",
+    }
   } else {
     url = validateEndpointUrl(spec.endpoint) + CHAT_PATH
     headers = { "Content-Type": "application/json" }
@@ -147,6 +162,15 @@ function envelopeFor(spec, requestId, stream) {
       provider: "gemini",
       operation: stream ? "streamGenerateContent" : "generateContent",
       model: spec.model,
+      payload: spec.payload,
+      requestId,
+      ...timeout,
+    }
+  }
+  if (spec.provider === "anthropic" || spec.provider === "chatgpt") {
+    return {
+      provider: spec.provider,
+      operation: spec.provider === "anthropic" ? "messages" : "responses",
       payload: spec.payload,
       requestId,
       ...timeout,
