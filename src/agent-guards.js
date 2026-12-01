@@ -1,6 +1,10 @@
 // Consecutive identical tool-call loop guard with escalating reminders,
 // inspired by DeepSeek Harness `packages/guard/repeat-tool-reminder`.
 
+const stallWindowSize = 8
+const stallCycleRepeats = 2
+const stallFailureRun = 3
+
 function sortJsonValue(value) {
   if (Array.isArray(value)) return value.map(sortJsonValue)
   if (value !== null && typeof value === "object") {
@@ -35,11 +39,71 @@ export class RepeatToolGuard {
     this.exclude = new Set(exclude)
     this.lastKey = ""
     this.consecutive = 0
+    this.window = []
+    this.stallStage = 0
   }
 
-  observe(toolName, args) {
+  // Sliding-window stall detection: identical-call repeats are caught by `consecutive`, while this
+  // catches the loops that alternate (A,B,A,B), rotate (A,B,C,A,B,C) or keep failing the same tool.
+  // Each detection clears the window, so the next escalation needs fresh evidence.
+  detectStall(toolName, canonical, ok) {
+    const key = `${toolName}::${canonical}::${ok ? 1 : 0}`
+    this.window.push({ key, toolName, ok })
+    if (this.window.length > stallWindowSize) this.window.shift()
+
+    const keys = this.window.map((entry) => entry.key)
+    let kind = ""
+    const tail = this.window.slice(-stallFailureRun)
+    if (tail.length === stallFailureRun && tail.every((entry) => !entry.ok && entry.toolName === toolName)) {
+      kind = "failures"
+    }
+    for (const period of [2, 3]) {
+      if (kind || keys.length < period * stallCycleRepeats) continue
+      const span = keys.slice(-period * stallCycleRepeats)
+      const cycle = span.slice(0, period)
+      if (new Set(cycle).size < 2) continue
+      if (span.every((entry, index) => entry === cycle[index % period])) kind = "cycle"
+    }
+    if (!kind) return null
+
+    this.window = []
+    this.stallStage++
+    const stage = this.stallStage
+    const what = kind === "cycle"
+      ? "Bạn đang lặp lại một chuỗi lệnh gọi công cụ theo vòng mà không có tiến triển."
+      : `Công cụ \`${toolName}\` đã thất bại liên tiếp ${stallFailureRun} lần.`
+    if (stage === 1) {
+      return {
+        level: "stall",
+        stage,
+        kind,
+        toolName,
+        count: stage,
+        reminder: `<system-reminder>\n${what} Hãy đọc lại lỗi, đổi tham số hoặc dùng công cụ khác.\n</system-reminder>`,
+      }
+    }
+    if (stage === 2) {
+      return {
+        level: "stall",
+        stage,
+        kind,
+        toolName,
+        count: stage,
+        reminder: `<system-reminder>\n${what} Đây là cảnh báo cuối: hãy THAY ĐỔI hẳn cách tiếp cận, hoặc gọi \`ask_user\` để hỏi người dùng. Nếu còn lặp lại, lượt chạy sẽ bị dừng.\n</system-reminder>`,
+      }
+    }
+    return { level: "stop", stage, kind, toolName, count: stage, reminder: "" }
+  }
+
+  observe(toolName, args, ok = true) {
     if (!toolName || this.exclude.has(toolName)) return null
     const canonical = canonicalizeArgs(args)
+    const stall = this.detectStall(toolName, canonical, ok !== false)
+    const repeat = this.observeRepeat(toolName, canonical)
+    return stall ?? repeat
+  }
+
+  observeRepeat(toolName, canonical) {
     const key = `${toolName}::${canonical}`
     if (key === this.lastKey) {
       this.consecutive++
@@ -69,5 +133,7 @@ export class RepeatToolGuard {
   reset() {
     this.lastKey = ""
     this.consecutive = 0
+    this.window = []
+    this.stallStage = 0
   }
 }

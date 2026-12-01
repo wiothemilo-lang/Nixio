@@ -7,7 +7,9 @@ const ACTIVE = ["running", "queued"]
 // announced once; progress ticks stay visual.
 const ANNOUNCED = ["running", "done", "error", "cancelled"]
 
-export function setupTasks(byId) {
+// onActivity receives the number of running or queued tasks after every update, so the IDE shell
+// can count them in the status bar and reveal the Tasks panel when work starts.
+export function setupTasks(byId, { onActivity } = {}) {
   if (!desktop?.onTask) return
   const tasks = new Map()
   const announcedStates = new Map()
@@ -48,7 +50,9 @@ export function setupTasks(byId) {
   function paint() {
     const rows = [...tasks.values()].slice(-10)
     const restoreFocus = holdFocus(list)
+    const active = [...tasks.values()].filter((task) => ACTIVE.includes(task.state)).length
     panel.hidden = !rows.some((task) => ACTIVE.includes(task.state))
+    onActivity?.(active)
     list.replaceChildren(...rows.map(row))
     restoreFocus()
     for (const [id, task] of tasks) {

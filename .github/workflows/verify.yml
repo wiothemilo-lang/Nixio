@@ -28,7 +28,14 @@ jobs:
           dotnet-version: 10.0.x
       - name: Install Linux OCR and desktop dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-jpn-vert xvfb libasound2t64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr tesseract-ocr-jpn-vert xvfb libasound2t64 fonts-dejavu-core fonts-dejavu-mono
+          # The visual gate pins glyph metrics to DejaVu (test/visual/fontconfig.conf), because
+          # font metrics decide every wrap point. A runner without these compares a different
+          # font against the committed baselines and reports a UI change that never happened.
+          fc-match -f '%{family}\n' "DejaVu Sans" | grep -qx "DejaVu Sans"
+          fc-match -f '%{family}\n' "DejaVu Sans Mono" | grep -qx "DejaVu Sans Mono"
       - name: Install Windows OCR
         if: runner.os == 'Windows'
         shell: pwsh

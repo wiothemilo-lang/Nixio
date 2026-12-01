@@ -196,6 +196,7 @@ export function duplicateBox(box, id = crypto.randomUUID()) {
   delete copy.cleanupRect
   delete copy.cleanupStrokes
   delete copy.cleanupExpand
+  delete copy.cleanupFeather
   copy.id = id
   copy.cleanup = false
   copy.x = clamp(box.x + .02, 0, Math.max(0, 1 - box.w))

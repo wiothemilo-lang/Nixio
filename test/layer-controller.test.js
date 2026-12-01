@@ -261,3 +261,22 @@ test("the current-layer marker follows the layer the user picked (#review)", () 
   assert.deepEqual(current(), [first])
 })
 
+test("controls re-enable as soon as projectBusy clears and main.js syncs layers with project actions", async () => {
+  const harness = createHarness({ busy: true })
+  harness.layers.sync()
+  assert.equal(harness.byId("add-layer").disabled, true)
+  assert.equal(layerRows(harness)[0].children[0].disabled, true)
+
+  harness.busy = false
+  harness.layers.sync()
+  assert.equal(harness.byId("add-layer").disabled, false)
+  assert.equal(layerRows(harness)[0].children[0].disabled, false)
+  assert.equal(layerRows(harness)[0].children[1].disabled, false)
+  assert.equal(layerRows(harness)[0].children[2].disabled, false)
+
+  const { readFile } = await import("node:fs/promises")
+  const main = await readFile(new URL("../src/main.js", import.meta.url), "utf8")
+  const syncBlock = main.slice(main.indexOf("function syncProjectActions("), main.indexOf("let chat"))
+  assert.match(syncBlock, /syncLayers\(\)/, "syncProjectActions must refresh the layer stack on busy transitions")
+})
+

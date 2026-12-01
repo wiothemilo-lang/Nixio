@@ -1,7 +1,12 @@
 import { TOOL_APPROVAL_REJECTED, TOOL_APPROVAL_UNAVAILABLE } from "./agent-pipeline.js"
 import { autoFitBox as defaultAutoFitBox, clamp, makeBox as defaultMakeBox, textOverflows as defaultTextOverflows } from "./canvas.js"
-import { clonePagesForDraft, describeChange, diffGlossaryChange, diffPages, isRejectedChange } from "./agent-review.js"
+import { changeKey, changeWithinScope, clonePagesForDraft, describeChange, diffGlossaryChange, diffPages, isRejectedChange } from "./agent-review.js"
 import { lintChapter } from "./linter.js"
+import { cleanupRectangle } from "./cleanup.js"
+import { addLayer, addStroke, cleanLayerName, layerLimit, layerOpacity, layerVisible, pageLayers, removeLayer, strokeLayer, strokeVisible, ensurePageLayers, layerNameLimit } from "./layers.js"
+import { overlapScore, toCoordinates, toRectangle } from "./placement.js"
+import { validateRetouchStroke } from "./retouch.js"
+import { cleanupExpandLimit, cleanupFeatherLimit } from "./project.js"
 import {
   findTerm,
   formatTerminologyGraph,
@@ -16,6 +21,13 @@ import { PRESET_RESET_DEFAULTS } from "./presets.js"
 import { lintStyleGuide, normalizeStyleGuide } from "./style-guide.js"
 import { alignBoxes, distributeBoxes, findMatches, replaceMatches } from "./tools.js"
 import { createToolRegistry } from "./tool-registry.js"
+import {
+  createSpillStore,
+  recallDefaultLimit,
+  recallMaxLimit,
+  recallOutputToolName,
+  recallSpilledOutput,
+} from "./tool-spill.js"
 import { translationSignature } from "./translation.js"
 import {
   EXTERNAL_WEB_CONTENT_NOTICE,
@@ -25,6 +37,31 @@ import {
 } from "./web-search.js"
 
 const hexColor = /^#[\da-f]{6}$/i
+
+// A zigzag through a rectangle with rows one brush apart, so a single stroke covers the whole area.
+// `brushX`/`brushY` are the brush width in each axis's normalized units. Returns null when the region
+// is invalid or would need more than `regionPointLimit` points: a truncated path would silently leave
+// the bottom of the region untouched.
+export const regionPointLimit = 200
+
+export function regionPath(region, brushX, brushY) {
+  const { x, y, w, h } = region ?? {}
+  if (![x, y, w, h, brushX, brushY].every(Number.isFinite) || w <= 0 || h <= 0 || brushX <= 0 || brushY <= 0 ||
+      x < 0 || y < 0 || x + w > 1.0001 || y + h > 1.0001) return null
+  const left = Math.min(x + w, x + brushX / 2)
+  const right = Math.max(x, x + w - brushX / 2)
+  const first = y + Math.min(h, brushY) / 2
+  const last = y + h - Math.min(h, brushY) / 2
+  // Rows at most 0.7 brush apart, spread evenly so the last one sits on the bottom edge.
+  const rows = Math.max(1, Math.ceil((last - first) / (brushY * .7) - 1e-9) + 1)
+  if (rows * 2 > regionPointLimit) return null
+  const clampUnit = (value) => Math.min(1, Math.max(0, value))
+  return Array.from({ length: rows }, (_, index) => rows === 1 ? y + h / 2 : first + index * (last - first) / (rows - 1)).flatMap((row, index) => {
+    const ends = index % 2 ? [right, left] : [left, right]
+    return ends.map((end) => ({ x: clampUnit(end), y: clampUnit(row) }))
+  })
+}
+
 const TODO_STATUSES = new Set(["pending", "in_progress", "completed"])
 
 function validateTodoList(raw) {
@@ -147,6 +184,10 @@ export function createAgentTools({
   commitLiveForm: liveCommitLiveForm,
   readTranslationSettings,
   registerFontName,
+  readEditorHistory = null,
+  // Desktop OCR through the panel's native pipeline, and the review card's token-checked undo.
+  runOcr = null,
+  undoLastAiApply = null,
   renderFontOptions: liveRenderFontOptions,
   onTodosChange,
   onPlanSubmit,
@@ -163,30 +204,27 @@ export function createAgentTools({
   // before registration, so they are validated and dispatched on the same terms.
   extraTools = [],
 }) {
+  // Spilled tool output lives with this tools object, so one chat session never reads another's.
+  const spillStore = createSpillStore()
   let currentTodos = []
   let currentPlan = null
   let reviewSession = null
   let reviewRejections = []
-  // Set while a write tool runs against a draft: nothing may reach the live editor or the history
-  // until the user accepts the change, so every mutating callback is muted.
-  let draft = null
+  // Edit mode's write boundary (agent-mentions `resolveMentionScope`); null means unrestricted.
+  let reviewScope = null
+  let reviewProjectId = null
+  let reviewContext = null
+  const liveContext = {
+    state, byId: liveById, selectedPage: liveSelectedPage, selectedIndex, selectPage,
+    checkpoint: liveCheckpoint, render: liveRender, commitLiveForm: liveCommitLiveForm,
+    readTranslationSettings, registerFontName, renderFontOptions: liveRenderFontOptions,
+  }
 
-  const checkpoint = (...args) => {
-    if (!draft) liveCheckpoint?.(...args)
-  }
-  const render = (...args) => {
-    if (!draft) liveRender?.(...args)
-  }
-  const commitLiveForm = (...args) => {
-    if (!draft) liveCommitLiveForm?.(...args)
-  }
-  const renderFontOptions = (...args) => {
-    if (!draft) liveRenderFontOptions?.(...args)
-  }
-  const byId = (id) => (draft ? draft.fields.get(id) ?? null : liveById(id))
-  const selectedPage = () => (draft ? draft.pages[selectedIndex()] ?? null : liveSelectedPage?.() ?? null)
-
-  const catalog = [
+  // Handlers close over their own dependencies, never a temporarily swapped live state.
+  const createCatalog = ({
+    state, byId, selectedPage, selectedIndex, selectPage, checkpoint = () => {}, render = () => {}, commitLiveForm = () => {},
+    readTranslationSettings, registerFontName, renderFontOptions, draft = false,
+  }) => [
     {
       name: "web_search",
       category: "web",
@@ -316,6 +354,386 @@ export function createAgentTools({
       },
     },
     {
+      name: "inspect_editor_state",
+      category: "read",
+      isConcurrencySafe: true,
+      description: "Read bounded canvas, selection, layer, cleanup-mask and retouch metadata. No pixels, files or native handles; layer locking is not supported.",
+      parameters: {
+        type: "object",
+        properties: {
+          pageIndex: { type: "integer", description: "1-based page number; defaults to the active page." },
+        },
+        additionalProperties: false,
+      },
+      async run(args) {
+        if (args?.pageIndex !== undefined && (!Number.isInteger(args.pageIndex) || args.pageIndex < 1)) {
+          throw new Error("INVALID_EDITOR_PAGE")
+        }
+        if (Object.keys(args ?? {}).some((key) => key !== "pageIndex")) throw new Error("INVALID_EDITOR_ARGUMENT")
+        const { page, index } = resolvePage(state, selectedPage, args?.pageIndex)
+        if (!page) throw new Error("EDITOR_PAGE_UNAVAILABLE")
+        const region = ({ x, y, w, h }) => ({ x, y, w, h })
+        const selectedIds = new Set(state.selectedBoxIds ?? [])
+        if (state.boxId) selectedIds.add(state.boxId)
+        const selected = page.id === selectedPage()?.id ? page.boxes.filter((box) => selectedIds.has(box.id)) : []
+        const cleanup = page.boxes.filter((box) => box.cleanup || box.cleanupStrokes?.length)
+        const strokes = page.retouchStrokes ?? []
+        const counts = { paint: 0, clone: 0, inpaint: 0, erase: 0 }
+        const byLayer = new Map()
+        for (const stroke of strokes) {
+          if (Object.hasOwn(counts, stroke.mode)) counts[stroke.mode]++
+          const id = strokeLayer(page, stroke)?.id
+          byLayer.set(id, (byLayer.get(id) ?? 0) + 1)
+        }
+        const layers = pageLayers(page).slice(0, layerLimit).map((layer, position) => ({
+          id: layer.id,
+          kind: layer.kind,
+          name: truncateSafe(layer.name, 80),
+          position: position + 1,
+          visible: layerVisible(layer),
+          opacity: layerOpacity(layer),
+          locked: null,
+          active: layer.id === state.layerId,
+          retouchCount: byLayer.get(layer.id) ?? 0,
+        }))
+        return {
+          summary: `Page ${index + 1}: ${layers.length} layers, ${selected.length} selected boxes, ${strokes.length} retouch strokes`,
+          data: {
+            pageId: page.id,
+            pageIndex: index + 1,
+            dimensions: { width: page.image?.naturalWidth ?? 0, height: page.image?.naturalHeight ?? 0 },
+            originalAvailable: Boolean(page.originalFile && page.originalImage),
+            layerLockingSupported: false,
+            layers,
+            selection: {
+              total: selected.length,
+              truncated: selected.length > 12,
+              boxes: selected.slice(0, 12).map((box) => ({ id: box.id, region: region(box) })),
+            },
+            cleanup: {
+              enabledBoxes: page.boxes.filter((box) => box.cleanup).length,
+              total: cleanup.length,
+              truncated: cleanup.length > 12,
+              boxes: cleanup.slice(0, 12).map((box) => ({
+                boxId: box.id,
+                enabled: Boolean(box.cleanup),
+                mode: box.cleanupMode ?? "auto",
+                region: region(cleanupRectangle(box)),
+                maskStrokeCount: box.cleanupStrokes?.length ?? 0,
+                wandStrokeCount: box.cleanupStrokes?.filter((stroke) => stroke.wand).length ?? 0,
+                expandPx: box.cleanupExpand ?? 0,
+                featherPx: box.cleanupFeather ?? 0,
+              })),
+            },
+            retouch: { total: strokes.length, visible: strokes.filter(strokeVisible).length, byMode: counts },
+          },
+        }
+      },
+    },
+    {
+      name: "update_layer",
+      category: "write",
+      sandbox: { dom: true },
+      description: "Chỉnh một lớp của trang (ẩn/hiện, độ đục, tên, thứ tự) theo layerId lấy từ inspect_editor_state. Thứ tự tính từ dưới lên: lớp trên cùng che các lớp dưới. Không tạo hay xóa lớp.",
+      parameters: {
+        type: "object",
+        properties: {
+          pageIndex: { type: "integer", description: "Số trang (1-based). Mặc định trang đang mở." },
+          layerId: { type: "string", description: "ID lớp, ví dụ layer-cleanup, layer-retouch, layer-text." },
+          visible: { type: "boolean", description: "Hiện (true) hoặc ẩn (false) lớp." },
+          opacity: { type: "number", description: "Độ đục 0..1 (1 là đục hoàn toàn)." },
+          name: { type: "string", description: `Tên mới (tối đa ${layerNameLimit} ký tự).` },
+          move: { type: "string", enum: ["up", "down", "top", "bottom"], description: "Đưa lớp lên/xuống một bậc hoặc lên trên cùng/xuống dưới cùng." },
+        },
+        required: ["layerId"],
+        additionalProperties: false,
+      },
+      async run(args) {
+        const { page, index } = resolvePage(state, selectedPage, args?.pageIndex)
+        if (!page) throw new Error("Chưa có trang nào để chỉnh lớp.")
+        const id = String(args?.layerId ?? "")
+        if (!pageLayers(page).some((layer) => layer.id === id)) {
+          throw new Error(`Không tìm thấy lớp "${id}" trên trang ${index + 1}. Gọi inspect_editor_state để lấy layerId.`)
+        }
+        const name = cleanLayerName(args?.name)
+        if (typeof args?.name === "string" && !name) throw new Error("Tên lớp không được rỗng.")
+        if (args?.opacity !== undefined && !Number.isFinite(args.opacity)) throw new Error("opacity phải là số từ 0 đến 1.")
+        if (args?.visible === undefined && args?.opacity === undefined && !name && !args?.move) {
+          throw new Error("Cần ít nhất một thay đổi: visible, opacity, name hoặc move.")
+        }
+        commitLiveForm?.()
+        checkpoint()
+        const layers = ensurePageLayers(page)
+        const layer = layers.find((item) => item.id === id)
+        if (typeof args.visible === "boolean") layer.visible = args.visible
+        if (args.opacity !== undefined) layer.opacity = clamp(args.opacity, 0, 1)
+        if (name) layer.name = name
+        const from = layers.indexOf(layer)
+        const to = { up: from + 1, down: from - 1, top: layers.length - 1, bottom: 0 }[args.move] ?? from
+        const target = clamp(to, 0, layers.length - 1)
+        if (target !== from) {
+          layers.splice(from, 1)
+          layers.splice(target, 0, layer)
+        }
+        render()
+        return {
+          summary: `Trang ${index + 1}: lớp "${layer.name}" ${layerVisible(layer) ? "hiện" : "ẩn"}, độ đục ${Math.round(layerOpacity(layer) * 100)}%, vị trí ${target + 1}/${layers.length}`,
+          data: { pageIndex: index + 1, id: layer.id, name: layer.name, visible: layerVisible(layer), opacity: layerOpacity(layer), position: target + 1, layerCount: layers.length },
+        }
+      },
+    },
+    {
+      name: "read_edit_history",
+      category: "read",
+      isConcurrencySafe: true,
+      description: "Đọc các thao tác gần nhất trong lịch sử Hoàn tác (nhãn, loại, thời điểm, đã áp dụng hay đang ở nhánh Làm lại). Chỉ đọc: agent không tự hoàn tác; người dùng dùng nút Hoàn tác của từng thẻ duyệt.",
+      parameters: {
+        type: "object",
+        properties: {
+          limit: { type: "integer", description: "Số dòng gần nhất (1-20, mặc định 10)." },
+        },
+        additionalProperties: false,
+      },
+      async run(args) {
+        if (typeof readEditorHistory !== "function") throw new Error("Lịch sử chỉnh sửa không khả dụng trong môi trường này.")
+        const limit = clamp(Number.isInteger(args?.limit) ? args.limit : 10, 1, 20)
+        const rows = (readEditorHistory() ?? []).slice(-limit).map((row) => ({
+          label: truncateSafe(String(row?.label ?? ""), 120),
+          kind: String(row?.kind ?? ""),
+          at: Number.isFinite(row?.at) ? new Date(row.at).toISOString() : null,
+          applied: row?.applied !== false,
+        }))
+        const applied = rows.filter((row) => row.applied).length
+        return {
+          summary: `Lịch sử: ${rows.length} thao tác gần nhất (${applied} đã áp dụng, ${rows.length - applied} có thể Làm lại)`,
+          data: { entries: rows },
+        }
+      },
+    },
+    {
+      name: "run_ocr",
+      category: "read",
+      sandbox: { dom: true, host: ["ocr"] },
+      timeoutMs: 90000,
+      description: "Nhận dạng chữ gốc trên trang bằng OCR cục bộ (Tesseract trong worker C# của bản Desktop), dùng đúng cấu hình ở bảng OCR. Trả về các vùng chữ (tọa độ 0..1), độ tin cậy và khung thoại đang chồng lên nếu có. Chỉ đọc: muốn đặt chữ lên trang thì dùng create_box hoặc update_box để người dùng duyệt.",
+      parameters: {
+        type: "object",
+        properties: {
+          pageIndex: { type: "integer", description: "Số trang (1-based). Mặc định trang đang mở." },
+          boxId: { type: "string", description: "Chỉ đọc vùng của khung này (tùy chọn)." },
+          region: {
+            type: "object",
+            description: "Chỉ đọc vùng chữ nhật chuẩn hóa 0..1 (tùy chọn, không dùng cùng boxId).",
+            properties: { x: { type: "number" }, y: { type: "number" }, w: { type: "number" }, h: { type: "number" } },
+            required: ["x", "y", "w", "h"],
+          },
+          language: { type: "string", description: "Mã ngôn ngữ Tesseract đã cài, ví dụ jpn, jpn_vert, eng. Mặc định theo bảng OCR." },
+          layout: { type: "string", enum: ["sparse", "block", "vertical", "auto"], description: "sparse: chữ rải rác; block: một khối; vertical: chữ dọc Nhật; auto: tự động toàn trang." },
+        },
+        additionalProperties: false,
+      },
+      async run(args) {
+        const { page, index } = resolvePage(state, selectedPage, args?.pageIndex)
+        if (!page?.image) throw new Error("Chưa có trang nào để nhận dạng chữ.")
+        if (args?.boxId && args?.region) throw new Error("Chỉ dùng một trong boxId hoặc region.")
+        let region = null
+        if (args?.boxId) {
+          const box = page.boxes.find((item) => item.id === args.boxId)
+          if (!box) throw new Error(`Không tìm thấy khung ${args.boxId} trên trang ${index + 1}.`)
+          const { x, y, w, h } = cleanupRectangle(box)
+          region = { x, y, w, h }
+        } else if (args?.region) {
+          const { x, y, w, h } = args.region
+          if (![x, y, w, h].every(Number.isFinite) || x < 0 || y < 0 || w < .01 || h < .01 || x + w > 1.0001 || y + h > 1.0001) {
+            throw new Error("region phải nằm trong 0..1 và rộng/cao tối thiểu 0.01.")
+          }
+          region = { x, y, w, h }
+        }
+        const psm = { sparse: 11, block: 6, vertical: 5, auto: 3 }[args?.layout] ?? null
+        let result
+        try {
+          result = await runOcr({ page, region, language: typeof args?.language === "string" ? args.language : "", psm })
+        } catch (error) {
+          const reason = {
+            OCR_UNAVAILABLE: "OCR cục bộ chỉ có trên bản Desktop khi worker C# và ngôn ngữ Tesseract sẵn sàng.",
+            OCR_LANGUAGE_UNAVAILABLE: "Ngôn ngữ OCR này chưa được cài trên máy.",
+            OCR_BUSY: "Dự án đang bận với tác vụ khác; thử lại sau.",
+          }[error?.message]
+          throw new Error(reason ?? "OCR cục bộ thất bại.")
+        }
+        const lines = (result?.lines ?? []).filter((line) => String(line?.text ?? "").trim())
+        const rows = lines.slice(0, 60).map((line) => {
+          const overlapping = page.boxes.find((box) => overlapScore(toCoordinates(box), line.box) > .5)
+          return {
+            text: truncateSafe(String(line.text).trim(), 500),
+            region: toRectangle(line.box),
+            ...(Number.isFinite(line.confidence) && { confidence: Math.round(line.confidence) }),
+            ...(overlapping && { overlapsBoxId: overlapping.id }),
+          }
+        })
+        return {
+          summary: `Trang ${index + 1}: OCR (${result?.language ?? ""}) đọc được ${lines.length} vùng chữ`,
+          data: { pageIndex: index + 1, language: result?.language ?? "", total: lines.length, truncated: lines.length > rows.length, lines: rows },
+        }
+      },
+    },
+    {
+      name: "add_retouch_stroke",
+      category: "write",
+      sandbox: { dom: true },
+      description: "Đề xuất một nét retouch trên lớp vẽ tay bằng chính cọ của Nixio: inpaint vá nền (PatchMatch trên Desktop), paint tô màu, erase tẩy nét retouch bên dưới, clone sao chép nền lệch offsetX/offsetY. Truyền points cho đường nét hoặc region để phủ kín một hình chữ nhật. Người dùng xem trước và duyệt trước khi áp dụng.",
+      parameters: {
+        type: "object",
+        properties: {
+          pageIndex: { type: "integer", description: "Số trang (1-based). Mặc định trang đang mở." },
+          mode: { type: "string", enum: ["inpaint", "paint", "erase", "clone"] },
+          points: {
+            type: "array",
+            description: "Các điểm của nét, tọa độ chuẩn hóa 0..1 (tối đa 200).",
+            items: { type: "object", properties: { x: { type: "number" }, y: { type: "number" } }, required: ["x", "y"] },
+          },
+          region: {
+            type: "object",
+            description: "Phủ kín hình chữ nhật chuẩn hóa 0..1 thay cho points.",
+            properties: { x: { type: "number" }, y: { type: "number" }, w: { type: "number" }, h: { type: "number" } },
+            required: ["x", "y", "w", "h"],
+          },
+          sizePx: { type: "number", description: "Cỡ cọ theo pixel ảnh (2..400, mặc định 24)." },
+          color: { type: "string", description: "Màu #rrggbb, bắt buộc với paint." },
+          opacity: { type: "number", description: "Độ đục 0.05..1." },
+          offsetX: { type: "number", description: "Clone: độ lệch nguồn theo chiều ngang (-1..1)." },
+          offsetY: { type: "number", description: "Clone: độ lệch nguồn theo chiều dọc (-1..1)." },
+          seamless: { type: "boolean", description: "Clone: hòa màu Poisson." },
+          layerId: { type: "string", description: "Lớp retouch đích; mặc định lớp retouch đầu tiên." },
+        },
+        required: ["mode"],
+        additionalProperties: false,
+      },
+      async run(args) {
+        const { page, index } = resolvePage(state, selectedPage, args?.pageIndex)
+        const width = page?.image?.naturalWidth ?? 0
+        const height = page?.image?.naturalHeight ?? 0
+        if (!width || !height) throw new Error("Chưa có trang nào để vẽ.")
+        const minDim = Math.min(width, height)
+        const size = clamp(Number.isFinite(args?.sizePx) ? args.sizePx : 24, 2, 400) / minDim
+        const points = args?.region ? regionPath(args.region, size * minDim / width, size * minDim / height) : args?.points
+        if (args?.region && !points) {
+          throw new Error(`region phải nằm trong 0..1 và không quá cao so với cỡ cọ (tối đa ${regionPointLimit / 2} lượt quét); tăng sizePx hoặc chia vùng thành nhiều nét.`)
+        }
+        if (!Array.isArray(points) || !points.length || points.length > regionPointLimit) {
+          throw new Error(`Cần points (1..${regionPointLimit} điểm) hoặc region hợp lệ trong 0..1.`)
+        }
+        const stroke = validateRetouchStroke({
+          mode: args.mode, size, points,
+          ...(args.color !== undefined && { color: args.color }),
+          ...(args.opacity !== undefined && { opacity: args.opacity }),
+          ...(args.offsetX !== undefined && { offsetX: args.offsetX }),
+          ...(args.offsetY !== undefined && { offsetY: args.offsetY }),
+          ...(args.seamless !== undefined && { seamless: args.seamless }),
+        })
+        if (!stroke) throw new Error("Nét không hợp lệ: kiểm tra tọa độ 0..1, color #rrggbb cho paint, offsetX/offsetY -1..1 cho clone, opacity 0.05..1.")
+        if (args.layerId !== undefined && !pageLayers(page).some((layer) => layer.id === args.layerId && layer.kind === "retouch")) {
+          throw new Error(`Không có lớp retouch "${args.layerId}" trên trang ${index + 1}.`)
+        }
+        commitLiveForm?.()
+        checkpoint()
+        // The review diff finds a staged stroke by this id; a direct (unreviewed) call never adds it.
+        if (draft) stroke.proposalId = `stroke-${globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)}`
+        if (!addStroke(page, stroke, args.layerId)) throw new Error(`Ngăn xếp lớp đã đủ ${layerLimit} lớp nên không thể thêm lớp vẽ tay.`)
+        render()
+        return {
+          summary: `Trang ${index + 1}: nét ${stroke.mode} ${stroke.points.length} điểm, cỡ ${Math.round(size * minDim)}px trên lớp ${stroke.layerId}`,
+          data: { pageIndex: index + 1, mode: stroke.mode, points: stroke.points.length, sizePx: Math.round(size * minDim), layerId: stroke.layerId },
+        }
+      },
+    },
+    {
+      name: "add_layer",
+      category: "write",
+      sandbox: { dom: true },
+      description: `Đề xuất thêm một lớp mới (retouch cho nét vẽ tay, cleanup, text) vào trang, tối đa ${layerLimit} lớp. Mặc định lớp retouch nằm ngay dưới lớp chữ. Trả về layerId để dùng với add_retouch_stroke.`,
+      parameters: {
+        type: "object",
+        properties: {
+          pageIndex: { type: "integer", description: "Số trang (1-based). Mặc định trang đang mở." },
+          kind: { type: "string", enum: ["retouch", "cleanup", "text"] },
+          name: { type: "string", description: `Tên lớp (tối đa ${layerNameLimit} ký tự).` },
+          position: { type: "integer", description: "Vị trí tính từ dưới lên (1-based). Mặc định: retouch ngay dưới lớp chữ, loại khác trên cùng." },
+        },
+        required: ["kind"],
+        additionalProperties: false,
+      },
+      async run(args) {
+        const { page, index } = resolvePage(state, selectedPage, args?.pageIndex)
+        if (!page) throw new Error("Chưa có trang nào để thêm lớp.")
+        const layers = pageLayers(page)
+        if (layers.length >= layerLimit) throw new Error(`Trang ${index + 1} đã đủ ${layerLimit} lớp.`)
+        const textIndex = layers.findIndex((layer) => layer.kind === "text")
+        const at = Number.isInteger(args?.position)
+          ? clamp(args.position - 1, 0, layers.length)
+          : args?.kind === "retouch" && textIndex >= 0 ? textIndex : layers.length
+        commitLiveForm?.()
+        checkpoint()
+        const layer = addLayer(page, args.kind, { name: typeof args?.name === "string" ? args.name : undefined, index: at })
+        if (!layer) throw new Error("Không thể thêm lớp.")
+        render()
+        return {
+          summary: `Trang ${index + 1}: thêm lớp "${layer.name}" (${layer.kind}) ở vị trí ${at + 1}`,
+          data: { pageIndex: index + 1, layerId: layer.id, kind: layer.kind, name: layer.name, position: at + 1 },
+        }
+      },
+    },
+    {
+      name: "remove_layer",
+      category: "write",
+      sandbox: { dom: true },
+      requiresApproval: () => true,
+      description: "Đề xuất xóa một lớp khỏi trang. Xóa lớp retouch sẽ xóa mọi nét vẽ thuộc lớp đó; trang luôn giữ ít nhất một lớp. Người dùng phải xác nhận khi áp dụng.",
+      parameters: {
+        type: "object",
+        properties: {
+          pageIndex: { type: "integer", description: "Số trang (1-based). Mặc định trang đang mở." },
+          layerId: { type: "string" },
+        },
+        required: ["layerId"],
+        additionalProperties: false,
+      },
+      async run(args) {
+        const { page, index } = resolvePage(state, selectedPage, args?.pageIndex)
+        if (!page) throw new Error("Chưa có trang nào để xóa lớp.")
+        const layers = pageLayers(page)
+        const layer = layers.find((item) => item.id === args?.layerId)
+        if (!layer) throw new Error(`Không tìm thấy lớp "${args?.layerId}" trên trang ${index + 1}.`)
+        if (layers.length <= 1) throw new Error("Không thể xóa lớp cuối cùng của trang.")
+        commitLiveForm?.()
+        checkpoint()
+        removeLayer(page, layer.id)
+        render()
+        return {
+          summary: `Trang ${index + 1}: xóa lớp "${layer.name}"`,
+          data: { pageIndex: index + 1, layerId: layer.id, remaining: ensurePageLayers(page).length },
+        }
+      },
+    },
+    {
+      name: "undo_last_ai_apply",
+      category: "write",
+      direct: true,
+      sandbox: { host: ["undoReview"] },
+      description: "Hoàn tác lượt áp dụng thay đổi AI gần nhất mà người dùng đã duyệt. Luôn hỏi người dùng xác nhận trước; từ chối nếu sau lượt đó đã có chỉnh sửa khác, để không hoàn tác nhầm công việc mới.",
+      parameters: { type: "object", properties: {}, additionalProperties: false },
+      async run() {
+        const outcome = undoLastAiApply()
+        if (!outcome?.ok) {
+          throw new Error({
+            NOTHING_TO_UNDO: "Không có lượt áp dụng thay đổi AI nào để hoàn tác.",
+            UNDO_REFUSED: "Không thể hoàn tác: sau lượt áp dụng đó đã có chỉnh sửa khác hoặc dự án đang bận.",
+          }[outcome?.reason] ?? "Không thể hoàn tác lượt áp dụng AI.")
+        }
+        return { summary: `Đã hoàn tác lượt áp dụng ${outcome.count} thay đổi AI`, data: { undone: outcome.count } }
+      },
+    },
+    {
       name: "list_boxes",
       category: "read",
       sandbox: { dom: true },
@@ -421,6 +839,13 @@ export function createAgentTools({
           fillShape: { type: "string", enum: ["rect", "ellipse", "rounded"] },
           fillColor: { type: "string", description: "Màu nền khung dạng #rrggbb." },
           cleanup: { type: "boolean" },
+          cleanupMode: {
+            type: "string",
+            enum: ["auto", "content-aware"],
+            description: "Cách xóa chữ gốc: auto tô nền bong bóng; content-aware vá nền tranh bằng inpainting PatchMatch (dùng cho chữ đè lên nét vẽ). Bật content-aware sẽ tự bật cleanup.",
+          },
+          cleanupExpand: { type: "integer", description: `Nới (+) hoặc thu (-) vùng xóa chữ theo pixel (-${cleanupExpandLimit}..${cleanupExpandLimit}).` },
+          cleanupFeather: { type: "integer", description: `Làm mềm mép vùng xóa theo pixel (0..${cleanupFeatherLimit}).` },
         },
         required: ["boxId"],
       },
@@ -465,6 +890,27 @@ export function createAgentTools({
         if (["rect", "ellipse", "rounded"].includes(args.fillShape)) box.fillShape = args.fillShape
         if (typeof args.fillColor === "string" && hexColor.test(args.fillColor)) box.fillColor = args.fillColor
         if (typeof args.cleanup === "boolean") box.cleanup = args.cleanup
+        if (args.cleanupMode === "content-aware") {
+          box.cleanup = true
+          box.cleanupMode = "content-aware"
+          // Same freeze as the editor's cleanup-mode control, so a staged preview matches the apply.
+          if (!box.cleanupRect) {
+            const { x, y, w, h } = cleanupRectangle(box)
+            box.cleanupRect = { x, y, w, h }
+          }
+        } else if (args.cleanupMode === "auto") {
+          delete box.cleanupMode
+        }
+        if (Number.isFinite(args.cleanupExpand)) {
+          const expand = clamp(Math.round(args.cleanupExpand), -cleanupExpandLimit, cleanupExpandLimit)
+          if (expand) box.cleanupExpand = expand
+          else delete box.cleanupExpand
+        }
+        if (Number.isFinite(args.cleanupFeather)) {
+          const feather = clamp(Math.round(args.cleanupFeather), 0, cleanupFeatherLimit)
+          if (feather) box.cleanupFeather = feather
+          else delete box.cleanupFeather
+        }
         render()
         return {
           summary: `Đã cập nhật khung "${box.text.slice(0, 40)}"`,
@@ -1190,16 +1636,220 @@ export function createAgentTools({
         }
       },
     },
+    {
+      // Project-scoped counterparts to DeepSeek Harness' glob and bounded read operations.
+      name: "list_chapter_pages",
+      category: "read",
+      isConcurrencySafe: true,
+      description: "Tìm tên trang có chứa một chuỗi và đọc danh sách theo từng nhóm. Có thể bỏ bộ lọc để duyệt cả chương.",
+      parameters: {
+        type: "object",
+        properties: {
+          nameContains: { type: "string", description: "Một phần tên tệp, không phân biệt hoa thường." },
+          offset: { type: "integer", description: "Số kết quả khớp đã đọc (mặc định 0)." },
+        },
+        additionalProperties: false,
+      },
+      async run({ nameContains, offset }) {
+        const query = String(nameContains ?? "").toLowerCase().trim()
+        const matches = state.pages.flatMap((page, index) => page.name.toLowerCase().includes(query)
+          ? [{ pageIndex: index + 1, name: page.name, boxCount: page.boxes.length }]
+          : [])
+        const start = clamp(offset ?? 0, 0, matches.length)
+        const pages = matches.slice(start, start + 12)
+        const end = start + pages.length
+        return {
+          summary: `Đã đọc ${pages.length}/${matches.length} trang khớp`,
+          data: { pages, total: matches.length, nextOffset: end < matches.length ? end : null },
+        }
+      },
+    },
+    {
+      name: "read_script_excerpt",
+      category: "read",
+      isConcurrencySafe: true,
+      description: "Đọc một đoạn lời thoại đã đặt theo thứ tự khung. Trả văn bản hiện tại và câu nguồn nếu đã lưu từ lượt dịch.",
+      parameters: {
+        type: "object",
+        properties: {
+          pageIndex: { type: "integer", description: "Số trang (1-based). Bỏ trống để đọc trang đang mở." },
+          offset: { type: "integer", description: "Số khung đã đọc (mặc định 0)." },
+        },
+        additionalProperties: false,
+      },
+      async run({ pageIndex, offset }) {
+        const { page, index } = resolvePage(state, selectedPage, pageIndex)
+        if (!page) throw new Error("Không tìm thấy trang cần đọc.")
+        const start = clamp(offset ?? 0, 0, page.boxes.length)
+        const lines = page.boxes.slice(start, start + 12).map((box, i) => ({
+          index: start + i + 1,
+          boxId: box.id,
+          text: truncateSafe(box.text, 500),
+          source: box.translationStamp ? truncateSafe(box.translationStamp.source, 500) : null,
+        }))
+        const end = start + lines.length
+        return {
+          summary: `Trang ${index + 1}: đã đọc ${lines.length}/${page.boxes.length} khung`,
+          data: { pageIndex: index + 1, lines, total: page.boxes.length, nextOffset: end < page.boxes.length ? end : null },
+        }
+      },
+    },
+    {
+      // Like DeepSeek Harness' literal edit, this changes only one uniquely matched excerpt.
+      name: "replace_box_text_exact",
+      category: "write",
+      sandbox: { dom: true },
+      description: "Thay đúng một đoạn văn bản khớp trong một khung. Từ chối nếu đoạn đã đổi hoặc xuất hiện nhiều lần.",
+      parameters: {
+        type: "object",
+        properties: {
+          pageIndex: { type: "integer", description: "Số trang (1-based)." },
+          boxId: { type: "string", description: "ID của khung trên trang." },
+          oldText: { type: "string", description: "Đoạn cũ cần khớp chính xác, bao gồm dấu và khoảng trắng." },
+          newText: { type: "string", description: "Đoạn thay thế. Dùng chuỗi rỗng để xóa đoạn khớp." },
+        },
+        required: ["pageIndex", "boxId", "oldText", "newText"],
+        additionalProperties: false,
+      },
+      async run({ pageIndex, boxId, oldText, newText }) {
+        if (!oldText.length) throw new Error("Đoạn cũ không được rỗng.")
+        commitLiveForm()
+        const { page } = resolvePage(state, selectedPage, pageIndex)
+        const box = page?.boxes.find((candidate) => candidate.id === boxId)
+        if (!box) throw new Error("Không tìm thấy khung trên trang đã chọn.")
+        const at = box.text.indexOf(oldText)
+        if (at < 0) throw new Error("Đoạn cũ không còn khớp. Hãy đọc lại khung.")
+        if (box.text.indexOf(oldText, at + 1) >= 0) throw new Error("Đoạn cũ xuất hiện nhiều lần. Hãy thêm ngữ cảnh.")
+        if (oldText !== newText) {
+          checkpoint()
+          box.text = box.text.slice(0, at) + newText + box.text.slice(at + oldText.length)
+          render()
+        }
+        return {
+          summary: oldText === newText ? "Đoạn văn bản giữ nguyên" : "Đã thay một đoạn trong khung",
+          data: { pageIndex, boxId, text: box.text },
+        }
+      },
+    },
+    {
+      name: recallOutputToolName,
+      category: "read",
+      isConcurrencySafe: true,
+      timeoutMs: 4000,
+      description:
+        "Read back part of an earlier tool result that was cut short and marked '[output spilled: id=...]'. Pass that id and an offset to page through the omitted text.",
+      parameters: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "The spill id from the notice, such as out_1." },
+          offset: { type: "integer", description: "Character offset to start reading from (default 0)." },
+          limit: { type: "integer", description: `Characters to return (1-${recallMaxLimit}, default ${recallDefaultLimit}).` },
+        },
+        required: ["id"],
+      },
+      async run(args) {
+        const page = recallSpilledOutput(spillStore, args)
+        if (!page) {
+          throw new Error(`No spilled output with id "${String(args?.id ?? "")}"; it may have been evicted.`)
+        }
+        const footer = page.nextOffset === null
+          ? "[end of output]"
+          : `[more available: call ${recallOutputToolName} with id=${args.id} offset=${page.nextOffset}]`
+        return {
+          summary: `Đã đọc lại ${page.text.length}/${page.totalChars} ký tự của ${args.id}`,
+          data: { id: args.id, offset: page.offset, nextOffset: page.nextOffset, totalChars: page.totalChars },
+          modelText: `${page.text}\n${footer}`,
+        }
+      },
+    },
   ]
 
   // The catalog above is the whole of what this module knows about a tool; permissions, timeouts and
   // dispatch belong to the registry, which validates every entry as it is registered.
   const registry = createToolRegistry(
-    [...catalog, ...(Array.isArray(extraTools) ? extraTools : [])],
-    { host: { askUser: Boolean(onAskUser) } },
+    [...createCatalog(liveContext), ...(Array.isArray(extraTools) ? extraTools : [])],
+    { host: { askUser: Boolean(onAskUser), ocr: typeof runOcr === "function", undoReview: typeof undoLastAiApply === "function" } },
   )
 
+  function projectChanged() {
+    return Boolean(reviewSession) && reviewProjectId != null && reviewProjectId !== state.projectId
+  }
+
+  function assertReview(context) {
+    if (projectChanged() || context !== reviewContext || context.session !== reviewSession) {
+      throw new Error("AGENT_REVIEW_PROJECT_CHANGED")
+    }
+  }
+
+  function workingContext(source, settings, glossary) {
+    const workingState = {
+      ...source,
+      pages: clonePagesForDraft(source.pages),
+      queue: structuredClone(source.queue ?? []),
+      presets: structuredClone(source.presets ?? []),
+      selectedBoxIds: new Set(source.selectedBoxIds ?? []),
+    }
+    const field = glossary === null ? null : { value: glossary, dispatchEvent() {} }
+    const selectedPage = () => workingState.pages.find((page) => page.id === workingState.pageId) ?? null
+    const readSettings = () => ({ ...settings, ...(field && { glossary: field.value }) })
+    const context = {
+      state: workingState,
+      field,
+      readSettings,
+      selectedPage,
+      selectedIndex: () => workingState.pages.indexOf(selectedPage()),
+    }
+    context.tools = new Map(createCatalog({
+      ...context,
+      draft: true,
+      byId: (id) => id === "translation-glossary" ? field : null,
+      readTranslationSettings: readSettings,
+      selectPage: (page) => {
+        workingState.pageId = page.id
+        workingState.boxId = null
+        workingState.selectedBoxIds.clear()
+        if (!projectChanged()) {
+          const livePage = state.pages.find((item) => item.id === page.id)
+          if (livePage) selectPage?.(livePage)
+        }
+      },
+    }).map((tool) => [tool.name, tool]))
+    return context
+  }
+
+  function getReviewContext() {
+    if (reviewContext) return reviewContext
+    if (projectChanged()) throw new Error("AGENT_REVIEW_PROJECT_CHANGED")
+    liveCommitLiveForm?.()
+    if (projectChanged()) throw new Error("AGENT_REVIEW_PROJECT_CHANGED")
+    const settings = structuredClone(readTranslationSettings?.() ?? {})
+    const field = liveById("translation-glossary")
+    const glossary = field ? String(field.value ?? "") : null
+    const source = {
+      pages: state.pages, queue: state.queue, presets: state.presets,
+      projectId: reviewProjectId,
+      pageId: liveSelectedPage?.()?.id ?? state.pageId ?? null,
+      boxId: state.boxId, selectedBoxIds: state.selectedBoxIds,
+      defaultFont: state.defaultFont, layerId: state.layerId,
+    }
+    const working = workingContext(source, settings, glossary)
+    reviewContext = {
+      session: reviewSession,
+      settings,
+      baselinePages: clonePagesForDraft(working.state.pages),
+      baselineGlossary: glossary,
+      working,
+      proposals: [],
+      writes: Promise.resolve(),
+    }
+    return reviewContext
+  }
+
   function getRuntimeSnapshot() {
+    if (projectChanged()) return { projectId: reviewProjectId, unavailable: true, reason: "AGENT_REVIEW_PROJECT_CHANGED" }
+    const context = reviewSession ? getReviewContext().working : liveContext
+    const { state, selectedPage, selectedIndex } = context
+    const readTranslationSettings = context.readSettings ?? liveContext.readTranslationSettings
     const settings = readTranslationSettings?.() ?? {}
     const current = selectedPage?.() ?? null
     const currentIdx = selectedIndex?.() ?? -1
@@ -1233,37 +1883,36 @@ export function createAgentTools({
     }
   }
 
-  // A write tool runs against a cloned draft while a review is open: the live pages, the live
-  // selection and the history stay untouched, and only the difference comes back as proposals.
-  async function runStagedReview(tool, args, { signal, callId = "" } = {}) {
-    liveCommitLiveForm?.()
-    const livePages = state.pages
-    const liveSelectedBoxIds = state.selectedBoxIds
-    const liveBoxId = state.boxId
-    const glossaryField = liveById("translation-glossary")
-    const draftField = glossaryField ? { value: String(glossaryField.value ?? ""), dispatchEvent() {} } : null
-    const fields = new Map()
-    if (draftField) fields.set("translation-glossary", draftField)
-
-    const working = { pages: clonePagesForDraft(livePages), fields }
-    draft = working
-    state.pages = working.pages
-    if (liveSelectedBoxIds) state.selectedBoxIds = new Set([...liveSelectedBoxIds])
-    let outcome
-    try {
-      outcome = await tool.run(args ?? {}, { signal })
-    } finally {
-      draft = null
-      state.pages = livePages
-      state.selectedBoxIds = liveSelectedBoxIds
-      state.boxId = liveBoxId
+  // Each successful tool advances a private draft; failed or out-of-scope writes discard it.
+  async function runStagedReview(tool, args, { signal, callId = "" } = {}, context) {
+    assertReview(context)
+    if (!context.working.tools.has(tool.name)) throw new Error("AGENT_REVIEW_TOOL_NOT_ISOLATED")
+    const working = workingContext(context.working.state, context.settings, context.working.field?.value ?? null)
+    const outcome = await working.tools.get(tool.name).run(args ?? {}, { signal })
+    assertReview(context)
+    if (signal?.aborted) throw new Error("AGENT_REVIEW_CANCELLED")
+    const proposed = diffPages(context.baselinePages, working.state.pages, { toolName: tool.name, toolCallId: callId })
+    const glossaryChange = working.field ? diffGlossaryChange(context.baselineGlossary, working.field.value, { toolName: tool.name, toolCallId: callId }) : null
+    if (glossaryChange) proposed.push(glossaryChange)
+    const outside = proposed.filter((change) => !changeWithinScope(reviewScope, change))
+    if (outside.length) {
+      const sample = outside.slice(0, 3).map((change) => describeChange(change)).join("; ")
+      throw new Error(`Chế độ Sửa (Edit): ${outside.length} thay đổi nằm ngoài phạm vi người dùng đã chọn nên không được đề xuất (${sample}). Chỉ sửa đúng đối tượng trong edit_scope.`)
     }
-
-    const changes = diffPages(livePages, working.pages, { toolName: tool.name, toolCallId: callId })
-    const glossaryChange = draftField ? diffGlossaryChange(glossaryField.value, draftField.value, { toolName: tool.name, toolCallId: callId }) : null
-    if (glossaryChange) changes.push(glossaryChange)
+    const previous = new Map(context.proposals.map((change) => [changeKey(change), change]))
+    const changes = proposed.filter((change) => {
+      const before = previous.get(changeKey(change))
+      return !before || JSON.stringify(before.after) !== JSON.stringify(change.after)
+    })
     for (const change of changes) change.blocked = isRejectedChange(reviewRejections, change)
-    reviewSession?.add(changes)
+    const keys = new Set(proposed.map(changeKey))
+    const rows = context.session.changes
+    for (let index = rows.length - 1; index >= 0; index--) {
+      if (rows[index].status !== "applied" && !keys.has(changeKey(rows[index]))) rows.splice(index, 1)
+    }
+    context.session.add(changes)
+    context.proposals = proposed
+    context.working = working
 
     if (!changes.length) {
       return {
@@ -1290,6 +1939,7 @@ export function createAgentTools({
   }
 
   return {
+    spillStore,
     definitions(flags = {}) {
       return registry.definitions(flags)
     },
@@ -1310,6 +1960,9 @@ export function createAgentTools({
     },
     sandboxOf(name) {
       return registry.sandboxOf(name)
+    },
+    parametersOf(name) {
+      return registry.parametersOf(name)
     },
     needsApproval(name, args, { confirmBulkEdits = false, forceWriteApproval = false } = {}) {
       const tool = registry.get(name)
@@ -1335,25 +1988,36 @@ export function createAgentTools({
       currentPlan = null
     },
     // Opens the review window for one turn. Until endReview() every write tool stages its effect
-    // instead of applying it; `rejections` is the project's memory of refused changes.
-    beginReview(session, { rejections = [] } = {}) {
+    // instead of applying it; `rejections` is the project's memory of refused changes. `scope`
+    // (Edit mode) rejects any staged write whose difference leaves the user's chosen targets; it
+    // only exists alongside a session, because the check runs on the staged difference.
+    beginReview(session, { rejections = [], scope = null } = {}) {
       reviewSession = session ?? null
+      reviewProjectId = reviewSession ? reviewSession.projectId ?? state.projectId ?? null : null
+      reviewContext = null
       reviewRejections = Array.isArray(rejections) ? rejections : []
+      reviewScope = reviewSession && scope && typeof scope === "object" ? scope : null
       return Boolean(reviewSession)
     },
     endReview() {
       reviewSession = null
+      reviewProjectId = null
+      reviewContext = null
       reviewRejections = []
+      reviewScope = null
     },
     isReviewing() {
       return Boolean(reviewSession)
     },
     async execute(name, args, { allowEdits = true, allowWebSearch = true, planMode = false, confirmBulkEdits = false, forceWriteApproval = false, signal, callId = "" } = {}) {
+      if (projectChanged()) return { ok: false, error: "AGENT_REVIEW_PROJECT_CHANGED" }
+      const activeReview = reviewSession
       const flags = { allowEdits, allowWebSearch, planMode }
       const tool = registry.get(name)
       if (!tool) return { ok: false, error: `Công cụ không tồn tại: ${name}` }
       if (!registry.isAvailable(tool, flags)) return registry.denial(tool, flags)
-      const approvalRequired = (forceWriteApproval && tool.category === "write")
+      const approvalRequired = tool.direct
+        || (forceWriteApproval && tool.category === "write")
         || Boolean(confirmBulkEdits && tool.requiresApproval?.(args) === true)
       if (approvalRequired) {
         // Fail closed: never mutate without a real approver when approval is required.
@@ -1366,6 +2030,7 @@ export function createAgentTools({
           }
         }
         const decision = await onApproveTool({ name, args, signal })
+        if (projectChanged() || activeReview !== reviewSession) return { ok: false, error: "AGENT_REVIEW_PROJECT_CHANGED" }
         if (!decision?.approved) {
           return {
             ok: false,
@@ -1377,16 +2042,28 @@ export function createAgentTools({
           }
         }
       }
-      // A write inside a review window runs against a draft and returns the changes it would make,
-      // so the registry still owns validation, timeout and error shaping on both paths.
-      const staged = Boolean(reviewSession) && tool.category === "write"
-      return registry.dispatch(name, args, {
+      if (projectChanged() || activeReview !== reviewSession) return { ok: false, error: "AGENT_REVIEW_PROJECT_CHANGED" }
+      const context = reviewSession ? getReviewContext() : null
+      const result = await registry.dispatch(name, args, {
         flags,
         signal,
-        ...(staged && {
-          run: (target, runArgs, context) => runStagedReview(target, runArgs, { ...context, callId }),
+        ...(context && {
+          run: (entry, validated, meta) => {
+            if (entry.category === "write" && !entry.direct) {
+              const run = () => runStagedReview(entry, validated, { ...meta, callId }, context)
+              const pending = context.writes.then(run)
+              context.writes = pending.catch(() => {})
+              return pending
+            }
+            const handler = entry.direct ? entry : context.working.tools.get(entry.name) ?? entry
+            return handler.run(validated, meta)
+          },
         }),
       })
+      if (context && (projectChanged() || context !== reviewContext)) {
+        return { ok: false, error: "AGENT_REVIEW_PROJECT_CHANGED" }
+      }
+      return result
     },
   }
 }

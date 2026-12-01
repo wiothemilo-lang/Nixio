@@ -5,6 +5,7 @@ import { filenameStem, saveFile } from "../io.js"
 import { translationSignature } from "../translation.js"
 import { exportDialogueScript } from "../tools.js"
 import { lintChapter } from "../linter.js"
+import { deriveQaRowMeta } from "../workspace-ui.js"
 import {
   buildQaBoard,
   filterQaFindings,
@@ -215,6 +216,31 @@ export function setupExports({
     return { lint, issues: collectPageIssues(pages), board: buildQaBoard(lint, qaReview?.review?.()) }
   }
 
+  // The Problems panel reads the same checks as the preflight board but never reconciles review
+  // decisions: only an explicit preflight run may expire them, a glance at the panel must not.
+  function collectProblems() {
+    const pages = state.pages
+    const lint = lintPages(pages)
+    const findings = buildQaBoard(lint, qaReview?.review?.()).findings.filter((finding) => finding.state === "open")
+    return { pageIssues: collectPageIssues(pages), findings }
+  }
+
+  function revealProblem(problem) {
+    location.hash = "editor"
+    if (problem?.finding) {
+      const finding = problem.finding
+      const page = state.pages[finding.pageIndex - 1]
+      if (page) selectPage(page)
+      const box = qaFindingBox(state.pages, finding)
+      if (box) selectBox(box)
+      status(finding.message)
+      return
+    }
+    if (problem?.page) selectPage(problem.page)
+    if (problem?.box) selectBox(problem.box)
+    if (problem?.text) status(problem.text)
+  }
+
   function preflightText() {
     if (pageIssues.length) return `Có ${pageIssues.length} mục cần kiểm tra ngoài QA.`
     if (board.counts.total) return "Không có lỗi trang, câu chưa đặt hay chữ tràn khung."
@@ -298,7 +324,10 @@ export function setupExports({
   function qaFindingRow(finding) {
     const row = document.createElement("li")
     row.className = "qa-finding"
-    row.dataset.state = finding.state
+    const meta = deriveQaRowMeta(finding, { state: finding.state })
+    row.dataset.state = meta.state
+    row.dataset.severity = meta.severity
+    row.dataset.resolved = String(meta.resolved)
     const severity = qaReviewSeverityLabels[finding.severity] ?? finding.severity
     row.append(
       listButton(
@@ -553,5 +582,5 @@ export function setupExports({
     }
   }
 
-  return { openZipExport, syncProfileSummary }
+  return { openZipExport, syncProfileSummary, collectProblems, revealProblem }
 }
