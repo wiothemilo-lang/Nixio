@@ -8,6 +8,7 @@ import {
 } from "./llm-response.js"
 import { readModelOcrBox } from "./placement.js"
 import { callProvider, validateEndpointUrl } from "./provider-bridge.js"
+import { completeProviderText } from "./provider-registry.js"
 import { estimatePromptChars, normalizeUsage } from "./token-accounting.js"
 
 // The endpoint guard lives with the transport adapter so the browser route and the desktop route
@@ -31,7 +32,42 @@ function fileToDataUrl(file) {
   })
 }
 
-async function chatCompletion({ baseUrl, apiKey, llmModel, signal, report, maxRetries = 2, retryDelayMs = 800, onUsage }, messages, { expectedIds = null } = {}) {
+// Anthropic and ChatGPT reuse these prompts; only the wire call differs.
+const externalProviders = new Set(["anthropic", "chatgpt"])
+
+async function externalCompletion(settings, messages, { expectedIds = null } = {}) {
+  const { signal, report, maxRetries = 2, retryDelayMs = 800, onUsage } = settings
+  const label = settings.provider === "anthropic" ? "Anthropic" : "ChatGPT"
+  return withLlmRetry(
+    async () => {
+      const answer = await completeProviderText({ settings, messages, signal })
+      onUsage?.({
+        provider: settings.provider,
+        model: answer.model,
+        kind: "translate",
+        tokens: normalizeUsage({ usage: answer.usage, promptChars: estimatePromptChars(messages), completionChars: answer.text.length }),
+      })
+      if (answer.truncated) throw retryableContentError(label + " trả nội dung bị cắt ngắn.")
+      const lines = readLines(extractJsonObject(answer.text))
+      return expectedIds ? readRequestedTranslations(lines, expectedIds, { label }) : lines
+    },
+    {
+      maxRetries,
+      initialDelayMs: retryDelayMs,
+      signal,
+      onRetry: ({ attempt, maxRetries: total, delayMs }) => {
+        report?.(`${label} tạm lỗi, đang thử lại (${attempt}/${total}) sau ${(delayMs / 1000).toFixed(1)}s…`)
+      },
+    },
+  )
+}
+
+async function chatCompletion(settings, messages, options = {}) {
+  if (externalProviders.has(settings?.provider)) return externalCompletion(settings, messages, options)
+  return openAiChatCompletion(settings, messages, options)
+}
+
+async function openAiChatCompletion({ baseUrl, apiKey, llmModel, signal, report, maxRetries = 2, retryDelayMs = 800, onUsage }, messages, { expectedIds = null } = {}) {
   const endpoint = validateEndpointUrl(baseUrl)
   const model = String(llmModel || "").trim()
   if (!model) throw new Error("Hãy nhập tên Model (ví dụ: qwen2.5:7b, hy-mt2-manga, gpt-4o-mini).")

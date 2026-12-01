@@ -151,7 +151,7 @@ test("registration rejects a provider that cannot work", () => {
   assert.throws(() => createProviderRegistry([providerEntry({ callStep: null })]), /has no step handler/)
   assert.throws(() => createProviderRegistry([providerEntry({ prepareCredential: null })]), /has no credential handler/)
   assert.throws(() => createProviderRegistry([providerEntry({ models: {} })]), /needs a model list resolver/)
-  assert.throws(() => createProviderRegistry([providerEntry({ shape: "anthropic" })]), /unknown transport shape/)
+  assert.throws(() => createProviderRegistry([providerEntry({ shape: "carrier-pigeon" })]), /unknown transport shape/)
 
   // Endpoint type mismatch: the transport owns the destination, so the two must agree.
   assert.throws(
