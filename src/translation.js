@@ -8,7 +8,9 @@ export function translationNotes({ notes, skillPrompt, styleGuide }) {
 
 export function translationSignature(settings) {
   const base = [settings.source, settings.target, translationNotes(settings), settings.direction, settings.model, settings.glossary]
-  if (settings.provider && settings.provider !== "gemini") {
+  if (settings.provider === "anthropic") base.push("anthropic", settings.anthropicModel ?? "")
+  else if (settings.provider === "chatgpt") base.push("chatgpt", settings.chatgptModel ?? "")
+  else if (settings.provider && settings.provider !== "gemini") {
     base.push(settings.provider, settings.baseUrl ?? "", settings.llmModel ?? "")
   }
   return JSON.stringify(base)
@@ -38,6 +40,9 @@ const translationAdapters = new Map([
   // The OpenAI-compatible box adapter reads the boxes alone, so the page it does not use is dropped
   // here instead of at every call site.
   ["openai", { image: translateImageOpenAi, alignScript: alignScriptOpenAi, boxes: (_page, boxes, settings) => translateBoxesOpenAi(boxes, settings) }],
+  // Same prompts as the OpenAI-compatible adapter; its completion call dispatches on settings.provider.
+  ["anthropic", { image: translateImageOpenAi, alignScript: alignScriptOpenAi, boxes: (_page, boxes, settings) => translateBoxesOpenAi(boxes, settings) }],
+  ["chatgpt", { image: translateImageOpenAi, alignScript: alignScriptOpenAi, boxes: (_page, boxes, settings) => translateBoxesOpenAi(boxes, settings) }],
 ])
 
 export function translationAdapter(providerId) {

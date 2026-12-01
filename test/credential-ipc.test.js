@@ -61,7 +61,10 @@ test("fixed providers take no endpoint and the OpenAI-compatible provider needs 
   for (const endpoint of ["https://generativelanguage.googleapis.com/v1", "http://localhost:8080", 42, {}, []]) {
     assert.equal(codeOf(() => canonicalCredentialScope("gemini", endpoint)), CREDENTIAL_CODES.INVALID_ENDPOINT)
   }
-  for (const provider of ["", "Gemini", "openai-compatible", "anthropic", 42, null, undefined]) {
+  assert.equal(canonicalCredentialScope("anthropic", undefined), "anthropic:fixed")
+  assert.equal(codeOf(() => canonicalCredentialScope("anthropic", "https://api.anthropic.com")), CREDENTIAL_CODES.INVALID_ENDPOINT)
+  // ChatGPT sign-in tokens never live behind an API-key scope.
+  for (const provider of ["", "Gemini", "openai-compatible", "chatgpt", "bedrock", 42, null, undefined]) {
     assert.equal(codeOf(() => canonicalCredentialScope(provider, "https://api.example.com/v1")), CREDENTIAL_CODES.INVALID_PROVIDER)
   }
   for (const endpoint of [undefined, null, "", "not a url", "http://api.example.com/v1", "ftp://api.example.com/v1"]) {
