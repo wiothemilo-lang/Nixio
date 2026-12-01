@@ -133,7 +133,8 @@ function alignment(justification) {
 
 function textBox(layer, page, cleanup) {
   const { text } = layer
-  const content = String(text.text ?? "").replace(/\r\n?/g, "\n").trim()
+  // Photoshop stores a soft line break (Shift+Enter) as U+0003, which the box renderer would not break on.
+  const content = String(text.text ?? "").replace(/\r\n?|\u0003/g, "\n").trim()
   if (!content) return null
   // ag-psd keeps the base style in `style`; per-run overrides (where Photoshop usually puts size and colour) win.
   const style = { ...text.style, ...text.styleRuns?.[0]?.style }

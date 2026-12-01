@@ -981,15 +981,23 @@ export function setupChat({
 
   let turnBeforeSnapshot = null
   let turnCheckpointRecorded = false
-  // The newest applied AI batch across review cards. The agent's undo tool goes through the same
-  // token-checked path as the card's Undo button, so it refuses once anything else was edited.
-  let latestAiApply = null
+  // Applied AI batches across review cards, newest last. The agent's undo tool goes through the same
+  // token-checked path as the card's Undo button, so it refuses once anything else was edited; once
+  // the newest batch is undone, the one applied before it becomes the next candidate.
+  const aiApplies = []
+  function rememberAiApply(entry) {
+    aiApplies.push(entry)
+  }
+  function forgetAiApply(batch) {
+    const index = aiApplies.findIndex((entry) => entry.batch === batch)
+    if (index >= 0) aiApplies.splice(index, 1)
+  }
   function undoLatestAiApply() {
-    if (!latestAiApply) return { ok: false, reason: "NOTHING_TO_UNDO" }
-    const { undo, count } = latestAiApply
-    if (!undo()) return { ok: false, reason: "UNDO_REFUSED" }
-    latestAiApply = null
-    return { ok: true, count }
+    const latest = aiApplies.at(-1)
+    if (!latest) return { ok: false, reason: "NOTHING_TO_UNDO" }
+    if (!latest.undo()) return { ok: false, reason: "UNDO_REFUSED" }
+    forgetAiApply(latest.batch)
+    return { ok: true, count: latest.count }
   }
   // The project a running turn started in. A turn outlives a project switch, so its transcript has
   // to keep landing in the project it began in instead of the one the user just opened.
@@ -1259,7 +1267,7 @@ export function setupChat({
       const outcome = applyReviewChanges(review, ids)
       if (outcome.applied.length && outcome.actionToken) {
         appliedBatches.push(outcome)
-        latestAiApply = { batch: outcome, undo: () => undoBatch(outcome), count: outcome.applied.length }
+        rememberAiApply({ batch: outcome, undo: () => undoBatch(outcome), count: outcome.applied.length })
       }
       confirmBar.hidden = true
       refresh()
@@ -1294,7 +1302,7 @@ export function setupChat({
       const outcome = applyReviewChanges(review, chosen.map((change) => change.id), { rejectOthers: false })
       if (outcome.applied.length && outcome.actionToken) {
         appliedBatches.push(outcome)
-        latestAiApply = { batch: outcome, undo: () => undoBatch(outcome), count: outcome.applied.length }
+        rememberAiApply({ batch: outcome, undo: () => undoBatch(outcome), count: outcome.applied.length })
       }
       confirmBar.hidden = true
       refresh()
@@ -1324,7 +1332,7 @@ export function setupChat({
       if (!batch || !appliedBatches.includes(batch) || review.projectId !== state.projectId) return false
       if (!undoAction?.(batch.actionToken)) return false
       appliedBatches.splice(appliedBatches.indexOf(batch), 1)
-      if (latestAiApply?.batch === batch) latestAiApply = null
+      forgetAiApply(batch)
       // The undone rows are open again: re-applying sets the same proposed values.
       for (const change of batch.applied) review.setStatus(change.id, "pending")
       card.dataset.state = "undone"

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { applyAcceptedChanges, createReviewSession, reviewNeedsConfirmation } from "../src/agent-review.js"
+import { applyAcceptedChanges, createReviewSession, describeChange, reviewNeedsConfirmation } from "../src/agent-review.js"
 import { createAgentTools, regionPath } from "../src/agent-tools.js"
-import { defaultLayers } from "../src/layers.js"
+import { defaultLayers, serializeLayers, validateLayers } from "../src/layers.js"
 import { validateToolArgs } from "../src/tool-registry.js"
 
 const changedProject = "AGENT_REVIEW_PROJECT_CHANGED"
@@ -466,10 +466,43 @@ test("undo_last_ai_apply is a direct write that always asks first and reports th
   assert.deepEqual(decisions, ["undo_last_ai_apply", "undo_last_ai_apply", "undo_last_ai_apply"])
 })
 
-test("regionPath zigzags inside the rectangle within the point budget", () => {
+test("regionPath covers the rectangle from top to bottom edge, or refuses instead of truncating", () => {
   const path = regionPath({ x: .2, y: .3, w: .4, h: .2 }, .05, .05)
   assert.ok(path.length >= 4 && path.length <= 200)
   assert.ok(path.every(({ x, y }) => x >= .2 && x <= .6 && y >= .3 && y <= .5))
+  const rows = [...new Set(path.map(({ y }) => y))]
+  assert.ok(Math.abs(rows[0] - .325) < 1e-9 && Math.abs(rows.at(-1) - .475) < 1e-9, "first and last rows sit one brush radius inside the edges")
+  assert.ok(rows.every((row, index) => index === 0 || row - rows[index - 1] <= .05 * .7 + 1e-9), "no gap wider than the brush overlap")
   assert.equal(regionPath({ x: .9, y: 0, w: .5, h: .1 }, .05, .05), null)
-  assert.ok(regionPath({ x: 0, y: 0, w: 1, h: 1 }, .0001, .0001).length <= 200)
+  // A tall region with a tiny brush would need more than 200 points: refused, never half-painted.
+  assert.equal(regionPath({ x: 0, y: 0, w: 1, h: 1 }, .0001, .0001), null)
+})
+
+test("add_retouch_stroke refuses a region too tall for its brush rather than covering only the top", async () => {
+  const { tools, state, session } = setup()
+  state.pages[0].image = { naturalWidth: 800, naturalHeight: 6000 }
+  const result = await tools.execute("add_retouch_stroke", { mode: "inpaint", region: { x: .1, y: .1, w: .8, h: .8 }, sizePx: 24 })
+  assert.equal(result.ok, false)
+  assert.match(result.error, /cỡ cọ/)
+  assert.equal(session.changes.length, 0)
+})
+
+test("layer names with control characters are cleaned so the project stays savable", async () => {
+  const { tools, state, session } = setup()
+  const added = await tools.execute("add_layer", { kind: "retouch", name: "Dòng 1\nDòng 2" })
+  assert.equal(added.ok, true, added.error)
+  assert.equal(added.data.proposed.name, "Dòng 1 Dòng 2")
+  await tools.execute("update_layer", { layerId: "layer-text", name: "Chữ\tdịch" })
+  applyAcceptedChanges({ pages: state.pages, session, projectId: "project-a" })
+  assert.deepEqual(state.pages[0].layers.map((layer) => layer.name).filter((name) => /[\u0000-\u001f]/.test(name)), [])
+  assert.equal(validateLayers(serializeLayers(state.pages[0].layers)) !== null, true)
+})
+
+test("renaming a staged new layer updates the name its review row shows", async () => {
+  const { tools, session } = setup()
+  const added = await tools.execute("add_layer", { kind: "retouch", name: "First" })
+  await tools.execute("update_layer", { layerId: added.data.proposed.layerId, name: "Renamed" })
+  const row = session.changes.find((change) => change.kind === "layerAdded")
+  assert.equal(row.after.name, "Renamed")
+  assert.match(describeChange(row), /Thêm lớp "Renamed"/)
 })

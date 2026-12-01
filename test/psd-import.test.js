@@ -201,12 +201,12 @@ test("readPsdPage fails with PSD_NO_COMPOSITE when a complex PSD has no saved co
   assert.throws(() => readPsdPage(bytes, reader), (error) => error.code === "PSD_NO_COMPOSITE")
 })
 
-test("readPsdPage turns carriage returns into newlines, trims text and drops empty text layers", () => {
-  const texts = ["  a\r\nb\rc  ", " \r ", "plain"]
+test("readPsdPage turns carriage returns and Photoshop soft line breaks into newlines, trims text and drops empty text layers", () => {
+  const texts = ["  a\r\nb\rc  ", " \r ", "plain", "soft\u0003break"]
   const children = texts.map((text) => ({ ...textLayer(), text: { ...textLayer().text, text } }))
   const reader = { readPsd: (input, options) => ({ ...readPsd(input, options), children: [backgroundLayer(), ...children] }) }
   const page = readPsdPage(psdBytes([backgroundLayer()]), reader)
-  assert.deepEqual(page.boxes.map((box) => box.text), ["a\nb\nc", "plain"])
+  assert.deepEqual(page.boxes.map((box) => box.text), ["a\nb\nc", "plain", "soft\nbreak"])
 })
 
 test("readPsdPage derives a clamped box from the transform when a text layer has no bounds", () => {

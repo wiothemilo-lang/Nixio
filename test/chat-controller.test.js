@@ -821,6 +821,32 @@ test("the agent's undo tool asks first, then undoes exactly the applied AI batch
   assert.equal(rows[0].dataset.status, "pending", "the undone rows reopen for review")
 })
 
+test("after the newest AI batch is undone, the agent's undo reaches the batch applied before it", async () => {
+  const page = reviewPage()
+  const tokens = []
+  const harness = await createHarness({ pages: [page], undoAction: (token) => { tokens.push(token.id); return true } })
+  const applyTurn = async (text) => {
+    let calls = 0
+    harness.setFetch(() => (calls++ === 0 ? geminiCall("update_box", { boxId: "b1", text }) : geminiText("Đã đề xuất.")))
+    harness.submit(`Đổi thành ${text}`)
+    await drain()
+    byButtonLabel(harness.reviewCard(), "Áp dụng mục đã chọn")[0].click()
+  }
+  const agentUndo = async () => {
+    let calls = 0
+    harness.setFetch(() => (calls++ === 0 ? geminiCall("undo_last_ai_apply", {}) : geminiText("Xong.")))
+    harness.submit("Hoàn tác")
+    await drain()
+    byButtonLabel(harness.byId("chat-messages"), "Chấp nhận").at(-1).click()
+    await drain()
+  }
+  await applyTurn("Một")
+  await applyTurn("Hai")
+  await agentUndo()
+  await agentUndo()
+  assert.deepEqual(tokens, ["edit-2", "edit-1"], "each undo targets the next older applied batch")
+})
+
 test("rejecting a change keeps the project untouched and remembers the refusal", async () => {
   const page = reviewPage()
   const harness = await createHarness({ pages: [page] })

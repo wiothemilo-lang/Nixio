@@ -3,7 +3,7 @@ import { autoFitBox as defaultAutoFitBox, clamp, makeBox as defaultMakeBox, text
 import { changeKey, changeWithinScope, clonePagesForDraft, describeChange, diffGlossaryChange, diffPages, isRejectedChange } from "./agent-review.js"
 import { lintChapter } from "./linter.js"
 import { cleanupRectangle } from "./cleanup.js"
-import { addLayer, addStroke, layerLimit, layerOpacity, layerVisible, pageLayers, removeLayer, strokeLayer, strokeVisible, ensurePageLayers, layerNameLimit } from "./layers.js"
+import { addLayer, addStroke, cleanLayerName, layerLimit, layerOpacity, layerVisible, pageLayers, removeLayer, strokeLayer, strokeVisible, ensurePageLayers, layerNameLimit } from "./layers.js"
 import { overlapScore, toCoordinates, toRectangle } from "./placement.js"
 import { validateRetouchStroke } from "./retouch.js"
 import { cleanupExpandLimit, cleanupFeatherLimit } from "./project.js"
@@ -39,21 +39,27 @@ import {
 const hexColor = /^#[\da-f]{6}$/i
 
 // A zigzag through a rectangle with rows one brush apart, so a single stroke covers the whole area.
-// `brushX`/`brushY` are the brush width in each axis's normalized units; returns null when invalid.
+// `brushX`/`brushY` are the brush width in each axis's normalized units. Returns null when the region
+// is invalid or would need more than `regionPointLimit` points: a truncated path would silently leave
+// the bottom of the region untouched.
+export const regionPointLimit = 200
+
 export function regionPath(region, brushX, brushY) {
   const { x, y, w, h } = region ?? {}
-  if (![x, y, w, h, brushX, brushY].every(Number.isFinite) || w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > 1.0001 || y + h > 1.0001) return null
+  if (![x, y, w, h, brushX, brushY].every(Number.isFinite) || w <= 0 || h <= 0 || brushX <= 0 || brushY <= 0 ||
+      x < 0 || y < 0 || x + w > 1.0001 || y + h > 1.0001) return null
   const left = Math.min(x + w, x + brushX / 2)
   const right = Math.max(x, x + w - brushX / 2)
-  const step = Math.max(brushY * .7, h / 199)
-  const rows = []
-  for (let row = y + Math.min(h, brushY) / 2; row <= y + h - Math.min(h, brushY) / 2 + 1e-9; row += step) rows.push(row)
-  if (!rows.length) rows.push(y + h / 2)
+  const first = y + Math.min(h, brushY) / 2
+  const last = y + h - Math.min(h, brushY) / 2
+  // Rows at most 0.7 brush apart, spread evenly so the last one sits on the bottom edge.
+  const rows = Math.max(1, Math.ceil((last - first) / (brushY * .7) - 1e-9) + 1)
+  if (rows * 2 > regionPointLimit) return null
   const clampUnit = (value) => Math.min(1, Math.max(0, value))
-  return rows.flatMap((row, index) => {
+  return Array.from({ length: rows }, (_, index) => rows === 1 ? y + h / 2 : first + index * (last - first) / (rows - 1)).flatMap((row, index) => {
     const ends = index % 2 ? [right, left] : [left, right]
     return ends.map((end) => ({ x: clampUnit(end), y: clampUnit(row) }))
-  }).slice(0, 200)
+  })
 }
 
 const TODO_STATUSES = new Set(["pending", "in_progress", "completed"])
@@ -449,7 +455,7 @@ export function createAgentTools({
         if (!pageLayers(page).some((layer) => layer.id === id)) {
           throw new Error(`Không tìm thấy lớp "${id}" trên trang ${index + 1}. Gọi inspect_editor_state để lấy layerId.`)
         }
-        const name = typeof args?.name === "string" ? args.name.trim().slice(0, layerNameLimit) : ""
+        const name = cleanLayerName(args?.name)
         if (typeof args?.name === "string" && !name) throw new Error("Tên lớp không được rỗng.")
         if (args?.opacity !== undefined && !Number.isFinite(args.opacity)) throw new Error("opacity phải là số từ 0 đến 1.")
         if (args?.visible === undefined && args?.opacity === undefined && !name && !args?.move) {
@@ -611,8 +617,11 @@ export function createAgentTools({
         const minDim = Math.min(width, height)
         const size = clamp(Number.isFinite(args?.sizePx) ? args.sizePx : 24, 2, 400) / minDim
         const points = args?.region ? regionPath(args.region, size * minDim / width, size * minDim / height) : args?.points
-        if (!Array.isArray(points) || !points.length || points.length > 200) {
-          throw new Error("Cần points (1..200 điểm) hoặc region hợp lệ trong 0..1.")
+        if (args?.region && !points) {
+          throw new Error(`region phải nằm trong 0..1 và không quá cao so với cỡ cọ (tối đa ${regionPointLimit / 2} lượt quét); tăng sizePx hoặc chia vùng thành nhiều nét.`)
+        }
+        if (!Array.isArray(points) || !points.length || points.length > regionPointLimit) {
+          throw new Error(`Cần points (1..${regionPointLimit} điểm) hoặc region hợp lệ trong 0..1.`)
         }
         const stroke = validateRetouchStroke({
           mode: args.mode, size, points,

@@ -6,7 +6,7 @@
 // project so an identical proposal is surfaced instead of being silently applied again.
 
 import { copyEditor } from "./history.js"
-import { addLayer, addStroke, ensurePageLayers, layerOpacity, layerStrokes, layerVisible, pageLayers, removeLayer } from "./layers.js"
+import { addLayer, addStroke, cleanLayerName, ensurePageLayers, layerOpacity, layerStrokes, layerVisible, pageLayers, removeLayer } from "./layers.js"
 import { validateRetouchStroke } from "./retouch.js"
 import { cleanupRectangle } from "./cleanup.js"
 
@@ -337,6 +337,8 @@ export function createReviewSession({ turnId = "", projectId = null, pages = nul
           existing.after = incoming.after
           existing.blocked = Boolean(incoming.blocked)
           existing.boxText = incoming.boxText ?? existing.boxText
+          // A staged new layer renamed later in the turn must show the name it will be created with.
+          if (incoming.kind === "layerAdded") existing.layerName = incoming.layerName ?? existing.layerName
           if (incoming.kind === "added") existing.before = incoming.before
           existing.toolName = incoming.toolName || existing.toolName
           if (existing.kind === "modified" && sameValue(existing.before, existing.after)) {
@@ -441,7 +443,7 @@ function applyLayer(page, change) {
   if (!layer) return false
   if (change.field === "visible") layer.visible = Boolean(change.after)
   else if (change.field === "opacity") layer.opacity = Math.min(1, Math.max(0, Number(change.after) || 0))
-  else if (change.field === "name") layer.name = String(change.after ?? "").trim() || layer.name
+  else if (change.field === "name") layer.name = cleanLayerName(String(change.after ?? "")) || layer.name
   else if (change.field === "position") {
     const target = Math.min(layers.length - 1, Math.max(0, Math.round(Number(change.after) || 0)))
     layers.splice(layers.indexOf(layer), 1)
