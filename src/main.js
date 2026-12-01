@@ -60,6 +60,7 @@ import {
   dismissUpdateVersion,
   formatBytes,
   isCoreAsset,
+  isInstallerAsset,
   openExternalUrl,
 } from "./updater.js"
 
@@ -2700,7 +2701,8 @@ function showUpdateDialog(result) {
   const assetsEl = byId("update-assets")
   const verified = new Set(result.verifiedPackages ?? [])
   const assets = (release.assets ?? [])
-    .filter((asset) => !isCoreUpdate(asset.name) || (updateDesktop?.applyUpdate && verified.has(asset.name)))
+    .filter((asset) => isInstallerAsset(asset.name) ||
+      (isCoreUpdate(asset.name) && updateDesktop?.applyUpdate && verified.has(asset.name)))
     .sort((a, b) => Number(isCoreUpdate(b.name)) - Number(isCoreUpdate(a.name)))
   assetsEl.hidden = !result.hasUpdate || !assets.length
   if (!assetsEl.hidden) {
@@ -3072,5 +3074,18 @@ updateDesktop?.updateReady?.().then(async (outcome) => {
     message: t("update.coreUpdateFailed", { version: outcome.failed }),
     key: "app-update-rollback",
   })
-  if (outcome?.recovery) await projects.resumeAfterUpdate(outcome.recovery)
+  if (outcome?.recovery) {
+    // The recovery reference is consumed once main hands it over, so a silent failure here would
+    // leave the backup on disk with nothing pointing at it in the UI flow.
+    try {
+      await projects.resumeAfterUpdate(outcome.recovery)
+    } catch {
+      notify({
+        kind: "warning",
+        title: t("update.resumeFailedTitle"),
+        message: t("update.resumeFailedMessage"),
+        key: "app-update-resume",
+      })
+    }
+  }
 }).catch(() => {})

@@ -11,6 +11,7 @@ import {
   dismissUpdateVersion,
   formatBytes,
   isCoreAsset,
+  isInstallerAsset,
   normalizeReleasePayload,
   parseSemver,
 } from "../src/updater.js"
@@ -114,6 +115,15 @@ test("the asset cap keeps every installer and core package a release can carry",
   assert.equal(web.release.assets[39].name, "Nixio-1.4.2-part-39.zip")
 })
 
+test("only installable artifacts are offered as downloads", () => {
+  for (const name of ["Nixio-1.4.2-win-x64-setup.exe", "nixio_1.4.2_amd64.deb", "Nixio-1.4.2-mac-arm64.dmg", "nixio-1.4.2-1.x86_64.rpm", "nixio-1.4.2-linux-x64.tar.gz", "portable.ZIP"]) {
+    assert.equal(isInstallerAsset(name), true, name)
+  }
+  for (const name of ["Nixio-1.4.2-win-x64-core-e45.5.0.nxupdate.sig", "SHA256SUMS.txt", "release-manifest.json", "reproducibility-report.json", "Nixio-1.4.2-linux-x64-core-e45.5.0.nxupdate", undefined]) {
+    assert.equal(isInstallerAsset(name), false, name)
+  }
+})
+
 test("the packaged version is the updater's only version source", () => {
   assert.equal(APP_VERSION, packagedVersion)
   assert.equal(normalizeReleasePayload(release("1.4.2")).currentVersion, packagedVersion)
@@ -176,6 +186,20 @@ test("checkAppUpdate respects cooldown, dismissed version, force override, and o
   assert.equal(afterCooldown.dismissed, true)
   assert.equal(calls, 2)
 
+  // Storage written while the clock was ahead must not freeze the cooldown.
+  const skewedStorage = memoryStorage()
+  skewedStorage.setItem("khung-thoai-update-state", JSON.stringify({ lastCheckedAt: 5_000_000_000_000 }))
+  const skewed = await checkAppUpdate({
+    force: false,
+    currentVersion: "1.0.0",
+    fetchImpl: mockFetch,
+    desktopBridge: null,
+    storage: skewedStorage,
+    now: 1000,
+  })
+  assert.equal(skewed.skipped, undefined)
+  assert.equal(calls, 3)
+
   const forced = await checkAppUpdate({
     force: true,
     currentVersion: "1.0.0",
@@ -185,7 +209,7 @@ test("checkAppUpdate respects cooldown, dismissed version, force override, and o
     now: 100000 + 25 * 60 * 60 * 1000,
   })
   assert.equal(forced.dismissed, false)
-  assert.equal(calls, 3)
+  assert.equal(calls, 4)
 
   const offline = await checkAppUpdate({
     force: true,

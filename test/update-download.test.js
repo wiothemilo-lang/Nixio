@@ -207,6 +207,12 @@ test("a core package is offered only with a signature from the release key", asy
   assert.deepEqual(accepted.hosts, ["github.com"])
 })
 
+test("a release tagged without the leading v still offers its verified packages", async () => {
+  const bare = result()
+  bare.release = { ...bare.release, tagName: "1.4.2", assets: [{ ...asset, downloadUrl: asset.downloadUrl.replace("v1.4.2", "1.4.2") }] }
+  assert.deepEqual((await verifiedAssets(bare, "win32", "x64")).map((item) => item.name), [name])
+})
+
 test("a prerelease release still offers its verified installer under the RPM name the packager writes", async () => {
   const rpm = "nixio-1.6.0-0.1.beta.1.x86_64.rpm"
   const signed = {

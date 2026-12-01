@@ -36,6 +36,15 @@ test("the check throttle allows the first check, then holds the cooldown across 
   assert.deepEqual((await readdir(directory)).sort(), ["update-check.json"])
 })
 
+test("a timestamp from the future does not hold the cooldown until the clock catches up", async (t) => {
+  const directory = await temporary(t)
+  await writeFile(path.join(directory, "update-check.json"), JSON.stringify({ checkedAt: 5_000_000_000_000 }))
+  assert.equal(new CheckThrottle(directory, { now: () => 1000 }).allows(false), true)
+  // And it is rewritten, so the next launch starts from the corrected clock.
+  assert.equal(new CheckThrottle(directory, { now: () => 2000 }).record(), true)
+  assert.equal(JSON.parse(await readFile(path.join(directory, "update-check.json"), "utf8")).checkedAt, 2000)
+})
+
 test("a corrupt or hostile check file never blocks a check and is replaced, not grown", async (t) => {
   const directory = await temporary(t)
   const file = path.join(directory, "update-check.json")

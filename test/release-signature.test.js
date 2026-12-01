@@ -3,7 +3,7 @@ import test from "node:test"
 import os from "node:os"
 import path from "node:path"
 import { createHash, createPublicKey, generateKeyPairSync } from "node:crypto"
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module"
 import signature from "../desktop/release-signature.cjs"
 import corePackage from "../desktop/core-package.cjs"
@@ -70,11 +70,24 @@ test("signPackage signs the digest of the archive it read the manifest from", as
   await writeFile(path.join(resources, "native-worker", corePackage.workerName(runtime.platform)), "worker")
   const file = await packageCoreUpdate({ version: "1.4.2", runtime, resources, outDir: root })
 
-  const written = signPackage(file, privateKey)
+  const written = signPackage(file, privateKey, pair.publicKey)
   assert.equal(written, file + ".sig")
   const encoded = (await readFile(written, "utf8")).trim()
   const digest = createHash("sha256").update(await readFile(file)).digest("hex")
   assert.equal(signature.verifyPayload(pair.publicKey, payloadFor(digest), encoded), true)
+
+  // A key that does not match the committed public key is refused before publishing, instead of
+  // producing signatures the app drops silently.
+  await assert.rejects(
+    async () => signPackage(file, signature.parsePrivateKey(signature.generateKeyPair().privateKey), pair.publicKey),
+    /does not match/,
+  )
+
+  // A package renamed away from the name its manifest implies would be signed and never offered.
+  const renamed = file.replace("Nixio-1.4.2", "Nixio-1.4.9")
+  await rename(file, renamed)
+  await assert.rejects(async () => signPackage(renamed, privateKey, pair.publicKey), /does not match the manifest/)
+  await rename(renamed, file)
 
   // Bytes swapped after signing no longer match, which is what the app refuses.
   await writeFile(file, "different asar")

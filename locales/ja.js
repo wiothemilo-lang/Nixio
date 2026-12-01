@@ -789,6 +789,8 @@ export const messages = {
   "update.appliedTitle": "Nixio を更新しました",
   "update.appliedMessage": "Nixio は v{version} で動作しています。",
   "update.rollbackTitle": "以前のバージョンに戻しました",
+  "update.resumeFailedTitle": "更新後にプロジェクトを開き直せませんでした",
+  "update.resumeFailedMessage": "更新前のコピーは「復元」に残っています。そこからプロジェクトを開き直してください。",
   "update.coreUpdateFailed": "v{version} の起動後、Nixio は動作するバージョンに戻りました。フルインストーラーを利用できます。",
   "update.coreUnverified": "この版の軽量パッケージはリリース鍵で署名されていません。完全なインストーラーを使用してください。",
   "update.updateApplyFailed": "アップデートを適用できません。空き容量と書き込み権限を確認して再試行してください。",

@@ -212,7 +212,7 @@ function startApplication() {
       verifiedPackages,
       coreUpdateFailed: Boolean(failed && failed === result.latestVersion),
       // The release carries a core package for this runtime that did not survive verification.
-      coreUnverified: Boolean(wanted && verifiedPackages.length && !verifiedPackages.includes(wanted) &&
+      coreUnverified: Boolean(wanted && !verifiedPackages.includes(wanted) &&
         result.release?.assets?.some((asset) => asset.name === wanted)),
     }
   })

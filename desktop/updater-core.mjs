@@ -21,6 +21,12 @@ const digestPattern = /^sha256:[a-f0-9]{64}$/
 
 export const isCoreAsset = (name) => typeof name === "string" && name.endsWith(coreExtension)
 
+// What a person can actually install. The release also carries the signature of every core package,
+// the checksum list and the build manifest; listing those as download buttons only adds noise.
+const installerPattern = /\.(?:exe|zip|dmg|deb|rpm|tar\.gz)$/i
+
+export const isInstallerAsset = (name) => typeof name === "string" && installerPattern.test(name)
+
 // One version shape for the whole update path: release parsing, core package names and the state
 // file that remembers what was installed all have to agree, prerelease suffix included.
 const versionPattern = /^(?:0|[1-9]\d{0,7})\.(?:0|[1-9]\d{0,7})\.(?:0|[1-9]\d{0,7})(?:-[0-9A-Za-z.-]+)?$/

@@ -52,7 +52,10 @@ class CheckThrottle {
   allows(force) {
     if (force === true) return true
     const lastCheckedAt = readLastCheck(this.file)
-    return !lastCheckedAt || this.now() - lastCheckedAt >= this.cooldown
+    const elapsed = this.now() - lastCheckedAt
+    // A timestamp in the future (clock moved back, or a restored profile) would otherwise hold the
+    // cooldown until the machine catches up, so it counts as expired.
+    return !lastCheckedAt || elapsed >= this.cooldown || elapsed < 0
   }
 
   record() {

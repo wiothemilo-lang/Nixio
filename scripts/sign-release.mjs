@@ -13,9 +13,9 @@ import corePackage from "../desktop/core-package.cjs"
 import signature from "../desktop/release-signature.cjs"
 
 const { readPackage } = corePackage
-const { corePayload, generateKeyPair, parsePrivateKey, publicKeyFile, signPayload } = signature
+const { corePayload, generateKeyPair, parsePrivateKey, publicKey, publicKeyFile, signPayload, verifyPayload } = signature
 
-export function signPackage(file, privateKey) {
+export function signPackage(file, privateKey, verifyKey = publicKey()) {
   const fd = openSync(file, "r")
   let manifest
   try {
@@ -23,9 +23,20 @@ export function signPackage(file, privateKey) {
   } finally {
     closeSync(fd)
   }
+  // The app looks the asset up by the name it computes from its runtime, so a package whose name and
+  // manifest disagree is signed but never offered.
+  if (corePackage.coreAssetName(manifest.version, manifest) !== path.basename(file)) {
+    throw new Error(`${path.basename(file)} does not match the manifest it carries.`)
+  }
   const sha256 = createHash("sha256").update(readFileSync(file)).digest("hex")
   const payload = corePayload({ ...manifest, sha256 })
-  writeFileSync(file + ".sig", signPayload(privateKey, payload) + "\n", "utf8")
+  const encoded = signPayload(privateKey, payload)
+  // A key that does not match the committed public key yields signatures the app silently drops,
+  // so the release would quietly lose lightweight updates. Fail here instead.
+  if (verifyKey && !verifyPayload(verifyKey, payload, encoded)) {
+    throw new Error(`The signing key does not match ${path.basename(publicKeyFile)}.`)
+  }
+  writeFileSync(file + ".sig", encoded + "\n", "utf8")
   return file + ".sig"
 }
 
@@ -48,6 +59,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.exit(1)
   }
   const privateKey = parsePrivateKey(key)
+  if (!publicKey()) {
+    console.error(`No ${path.basename(publicKeyFile)} is committed; signatures were not cross-checked.`)
+  }
   const packages = readdirSync(directory).filter((name) => name.endsWith(corePackage.extension))
   for (const name of packages) {
     const written = signPackage(path.join(directory, name), privateKey)

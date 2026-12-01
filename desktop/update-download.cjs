@@ -69,7 +69,8 @@ async function verifiedAssets(result, platform, arch, core, failed, {
   request = requestPackage, lookup = resolvePublicAddress, key = signature.publicKey(),
   signal = AbortSignal.timeout(10000),
 } = {}) {
-  if (!result?.hasUpdate || result.release?.tagName !== "v" + result.latestVersion) return []
+  // A release tagged without the leading "v" is still the same release; only the tag text differs.
+  if (!result?.hasUpdate || result.release?.tagName.replace(/^v/i, "") !== result.latestVersion) return []
   const names = releasePackageNames(result.latestVersion, platform, arch)
   const preferred = core && failed !== result.latestVersion && coreAssetName(result.latestVersion, core)
   if (preferred) names.unshift(preferred)

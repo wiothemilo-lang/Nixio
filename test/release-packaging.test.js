@@ -1,9 +1,11 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { readFile, readdir } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
+import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import {
+  appResources,
   buildDebianControl,
   buildDebianPostinst,
   buildDesktopEntry,
@@ -11,6 +13,7 @@ import {
   buildLinuxLauncher,
   buildMimeXml,
   buildRpmSpec,
+  electronVersion,
   normalizeVersion,
   rpmVersionParts,
 } from "../scripts/package-release.mjs"
@@ -78,4 +81,23 @@ test("Inno Setup script generates Windows 10/11 64-bit installer with stable App
   assert.match(iss, /ArchitecturesInstallIn64BitMode=x64compatible/)
   assert.match(iss, /PrivilegesRequired=lowest/)
   assert.match(iss, /\.khungthoai/)
+})
+
+test("core packages read the app where the packager actually put it", async (t) => {
+  // macOS keeps the payload inside the bundle; Windows and Linux keep a resources directory beside
+  // the binary. The core package must follow the same layout or the release job fails to build one.
+  assert.equal(appResources("/out/Nixio-darwin-arm64", "osx"), "/out/Nixio-darwin-arm64/Nixio.app/Contents/Resources")
+  assert.equal(appResources("/out/Nixio-linux-x64", "linux"), "/out/Nixio-linux-x64/resources")
+  assert.equal(appResources("/out/Nixio-win-x64", "win"), "/out/Nixio-win-x64/resources")
+
+  // The pinned Electron version is read from the build output, then from the installed Electron for
+  // platforms whose output has no version file, and never guessed.
+  const root = await mkdtemp(path.join(os.tmpdir(), "nixio-electron-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(path.join(root, "node_modules", "electron", "dist"), { recursive: true })
+  await writeFile(path.join(root, "node_modules", "electron", "dist", "version"), "45.5.0\n")
+  assert.equal(electronVersion("/nonexistent", root), "45.5.0")
+  await writeFile(path.join(root, "version"), "v45.6.1")
+  assert.equal(electronVersion(root, root), "45.6.1")
+  assert.throws(() => electronVersion("/nonexistent", "/nonexistent"), /Could not determine/)
 })

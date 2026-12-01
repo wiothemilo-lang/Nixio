@@ -5,6 +5,7 @@ import {
   REPO_SLUG,
   compareSemver,
   isCoreAsset,
+  isInstallerAsset,
   normalizeReleasePayload as normalizeRelease,
   parseSemver,
 } from "../desktop/updater-core.mjs"
@@ -16,6 +17,7 @@ export {
   REPO_SLUG,
   compareSemver,
   isCoreAsset,
+  isInstallerAsset,
   parseSemver,
 }
 
@@ -92,7 +94,10 @@ export async function checkAppUpdate({
   apiUrl = RELEASES_API_URL,
 } = {}) {
   const prefs = readUpdatePrefs(storage)
-  if (!force && prefs.lastCheckedAt && now - prefs.lastCheckedAt < cooldownMs) {
+  // A timestamp in the future (clock moved back, restored storage) must not hold the cooldown until
+  // the machine catches up. Main keeps the same rule for its own timestamp.
+  const elapsed = now - prefs.lastCheckedAt
+  if (!force && prefs.lastCheckedAt && elapsed >= 0 && elapsed < cooldownMs) {
     return { ok: true, skipped: true, reason: "cooldown", currentVersion: currentVersion || APP_VERSION, hasUpdate: false }
   }
 

@@ -773,6 +773,28 @@ export async function packageCoreUpdate({ version, runtime, resources, outDir })
   }
 }
 
+// The packaged app keeps resources beside the binary on Windows and Linux, but inside the bundle on
+// macOS; the core package has to read app.asar and the worker where they actually are.
+export function appResources(sourceDir, family) {
+  return family === "osx"
+    ? path.join(sourceDir, MAC_APP_BUNDLE, "Contents", "Resources")
+    : path.join(sourceDir, "resources")
+}
+
+// The package writer drops a `version` next to the app; the installed Electron is the same build and
+// is the only source macOS has.
+export function electronVersion(sourceDir, rootDir = root) {
+  for (const candidate of [path.join(sourceDir, "version"), path.join(rootDir, "node_modules", "electron", "dist", "version")]) {
+    try {
+      const value = readFileSync(candidate, "utf8").trim().replace(/^v/, "")
+      if (value) return value
+    } catch {
+      // Try the next source.
+    }
+  }
+  throw new Error("Could not determine the packaged Electron version.")
+}
+
 export async function packageRelease({ rid, version, outDir = path.join(root, "release-dist") } = {}) {
   const resolvedVersion = normalizeVersion(version || process.env.RELEASE_VERSION || pkg.version)
   const defaultFamily = { win32: "win", darwin: "osx", linux: "linux" }[process.platform] ?? "linux"
@@ -798,11 +820,10 @@ export async function packageRelease({ rid, version, outDir = path.join(root, "r
 
   // The envelope version must match the application manifest embedded in app.asar.
   if (resolvedVersion === pkg.version) {
-    const electron = readFileSync(path.join(sourceDir, "version"), "utf8").trim().replace(/^v/, "")
     const core = await packageCoreUpdate({
       version: resolvedVersion,
-      runtime: { platform: platformName, arch, electron },
-      resources: path.join(sourceDir, "resources"),
+      runtime: { platform: platformName, arch, electron: electronVersion(sourceDir) },
+      resources: appResources(sourceDir, family),
       outDir,
     })
     if (core) artifacts.push(core)
