@@ -73,9 +73,11 @@ test("the lightweight-update sentence only appears when a core package was built
 
   // Both shapes of the guard, run under the same shell options as the publish step.
   const { spawnSync } = await import("node:child_process")
+  // A Windows temp path reaches the shell with backslashes, which it would read as escapes.
+  const shellPath = (directory) => JSON.stringify(String(directory).replace(/\\/g, "/"))
   const run = (directory) => spawnSync("bash", ["-eo", "pipefail", "-c", [
     'CORE_NOTE=""',
-    `if ls ${directory}/*.nxupdate >/dev/null 2>&1; then`,
+    `if ls ${shellPath(directory)}/*.nxupdate >/dev/null 2>&1; then`,
     "  CORE_NOTE='lightweight update'",
     "fi",
     "cat << EOF",
