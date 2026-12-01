@@ -1,7 +1,10 @@
 import { TOOL_APPROVAL_REJECTED, TOOL_APPROVAL_UNAVAILABLE } from "./agent-pipeline.js"
 import { autoFitBox as defaultAutoFitBox, clamp, makeBox as defaultMakeBox, textOverflows as defaultTextOverflows } from "./canvas.js"
-import { changeWithinScope, clonePagesForDraft, describeChange, diffGlossaryChange, diffPages, isRejectedChange } from "./agent-review.js"
+import { changeKey, changeWithinScope, clonePagesForDraft, describeChange, diffGlossaryChange, diffPages, isRejectedChange } from "./agent-review.js"
 import { lintChapter } from "./linter.js"
+import { cleanupRectangle } from "./cleanup.js"
+import { layerLimit, layerOpacity, layerVisible, pageLayers, strokeLayer, strokeVisible, ensurePageLayers, layerNameLimit } from "./layers.js"
+import { cleanupExpandLimit, cleanupFeatherLimit } from "./project.js"
 import {
   findTerm,
   formatTerminologyGraph,
@@ -154,6 +157,7 @@ export function createAgentTools({
   commitLiveForm: liveCommitLiveForm,
   readTranslationSettings,
   registerFontName,
+  readEditorHistory = null,
   renderFontOptions: liveRenderFontOptions,
   onTodosChange,
   onPlanSubmit,
@@ -178,26 +182,19 @@ export function createAgentTools({
   let reviewRejections = []
   // Edit mode's write boundary (agent-mentions `resolveMentionScope`); null means unrestricted.
   let reviewScope = null
-  // Set while a write tool runs against a draft: nothing may reach the live editor or the history
-  // until the user accepts the change, so every mutating callback is muted.
-  let draft = null
+  let reviewProjectId = null
+  let reviewContext = null
+  const liveContext = {
+    state, byId: liveById, selectedPage: liveSelectedPage, selectedIndex, selectPage,
+    checkpoint: liveCheckpoint, render: liveRender, commitLiveForm: liveCommitLiveForm,
+    readTranslationSettings, registerFontName, renderFontOptions: liveRenderFontOptions,
+  }
 
-  const checkpoint = (...args) => {
-    if (!draft) liveCheckpoint?.(...args)
-  }
-  const render = (...args) => {
-    if (!draft) liveRender?.(...args)
-  }
-  const commitLiveForm = (...args) => {
-    if (!draft) liveCommitLiveForm?.(...args)
-  }
-  const renderFontOptions = (...args) => {
-    if (!draft) liveRenderFontOptions?.(...args)
-  }
-  const byId = (id) => (draft ? draft.fields.get(id) ?? null : liveById(id))
-  const selectedPage = () => (draft ? draft.pages[selectedIndex()] ?? null : liveSelectedPage?.() ?? null)
-
-  const catalog = [
+  // Handlers close over their own dependencies, never a temporarily swapped live state.
+  const createCatalog = ({
+    state, byId, selectedPage, selectedIndex, selectPage, checkpoint = () => {}, render = () => {}, commitLiveForm = () => {},
+    readTranslationSettings, registerFontName, renderFontOptions, draft = false,
+  }) => [
     {
       name: "web_search",
       category: "web",
@@ -327,6 +324,163 @@ export function createAgentTools({
       },
     },
     {
+      name: "inspect_editor_state",
+      category: "read",
+      isConcurrencySafe: true,
+      description: "Read bounded canvas, selection, layer, cleanup-mask and retouch metadata. No pixels, files or native handles; layer locking is not supported.",
+      parameters: {
+        type: "object",
+        properties: {
+          pageIndex: { type: "integer", description: "1-based page number; defaults to the active page." },
+        },
+        additionalProperties: false,
+      },
+      async run(args) {
+        if (args?.pageIndex !== undefined && (!Number.isInteger(args.pageIndex) || args.pageIndex < 1)) {
+          throw new Error("INVALID_EDITOR_PAGE")
+        }
+        if (Object.keys(args ?? {}).some((key) => key !== "pageIndex")) throw new Error("INVALID_EDITOR_ARGUMENT")
+        const { page, index } = resolvePage(state, selectedPage, args?.pageIndex)
+        if (!page) throw new Error("EDITOR_PAGE_UNAVAILABLE")
+        const region = ({ x, y, w, h }) => ({ x, y, w, h })
+        const selectedIds = new Set(state.selectedBoxIds ?? [])
+        if (state.boxId) selectedIds.add(state.boxId)
+        const selected = page.id === selectedPage()?.id ? page.boxes.filter((box) => selectedIds.has(box.id)) : []
+        const cleanup = page.boxes.filter((box) => box.cleanup || box.cleanupStrokes?.length)
+        const strokes = page.retouchStrokes ?? []
+        const counts = { paint: 0, clone: 0, inpaint: 0, erase: 0 }
+        const byLayer = new Map()
+        for (const stroke of strokes) {
+          if (Object.hasOwn(counts, stroke.mode)) counts[stroke.mode]++
+          const id = strokeLayer(page, stroke)?.id
+          byLayer.set(id, (byLayer.get(id) ?? 0) + 1)
+        }
+        const layers = pageLayers(page).slice(0, layerLimit).map((layer, position) => ({
+          id: layer.id,
+          kind: layer.kind,
+          name: truncateSafe(layer.name, 80),
+          position: position + 1,
+          visible: layerVisible(layer),
+          opacity: layerOpacity(layer),
+          locked: null,
+          active: layer.id === state.layerId,
+          retouchCount: byLayer.get(layer.id) ?? 0,
+        }))
+        return {
+          summary: `Page ${index + 1}: ${layers.length} layers, ${selected.length} selected boxes, ${strokes.length} retouch strokes`,
+          data: {
+            pageId: page.id,
+            pageIndex: index + 1,
+            dimensions: { width: page.image?.naturalWidth ?? 0, height: page.image?.naturalHeight ?? 0 },
+            originalAvailable: Boolean(page.originalFile && page.originalImage),
+            layerLockingSupported: false,
+            layers,
+            selection: {
+              total: selected.length,
+              truncated: selected.length > 12,
+              boxes: selected.slice(0, 12).map((box) => ({ id: box.id, region: region(box) })),
+            },
+            cleanup: {
+              enabledBoxes: page.boxes.filter((box) => box.cleanup).length,
+              total: cleanup.length,
+              truncated: cleanup.length > 12,
+              boxes: cleanup.slice(0, 12).map((box) => ({
+                boxId: box.id,
+                enabled: Boolean(box.cleanup),
+                mode: box.cleanupMode ?? "auto",
+                region: region(cleanupRectangle(box)),
+                maskStrokeCount: box.cleanupStrokes?.length ?? 0,
+                wandStrokeCount: box.cleanupStrokes?.filter((stroke) => stroke.wand).length ?? 0,
+                expandPx: box.cleanupExpand ?? 0,
+                featherPx: box.cleanupFeather ?? 0,
+              })),
+            },
+            retouch: { total: strokes.length, visible: strokes.filter(strokeVisible).length, byMode: counts },
+          },
+        }
+      },
+    },
+    {
+      name: "update_layer",
+      category: "write",
+      sandbox: { dom: true },
+      description: "Chỉnh một lớp của trang (ẩn/hiện, độ đục, tên, thứ tự) theo layerId lấy từ inspect_editor_state. Thứ tự tính từ dưới lên: lớp trên cùng che các lớp dưới. Không tạo hay xóa lớp.",
+      parameters: {
+        type: "object",
+        properties: {
+          pageIndex: { type: "integer", description: "Số trang (1-based). Mặc định trang đang mở." },
+          layerId: { type: "string", description: "ID lớp, ví dụ layer-cleanup, layer-retouch, layer-text." },
+          visible: { type: "boolean", description: "Hiện (true) hoặc ẩn (false) lớp." },
+          opacity: { type: "number", description: "Độ đục 0..1 (1 là đục hoàn toàn)." },
+          name: { type: "string", description: `Tên mới (tối đa ${layerNameLimit} ký tự).` },
+          move: { type: "string", enum: ["up", "down", "top", "bottom"], description: "Đưa lớp lên/xuống một bậc hoặc lên trên cùng/xuống dưới cùng." },
+        },
+        required: ["layerId"],
+        additionalProperties: false,
+      },
+      async run(args) {
+        const { page, index } = resolvePage(state, selectedPage, args?.pageIndex)
+        if (!page) throw new Error("Chưa có trang nào để chỉnh lớp.")
+        const id = String(args?.layerId ?? "")
+        if (!pageLayers(page).some((layer) => layer.id === id)) {
+          throw new Error(`Không tìm thấy lớp "${id}" trên trang ${index + 1}. Gọi inspect_editor_state để lấy layerId.`)
+        }
+        const name = typeof args?.name === "string" ? args.name.trim().slice(0, layerNameLimit) : ""
+        if (typeof args?.name === "string" && !name) throw new Error("Tên lớp không được rỗng.")
+        if (args?.opacity !== undefined && !Number.isFinite(args.opacity)) throw new Error("opacity phải là số từ 0 đến 1.")
+        if (args?.visible === undefined && args?.opacity === undefined && !name && !args?.move) {
+          throw new Error("Cần ít nhất một thay đổi: visible, opacity, name hoặc move.")
+        }
+        commitLiveForm?.()
+        checkpoint()
+        const layers = ensurePageLayers(page)
+        const layer = layers.find((item) => item.id === id)
+        if (typeof args.visible === "boolean") layer.visible = args.visible
+        if (args.opacity !== undefined) layer.opacity = clamp(args.opacity, 0, 1)
+        if (name) layer.name = name
+        const from = layers.indexOf(layer)
+        const to = { up: from + 1, down: from - 1, top: layers.length - 1, bottom: 0 }[args.move] ?? from
+        const target = clamp(to, 0, layers.length - 1)
+        if (target !== from) {
+          layers.splice(from, 1)
+          layers.splice(target, 0, layer)
+        }
+        render()
+        return {
+          summary: `Trang ${index + 1}: lớp "${layer.name}" ${layerVisible(layer) ? "hiện" : "ẩn"}, độ đục ${Math.round(layerOpacity(layer) * 100)}%, vị trí ${target + 1}/${layers.length}`,
+          data: { pageIndex: index + 1, id: layer.id, name: layer.name, visible: layerVisible(layer), opacity: layerOpacity(layer), position: target + 1, layerCount: layers.length },
+        }
+      },
+    },
+    {
+      name: "read_edit_history",
+      category: "read",
+      isConcurrencySafe: true,
+      description: "Đọc các thao tác gần nhất trong lịch sử Hoàn tác (nhãn, loại, thời điểm, đã áp dụng hay đang ở nhánh Làm lại). Chỉ đọc: agent không tự hoàn tác; người dùng dùng nút Hoàn tác của từng thẻ duyệt.",
+      parameters: {
+        type: "object",
+        properties: {
+          limit: { type: "integer", description: "Số dòng gần nhất (1-20, mặc định 10)." },
+        },
+        additionalProperties: false,
+      },
+      async run(args) {
+        if (typeof readEditorHistory !== "function") throw new Error("Lịch sử chỉnh sửa không khả dụng trong môi trường này.")
+        const limit = clamp(Number.isInteger(args?.limit) ? args.limit : 10, 1, 20)
+        const rows = (readEditorHistory() ?? []).slice(-limit).map((row) => ({
+          label: truncateSafe(String(row?.label ?? ""), 120),
+          kind: String(row?.kind ?? ""),
+          at: Number.isFinite(row?.at) ? new Date(row.at).toISOString() : null,
+          applied: row?.applied !== false,
+        }))
+        const applied = rows.filter((row) => row.applied).length
+        return {
+          summary: `Lịch sử: ${rows.length} thao tác gần nhất (${applied} đã áp dụng, ${rows.length - applied} có thể Làm lại)`,
+          data: { entries: rows },
+        }
+      },
+    },
+    {
       name: "list_boxes",
       category: "read",
       sandbox: { dom: true },
@@ -432,6 +586,13 @@ export function createAgentTools({
           fillShape: { type: "string", enum: ["rect", "ellipse", "rounded"] },
           fillColor: { type: "string", description: "Màu nền khung dạng #rrggbb." },
           cleanup: { type: "boolean" },
+          cleanupMode: {
+            type: "string",
+            enum: ["auto", "content-aware"],
+            description: "Cách xóa chữ gốc: auto tô nền bong bóng; content-aware vá nền tranh bằng inpainting PatchMatch (dùng cho chữ đè lên nét vẽ). Bật content-aware sẽ tự bật cleanup.",
+          },
+          cleanupExpand: { type: "integer", description: `Nới (+) hoặc thu (-) vùng xóa chữ theo pixel (-${cleanupExpandLimit}..${cleanupExpandLimit}).` },
+          cleanupFeather: { type: "integer", description: `Làm mềm mép vùng xóa theo pixel (0..${cleanupFeatherLimit}).` },
         },
         required: ["boxId"],
       },
@@ -476,6 +637,27 @@ export function createAgentTools({
         if (["rect", "ellipse", "rounded"].includes(args.fillShape)) box.fillShape = args.fillShape
         if (typeof args.fillColor === "string" && hexColor.test(args.fillColor)) box.fillColor = args.fillColor
         if (typeof args.cleanup === "boolean") box.cleanup = args.cleanup
+        if (args.cleanupMode === "content-aware") {
+          box.cleanup = true
+          box.cleanupMode = "content-aware"
+          // Same freeze as the editor's cleanup-mode control, so a staged preview matches the apply.
+          if (!box.cleanupRect) {
+            const { x, y, w, h } = cleanupRectangle(box)
+            box.cleanupRect = { x, y, w, h }
+          }
+        } else if (args.cleanupMode === "auto") {
+          delete box.cleanupMode
+        }
+        if (Number.isFinite(args.cleanupExpand)) {
+          const expand = clamp(Math.round(args.cleanupExpand), -cleanupExpandLimit, cleanupExpandLimit)
+          if (expand) box.cleanupExpand = expand
+          else delete box.cleanupExpand
+        }
+        if (Number.isFinite(args.cleanupFeather)) {
+          const feather = clamp(Math.round(args.cleanupFeather), 0, cleanupFeatherLimit)
+          if (feather) box.cleanupFeather = feather
+          else delete box.cleanupFeather
+        }
         render()
         return {
           summary: `Đã cập nhật khung "${box.text.slice(0, 40)}"`,
@@ -1332,11 +1514,89 @@ export function createAgentTools({
   // The catalog above is the whole of what this module knows about a tool; permissions, timeouts and
   // dispatch belong to the registry, which validates every entry as it is registered.
   const registry = createToolRegistry(
-    [...catalog, ...(Array.isArray(extraTools) ? extraTools : [])],
+    [...createCatalog(liveContext), ...(Array.isArray(extraTools) ? extraTools : [])],
     { host: { askUser: Boolean(onAskUser) } },
   )
 
+  function projectChanged() {
+    return Boolean(reviewSession) && reviewProjectId != null && reviewProjectId !== state.projectId
+  }
+
+  function assertReview(context) {
+    if (projectChanged() || context !== reviewContext || context.session !== reviewSession) {
+      throw new Error("AGENT_REVIEW_PROJECT_CHANGED")
+    }
+  }
+
+  function workingContext(source, settings, glossary) {
+    const workingState = {
+      ...source,
+      pages: clonePagesForDraft(source.pages),
+      queue: structuredClone(source.queue ?? []),
+      presets: structuredClone(source.presets ?? []),
+      selectedBoxIds: new Set(source.selectedBoxIds ?? []),
+    }
+    const field = glossary === null ? null : { value: glossary, dispatchEvent() {} }
+    const selectedPage = () => workingState.pages.find((page) => page.id === workingState.pageId) ?? null
+    const readSettings = () => ({ ...settings, ...(field && { glossary: field.value }) })
+    const context = {
+      state: workingState,
+      field,
+      readSettings,
+      selectedPage,
+      selectedIndex: () => workingState.pages.indexOf(selectedPage()),
+    }
+    context.tools = new Map(createCatalog({
+      ...context,
+      draft: true,
+      byId: (id) => id === "translation-glossary" ? field : null,
+      readTranslationSettings: readSettings,
+      selectPage: (page) => {
+        workingState.pageId = page.id
+        workingState.boxId = null
+        workingState.selectedBoxIds.clear()
+        if (!projectChanged()) {
+          const livePage = state.pages.find((item) => item.id === page.id)
+          if (livePage) selectPage?.(livePage)
+        }
+      },
+    }).map((tool) => [tool.name, tool]))
+    return context
+  }
+
+  function getReviewContext() {
+    if (reviewContext) return reviewContext
+    if (projectChanged()) throw new Error("AGENT_REVIEW_PROJECT_CHANGED")
+    liveCommitLiveForm?.()
+    if (projectChanged()) throw new Error("AGENT_REVIEW_PROJECT_CHANGED")
+    const settings = structuredClone(readTranslationSettings?.() ?? {})
+    const field = liveById("translation-glossary")
+    const glossary = field ? String(field.value ?? "") : null
+    const source = {
+      pages: state.pages, queue: state.queue, presets: state.presets,
+      projectId: reviewProjectId,
+      pageId: liveSelectedPage?.()?.id ?? state.pageId ?? null,
+      boxId: state.boxId, selectedBoxIds: state.selectedBoxIds,
+      defaultFont: state.defaultFont, layerId: state.layerId,
+    }
+    const working = workingContext(source, settings, glossary)
+    reviewContext = {
+      session: reviewSession,
+      settings,
+      baselinePages: clonePagesForDraft(working.state.pages),
+      baselineGlossary: glossary,
+      working,
+      proposals: [],
+      writes: Promise.resolve(),
+    }
+    return reviewContext
+  }
+
   function getRuntimeSnapshot() {
+    if (projectChanged()) return { projectId: reviewProjectId, unavailable: true, reason: "AGENT_REVIEW_PROJECT_CHANGED" }
+    const context = reviewSession ? getReviewContext().working : liveContext
+    const { state, selectedPage, selectedIndex } = context
+    const readTranslationSettings = context.readSettings ?? liveContext.readTranslationSettings
     const settings = readTranslationSettings?.() ?? {}
     const current = selectedPage?.() ?? null
     const currentIdx = selectedIndex?.() ?? -1
@@ -1370,44 +1630,36 @@ export function createAgentTools({
     }
   }
 
-  // A write tool runs against a cloned draft while a review is open: the live pages, the live
-  // selection and the history stay untouched, and only the difference comes back as proposals.
-  async function runStagedReview(tool, args, { signal, callId = "" } = {}) {
-    liveCommitLiveForm?.()
-    const livePages = state.pages
-    const liveSelectedBoxIds = state.selectedBoxIds
-    const liveBoxId = state.boxId
-    const glossaryField = liveById("translation-glossary")
-    const draftField = glossaryField ? { value: String(glossaryField.value ?? ""), dispatchEvent() {} } : null
-    const fields = new Map()
-    if (draftField) fields.set("translation-glossary", draftField)
-
-    const working = { pages: clonePagesForDraft(livePages), fields }
-    draft = working
-    state.pages = working.pages
-    if (liveSelectedBoxIds) state.selectedBoxIds = new Set([...liveSelectedBoxIds])
-    let outcome
-    try {
-      outcome = await tool.run(args ?? {}, { signal })
-    } finally {
-      draft = null
-      state.pages = livePages
-      state.selectedBoxIds = liveSelectedBoxIds
-      state.boxId = liveBoxId
-    }
-
-    const changes = diffPages(livePages, working.pages, { toolName: tool.name, toolCallId: callId })
-    const glossaryChange = draftField ? diffGlossaryChange(glossaryField.value, draftField.value, { toolName: tool.name, toolCallId: callId }) : null
-    if (glossaryChange) changes.push(glossaryChange)
-    // The scope is checked on the real difference rather than on tool arguments, so every write
-    // tool (bulk replace, autofit, presets) is held to the same boundary without per-tool rules.
-    const outside = changes.filter((change) => !changeWithinScope(reviewScope, change))
+  // Each successful tool advances a private draft; failed or out-of-scope writes discard it.
+  async function runStagedReview(tool, args, { signal, callId = "" } = {}, context) {
+    assertReview(context)
+    if (!context.working.tools.has(tool.name)) throw new Error("AGENT_REVIEW_TOOL_NOT_ISOLATED")
+    const working = workingContext(context.working.state, context.settings, context.working.field?.value ?? null)
+    const outcome = await working.tools.get(tool.name).run(args ?? {}, { signal })
+    assertReview(context)
+    if (signal?.aborted) throw new Error("AGENT_REVIEW_CANCELLED")
+    const proposed = diffPages(context.baselinePages, working.state.pages, { toolName: tool.name, toolCallId: callId })
+    const glossaryChange = working.field ? diffGlossaryChange(context.baselineGlossary, working.field.value, { toolName: tool.name, toolCallId: callId }) : null
+    if (glossaryChange) proposed.push(glossaryChange)
+    const outside = proposed.filter((change) => !changeWithinScope(reviewScope, change))
     if (outside.length) {
       const sample = outside.slice(0, 3).map((change) => describeChange(change)).join("; ")
       throw new Error(`Chế độ Sửa (Edit): ${outside.length} thay đổi nằm ngoài phạm vi người dùng đã chọn nên không được đề xuất (${sample}). Chỉ sửa đúng đối tượng trong edit_scope.`)
     }
+    const previous = new Map(context.proposals.map((change) => [changeKey(change), change]))
+    const changes = proposed.filter((change) => {
+      const before = previous.get(changeKey(change))
+      return !before || JSON.stringify(before.after) !== JSON.stringify(change.after)
+    })
     for (const change of changes) change.blocked = isRejectedChange(reviewRejections, change)
-    reviewSession?.add(changes)
+    const keys = new Set(proposed.map(changeKey))
+    const rows = context.session.changes
+    for (let index = rows.length - 1; index >= 0; index--) {
+      if (rows[index].status !== "applied" && !keys.has(changeKey(rows[index]))) rows.splice(index, 1)
+    }
+    context.session.add(changes)
+    context.proposals = proposed
+    context.working = working
 
     if (!changes.length) {
       return {
@@ -1488,12 +1740,16 @@ export function createAgentTools({
     // only exists alongside a session, because the check runs on the staged difference.
     beginReview(session, { rejections = [], scope = null } = {}) {
       reviewSession = session ?? null
+      reviewProjectId = reviewSession ? reviewSession.projectId ?? state.projectId ?? null : null
+      reviewContext = null
       reviewRejections = Array.isArray(rejections) ? rejections : []
       reviewScope = reviewSession && scope && typeof scope === "object" ? scope : null
       return Boolean(reviewSession)
     },
     endReview() {
       reviewSession = null
+      reviewProjectId = null
+      reviewContext = null
       reviewRejections = []
       reviewScope = null
     },
@@ -1501,6 +1757,8 @@ export function createAgentTools({
       return Boolean(reviewSession)
     },
     async execute(name, args, { allowEdits = true, allowWebSearch = true, planMode = false, confirmBulkEdits = false, forceWriteApproval = false, signal, callId = "" } = {}) {
+      if (projectChanged()) return { ok: false, error: "AGENT_REVIEW_PROJECT_CHANGED" }
+      const activeReview = reviewSession
       const flags = { allowEdits, allowWebSearch, planMode }
       const tool = registry.get(name)
       if (!tool) return { ok: false, error: `Công cụ không tồn tại: ${name}` }
@@ -1518,6 +1776,7 @@ export function createAgentTools({
           }
         }
         const decision = await onApproveTool({ name, args, signal })
+        if (projectChanged() || activeReview !== reviewSession) return { ok: false, error: "AGENT_REVIEW_PROJECT_CHANGED" }
         if (!decision?.approved) {
           return {
             ok: false,
@@ -1529,16 +1788,28 @@ export function createAgentTools({
           }
         }
       }
-      // A write inside a review window runs against a draft and returns the changes it would make,
-      // so the registry still owns validation, timeout and error shaping on both paths.
-      const staged = Boolean(reviewSession) && tool.category === "write"
-      return registry.dispatch(name, args, {
+      if (projectChanged() || activeReview !== reviewSession) return { ok: false, error: "AGENT_REVIEW_PROJECT_CHANGED" }
+      const context = reviewSession ? getReviewContext() : null
+      const result = await registry.dispatch(name, args, {
         flags,
         signal,
-        ...(staged && {
-          run: (target, runArgs, context) => runStagedReview(target, runArgs, { ...context, callId }),
+        ...(context && {
+          run: (entry, validated, meta) => {
+            if (entry.category === "write") {
+              const run = () => runStagedReview(entry, validated, { ...meta, callId }, context)
+              const pending = context.writes.then(run)
+              context.writes = pending.catch(() => {})
+              return pending
+            }
+            const handler = context.working.tools.get(entry.name) ?? entry
+            return handler.run(validated, meta)
+          },
         }),
       })
+      if (context && (projectChanged() || context !== reviewContext)) {
+        return { ok: false, error: "AGENT_REVIEW_PROJECT_CHANGED" }
+      }
+      return result
     },
   }
 }

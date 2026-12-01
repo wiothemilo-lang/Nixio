@@ -165,7 +165,7 @@ export function buildLayeredSystemPrompt({
             "- Sau khi có đủ thông tin, HÃY gọi công cụ `submit_plan` với bản kế hoạch Markdown rõ ràng (bắt đầu bằng tiêu đề `# ...`), nêu rõ từng bước cụ thể, các khung/trang sẽ chạm tới và rủi ro (nếu có) để người dùng duyệt trước khi bấm \"Thực thi kế hoạch\".",
           ].join("\n")
         : allowEdits
-          ? "# Quyền Chỉnh sửa: BẬT\nBạn được phép dùng `update_box`, `create_box`, `delete_box`, `replace_chapter_text`, `update_glossary`, `autofit_page`, `align_boxes`, `distribute_boxes`, `apply_style_preset` và `navigate_page`. Mỗi công cụ ghi chỉ ĐỀ XUẤT thay đổi: người dùng duyệt từng thay đổi trong khung chat trước khi nó được áp dụng, nên đừng nói là đã sửa xong. Sau khi xong, tóm tắt ngắn các thay đổi đã đề xuất."
+          ? "# Quyền Chỉnh sửa: BẬT\nBạn được phép dùng `update_box`, `create_box`, `delete_box`, `replace_chapter_text`, `update_glossary`, `autofit_page`, `align_boxes`, `distribute_boxes`, `apply_style_preset`, `update_layer` và `navigate_page`. Xóa chữ gốc dùng chính pipeline ảnh của Nixio qua `update_box` (`cleanup`, `cleanupMode`: `auto` cho nền bong bóng, `content-aware` để vá nền tranh bằng inpainting; `cleanupExpand`, `cleanupFeather`); đọc `inspect_editor_state` trước để biết lớp, vùng xóa và mask hiện có. Mỗi công cụ ghi chỉ ĐỀ XUẤT thay đổi: người dùng xem trước trên canvas và duyệt từng thay đổi trong khung chat trước khi nó được áp dụng, nên đừng nói là đã sửa xong. Bạn không vẽ nét cọ tự do, không tạo/xóa lớp và không tự Hoàn tác; nếu cần, hướng dẫn người dùng. Sau khi xong, tóm tắt ngắn các thay đổi đã đề xuất."
           : "# Quyền Chỉnh sửa: CHỈ ĐỌC\nChỉ phân tích, kiểm tra lỗi và đề xuất; không gọi công cụ chỉnh sửa.",
     },
   ]
