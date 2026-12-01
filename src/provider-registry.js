@@ -12,7 +12,7 @@
 //     labels: { agent(settings), badge(settings) },
 //     prepareCredential(settings, { vaultKeys, readField }),
 //     callStep({ settings, thread, toolDefs, signal, stream, onDelta }),
-//     conversation: { pruneShape, createThread({ history, systemPrompt, userText }) },
+//     conversation: { pruneShape, createThread({ settings, history, systemPrompt, userText }) },
 //   }
 //
 // `callStep` owns the wire body and the answer decoding; `conversation` owns the message thread, so
@@ -23,12 +23,10 @@
 // `resolve` keeps the fallback the harness always had — an absent or unknown provider id is Gemini —
 // so a settings record written before a provider existed keeps working.
 
+import { geminiEffort, isDeepSeekThinkingModel, openAiChatOptions } from "./reasoning-effort.js"
 import { callProvider, providerCredentialsInMain, validateEndpointUrl } from "./provider-bridge.js"
 import { parseRetryAfterMs } from "./llm-retry.js"
-import { sanitizeEffort } from "./llm-profiles.js"
-
-// The chat effort maps onto each API's own knob. Gemini names the same three levels `thinkingLevel`.
-const geminiThinkingLevels = Object.freeze({ low: "low", medium: "medium", high: "high" })
+import { repairJson } from "./json-repair.js"
 
 export const PROVIDER_SHAPES = Object.freeze({
   gemini: Object.freeze({ endpointKind: "fixed", pruneShape: "gemini" }),
@@ -40,6 +38,9 @@ export const ENDPOINT_KINDS = Object.freeze(["fixed", "user"])
 const CAPABILITY_KEYS = new Set(["tools", "stream", "vision"])
 const PRUNE_SHAPES = Object.freeze(["gemini", "openai"])
 const LABEL_VARIANTS = Object.freeze(["agent", "badge"])
+// Gemini returns no call ids, so the client mints them. Position + clock alone repeats when two
+// steps finish in the same millisecond, and review rows are keyed by call id.
+let geminiCallSeq = 0
 
 function registryError(message) {
   return new Error("Provider registry: " + message)
@@ -233,17 +234,18 @@ export async function readSseEvents(body, onData) {
 }
 
 // Text-form tool calls follow the OpenAI function-call convention, so `arguments` is often a
-// JSON-encoded string emitted by local/quantized models. Decode it instead of dropping it.
-function decodeToolArgs(value) {
+// JSON-encoded string emitted by local/quantized models, so it is decoded, and repaired when needed.
+// Arguments that cannot be parsed or repaired are flagged instead of silently becoming {}: running
+// a tool with empty arguments hides the model's mistake, while an explicit error lets it retry.
+function readToolArgs(value) {
+  if (value === undefined || value === null) return { args: {} }
   if (typeof value === "string") {
-    try {
-      const parsed = JSON.parse(value)
-      return parsed && typeof parsed === "object" ? parsed : {}
-    } catch {
-      return {}
-    }
+    const result = repairJson(value)
+    if (result.ok) return { args: result.value }
+    return { args: {}, argsError: "Tool arguments are not valid JSON and could not be repaired." }
   }
-  return typeof value === "object" && value !== null ? value : {}
+  if (typeof value === "object" && !Array.isArray(value)) return { args: value }
+  return { args: {}, argsError: "Tool arguments must be a JSON object." }
 }
 
 export function parseTextToolCalls(text) {
@@ -257,7 +259,7 @@ export function parseTextToolCalls(text) {
         calls.push({
           id: "tc_" + (calls.length + 1),
           name: parsed.name,
-          args: decodeToolArgs(parsed.arguments),
+          ...readToolArgs(parsed.arguments),
         })
       }
     } catch {
@@ -321,12 +323,10 @@ async function callGeminiStep({ settings, thread, toolDefs, signal, stream = fal
   if (!key && !providerCredentialsInMain()) throw new Error(geminiCredential.message)
   const models = geminiModels[settings.model] ?? geminiModels.auto
   const { systemPrompt, contents } = thread.request()
-  const thinkingLevel = geminiThinkingLevels[sanitizeEffort(settings.effort)]
   const payload = {
     systemInstruction: { parts: [{ text: systemPrompt }] },
     contents,
     ...(toolDefs.length && { tools: [{ functionDeclarations: toolDefs }] }),
-    ...(thinkingLevel && { generationConfig: { thinkingConfig: { thinkingLevel } } }),
   }
   let response
   for (let i = 0; i < models.length; i++) {
@@ -334,7 +334,7 @@ async function callGeminiStep({ settings, thread, toolDefs, signal, stream = fal
     response = await callProvider({
       provider: "gemini",
       model,
-      payload,
+      payload: { ...payload, ...geminiEffort(model, settings.effort) },
       key,
       stream,
       signal,
@@ -375,7 +375,7 @@ async function callGeminiStep({ settings, thread, toolDefs, signal, stream = fal
           }
           if (part.functionCall?.name) {
             toolCalls.push({
-              id: "gem_" + (toolCalls.length + 1) + "_" + Date.now(),
+              id: "gem_" + (toolCalls.length + 1) + "_" + Date.now() + "_" + (++geminiCallSeq),
               name: part.functionCall.name,
               args: part.functionCall.args ?? {},
             })
@@ -415,14 +415,12 @@ async function callGeminiStep({ settings, thread, toolDefs, signal, stream = fal
 async function callOpenAiStep({ settings, thread, toolDefs, signal, stream = false, onDelta }) {
   const endpoint = openAiEndpoint.validate(settings[openAiEndpoint.field])
   const [model] = openAiModels.resolve(settings)
-  const effort = sanitizeEffort(settings.effort)
   const { messages } = thread.request()
 
   const body = {
     model,
-    temperature: 0.3,
+    ...openAiChatOptions(model, settings.effort),
     messages,
-    ...(effort && { reasoning_effort: effort }),
     ...(stream && { stream: true, stream_options: { include_usage: true } }),
     ...(toolDefs.length && {
       tools: toolDefs.map((def) => ({
@@ -456,6 +454,8 @@ async function callOpenAiStep({ settings, thread, toolDefs, signal, stream = fal
     let rawText = ""
     let rawReasoning = ""
     let usage = null
+    let finishReason
+    let refused = false
     const toolMap = new Map()
     // OpenAI-compatible servers may omit `index` on streamed tool_call fragments (valid per
     // spec) or send `id` only on the first fragment. Alias both hints to a single slot so later
@@ -500,8 +500,11 @@ async function callOpenAiStep({ settings, thread, toolDefs, signal, stream = fal
           totalTokens: Number(chunk.usage.total_tokens || 0),
         }
       }
-      const delta = chunk?.choices?.[0]?.delta
+      const choice = chunk?.choices?.[0]
+      finishReason = choice?.finish_reason ?? finishReason
+      const delta = choice?.delta
       if (!delta) return
+      refused ||= Boolean(delta.refusal)
       if (typeof delta.reasoning_content === "string" && delta.reasoning_content) {
         rawReasoning += delta.reasoning_content
         onDelta?.({ text: "", thought: delta.reasoning_content })
@@ -532,24 +535,19 @@ async function callOpenAiStep({ settings, thread, toolDefs, signal, stream = fal
     let toolCalls = [...toolMap.values()]
       .sort((a, b) => a.order - b.order)
       .map((item, index) => {
-        let args = {}
-        try {
-          args = JSON.parse(item.argumentsText || "{}")
-        } catch {
-          args = {}
-        }
-        return { id: item.id || "call_" + (index + 1), name: item.name, args }
+        return { id: item.id || "call_" + (index + 1), name: item.name, ...readToolArgs(item.argumentsText) }
       })
       .filter((tc) => tc.name)
     if (!toolCalls.length && rawText.includes("<tool_call>")) {
       toolCalls = parseTextToolCalls(rawText)
     }
     return {
-      rawMessage: { role: "assistant", content: rawText },
+      rawMessage: { role: "assistant", content: rawText, ...(rawReasoning && { reasoning_content: rawReasoning }) },
       text: rawText.replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "").trim(),
       thought: rawReasoning.trim(),
       toolCalls,
       usage,
+      emptyResponse: isEmptyOpenAiResponse(finishReason, rawText, rawReasoning, toolMap.size, refused),
     }
   }
 
@@ -562,27 +560,20 @@ async function callOpenAiStep({ settings, thread, toolDefs, signal, stream = fal
       totalTokens: Number(payload.usage.total_tokens || 0),
     }
     : null
-  const message = payload.choices?.[0]?.message ?? {}
+  const choice = payload.choices?.[0]
+  const message = choice?.message ?? {}
   const rawText = Array.isArray(message.content)
     ? message.content.filter((p) => p?.type === "text" && p.text).map((p) => p.text).join("\n")
     : String(message.content ?? "")
-  const rawReasoning = typeof message.reasoning_content === "string" ? message.reasoning_content.trim() : ""
+  const rawReasoning = typeof message.reasoning_content === "string" ? message.reasoning_content : ""
 
   let toolCalls = []
   if (Array.isArray(message.tool_calls) && message.tool_calls.length) {
     toolCalls = message.tool_calls.map((tc, index) => {
-      let args = {}
-      try {
-        args = typeof tc.function?.arguments === "string"
-          ? JSON.parse(tc.function.arguments || "{}")
-          : (tc.function?.arguments ?? {})
-      } catch {
-        args = {}
-      }
       return {
         id: tc.id || "call_" + (index + 1),
         name: tc.function?.name || "",
-        args,
+        ...readToolArgs(tc.function?.arguments),
       }
     }).filter((tc) => tc.name)
   } else if (rawText.includes("<tool_call>")) {
@@ -592,10 +583,16 @@ async function callOpenAiStep({ settings, thread, toolDefs, signal, stream = fal
   return {
     rawMessage: message,
     text: rawText.replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "").trim(),
-    thought: rawReasoning,
+    thought: rawReasoning.trim(),
     toolCalls,
     usage,
+    emptyResponse: isEmptyOpenAiResponse(choice?.finish_reason, rawText, rawReasoning, message.tool_calls?.length, message.refusal),
   }
+}
+
+// DeepSeek Harness retries an empty completion only when nothing was generated or streamed.
+function isEmptyOpenAiResponse(finishReason, text, reasoning, toolCount, refused) {
+  return (finishReason == null || finishReason === "stop") && !text && !reasoning && !toolCount && !refused
 }
 
 function geminiToolResponse(entry) {
@@ -647,7 +644,8 @@ function createGeminiThread({ history, systemPrompt, userText }) {
 
 // OpenAI-compatible servers take the system prompt as messages[0] and answer each tool call with its
 // own `tool` message; images arrive as a follow-up user turn.
-function createOpenAiThread({ history, systemPrompt, userText }) {
+function createOpenAiThread({ settings, history, systemPrompt, userText }) {
+  const preserveReasoning = isDeepSeekThinkingModel(settings?.llmModel)
   const messages = [
     { role: "system", content: systemPrompt },
     ...history.map((msg) => ({ role: msg.role, content: msg.text })),
@@ -663,9 +661,12 @@ function createOpenAiThread({ history, systemPrompt, userText }) {
       return JSON.stringify(messages).length
     },
     appendAssistant(reply) {
+      // DeepSeek requires the exact reasoning from a tool call in the next request of this turn.
+      const reasoning = reply.rawMessage?.reasoning_content
       messages.push({
         role: "assistant",
         content: reply.text || null,
+        ...(preserveReasoning && typeof reasoning === "string" && { reasoning_content: reasoning }),
         tool_calls: reply.toolCalls.map((tc) => ({
           id: tc.id,
           type: "function",

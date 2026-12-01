@@ -133,7 +133,7 @@ export function saveFile(blob, filename) {
 // Only a real file extension is dropped. A chapter title such as
 // "One Piece - Chương 1.5 - Part 2" ends in a number, not an extension, and cutting at the last dot
 // there lost the part that tells two chapters of the same series apart.
-const knownExtension = /\.(png|jpe?g|webp|json|txt|docx|xlsx|zip|khungthoai)$/i
+const knownExtension = /\.(png|jpe?g|webp|psd|json|txt|docx|xlsx|zip|khungthoai)$/i
 
 export function filenameStem(name) {
   return name.replace(knownExtension, "").replace(/[\u0000-\u001f<>:"/\\|?*]/g, "_").slice(0, 120) || "trang"

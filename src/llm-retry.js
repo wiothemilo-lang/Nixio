@@ -69,6 +69,19 @@ export function isRetryableError(error) {
   return /network|failed to fetch|timeout|429|502|503|504/i.test(msg)
 }
 
+const OVERFLOW_PATTERN = /context[ _-]?(?:length|window)|maximum context|too many tokens|context_length_exceeded|prompt is too long|input token count|reduce the length|token limit|request too large/i
+
+// Providers report an oversized prompt as a 400 or 413 with free-form wording, so the status gates
+// the match and the message decides it. A cancellation never counts.
+export function isContextOverflowError(error) {
+  if (!error) return false
+  if (error.name === "AbortError" || error.aborted === true) return false
+  const status = Number(error.status)
+  if (Number.isFinite(status) && status !== 400 && status !== 413) return false
+  if (error.code === "context_length_exceeded") return true
+  return OVERFLOW_PATTERN.test(String(error.message || ""))
+}
+
 export async function withLlmRetry(
   operation,
   {

@@ -115,6 +115,10 @@ test("the visual suite covers the editor in both themes and the library", async 
 test("CI compares visual baselines only on the canonical Linux environment and uploads diffs", async () => {
   const workflow = await readFile(path.join(root, ".github", "workflows", "verify.yml"), "utf8")
   assert.match(workflow, /npx playwright install --with-deps chromium/)
+  // Font metrics decide the layout, so the runner installs the pinned families and proves they
+  // resolve before it compares anything.
+  assert.match(workflow, /fonts-dejavu-core fonts-dejavu-mono/)
+  assert.match(workflow, /fc-match -f '%\{family\}\\n' "DejaVu Sans" \| grep -qx "DejaVu Sans"/)
   assert.match(workflow, /name: Compare visual baselines[\s\S]*?if: runner\.os == 'Linux'[\s\S]*?run: npm run test:visual/)
   assert.match(workflow, /name: visual-diff-\$\{\{ runner\.os \}\}/)
   assert.match(workflow, /path: artifacts\/visual\//)
@@ -127,13 +131,23 @@ test("CI compares visual baselines only on the canonical Linux environment and u
   assert.equal(manifest.scripts.test, "node --test")
 })
 
-test("visual capture pins text and colour rendering so a baseline is comparable across hosts", async () => {
+test("visual capture pins text, colour and font rendering so a baseline is comparable across hosts", async () => {
   const script = await readFile(path.join(root, "scripts/visual-regression.mjs"), "utf8")
   // Greyscale text and a fixed colour profile keep glyph antialiasing out of the comparison: a
   // host that draws LCD subpixel text differs on every glyph while layout, image and palette match.
   assert.match(script, /--disable-lcd-text/)
   assert.match(script, /--force-color-profile=srgb/)
   assert.match(script, /args: launchArgs/)
-  assert.match(script, /launchArgs,\n\s+viewport: config\.viewport/)
-  assert.match(await readFile(path.join(root, "test/visual/README.md"), "utf8"), /--disable-lcd-text/)
+  // The font set is pinned through FONTCONFIG_FILE, named directly as inline custom properties on
+  // the root element (fontconfig 2.17 does not honour a prepend on the generic family, and the
+  // runner did not honour a stylesheet rule), verified per view, and recorded in the report.
+  assert.match(script, /env: \{ \.\.\.process\.env, FONTCONFIG_FILE: fontConfig \}/)
+  assert.match(script, /style\.setProperty\("--font-sans", `"\$\{sans\}"`\)/)
+  assert.match(script, /style\.setProperty\("--font-mono", `"\$\{mono\}"`\)/)
+  assert.match(script, /sans: CANONICAL_SANS_FAMILY, mono: CANONICAL_MONO_FAMILY/)
+  assert.match(script, /launchArgs,\n\s+fontConfig: FONT_CONFIG_FILE,\n\s+fonts: CANONICAL_FAMILIES,/)
+  assert.match(script, /fonts: usedFonts, probe/)
+  const readme = await readFile(path.join(root, "test/visual/README.md"), "utf8")
+  assert.match(readme, /--disable-lcd-text/)
+  assert.match(readme, /## Font pin[\s\S]*?FONTCONFIG_FILE/)
 })

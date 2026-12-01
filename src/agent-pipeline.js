@@ -1,11 +1,14 @@
 // Staged tool execution pipeline & fail-closed parallel/exclusive batch scheduler,
 // inspired by DeepSeek Harness (packages/core/tools/src/pipeline.ts & batch.ts).
 
+import { validateToolArgs } from "./tool-registry.js"
+
 export const TOOL_ABORTED_BEFORE_DISPATCH = "TOOL_ABORTED_BEFORE_DISPATCH"
 // Approval outcomes are decisions of the turn, not failures of the tool: the codes let a transcript
 // say "the human refused this write" without matching on the Vietnamese message.
 export const TOOL_APPROVAL_REJECTED = "TOOL_APPROVAL_REJECTED"
 export const TOOL_APPROVAL_UNAVAILABLE = "TOOL_APPROVAL_UNAVAILABLE"
+export const TOOL_BAD_ARGS = "BAD_ARGS"
 
 export function deepFreezeSnapshot(value) {
   let cloned
@@ -63,6 +66,28 @@ async function runSingleCall(call, { tools, allowEdits, allowWebSearch, planMode
       durationMs: 0,
     }
     onEvent?.({ type: "tool_start", id: call.id, name: call.name, args: call.args ?? {} })
+    onEvent?.({ type: "tool_end", ...failed })
+    return failed
+  }
+
+  // Arguments the provider could not parse, or that break the declared schema, go back to the model
+  // as an explicit error: running with guessed or empty arguments would hide its mistake.
+  const schema = tools.parametersOf?.(call.name)
+  const verdict = schema ? validateToolArgs(schema, frozenArgs) : { ok: true }
+  const argsProblem = call.argsError || (verdict.ok ? "" : verdict.message)
+  if (argsProblem) {
+    const failed = {
+      id: call.id,
+      name: call.name,
+      args: frozenArgs,
+      ok: false,
+      category: tools.categoryOf?.(call.name),
+      code: TOOL_BAD_ARGS,
+      summary: argsProblem,
+      error: `Invalid arguments for "${call.name}": ${argsProblem} Fix the arguments and call the tool again.`,
+      durationMs: 0,
+    }
+    onEvent?.({ type: "tool_start", id: call.id, name: call.name, args: frozenArgs })
     onEvent?.({ type: "tool_end", ...failed })
     return failed
   }

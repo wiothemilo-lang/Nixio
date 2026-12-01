@@ -18,7 +18,7 @@ export const TURN_RECORD_VERSION = 1
 export const REDACTED_MARKER = "[đã ẩn]"
 export const TRUNCATED_MARKER = "lược bớt"
 
-export const TURN_RECORD_STATUSES = Object.freeze(["running", "completed", "stopped", "failed", "budget", "capped"])
+export const TURN_RECORD_STATUSES = Object.freeze(["running", "completed", "stopped", "failed", "budget", "capped", "stalled"])
 
 // Caps are deliberately small: a record lives next to the chat session in project storage, and a
 // transcript that outgrows the quota would be dropped silently by the browser instead.

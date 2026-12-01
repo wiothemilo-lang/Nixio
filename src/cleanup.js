@@ -1,4 +1,35 @@
+import { featherMask, maskFromBytes, maskToBytes } from "./mask-ops.js"
+import { magicWand } from "./wand.js"
+
 export const cleanupRectangle = (box) => box.cleanupRect ?? box.originalBox ?? box
+
+// Wand strokes are re-evaluated on the page pixels, so they follow the image instead of storing a bitmap.
+const hasWandStroke = (box) => Boolean(box.cleanupStrokes?.some((stroke) => stroke.wand))
+const hasMaskAdjust = (box) => Boolean(box.cleanupExpand || box.cleanupFeather)
+
+// White RGBA whose alpha is the wand coverage, ready to composite onto the mask canvas.
+export function wandStrokeImage(rgba, width, height, seedX, seedY, { tolerance, contiguous, invert }) {
+  const coverage = magicWand(rgba, width, height, seedX, seedY, { tolerance, contiguous, invert })
+  const out = new Uint8ClampedArray(coverage.length * 4).fill(255)
+  for (let index = 0; index < coverage.length; index++) out[index * 4 + 3] = Math.round(coverage[index] * 255)
+  return out
+}
+
+function paintWandStroke(context, stroke, image, left, top) {
+  const { width, height } = context.canvas
+  const seedX = stroke.points[0].x * image.naturalWidth - left
+  const seedY = stroke.points[0].y * image.naturalHeight - top
+  if (seedX < 0 || seedY < 0 || seedX >= width || seedY >= height) return
+  const source = document.createElement("canvas")
+  source.width = width
+  source.height = height
+  const sourceContext = source.getContext("2d", { willReadFrequently: true })
+  sourceContext.drawImage(image, left, top, width, height, 0, 0, width, height)
+  const pixels = sourceContext.getImageData(0, 0, width, height).data
+  const region = wandStrokeImage(pixels, width, height, seedX, seedY, stroke.wand)
+  sourceContext.putImageData(new ImageData(region, width, height), 0, 0)
+  context.drawImage(source, 0, 0)
+}
 
 export function applyAlphaExpand(alphaBytes, width, height, expand) {
   if (!expand) return alphaBytes
@@ -68,6 +99,10 @@ export function paintCleanupMask(canvas, box, image, left, top) {
   context.lineJoin = "round"
   for (const stroke of box.cleanupStrokes ?? []) {
     context.globalCompositeOperation = stroke.mode === "erase" ? "destination-out" : "source-over"
+    if (stroke.wand) {
+      paintWandStroke(context, stroke, image, left, top)
+      continue
+    }
     context.lineWidth = stroke.size * Math.min(image.naturalWidth, image.naturalHeight)
     context.beginPath()
     const points = stroke.points.map(({ x, y }) => ({
@@ -80,17 +115,20 @@ export function paintCleanupMask(canvas, box, image, left, top) {
   }
   context.globalCompositeOperation = "source-over"
   const expand = box.cleanupExpand ?? 0
-  if (!expand) return
+  const feather = box.cleanupFeather ?? 0
+  if (!expand && !feather) return
   const pixels = context.getImageData(0, 0, canvas.width, canvas.height)
-  const alpha = new Uint8Array(canvas.width * canvas.height)
+  let alpha = new Uint8Array(canvas.width * canvas.height)
   for (let index = 0; index < alpha.length; index++) alpha[index] = pixels.data[index * 4 + 3]
-  const expanded = applyAlphaExpand(alpha, canvas.width, canvas.height, expand)
-  for (let index = 0; index < expanded.length; index++) pixels.data[index * 4 + 3] = expanded[index]
+  alpha = applyAlphaExpand(alpha, canvas.width, canvas.height, expand)
+  // The mask is opaque up to the patch border, so feathering also blends the patch edge into the page.
+  if (feather) alpha = maskToBytes(featherMask(maskFromBytes(alpha), canvas.width, canvas.height, feather))
+  for (let index = 0; index < alpha.length; index++) pixels.data[index * 4 + 3] = alpha[index]
   context.putImageData(pixels, 0, 0)
 }
 
 export function maskCleanup(patch, box, image) {
-  if (!patch || (!box.cleanupStrokes?.length && !box.cleanupExpand)) return patch
+  if (!patch || (!box.cleanupStrokes?.length && !hasMaskAdjust(box))) return patch
   const mask = document.createElement("canvas")
   mask.width = patch.patch.width
   mask.height = patch.patch.height
@@ -104,7 +142,8 @@ export function maskCleanup(patch, box, image) {
 
 export async function nativeMaskCleanup(patch, box, image) {
   const native = globalThis.khungThoaiDesktop?.native
-  if (!patch || !native) return maskCleanup(patch, box, image)
+  // The native mask knows neither feathering nor page-derived wand regions.
+  if (!patch || !native || box.cleanupFeather || hasWandStroke(box)) return maskCleanup(patch, box, image)
   if (!box.cleanupStrokes?.length && !box.cleanupExpand) return patch
   const { width, height } = patch.patch
   const context = patch.patch.getContext("2d")

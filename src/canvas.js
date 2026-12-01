@@ -2,7 +2,7 @@ import { psdFontName } from "./fonts.js"
 import { compositedLayers, hasVisibleLayer, layersNativeFriendly, strokeVisible } from "./layers.js"
 import { nativeCapabilities, runNativeTask } from "./native.js"
 import { paintRedraw, redrawLayout } from "./redraw.js"
-import { paintRetouchStrokes, waitForNativeRetouch } from "./retouch.js"
+import { ensureNativeRetouch, paintRetouchStrokes, waitForNativeRetouch } from "./retouch.js"
 import { fitBoxFontSize } from "./tools.js"
 
 export const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
@@ -396,8 +396,10 @@ export function drawPage(canvas, page, options) {
     return null
   }
   const redraw = redrawLayout(page)
+  const native = ensureNativeRetouch(page)
   paintPage(canvas, page, redraw.patches, options)
-  return redraw.pending
+  // Callers repaint once this settles, which is when a missing native retouch patch arrives.
+  return native ? Promise.all([redraw.pending, native]) : redraw.pending
 }
 
 function hexToRgb(hex) {
@@ -562,7 +564,13 @@ export async function exportPage(page, format) {
   return new Blob([psd], { type: "image/vnd.adobe.photoshop" })
 }
 
-export function textOverflows(page, box, context = document.createElement("canvas").getContext("2d")) {
+let sharedMeasureContext = null
+function measureContext() {
+  if (!sharedMeasureContext) sharedMeasureContext = document.createElement("canvas").getContext("2d")
+  return sharedMeasureContext
+}
+
+export function textOverflows(page, box, context = measureContext()) {
   const g = geometry(context, box, page.image.naturalWidth, page.image.naturalHeight)
   if (g.vertical) {
     const maxColHeight = Math.max(...g.columns.map((column) => column.length)) * g.lineHeight
@@ -576,6 +584,6 @@ export function textOverflows(page, box, context = document.createElement("canva
 }
 
 export function autoFitBox(page, box) {
-  const context = document.createElement("canvas").getContext("2d")
+  const context = measureContext()
   return fitBoxFontSize(page, box, (currentPage, candidate) => textOverflows(currentPage, candidate, context))
 }

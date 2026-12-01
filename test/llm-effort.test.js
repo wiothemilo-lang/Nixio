@@ -29,7 +29,7 @@ async function captureBody(settings) {
   return bodies[0]
 }
 
-const openAi = { provider: "openai", baseUrl: "http://localhost:11434/v1", llmModel: "qwen2.5:7b" }
+const openAi = { provider: "openai", baseUrl: "http://localhost:11434/v1", llmModel: "gpt-5" }
 
 test("an OpenAI-compatible request carries the chosen reasoning effort", async () => {
   const body = await captureBody({ ...openAi, effort: "high" })

@@ -75,8 +75,19 @@ function projectStroke(stroke) {
   if (!["erase", "restore"].includes(stroke?.mode) || !inRange(stroke.size, .00001, 200) ||
       !Array.isArray(stroke.points) || !stroke.points.length ||
       !stroke.points.every((point) => isFraction(point?.x) && isFraction(point.y))) throw invalidProject()
-  return { mode: stroke.mode, size: stroke.size, points: stroke.points.map(({ x, y }) => ({ x, y })) }
+  const wand = stroke.wand
+  if (wand !== undefined && (!Number.isInteger(wand?.tolerance) || wand.tolerance < 0 || wand.tolerance > 255 ||
+      typeof wand.contiguous !== "boolean" || (wand.invert !== undefined && typeof wand.invert !== "boolean"))) throw invalidProject()
+  return {
+    mode: stroke.mode, size: stroke.size, points: stroke.points.map(({ x, y }) => ({ x, y })),
+    ...(wand && { wand: {
+      tolerance: wand.tolerance, contiguous: wand.contiguous, ...(wand.invert && { invert: true }),
+    } }),
+  }
 }
+
+export const cleanupFeatherLimit = 32
+export const cleanupExpandLimit = 8
 
 // The stamp an incremental box job leaves behind: which source line the text came from, which
 // glossary pairs applied, and the digest of every other input. It has to survive a save exactly,
@@ -94,9 +105,10 @@ function projectStamp(stamp) {
 }
 
 function projectBox(box) {
-  const { text, cleanup = false, cleanupMode = "auto", originalBox, cleanupRect, cleanupStrokes, cleanupExpand = 0, translationStamp } = box ?? {}
+  const { text, cleanup = false, cleanupMode = "auto", originalBox, cleanupRect, cleanupStrokes, cleanupExpand = 0, cleanupFeather = 0, translationStamp } = box ?? {}
   if (!isText(text) || typeof cleanup !== "boolean" || !["auto", "content-aware"].includes(cleanupMode) ||
-      !Number.isInteger(cleanupExpand) || Math.abs(cleanupExpand) > 8 ||
+      !Number.isInteger(cleanupExpand) || Math.abs(cleanupExpand) > cleanupExpandLimit ||
+      !Number.isInteger(cleanupFeather) || cleanupFeather < 0 || cleanupFeather > cleanupFeatherLimit ||
       (cleanupStrokes !== undefined && !Array.isArray(cleanupStrokes))) throw invalidProject()
   const stamp = projectStamp(translationStamp)
   return {
@@ -105,6 +117,7 @@ function projectBox(box) {
     ...(originalBox && { originalBox: rectangle(originalBox) }),
     ...(cleanupRect && { cleanupRect: rectangle(cleanupRect) }),
     ...(cleanupExpand !== 0 && { cleanupExpand }),
+    ...(cleanupFeather !== 0 && { cleanupFeather }),
     ...(cleanupStrokes && { cleanupStrokes: cleanupStrokes.map(projectStroke) }),
     ...(stamp && { translationStamp: stamp }),
   }

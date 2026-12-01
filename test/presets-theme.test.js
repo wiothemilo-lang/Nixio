@@ -11,7 +11,44 @@ import {
   serializePresetsJson,
   validatePreset,
 } from "../src/presets.js"
-import { applyTheme, loadTheme, normalizeTheme, saveTheme, THEME_STORAGE_KEY } from "../src/theme.js"
+import {
+  applyTheme,
+  loadTheme,
+  loadThemePreference,
+  nextThemePreference,
+  normalizeTheme,
+  normalizeThemePreference,
+  resolveTheme,
+  saveTheme,
+  saveThemePreference,
+  THEME_STORAGE_KEY,
+  watchSystemTheme,
+} from "../src/theme.js"
+
+test("the theme preference is dark, light or system and system follows the OS setting", () => {
+  const map = new Map()
+  const storage = { getItem: (key) => map.get(key) ?? null, setItem: (key, value) => map.set(key, String(value)) }
+  const prefersDark = (matches) => () => ({ matches, addEventListener() {}, removeEventListener() {} })
+  assert.equal(normalizeThemePreference("sepia"), "system")
+  assert.equal(loadThemePreference(storage), "system", "no stored choice follows the system")
+  assert.equal(resolveTheme("system", prefersDark(true)), "dark")
+  assert.equal(resolveTheme("system", prefersDark(false)), "light")
+  assert.equal(resolveTheme("light", prefersDark(true)), "light")
+  assert.equal(saveThemePreference("system", storage), "system")
+  assert.equal(storage.getItem(THEME_STORAGE_KEY), "system")
+  assert.deepEqual(["dark", "light", "system"].map(nextThemePreference), ["light", "system", "dark"])
+  let seen = null
+  const listeners = []
+  const stop = watchSystemTheme((theme) => { seen = theme }, () => ({
+    matches: true,
+    addEventListener: (_type, handler) => listeners.push(handler),
+    removeEventListener: () => listeners.pop(),
+  }))
+  listeners[0]()
+  assert.equal(seen, "dark")
+  stop()
+  assert.equal(listeners.length, 0)
+})
 
 function memoryStorage() {
   const map = new Map()
@@ -105,9 +142,10 @@ test("theme helpers normalize, persist, and apply dark/light mode to DOM", () =>
   }
   applyTheme("dark", fakeDoc)
   assert.equal(fakeDoc.documentElement.dataset.theme, "dark")
-  assert.equal(metaContent, "#0e1013")
+  // The browser chrome colour follows the IDE title bar of the redesigned shell.
+  assert.equal(metaContent, "#18181b")
 
   applyTheme("light", fakeDoc)
   assert.equal(fakeDoc.documentElement.dataset.theme, "light")
-  assert.equal(metaContent, "#111418")
+  assert.equal(metaContent, "#f3f3f5")
 })
