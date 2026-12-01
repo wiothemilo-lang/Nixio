@@ -2,7 +2,7 @@
 
 Công cụ biên tập, xóa chữ (redraw), OCR, dịch thuật và dàn thoại truyện tranh/manga chạy trên **trình duyệt Web** và **ứng dụng Desktop (Electron + lõi xử lý ảnh C#/.NET 10 tự chứa)**.
 
-Nixio là dự án độc lập, lấy cảm hứng từ Lilyzono nhưng đã được thiết kế lại và triển khai khác hoàn toàn; mã nguồn, thuật toán và giao diện hiện tại do Nixio tự xây dựng. Lõi phục hồi kết cấu dùng **Multi-Scale PatchMatch** nhận biết cấu trúc nét, **SIMD `Vector<float>`** và **Poisson Seamless Blending** đa luồng; **Trợ lý AI Agent Harness v3** được tối ưu từ ý tưởng của DeepSeek Harness. Bản hiện tại trên `main` bổ sung bộ nhớ dịch, dịch tăng dần, QA triage, mẫu dự án, hồ sơ xuất theo nền tảng, kế toán token/chi phí, kho khóa hệ điều hành và giao diện vi/en/ja. Xem thêm [DESIGN.md](DESIGN.md), [docs/architecture.md](docs/architecture.md) (kiến trúc RPC, máy trạng thái, ranh giới tin cậy IPC), [docs/i18n.md](docs/i18n.md) (catalogue giao diện, thêm ngôn ngữ) và [native/README.md](native/README.md).
+Nixio là dự án độc lập, lấy cảm hứng từ Lilyzono; workspace theo hướng IDE lấy cảm hứng từ Cursor, Agent Harness v3 phát triển từ ý tưởng DeepSeek Harness, còn một số thuật toán ảnh được triển khai clean-room theo hướng tiếp cận của PhotoCraft và các công trình được dẫn trong mã. Đây là các thành phần tích hợp trong Nixio, không phải ba ứng dụng hay một PhotoCraft SDK được nhúng. Lõi phục hồi kết cấu dùng **Multi-Scale PatchMatch** nhận biết cấu trúc nét, **SIMD `Vector<float>`** và **Poisson Seamless Blending** đa luồng; **Trợ lý AI Agent Harness v3** được tối ưu từ ý tưởng của DeepSeek Harness. Bản hiện tại trên `main` bổ sung bộ nhớ dịch, dịch tăng dần, QA triage, mẫu dự án, hồ sơ xuất theo nền tảng, kế toán token/chi phí, kho khóa hệ điều hành và giao diện vi/en/ja. Xem thêm [DESIGN.md](DESIGN.md), [docs/architecture.md](docs/architecture.md) (kiến trúc RPC, máy trạng thái, ranh giới tin cậy IPC), [docs/i18n.md](docs/i18n.md) (catalogue giao diện, thêm ngôn ngữ) và [native/README.md](native/README.md).
 
 ---
 
@@ -33,6 +33,25 @@ Nixio là dự án độc lập, lấy cảm hứng từ Lilyzono nhưng đã đ
 | Xuất tệp | PNG, PSD lớp chữ (kèm Photoshop Layer Style `stroke`/`dropShadow`), PSD lớp ảnh, ZIP theo hồ sơ nền tảng (chia mảnh + `manifest.json`) | Như Web + dựng trang và mã hóa PNG trực tiếp bằng C# kèm bảng Tác vụ tiến độ & Hủy |
 
 ---
+
+## Workspace, Harness và xử lý ảnh thống nhất
+
+Workspace lấy cảm hứng từ Cursor là **lớp trình bày và tương tác**: explorer và tab mở trang truyện, canvas là vùng biên tập, vùng chọn là khung thoại, QA là chẩn đoán dịch/dàn chữ. **DeepSeek-inspired Harness v3** hiện có vẫn điều phối hội thoại, kế hoạch, kiểm tra tham số tool, giới hạn, review và replay; không có chatbot hay pipeline AI song song chỉ dành cho giao diện mới. **Lớp xử lý ảnh** vẫn dùng renderer và các thuật toán hiện có: PatchMatch/Poisson C# clean-room lấy cảm hứng từ PhotoCraft, cùng cọ retouch, magic wand, rank filter, mask cleanup và xử lý tông trang trong các module Nixio. Bản Web giữ các đường Canvas/Worker JS riêng đang có; không mặc định có chất lượng hay thuật toán native giống Desktop.
+
+### Agent biết và làm được gì?
+
+- `get_project_state`, `list_chapter_pages`, `list_boxes`, `search_chapter_text`, `query_terminology` và `read_script_excerpt` đọc bối cảnh dự án/chương, khung thoại, bản dịch và thuật ngữ. `inspect_page_image` là tool xem ảnh trang hoặc crop quanh khung qua đường capture hiện có, không phải tool OCR.
+- `inspect_editor_state` chỉ đọc metadata canvas/trang, khung đang chọn, layer và cleanup mask của khung: tối đa 24 layer, 12 khung chọn và 12 vùng cleanup, kèm tổng số và cờ cắt ngắn. Tool báo kích thước ảnh, khả năng còn raw gốc trong phiên, độ hiện/opacity và số nét retouch; không trả buffer pixel, tọa độ từng nét mask, tệp, đường dẫn hay handle native. Layer hiện tại chỉ có `cleanup`, `retouch`, `text`; chưa hỗ trợ khóa layer, bitmap layer tùy ý hoặc hệ mask tổng quát.
+- Tool sửa hiện có như `update_box`, `create_box`, `delete_box`, `replace_box_text_exact`, `replace_chapter_text`, `autofit_page`, `align_boxes`, `distribute_boxes`, `apply_style_preset`, `update_glossary` đề xuất thay đổi trên dữ liệu dự án. Không có tool Agent chạy OCR, vẽ nét retouch, tạo mask tùy ý hay gọi mọi operation ảnh native. OCR Desktop, cọ và xử lý raw vẫn là các thao tác biên tập riêng hiện có.
+- Controller truyền hook lịch sử chỉ đọc với tối đa 20 mốc gần nhất; đây không phải quyền đọc snapshot ảnh hay quyền nhảy/ghi lại lịch sử qua Agent. Catalogue tool hiện chưa đăng ký tool đọc lịch sử riêng; không coi một hook được truyền vào là một khả năng Agent đã gọi được.
+
+### Review trực quan và tránh ghi đè chỉnh sửa tay
+
+Luồng sửa có review là **yêu cầu → xác định ngữ cảnh → lập kế hoạch khi cần → tool chạy trên bản nháp → preview → áp dụng/từ chối → lịch sử**. Bản nháp sao chép dữ liệu chỉnh sửa nhưng dùng chung ảnh/File/URL hiện có. Preview theo trang dùng chính `drawPage` của canvas, một canvas luân phiên **Hiện tại / Đề xuất**, không phải ảnh render giả hay engine mới; cleanup bất đồng bộ được đợi rồi vẽ lại với số lượt giới hạn. Preview không áp dụng thay đổi; đóng sẽ giải phóng canvas và tham chiếu trang. Nội dung glossary vẫn review bằng diff chữ, không biến thành lớp ảnh.
+
+Trước khi áp dụng hoặc dựng preview, Nixio chốt form đang sửa và kiểm tra project cùng giá trị gốc của từng thay đổi. Nếu người dùng đã đổi trường đó, xóa khung hoặc đổi nội dung khung sắp bị xóa, thay đổi xung đột không được âm thầm ghi đè; các thay đổi hợp lệ khác vẫn có thể được áp dụng. Mỗi lượt áp dụng vào lịch sử dùng token của đúng hành động. Nút hoàn tác AI chỉ chạy khi token vẫn là hành động mới nhất trong cùng phiên lịch sử và không có chỉnh sửa chờ, gesture hay tác vụ bận; nếu có chỉnh sửa sau đó hoặc lịch sử đã di chuyển, nó **từ chối** thay vì hoàn tác nhầm công việc mới.
+
+**Giới hạn raw gốc:** sau xử lý raw, `originalFile`/`originalImage`/`originalUrl` giữ bản scan trước xử lý trong **phiên đang mở** để so sánh và dùng lại nguồn. `.khungthoai` và snapshot tự lưu chỉ lưu ảnh trang hiện tại, không lưu riêng raw gốc hay toàn bộ lịch sử Undo/Redo. Đóng/mở lại dự án không bảo đảm lấy lại raw trước xử lý; cần giữ tệp scan nguồn riêng. Preview và Undo không thay đổi giới hạn này.
 
 ## Cài đặt bản phát hành chính thức (Windows, macOS & Linux)
 
