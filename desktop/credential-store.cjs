@@ -9,6 +9,8 @@ const CREDENTIAL_DIRECTORY = "credentials"
 // Lowercase, separator-free handles make traversal, absolute paths and hidden files impossible.
 const PROVIDER_PATTERN = /^[a-z][a-z0-9-]{0,31}$/
 const MAX_SECRET_LENGTH = 8192
+// OAuth session records hold three JWTs; encrypted and base64-encoded they still fit MAX_RECORD_BYTES.
+const MAX_OAUTH_SECRET_LENGTH = 32 * 1024
 const MAX_RECORD_BYTES = 64 * 1024
 const FILE_SYSTEM_METHODS = ["chmod", "mkdir", "readFile", "readdir", "rename", "unlink", "writeFile"]
 
@@ -93,8 +95,8 @@ class CredentialStoreError extends Error {
 const credentialError = (code) => new CredentialStoreError(code)
 const corruptRecord = () => credentialError(CREDENTIAL_CODES.CORRUPT)
 
-function assertSecret(secret) {
-  if (typeof secret !== "string" || secret.length < 1 || secret.length > MAX_SECRET_LENGTH ||
+function assertSecret(secret, maxLength = MAX_SECRET_LENGTH) {
+  if (typeof secret !== "string" || secret.length < 1 || secret.length > maxLength ||
     secret !== secret.trim() || /[\u0000-\u001f\u007f]/.test(secret)) {
     throw credentialError(CREDENTIAL_CODES.INVALID_SECRET)
   }
@@ -104,14 +106,29 @@ function assertSecret(secret) {
 // `new CredentialStore({ userData: app.getPath("userData"), safeStorage })`. Secrets are never
 // cached: every read decrypts, and the plaintext only lives in the caller's local variable.
 class CredentialStore {
-  constructor({ userData, safeStorage, platform = process.platform, fileSystem = nativeFileSystem } = {}) {
+  constructor({
+    userData,
+    safeStorage,
+    platform = process.platform,
+    fileSystem = nativeFileSystem,
+    directoryName = CREDENTIAL_DIRECTORY,
+    maxSecretLength = MAX_SECRET_LENGTH,
+  } = {}) {
     if (typeof userData !== "string" || !userData || !path.isAbsolute(userData)) {
       throw new TypeError("CredentialStore needs an absolute userData directory.")
+    }
+    // A second store (OAuth sessions) lives in its own directory so the API-key listing never sees it.
+    if (typeof directoryName !== "string" || !PROVIDER_PATTERN.test(directoryName)) {
+      throw new TypeError("CredentialStore needs a plain directory name.")
+    }
+    if (!Number.isInteger(maxSecretLength) || maxSecretLength < 1 || maxSecretLength > MAX_OAUTH_SECRET_LENGTH) {
+      throw new TypeError("CredentialStore secret limit is out of range.")
     }
     for (const method of FILE_SYSTEM_METHODS) {
       if (typeof fileSystem?.[method] !== "function") throw new TypeError(`CredentialStore fileSystem is missing ${method}().`)
     }
-    this.directory = path.join(userData, CREDENTIAL_DIRECTORY)
+    this.directory = path.join(userData, directoryName)
+    this.maxSecretLength = maxSecretLength
     this.safeStorage = safeStorage
     this.platform = platform
     this.fileSystem = fileSystem
@@ -143,7 +160,7 @@ class CredentialStore {
   async save(provider, secret) {
     return this.enqueue(async () => {
       const file = this.recordPath(provider)
-      assertSecret(secret)
+      assertSecret(secret, this.maxSecretLength)
       // The secret is checked and protection is proven before the secret reaches native code.
       await this.assertProtected()
       await this.writeRecord(file, await this.encrypt(secret))

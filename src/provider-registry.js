@@ -27,10 +27,24 @@ import { geminiEffort, isDeepSeekThinkingModel, openAiChatOptions } from "./reas
 import { callProvider, providerCredentialsInMain, validateEndpointUrl } from "./provider-bridge.js"
 import { parseRetryAfterMs } from "./llm-retry.js"
 import { repairJson } from "./json-repair.js"
+import {
+  ANTHROPIC_DEFAULT_MODEL,
+  MODEL_ID_PATTERN,
+  anthropicTools,
+  createAnthropicStreamDecoder,
+  createResponsesStreamDecoder,
+  decodeAnthropicMessage,
+  responsesTools,
+  toAnthropicRequest,
+  toResponsesRequest,
+} from "./provider-formats.js"
 
 export const PROVIDER_SHAPES = Object.freeze({
   gemini: Object.freeze({ endpointKind: "fixed", pruneShape: "gemini" }),
   openai: Object.freeze({ endpointKind: "user", pruneShape: "openai" }),
+  // Both keep their thread in the OpenAI chat shape and convert at send time, so they prune like it.
+  anthropic: Object.freeze({ endpointKind: "fixed", pruneShape: "openai" }),
+  responses: Object.freeze({ endpointKind: "fixed", pruneShape: "openai" }),
 })
 
 export const ENDPOINT_KINDS = Object.freeze(["fixed", "user"])
@@ -747,7 +761,230 @@ const openAiProvider = {
   conversation: { pruneShape: "openai", createThread: createOpenAiThread },
 }
 
-export const providerRegistry = createProviderRegistry([geminiProvider, openAiProvider], { fallbackId: "gemini" })
+// Anthropic Messages API with the user's own Console API key (API billing). Claude.ai / Claude Pro or
+// Max sign-in is deliberately absent: Anthropic does not allow third-party apps to use it.
+const anthropicCredential = Object.freeze({
+  required: true,
+  message: "Hãy nhập khóa API Anthropic ở mục Nhà cung cấp AI.",
+  vaultMessage: "Chưa có khóa API Anthropic trong kho bảo mật. Hãy lưu khóa ở mục Nhà cung cấp AI.",
+  field: "anthropic-key",
+})
+const anthropicCapabilities = Object.freeze({ tools: true, stream: true, vision: true })
+const ANTHROPIC_MAX_TOKENS = 16000
+
+export function anthropicModel(settings) {
+  const model = String(settings?.anthropicModel || "").trim()
+  return MODEL_ID_PATTERN.test(model) ? model : ANTHROPIC_DEFAULT_MODEL
+}
+
+export function chatGptModel(settings) {
+  const model = String(settings?.chatgptModel || "").trim()
+  return MODEL_ID_PATTERN.test(model) ? model : ""
+}
+
+function providerStatusError(label, response, hint) {
+  const err = new Error(`${label} trả lỗi ${response.status}. ${hint}`)
+  err.status = response.status
+  err.retryAfterMs = parseRetryAfterMs(response.headers?.get?.("retry-after"))
+  return err
+}
+
+async function readJsonEvents(body, decoder) {
+  await readSseEvents(body, (raw) => {
+    let event
+    try { event = JSON.parse(raw) } catch { return }
+    decoder.push(event)
+  })
+  return decoder.result()
+}
+
+async function callAnthropicStep({ settings, thread, toolDefs, signal, stream = false, onDelta }) {
+  const model = anthropicModel(settings)
+  const { system, messages } = toAnthropicRequest(thread.request().messages)
+  const body = {
+    model,
+    max_tokens: ANTHROPIC_MAX_TOKENS,
+    ...(system && { system }),
+    messages,
+    ...(toolDefs.length && { tools: anthropicTools(toolDefs) }),
+    ...(stream && { stream: true }),
+  }
+  const response = await callProvider({ provider: "anthropic", payload: body, key: settings.anthropicKey, stream, signal, timeoutMs: 300000 })
+  if (!response.ok) throw providerStatusError("Anthropic", response, "Kiểm tra khóa API, model và hạn mức tài khoản Anthropic.")
+  const contentType = String(response.headers?.get?.("content-type") || "").toLowerCase()
+  const decoded = stream && contentType.includes("text/event-stream") && typeof response.body?.getReader === "function"
+    ? await readJsonEvents(response.body, createAnthropicStreamDecoder(onDelta))
+    : decodeAnthropicMessage(await response.json())
+  if (decoded.error) throw Object.assign(new Error("Anthropic báo lỗi khi đang trả lời (" + decoded.error.code + ")."), { status: 529 })
+  return {
+    rawMessage: { role: "assistant", content: decoded.text, anthropic_content: decoded.raw },
+    text: decoded.text.trim(),
+    thought: decoded.thought.trim(),
+    toolCalls: decoded.toolCalls,
+    usage: decoded.usage,
+    emptyResponse: !decoded.text && !decoded.thought && !decoded.toolCalls.length && decoded.stopReason !== "refusal",
+  }
+}
+
+const chatGptCredential = Object.freeze({
+  required: false,
+  message: "",
+  vaultMessage: "Chưa đăng nhập ChatGPT. Hãy bấm “Tiếp tục với ChatGPT” ở mục Nhà cung cấp AI.",
+  field: "chatgpt-model",
+})
+const chatGptCapabilities = Object.freeze({ tools: true, stream: true, vision: true })
+
+// Usage-limit and eligibility codes from the ChatGPT plan route; the UI links to ChatGPT usage settings.
+export const CHATGPT_USAGE_URL = "https://chatgpt.com/settings/usage"
+
+export function chatGptFailureError(failure) {
+  const code = String(failure?.code || "response_failed")
+  const err = new Error(code.startsWith("subscription_sharing_usage_limit")
+    ? "Đã chạm giới hạn dùng gói ChatGPT. Xem và quản lý mức dùng tại " + CHATGPT_USAGE_URL
+    : "ChatGPT không hoàn tất câu trả lời (" + code + ").")
+  err.code = code
+  // Temporary availability codes may be retried with backoff; everything else stops the turn.
+  if (code === "subscription_sharing_usage_unavailable" || code === "subscription_sharing_user_unavailable") err.status = 503
+  return err
+}
+
+async function callChatGptStep({ settings, thread, toolDefs, signal, onDelta }) {
+  const model = chatGptModel(settings)
+  if (!model) throw new Error("Hãy chọn model ChatGPT ở mục Nhà cung cấp AI.")
+  const { instructions, input } = toResponsesRequest(thread.request().messages)
+  const body = {
+    model,
+    ...(instructions && { instructions }),
+    input,
+    ...(toolDefs.length && { tools: responsesTools(toolDefs), tool_choice: "auto" }),
+    store: false,
+    stream: true,
+  }
+  // The plan route only streams, so a non-streaming harness call still consumes the stream here.
+  const response = await callProvider({ provider: "chatgpt", payload: body, stream: true, signal, timeoutMs: 600000 })
+  if (!response.ok) {
+    if (response.status === 429) throw Object.assign(chatGptFailureError({ code: "subscription_sharing_usage_limit_exceeded" }), { status: 429 })
+    throw providerStatusError("ChatGPT", response, "Kiểm tra đăng nhập ChatGPT và model đã chọn.")
+  }
+  const decoded = await readJsonEvents(response.body, createResponsesStreamDecoder(onDelta))
+  if (decoded.failure) throw chatGptFailureError(decoded.failure)
+  if (!decoded.completed) throw Object.assign(new Error("Luồng trả lời ChatGPT bị ngắt trước khi hoàn tất."), { status: 503 })
+  return {
+    rawMessage: { role: "assistant", content: decoded.text },
+    text: decoded.text.trim(),
+    thought: decoded.thought.trim(),
+    toolCalls: decoded.toolCalls,
+    usage: decoded.usage,
+    emptyResponse: !decoded.text && !decoded.toolCalls.length,
+  }
+}
+
+// Anthropic and ChatGPT keep the OpenAI chat thread; the assistant turn additionally carries what
+// each API needs to replay it (Anthropic thinking blocks, Responses tool namespaces).
+function createConvertedThread({ history, systemPrompt, userText }) {
+  const thread = createOpenAiThread({ settings: null, history, systemPrompt, userText })
+  const appendAssistant = thread.appendAssistant
+  thread.appendAssistant = (reply) => {
+    appendAssistant(reply)
+    const message = thread.messages[thread.messages.length - 1]
+    if (Array.isArray(reply.rawMessage?.anthropic_content)) message.anthropic_content = reply.rawMessage.anthropic_content
+    message.tool_calls.forEach((call, index) => {
+      const namespace = reply.toolCalls[index]?.namespace
+      if (namespace) call.namespace = namespace
+    })
+  }
+  return thread
+}
+
+function prepareAnthropicCredential(settings, { vaultKeys, readField }) {
+  if (vaultKeys) return settings
+  const key = readField(anthropicCredential.field)
+  if (!key) throw new Error(anthropicCredential.message)
+  return { ...settings, anthropicKey: key }
+}
+
+function prepareChatGptCredential(settings, { vaultKeys }) {
+  if (!vaultKeys) throw new Error("Đăng nhập ChatGPT chỉ dùng được trong ứng dụng desktop.")
+  if (!chatGptModel(settings)) throw new Error("Hãy chọn model ChatGPT ở mục Nhà cung cấp AI.")
+  return settings
+}
+
+const anthropicProvider = {
+  id: "anthropic",
+  label: "Anthropic",
+  shape: "anthropic",
+  endpoint: { kind: "fixed", host: "api.anthropic.com" },
+  credential: anthropicCredential,
+  models: { resolve: (settings) => [anthropicModel(settings)] },
+  capabilities: anthropicCapabilities,
+  labels: {
+    agent: (settings) => `Claude (${anthropicModel(settings)})`,
+    badge: (settings) => `Anthropic (${anthropicModel(settings)})`,
+  },
+  prepareCredential: prepareAnthropicCredential,
+  callStep: callAnthropicStep,
+  conversation: { pruneShape: "openai", createThread: createConvertedThread },
+}
+
+const chatGptProvider = {
+  id: "chatgpt",
+  label: "ChatGPT",
+  shape: "responses",
+  endpoint: { kind: "fixed", host: "api.openai.com" },
+  credential: chatGptCredential,
+  models: { resolve: (settings) => [chatGptModel(settings)].filter(Boolean) },
+  capabilities: chatGptCapabilities,
+  labels: {
+    agent: (settings) => `ChatGPT (${chatGptModel(settings) || "?"})`,
+    badge: (settings) => `ChatGPT · ${chatGptModel(settings) || "?"}`,
+  },
+  prepareCredential: prepareChatGptCredential,
+  callStep: callChatGptStep,
+  conversation: { pruneShape: "openai", createThread: createConvertedThread },
+}
+
+// One-shot text completion for the translation adapters, so every provider translates with the
+// same prompts. Returns the text, normalized usage and whether the answer was cut short.
+export async function completeProviderText({ settings, messages, signal, maxTokens = 8192 }) {
+  if (settings?.provider === "anthropic") {
+    const { system, messages: turns } = toAnthropicRequest(messages)
+    const model = anthropicModel(settings)
+    const response = await callProvider({
+      provider: "anthropic",
+      payload: { model, max_tokens: maxTokens, ...(system && { system }), messages: turns },
+      key: settings.anthropicKey,
+      signal,
+      timeoutMs: 300000,
+    })
+    if (!response.ok) throw providerStatusError("Anthropic", response, "Kiểm tra khóa API, model và hạn mức tài khoản Anthropic.")
+    const decoded = decodeAnthropicMessage(await response.json())
+    return { model, text: decoded.text, usage: decoded.usage, truncated: decoded.stopReason === "max_tokens" }
+  }
+  if (settings?.provider === "chatgpt") {
+    const model = chatGptModel(settings)
+    if (!model) throw new Error("Hãy chọn model ChatGPT ở mục Nhà cung cấp AI.")
+    const { instructions, input } = toResponsesRequest(messages)
+    const response = await callProvider({
+      provider: "chatgpt",
+      payload: { model, ...(instructions && { instructions }), input, store: false, stream: true },
+      stream: true,
+      signal,
+      timeoutMs: 600000,
+    })
+    if (!response.ok) {
+      if (response.status === 429) throw Object.assign(chatGptFailureError({ code: "subscription_sharing_usage_limit_exceeded" }), { status: 429 })
+      throw providerStatusError("ChatGPT", response, "Kiểm tra đăng nhập ChatGPT và model đã chọn.")
+    }
+    const decoded = await readJsonEvents(response.body, createResponsesStreamDecoder())
+    if (decoded.failure?.code === "incomplete:max_output_tokens") return { model, text: decoded.text, usage: decoded.usage, truncated: true }
+    if (decoded.failure) throw chatGptFailureError(decoded.failure)
+    if (!decoded.completed) throw Object.assign(new Error("Luồng trả lời ChatGPT bị ngắt trước khi hoàn tất."), { status: 503 })
+    return { model, text: decoded.text, usage: decoded.usage, truncated: false }
+  }
+  throw new Error("completeProviderText only handles anthropic and chatgpt.")
+}
+
+export const providerRegistry = createProviderRegistry([geminiProvider, openAiProvider, anthropicProvider, chatGptProvider], { fallbackId: "gemini" })
 
 export function resolveProvider(settingsOrId) {
   return providerRegistry.resolve(settingsOrId)
