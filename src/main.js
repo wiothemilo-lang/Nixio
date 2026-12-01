@@ -3,6 +3,7 @@ import { applyPageTone } from "./page-tone.js"
 import { normalizeEffort } from "./reasoning-effort.js"
 import { autoFitBox, clamp, drawPage, makeBox, scanSourceImage, textOverflows } from "./canvas.js"
 import { filenameStem, groupDialogue, isImageFile, readDialogueFile, saveFile } from "./io.js"
+import { isPsdFile, psdHeader, readPsdPage } from "./psd-import.js"
 import { setupLibrary } from "./library.js"
 import { matchDialogue, overlapScore, toCoordinates, toRectangle } from "./placement.js"
 import { cleanupFeatherLimit, projectPageLimit as pageLimit, projectSettingIds, projectStyle } from "./project.js"
@@ -72,6 +73,7 @@ import { setupLayers } from "./controllers/layers.js"
 import { setupGestures } from "./controllers/gestures.js"
 import { setupShortcuts } from "./controllers/shortcuts.js"
 import { setupChat } from "./controllers/chat.js"
+import { setupAgentPreview } from "./controllers/agent-preview.js"
 import { setupUsage } from "./controllers/usage.js"
 import { setupReplay } from "./controllers/replay.js"
 import { setupLocale } from "./controllers/locale.js"
@@ -1939,6 +1941,23 @@ async function openImage(file) {
   }
 }
 
+// A PSD becomes a normal page: the flattened PNG is the page image and its text layers become boxes.
+// The PSD itself is not kept, so re-importing is the only way back to its layers.
+async function openPsdPage(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  psdHeader(bytes)
+  const { readPsd } = await import("ag-psd")
+  const { width, height, imageData, boxes, textBaked } = readPsdPage(bytes, { readPsd })
+  const canvas = document.createElement("canvas")
+  canvas.width = width
+  canvas.height = height
+  canvas.getContext("2d").putImageData(new ImageData(imageData.data, width, height), 0, 0)
+  const page = await openImage(await canvasPageFile(canvas, `${filenameStem(file.name)}.png`))
+  page.boxes = boxes.map((box) => ({ id: crypto.randomUUID(), ...box }))
+  for (const box of page.boxes) registerFontName(box.font)
+  return { page, textBaked }
+}
+
 async function importPages(files, { signal, requireAll = false } = {}) {
   if (projectBusy() || signal?.aborted) return []
   commitLiveFormCheckpoint()
@@ -1946,14 +1965,24 @@ async function importPages(files, { signal, requireAll = false } = {}) {
   syncProjectActions()
   const loaded = []
   const rejected = []
+  const psd = { pages: 0, boxes: 0, flattened: false }
   try {
     for (const file of files) {
-      if (state.pages.length + loaded.length >= pageLimit || !isImageFile(file)) {
+      const isPsd = isPsdFile(file)
+      if (state.pages.length + loaded.length >= pageLimit || (!isPsd && !isImageFile(file))) {
         rejected.push(file.name)
         continue
       }
       try {
-        loaded.push(await openImage(file))
+        if (isPsd) {
+          const { page, textBaked } = await openPsdPage(file)
+          loaded.push(page)
+          psd.pages++
+          psd.boxes += page.boxes.length
+          psd.flattened ||= textBaked && page.boxes.length > 0
+        } else {
+          loaded.push(await openImage(file))
+        }
       } catch {
         rejected.push(file.name)
       }
@@ -1968,6 +1997,8 @@ async function importPages(files, { signal, requireAll = false } = {}) {
     else render()
     if (rejected.length) {
       status(msg("status.images.addedSkipped", { added: loaded.length, skipped: rejected.length }), true)
+    } else if (psd.pages) {
+      status(msg(psd.flattened ? "status.psd.importedFlattened" : "status.psd.imported", { pages: psd.pages, boxes: psd.boxes }))
     } else if (loaded.length) {
       status(msg("status.images.added", { count: loaded.length }))
     }
@@ -2794,6 +2825,7 @@ const exportUi = setupExports({
   changed: () => projects.changed(),
 })
 syncExportProfileSummary = exportUi.syncProfileSummary
+const agentPreview = setupAgentPreview({ byId, t, drawPage, projectBusy, currentProjectId: () => state.projectId })
 chat = setupChat({
   ...shared,
   readEffort: () => normalizeEffort(effortSelect.value),
@@ -2805,7 +2837,9 @@ chat = setupChat({
   onSkillChange: syncTranslationActions,
   registerFontName,
   renderFontOptions,
-  restoreHistory,
+  undoAction: undoCleanupAction,
+  previewReview: agentPreview.open,
+  readEditorHistory: () => history.entries().slice(-20),
   usageLedger,
   replay,
   translationMemory,
