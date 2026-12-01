@@ -8,6 +8,15 @@ export function despeckleRadius(value) {
   return Number.isFinite(radius) ? Math.min(Math.max(Math.round(radius), 0), despeckleRadiusLimit) : 0
 }
 
+// The dialog's strength control is a percentage. `Number(undefined)` and `Number("")` are numbers
+// rather than nullish values, so a field that is missing or empty has to be recognised here: a NaN
+// strength reaches `cleanRawPixels` and turns the whole page into NaN pixels.
+export function cleanupStrengthPercent(value, fallback = 70) {
+  if (value === undefined || value === null || value === "") return fallback
+  const percent = Number(value)
+  return Number.isFinite(percent) ? percent : fallback
+}
+
 // Optional median pass for dust and scanner speckle. It runs last, on the output of any engine
 // (the native worker does not know it), and radius 0 returns the input result untouched.
 export function despeckleResult(result, width, height, radius) {

@@ -180,3 +180,18 @@ test("deleting the endpoint being edited removes it but keeps the sidebar values
     restore()
   }
 })
+
+test("refresh mirrors Gemini models added by the editable catalogue", () => {
+  const { bar, elements, restore } = setup()
+  try {
+    const model = "gemini-custom"
+    elements.get("gemini-model").options.push({ value: model, cloneNode() { return { value: model } } })
+    elements.get("gemini-model").value = model
+    bar.refresh()
+    const picker = elements.get("chat-model-gemini")
+    assert.ok(picker.children.some((option) => option.value === model))
+    assert.equal(picker.value, model)
+  } finally {
+    restore()
+  }
+})

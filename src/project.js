@@ -334,7 +334,9 @@ export async function readProject(file) {
   const pages = project.pages.map(({ name, type, size, ...page }) => {
     const bytes = file.slice(offset, offset + size)
     offset += size
-    return { ...page, file: new File([bytes], name, { type }) }
+    // `name` stays on the page: every page the editor builds carries one, and leaving it out made
+    // an opened project unsavable (`writeProject` needs it) and page lookups compare undefined.
+    return { ...page, name, file: new File([bytes], name, { type }) }
   })
   return { ...project, pages }
 }

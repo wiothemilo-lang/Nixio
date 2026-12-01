@@ -5,7 +5,6 @@
 // Only names count: prose such as "run `Nixio.exe` after unzipping" and bare suffixes like
 // `.dmg` are skipped, and every artifact Nixio publishes carries its version in its name.
 import { readdir, readFile } from "node:fs/promises"
-import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 const ASSET_NAME = /^[A-Za-z0-9][\w.+-]*\.(exe|zip|dmg|deb|rpm|tar\.gz)$/i

@@ -8,7 +8,13 @@ export function normalizeEffort(value) {
 export function geminiEffort(model, value) {
   const effort = normalizeEffort(value)
   if (!effort) return {}
-  const thinkingConfig = model.startsWith("gemini-2.5-")
+  // Same normalisation as the OpenAI helpers, so a prefixed or differently cased model still lands
+  // on the right field instead of throwing on `undefined.startsWith`.
+  const name = modelName(model)
+  // An unknown model gets no reasoning config at all: a guess the endpoint rejects would fail the
+  // whole call.
+  if (!name) return {}
+  const thinkingConfig = name.startsWith("gemini-2.5-")
     ? { thinkingBudget: geminiThinkingBudgets[effort] }
     : { thinkingLevel: effort }
   return { generationConfig: { thinkingConfig } }

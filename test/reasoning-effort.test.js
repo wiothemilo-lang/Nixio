@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { providerRegistry } from "../src/provider-registry.js"
+import { geminiEffort } from "../src/reasoning-effort.js"
 
 function respondWithCapture(t) {
   const originalFetch = globalThis.fetch
@@ -27,6 +28,18 @@ test("Gemini effort follows the active model including the automatic fallback", 
   assert.deepEqual(bodies[1].generationConfig, { thinkingConfig: { thinkingBudget: 2048 } })
   await ask({ provider: "gemini", key: "test-key", model: "gemini-3.5-flash-lite", effort: "" })
   assert.equal("generationConfig" in bodies[2], false)
+})
+
+test("geminiEffort tolerates a missing model and normalises the model name", () => {
+  assert.deepEqual(geminiEffort(undefined, "high"), {})
+  assert.deepEqual(geminiEffort("", "high"), {})
+  assert.deepEqual(geminiEffort("google/gemini-2.5-pro", "high"), {
+    generationConfig: { thinkingConfig: { thinkingBudget: 8192 } },
+  })
+  assert.deepEqual(geminiEffort("GEMINI-2.5-FLASH", "low"), {
+    generationConfig: { thinkingConfig: { thinkingBudget: 512 } },
+  })
+  assert.deepEqual(geminiEffort("gemini-3.1-flash-lite", ""), {})
 })
 
 test("chat sends effort to supported OpenAI-compatible models and omits it otherwise", async (t) => {

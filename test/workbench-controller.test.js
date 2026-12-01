@@ -133,6 +133,7 @@ function buildShell({ height = 1080, width = 1600, storage = memoryStorage() } =
   const zenItem = add("button", { role: "menuitem", "data-workbench": "zen" }, popup)
   const darkItem = add("button", { role: "menuitemradio", "data-theme-choice": "dark" }, popup)
   const glossaryLeaf = add("button", { "data-activity-target": "glossary" })
+  add("button", { id: "open-settings", "data-workbench": "view-settings" })
 
   ids.get("local-processing").hidden = true
   ids.get("zoom-level").textContent = "93%"
@@ -328,6 +329,29 @@ test("activity items switch views, collapse the active one and keep aria-pressed
   assert.equal(JSON.parse(storage.getItem(WORKSPACE_PREFS_KEY)).sidebarView, "glossary")
   byId("toggle-sidebar").dispatch("click")
   assert.equal(byId("toggle-sidebar").getAttribute("aria-pressed"), "false")
+})
+
+test("the title bar settings button reveals Settings from a collapsed sidebar and leaves zen", () => {
+  const storage = memoryStorage({
+    [WORKSPACE_PREFS_KEY]: JSON.stringify({ sidebarCollapsed: true, sidebarView: "explorer" }),
+  })
+  const { doc, byId } = setup({ storage })
+  // Zen hides every panel; asking for Settings must therefore leave it instead of opening the view
+  // behind a hidden sidebar, which is what made the button look dead.
+  doc.fire("click", { target: doc.querySelector('[data-workbench="zen"]') })
+  assert.equal(doc.documentElement.dataset.zen, "true")
+
+  doc.fire("click", { target: byId("open-settings") })
+  assert.equal(doc.documentElement.dataset.zen, "false")
+  assert.equal(doc.documentElement.dataset.sidebarView, "settings")
+  assert.equal(doc.documentElement.dataset.sidebarCollapsed, "false")
+  assert.equal(doc.querySelector('[data-sidebar-view="settings"]').hidden, false)
+
+  // A second press keeps the view open instead of collapsing it like an activity item would.
+  doc.fire("click", { target: byId("open-settings") })
+  assert.equal(doc.documentElement.dataset.sidebarView, "settings")
+  assert.equal(doc.documentElement.dataset.sidebarCollapsed, "false")
+  assert.equal(JSON.parse(storage.getItem(WORKSPACE_PREFS_KEY)).sidebarView, "settings")
 })
 
 test("the advertised glossary action reveals a collapsed sidebar without toggling it closed", () => {

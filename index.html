@@ -381,8 +381,9 @@
                 <input id="llm-base-url" type="url" value="http://localhost:11434/v1" placeholder="http://localhost:11434/v1">
               </label>
               <label class="field" for="llm-model">Tên Model
-                <input id="llm-model" type="text" placeholder="qwen2.5:7b, hy-mt2-manga, gpt-4o-mini">
+                <input id="llm-model" type="text" list="llm-model-list" autocomplete="off" spellcheck="false" placeholder="qwen2.5:7b, hy-mt2-manga, gpt-4o-mini">
               </label>
+              <datalist id="llm-model-list"></datalist>
               <label class="field" for="llm-key">API Key (trống nếu chạy cục bộ)
                 <input id="llm-key" type="password" autocomplete="off" spellcheck="false">
               </label>
@@ -392,6 +393,33 @@
               </div>
               <p id="llm-key-status" class="credential-status" role="status" aria-live="polite"></p>
             </div>
+          </div>
+        </details>
+        <details class="view-section" open>
+          <summary class="view-section-title" data-i18n="settings.model.title">Model &amp; nhà cung cấp tùy chỉnh</summary>
+          <div class="view-section-body">
+            <p class="muted" data-i18n="settings.model.intro">Danh mục endpoint và model dùng chung cho Dịch lẫn Trợ lý AI. Khóa API vẫn nằm trong kho bảo mật, tệp cấu hình không chứa khóa.</p>
+            <label class="field" for="model-config-provider"><span data-i18n="settings.model.provider">Nhà cung cấp trong danh mục</span>
+              <select id="model-config-provider"></select>
+            </label>
+            <label class="field" for="model-config-model"><span data-i18n="settings.model.model">Model</span>
+              <input id="model-config-model" type="text" list="model-config-model-list" autocomplete="off" spellcheck="false" placeholder="Chọn hoặc gõ tên model" data-i18n-placeholder="settings.model.modelHint">
+            </label>
+            <datalist id="model-config-model-list"></datalist>
+            <button type="button" id="model-config-apply" class="button full" data-i18n="settings.model.apply">Áp dụng cho Dịch &amp; Trợ lý AI</button>
+            <label class="field" for="model-config-json"><span data-i18n="settings.model.file">Tệp cấu hình (JSON)</span>
+              <textarea id="model-config-json" rows="10" spellcheck="false"></textarea>
+            </label>
+            <p id="model-config-source" class="muted"></p>
+            <div class="form-actions">
+              <button type="button" id="model-config-save" class="button primary" data-i18n="settings.model.save">Lưu cấu hình</button>
+              <button type="button" id="model-config-export" class="button" data-i18n="settings.model.export">Xuất JSON</button>
+              <button type="button" id="model-config-import" class="button" data-i18n="settings.model.import">Nhập JSON</button>
+              <button type="button" id="model-config-reload" class="button" data-i18n="settings.model.reload">Nạp lại từ tệp</button>
+              <button type="button" id="model-config-reset" class="button" data-i18n="settings.model.reset">Khôi phục mặc định</button>
+            </div>
+            <input id="model-config-file" type="file" accept="application/json,.json" hidden>
+            <p id="model-config-status" class="credential-status" role="status" aria-live="polite"></p>
           </div>
         </details>
         <details class="view-section" open>

@@ -1,0 +1,74 @@
+const fsp = require("node:fs/promises")
+const path = require("node:path")
+
+const CHANNEL_PREFIX = "khung-thoai:"
+
+// The model catalogue lives in one fixed file under userData, so the renderer never names a path and
+// the same document is found again after a restart on every platform.
+const MODEL_CONFIG_CHANNELS = Object.freeze({
+  read: CHANNEL_PREFIX + "config-read",
+  write: CHANNEL_PREFIX + "config-write",
+})
+
+const FILE_NAME = "model-config.json"
+// The document is a small catalogue; anything larger is a hand edit gone wrong (or a paste of the
+// wrong file) and is refused instead of being handed to the renderer.
+const MAX_BYTES = 256 * 1024
+const TOO_LARGE = "MODEL_CONFIG_TOO_LARGE"
+const WRITE_FAILED = "MODEL_CONFIG_WRITE_FAILED"
+
+function configPath(userData) {
+  if (typeof userData !== "string" || !userData) throw new Error("model config needs a userData directory.")
+  return path.join(userData, FILE_NAME)
+}
+
+class ModelConfigStore {
+  constructor({ userData, fileSystem = fsp }) {
+    this.file = configPath(userData)
+    this.fs = fileSystem
+  }
+
+  // Returns `{ text: null }` for a first run, so "no file yet" is not an error the caller must parse.
+  async read() {
+    let text
+    try {
+      text = await this.fs.readFile(this.file, "utf8")
+    } catch (error) {
+      if (error?.code === "ENOENT") return { text: null }
+      throw new Error(WRITE_FAILED)
+    }
+    if (Buffer.byteLength(text) > MAX_BYTES) return { text: null, tooLarge: true }
+    return { text }
+  }
+
+  // Temp file + rename in the same directory: a crash mid-write leaves the previous catalogue whole.
+  async write(text) {
+    if (typeof text !== "string") throw new Error(WRITE_FAILED)
+    if (Buffer.byteLength(text) > MAX_BYTES) throw new Error(TOO_LARGE)
+    const directory = path.dirname(this.file)
+    await this.fs.mkdir(directory, { recursive: true })
+    const temp = this.file + "." + process.pid + ".tmp"
+    try {
+      await this.fs.writeFile(temp, text, { encoding: "utf8", mode: 0o600 })
+      await this.fs.rename(temp, this.file)
+    } catch {
+      await this.fs.rm(temp, { force: true }).catch(() => {})
+      throw new Error(WRITE_FAILED)
+    }
+    return { saved: true }
+  }
+}
+
+// Only stable codes leave the store, so a stack or a path never reaches the renderer.
+function sanitizeModelConfigError(error) {
+  const code = typeof error?.message === "string" ? error.message : ""
+  if (code === TOO_LARGE) return TOO_LARGE
+  return WRITE_FAILED
+}
+
+// Exported so a test can assert the fixed destination without guessing the layout.
+function configFilePath(userData) {
+  return configPath(userData)
+}
+
+module.exports = { MODEL_CONFIG_CHANNELS, ModelConfigStore, configFilePath, sanitizeModelConfigError, MAX_BYTES }

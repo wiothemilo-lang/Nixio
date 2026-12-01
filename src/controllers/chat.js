@@ -167,6 +167,10 @@ export function setupChat({
   // project store, which @TranslationMemory reads; without it that mention is never offered.
   revealBox = null,
   translationMemory = null,
+  // The model catalogue hook from Settings: `readModelChoices(baseUrl)` lists models saved for that
+  // endpoint and `applyModel(model)` writes the sidebar field, so the picker covers local servers too.
+  readModelChoices = null,
+  applyModel = null,
 }) {
   const panel = byId("chat-panel")
   const toggleBtn = byId("open-chat")
@@ -340,24 +344,36 @@ export function setupChat({
     return resolveProvider(readTranslationSettings()).credential.vaultMessage
   }
 
-  // The composer's model picker mirrors the project's Gemini model field, the only provider setting
-  // that offers a fixed list; an OpenAI-compatible endpoint takes a free-text model name in Settings.
+  // The composer's model picker mirrors the live provider: the project's Gemini list, or the models
+  // the catalogue offers for the endpoint now in Settings. Picking one writes the same field a change
+  // in Settings would, so the chat and the translation panel can never point at different models.
   function syncModelSelect() {
     if (!modelSelect) return
-    const source = byId("gemini-model")
-    const options = source?.options ? [...source.options] : []
     const settings = readTranslationSettings()
-    if (settings?.provider !== "gemini" || options.length < 2) {
-      modelSelect.hidden = true
-      return
+    const gemini = settings?.provider === "gemini"
+    const source = byId("gemini-model")
+    const options = gemini
+      ? [...(source?.options ?? [])].map((option) => ({ value: option.value, label: option.text }))
+      : (readModelChoices?.(settings?.baseUrl) ?? []).map((model) => ({ value: model, label: model }))
+    // A hand-typed model is still the live one: keep it selectable instead of silently showing a
+    // different model than the one the next turn will use.
+    if (!gemini && settings?.llmModel && !options.some((entry) => entry.value === settings.llmModel)) {
+      options.unshift({ value: settings.llmModel, label: settings.llmModel })
     }
-    modelSelect.replaceChildren(...options.map((option) => new Option(option.text, option.value)))
-    modelSelect.value = source.value
-    modelSelect.hidden = false
+    // Options are rebuilt even when the picker hides, so reopening it later cannot show a model that
+    // belongs to the endpoint the user just left.
+    modelSelect.replaceChildren(...options.map((entry) => new Option(entry.label, entry.value)))
+    modelSelect.value = gemini ? source?.value ?? "" : settings?.llmModel ?? ""
+    modelSelect.hidden = options.length < 2
   }
 
   if (modelSelect) {
     modelSelect.onchange = () => {
+      if (readTranslationSettings()?.provider !== "gemini") {
+        applyModel?.(modelSelect.value)
+        refreshModelBadge()
+        return
+      }
       const source = byId("gemini-model")
       if (!source || source.value === modelSelect.value) return
       // The field is a project setting: the focus/change pair is what records the history entry
@@ -1803,12 +1819,13 @@ export function setupChat({
         signal: activeController.signal,
         accounting,
       })
-      if (!res.compacted) {
-        setStatus(t("agent.compact.short"))
-        return
-      }
+
       if (res.budgetBlocked) {
         setStatus(res.message)
+        return
+      }
+      if (!res.compacted) {
+        setStatus(t("agent.compact.short"))
         return
       }
       chatHistory = res.history

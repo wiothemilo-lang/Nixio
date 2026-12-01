@@ -28,9 +28,6 @@ export function setupModelBar({ byId, t, onSettingsChange, storage = globalThis.
   const effortSelect = byId("chat-effort")
   const form = byId("chat-profile-form")
 
-  // Copy the Gemini model list once: the sidebar select owns the options, the bar only mirrors them.
-  geminiModelSelect.replaceChildren(...Array.from(byId("gemini-model").options, (option) => option.cloneNode(true)))
-
   effortSelect.replaceChildren(...reasoningEfforts.map((value) => {
     const option = document.createElement("option")
     option.value = value
@@ -102,6 +99,8 @@ export function setupModelBar({ byId, t, onSettingsChange, storage = globalThis.
 
   // Keeps the bar in step with the sidebar. Called after every settings change, from either side.
   function refresh() {
+    // The editable catalogue can change the sidebar options after setup.
+    geminiModelSelect.replaceChildren(...Array.from(byId("gemini-model").options, (option) => option.cloneNode(true)))
     const current = currentSettings()
     rebuildProviderOptions(current)
     const matched = current.provider === "openai" ? matchLlmProfile(profiles, current) : null
