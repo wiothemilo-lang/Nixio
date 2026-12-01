@@ -69,3 +69,10 @@ test("the buttons and the backslash keys drive the same toggle (#97)", () => {
   assert.ok(main.includes('Object.assign(state, toggleCompare(state, "split"))'))
   assert.ok(shortcuts.includes('Object.assign(state, toggleCompare(state, event.shiftKey || event.key === "|" ? "split" : "original"))'))
 })
+
+test("split compare stylesheet clips the original canvas and positions the handle from --split-pos", async () => {
+  const css = await readFile(new URL("../src/style.css", import.meta.url), "utf8")
+  assert.match(css, /\.stage\.split-comparing\s+\.compare-canvas\s*\{[^}]*clip-path:\s*inset\(0\s+calc\(100%\s*-\s*var\(--split-pos,\s*50%\)\)\s+0\s+0\)/)
+  assert.match(css, /\.split-handle\s*\{[^}]*left:\s*var\(--split-pos,\s*50%\)/)
+})
+

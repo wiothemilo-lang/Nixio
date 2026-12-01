@@ -12,7 +12,7 @@ Mục tiêu: hai lần build Linux từ cùng một commit nguồn phải cho ar
 | Timestamp archive | `SOURCE_DATE_EPOCH` (giây Unix). Nếu không set, fallback về commit time của `git HEAD` — cùng nguồn luôn ra cùng epoch. `resolveSourceDateEpoch()` throw nếu cả hai đều không có |
 | `.tar.gz` | `tar --sort=name --dereference --mtime=@<epoch> --owner=0 --group=0 --numeric-owner` + `gzip -n` (bỏ tên file & timestamp trong header gzip) |
 | `.deb` | `normalizeTreeTimestamps()` đặt mtime mọi file/thư mục/symlink trong staging về epoch trước `dpkg-deb --build`; `--root-owner-group` chuẩn hoá owner |
-| `.rpm` | spec sinh bởi `buildRpmSpec()` chạy `find %{buildroot} -exec touch -h -d "@<epoch>"` sau `cp -a` để xoá mtime gốc của `desktop-dist` |
+| `.rpm` | spec sinh bởi `buildRpmSpec()` đặt `use_source_date_epoch_as_buildtime`, `clamp_mtime_to_source_date_epoch` và `_buildhost reproducible` để header không mang giờ build hay tên máy runner, và chạy `find %{buildroot} -exec touch -h -d "@<epoch>"` ở cuối `%install`, sau khi launcher, `.desktop`, icon và MIME XML đã được ghi |
 | Thứ tự file | `--sort=name` của GNU tar; manifest sắp xếp input theo code-unit (không phụ thuộc locale) |
 | Phiên bản builder | `release-manifest.json` ghi `node`, `dotnet --version`, `tar`, `gzip`, `dpkg-deb`, `rpmbuild` để đối chiếu khi digest lệch |
 
@@ -26,8 +26,8 @@ Chạy tay:
 
 ```sh
 npm run desktop:package -- linux-x64          # cần desktop-dist/ sẵn có
-node scripts/verify-release-repro.mjs linux-x64 1.3.0          # chỉ so packaging
-node scripts/verify-release-repro.mjs linux-x64 1.3.0 --app    # build app 2 lần + package 2 lần
+node scripts/verify-release-repro.mjs linux-x64 1.4.1          # chỉ so packaging
+node scripts/verify-release-repro.mjs linux-x64 1.4.1 --app    # build app 2 lần + package 2 lần
 SOURCE_DATE_EPOCH=1700000000 node scripts/package-release.mjs linux-x64
 ```
 
@@ -36,7 +36,7 @@ SOURCE_DATE_EPOCH=1700000000 node scripts/package-release.mjs linux-x64
 - **Electron binary**: `@electron/packager` tải zip Electron từ GitHub Releases theo version trong `package-lock.json`. Version được pin nhưng nội dung zip phụ thuộc upstream (trên thực tế release GitHub bất biến, song repo không hash-pin zip).
 - **.NET SDK patch version**: CI dùng `dotnet-version: 10.0.x` (floating). Hai job cách nhau có thể resolve hai patch SDK khác nhau → worker native khác byte. Manifest ghi `dotnet --version` để phát hiện; muốn gate chặt cần pin exact version.
 - **`.deb` internals**: thứ tự member trong `data.tar`/`control.tar` và header `ar` phụ thuộc phiên bản `dpkg-deb`. Đã chuẩn hoá mtime/owner của cây file và `SOURCE_DATE_EPOCH`, nhưng đổi phiên bản dpkg vẫn có thể đổi byte.
-- **`.rpm` internals**: payload ordering, nén xz và build-time tag phụ thuộc phiên bản `rpmbuild`; `SOURCE_DATE_EPOCH` được kế thừa và spec đã chuẩn hoá mtime buildroot.
+- **`.rpm` internals**: payload ordering và nén xz phụ thuộc phiên bản `rpmbuild`; build time, build host và mtime mọi tệp trong buildroot đã được pin theo `SOURCE_DATE_EPOCH`.
 - **Windows**: Inno Setup (`ISCC.exe`) và `7z`/`Compress-Archive` chưa được chuẩn hoá timestamp/ordering — artifact Windows **không** cam kết byte-identical (acceptance chỉ yêu cầu Linux).
 - **asar**: thứ tự entry trong archive do `@electron/packager`/`asar` quyết định theo thứ tự duyệt file; chưa có sort tường minh.
 - **Native worker**: `PublishSingleFile`+`PublishTrimmed` deterministic khi cùng SDK + `ContinuousIntegrationBuild`, nhưng đổi RID hoặc SDK vẫn đổi byte (kỳ vọng đúng).

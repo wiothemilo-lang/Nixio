@@ -1,4 +1,5 @@
 import { clamp } from "../canvas.js"
+import { cleanupRectangle } from "../cleanup.js"
 import { detectBubbleOnImage } from "../bubble.js"
 import { addStroke, canPaint } from "../layers.js"
 import { prepareNativeClone, prepareNativeInpaint, samplePixelColor } from "../retouch.js"
@@ -225,6 +226,38 @@ export function setupGestures({
       }
       addBox(rect)
       status("Đã tạo khung khớp bong bóng thoại.")
+      return
+    }
+
+    // Magic wand: stored as a single-point stroke carrying wand settings, so cleanup re-selects on the page pixels.
+    if (tool === "wand") {
+      event.preventDefault()
+      const target = selectedBox()
+      if (!target) {
+        status(t("status.wand.noBox"), true)
+        return
+      }
+      const area = cleanupRectangle(target)
+      if (origin.x < area.x || origin.y < area.y || origin.x >= area.x + area.w || origin.y >= area.y + area.h) {
+        status(t("status.wand.empty"), true)
+        return
+      }
+      const before = editorSnapshot()
+      freezeCleanup(target)
+      const tolerance = clamp(Math.round(Number(byId("wand-tolerance").value) || 0), 0, 255)
+      const addRegion = event.altKey
+      target.cleanup = true
+      target.cleanupStrokes ??= []
+      target.cleanupStrokes.push({
+        mode: addRegion ? "restore" : "erase", size: .01, points: [origin],
+        wand: {
+          tolerance, contiguous: Boolean(byId("wand-contiguous").checked),
+          ...(event.shiftKey && { invert: true }),
+        },
+      })
+      checkpoint(before, { label: t("ui.tool.wand"), kind: "cleanup" })
+      render()
+      status(t(addRegion ? "status.wand.added" : "status.wand.protected", { tolerance }))
       return
     }
 

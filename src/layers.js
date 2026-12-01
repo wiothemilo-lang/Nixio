@@ -1,3 +1,5 @@
+import { shareInpaintOrigins } from "./retouch.js"
+
 // The ordered layer stack of a page. Every effect the editor stacks over the scan is a named layer,
 // and a retouch layer owns the strokes painted into it, so hiding, reordering or deleting one layer
 // never touches another. A project that predates layers opens as the default stack — one implicit
@@ -30,9 +32,15 @@ function newLayerId(kind) {
   return `layer-${kind}-${suffix}`
 }
 
+// The project validator rejects control characters in a layer name, so every path that sets one
+// cleans it here; a newline from a paste or a tool call must not make the project unsavable.
+export function cleanLayerName(name) {
+  return typeof name === "string" ? name.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, layerNameLimit) : ""
+}
+
 export function makeLayer(kind, { id, name, visible = true, opacity = 1 } = {}) {
   if (!isKind(kind)) throw new Error("Loại lớp không hợp lệ.")
-  const trimmed = typeof name === "string" ? name.trim().slice(0, layerNameLimit) : ""
+  const trimmed = cleanLayerName(name)
   return {
     id: isLayerId(id) ? id : newLayerId(kind),
     kind,
@@ -166,7 +174,7 @@ export function strokeLabel(stroke, index, pixelSize) {
 }
 
 export function renameLayer(layer, name) {
-  const next = typeof name === "string" ? name.trim().slice(0, layerNameLimit) : ""
+  const next = cleanLayerName(name)
   if (!layer || !next || next === layer.name) return false
   layer.name = next
   return true
@@ -221,8 +229,9 @@ export function duplicateLayer(page, id) {
   const owned = layerStrokes(page, source)
   if (owned.length) {
     page.retouchStrokes ??= []
-    for (const stroke of owned) {
-      const clone = structuredClone(stroke)
+    const copies = owned.map((stroke) => structuredClone(stroke))
+    shareInpaintOrigins(owned, copies)
+    for (const clone of copies) {
       clone.layerId = copy.id
       page.retouchStrokes.push(clone)
     }

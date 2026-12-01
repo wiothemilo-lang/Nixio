@@ -1,0 +1,1678 @@
+# Nixio — Complete Application Redesign, Design System Overhaul and UI/UX Refinement
+
+## 1. Role and mission
+
+Act as a principal product designer, senior frontend engineer, design systems architect and UX specialist with experience building premium professional software.
+
+Repository: https://github.com/wiothemilo-lang/Nixio
+
+Your mission is to comprehensively redesign, modernize and polish the **entire Nixio application**, including every screen, component, interaction, dialog, drawer, workflow, responsive layout and dynamically generated interface.
+
+Transform Nixio into a distinctive, production-quality creative workstation for manga editing, translation, OCR, image restoration and typesetting.
+
+The intended design direction combines:
+
+- Vercel's monochromatic aesthetic, precision and visual restraint.
+- The systematic component language of Geist.
+- Figma's efficient creative workspace organization.
+- The functional density of professional desktop editing applications.
+- A distinctive identity appropriate for Nixio's actual purpose.
+
+The application should feel modern, premium, compact, subtly rounded, exceptionally consistent and enjoyable to use for extended periods.
+
+It should not look like a generic SaaS dashboard, an outdated desktop utility, a hastily assembled open-source project or a stereotypical AI-generated interface.
+
+**This is a comprehensive redesign, not a recoloring task.**
+
+You are expected to reconsider layouts, component proportions, information hierarchy, interaction patterns, typography, navigation, spacing and visual composition.
+
+Do not stop after creating a plan, recommendations or mockups. Implement the redesign, run the application, visually inspect it, identify shortcomings and refine the implementation until it meets the quality requirements below.
+
+---
+
+## 2. Mandatory acquisition of Anthropic's frontend design skill
+
+Before beginning implementation, obtain and read Anthropic's official frontend-design skill.
+
+Official repository:
+
+https://github.com/anthropics/skills/tree/main/skills/frontend-design
+
+Direct skill instructions:
+
+https://raw.githubusercontent.com/anthropics/skills/main/skills/frontend-design/SKILL.md
+
+Where supported by your agent environment, install it using:
+
+```bash
+npx skills add anthropics/skills --skill frontend-design
+```
+
+If the skill installation mechanism is unavailable, retrieve the complete skill directly from the official repository and load its instructions into your working context.
+
+Do not substitute an unofficial summary or merely claim to have loaded the skill.
+
+Apply the skill throughout the entire task, particularly when making decisions about:
+
+- Aesthetic direction.
+- Visual identity.
+- Typography.
+- Layout composition.
+- Component proportions.
+- Interaction design.
+- Visual hierarchy.
+- Attention to detail.
+- Avoidance of generic AI-generated design patterns.
+
+Revisit the skill during your visual refinement passes.
+
+The explicit monochromatic, compact and professional aesthetic requirements in this brief take precedence over stylistic suggestions that would introduce inappropriate decoration or reduce workstation efficiency.
+
+---
+
+## 3. Mandatory design research
+
+Study Vercel's actual design language before modifying Nixio.
+
+Primary references:
+
+- https://vercel.com
+- https://vercel.com/geist/introduction
+- https://vercel.com/geist/colors
+- https://vercel.com/geist/typography
+- https://vercel.com/geist/materials
+- https://vercel.com/geist/button
+- https://vercel.com/geist/icons
+- https://vercel.com/design/guidelines
+- https://vercel.com/font
+- https://github.com/vercel/geist-font
+
+Use a browser or available browser automation tools to inspect rendered examples whenever possible.
+
+Pay particular attention to:
+
+- Neutral and monochromatic color systems.
+- Black and white action buttons.
+- Subtle distinctions between adjacent surfaces.
+- Progressive border contrast.
+- Precise typography and baseline alignment.
+- Consistent component sizing.
+- Compact navigation.
+- Restrained corner radii.
+- Understated iconography.
+- Clear interaction states.
+- Carefully controlled visual density.
+- Minimal but effective elevation.
+- Deliberate spacing.
+- Accessible keyboard interactions.
+
+Use Vercel's application-oriented components and Geist documentation as your primary references, rather than copying the large typography and spacious layouts of its marketing website.
+
+Study Figma and other professional creative tools as secondary references for workspace organization, canvas prominence, toolbars, inspector panels and layer management.
+
+Do not copy another application's branding, assets or exact layout.
+
+The goal is to translate these design principles into an original Nixio interface.
+
+---
+
+## 4. Absolute scope requirement: redesign everything
+
+The scope of this task is the complete user-facing application.
+
+Nothing is automatically out of scope merely because it is hidden, rarely used, dynamically generated, platform-specific, secondary to the editor or difficult to reproduce.
+
+This includes:
+
+- Every primary application view.
+- Every secondary view.
+- Every toolbar and navigation region.
+- Every sidebar and inspector.
+- Every dialog and modal.
+- Every drawer and overlay.
+- Every form and input type.
+- Every dynamically rendered component.
+- Every settings section.
+- Every notification and status indicator.
+- Every loading, empty, error and disabled state.
+- Every existing desktop-specific interface.
+- Every existing browser-specific interface.
+- Every supported theme.
+- Every supported interface language.
+- Every relevant responsive layout.
+
+Do not leave portions of the legacy interface visually unchanged simply because they are not immediately visible when the application launches.
+
+Every surface must be inspected and either redesigned or explicitly verified as already conforming to the new design system.
+
+This requirement does not authorize removing functionality, replacing the underlying application architecture or modifying unrelated business logic.
+
+---
+
+## 5. Repository reconnaissance and UI inventory
+
+Before implementation, synchronize with the repository according to AGENTS.md. Preserve existing uncommitted work and never overwrite unrelated changes.
+
+Read and understand:
+
+- AGENTS.md
+- DESIGN.md
+- README.md
+- index.html
+- src/style.css
+- src/main.js
+- src/theme.js
+- src/controllers/
+- src/canvas.js
+- src/focus.js
+- src/live-region.js
+- src/notifications.js
+- src/credential-settings.js
+- src/library.js
+- locales/
+- package.json
+- docs/i18n.md
+- docs/architecture.md
+- test/accessibility.test.js
+- test/visual/
+- scripts/visual-regression.mjs
+
+Inspect additional relevant files discovered during the audit.
+
+The current application uses vanilla JavaScript ES modules, CSS, Vite and Electron. Understand the existing architecture and DOM contracts rather than assuming a framework-based component structure.
+
+### Build a comprehensive UI inventory
+
+Systematically discover user-facing interfaces by inspecting:
+
+- All HTML elements and application views.
+- All dialogs, including initially hidden dialogs.
+- All drawers and collapsible regions.
+- All CSS component selectors.
+- All responsive media queries.
+- All dynamically generated HTML and DOM nodes.
+- All controller-rendered cards and list entries.
+- All localization keys.
+- All conditional desktop and native processing features.
+- All user-visible errors and notifications.
+- All relevant automated tests.
+
+Pay particular attention to JavaScript-generated elements that will not appear in a static inspection of index.html.
+
+Search for DOM creation, class assignment, template strings, rendering functions, visibility toggles and conditional interface states.
+
+Run the existing application and capture representative baseline screenshots before making changes.
+
+### Maintain a coverage matrix
+
+For every discovered surface, record:
+
+| Surface | Source files | Required states | Implementation | Visual verification |
+|---|---|---|---|---|
+| Editor | Relevant files | Empty, populated, selected | Pending | Pending |
+| AI assistant | Relevant files | Idle, streaming, approval, error | Pending | Pending |
+| Export | Relevant files | Configuration, progress, error | Pending | Pending |
+
+Expand this matrix to cover the actual application.
+
+The examples above are not exhaustive.
+
+Update it throughout implementation. Do not mark a surface complete merely because global CSS changes affect it.
+
+Every surface must be individually considered, and completion must be supported by inspection or testing.
+
+---
+
+## 6. Design vision: Nixio Monochrome Studio
+
+Use the following working design direction:
+
+**Nixio Monochrome Studio**
+
+This is an internal description of the design direction, not a request to rename the application.
+
+The interface should be characterized by:
+
+- Predominantly black, white and neutral gray.
+- Refined, compact controls.
+- Subtle, consistent rounding.
+- Crisp typography.
+- Thin and purposeful separators.
+- Minimal decorative elements.
+- Highly organized property panels.
+- Carefully balanced visual density.
+- A dominant central editing canvas.
+- Clear contextual actions.
+- An understated, professional atmosphere.
+
+The visual identity should derive from precision, material restraint, excellent typography and carefully organized editing tools.
+
+Nixio's artwork and editing capabilities should provide its visual personality. Do not compensate for weak composition by adding gradients, decorative graphics or ornamental cards.
+
+### Core design philosophy
+
+The interface exists to support the artwork.
+
+Navigation should be visible but unobtrusive. Editing controls should feel precise and immediately understandable. Secondary functionality should be discoverable without dominating the workspace.
+
+The application should feel as though a professional designer deliberately considered every spacing decision, icon, border and control.
+
+---
+
+## 7. Establish a unified design system before redesigning screens
+
+Create a coherent set of reusable design foundations before implementing individual views.
+
+Establish:
+
+- Semantic color tokens.
+- Typography tokens.
+- Spacing tokens.
+- Radius tokens.
+- Component size tokens.
+- Border tokens.
+- Elevation and shadow tokens.
+- Icon dimensions.
+- Focus treatment.
+- Motion durations.
+- Layering and z-index conventions.
+- Responsive layout conventions.
+
+Use shared CSS custom properties and reusable component classes.
+
+Avoid designing each view independently.
+
+The editor, AI assistant, library, reader, dialogs and settings must look like different parts of the same product.
+
+### Prevent design system fragmentation
+
+Do not introduce numerous slightly different button styles, inconsistent input heights, arbitrary corner radii or component-specific gray values.
+
+When two components perform similar functions, they should generally share the same visual language.
+
+Prefer improving the existing architecture and CSS organization over adding unnecessary abstraction.
+
+The foundation must support the entire application, not only its most visible views.
+
+---
+
+## 8. Monochromatic color system
+
+Replace the existing green and teal accents and blue-tinted application surfaces with a neutral grayscale design system.
+
+Use the following palette as a starting point. Refine it based on actual rendered results and accessibility testing.
+
+| Semantic role | Light mode | Dark mode |
+|---|---|---|
+| Application background | #FAFAFA | #000000 |
+| Primary surface | #FFFFFF | #0A0A0A |
+| Secondary surface | #F5F5F5 | #141414 |
+| Raised surface | #FFFFFF | #181818 |
+| Hover surface | #F0F0F0 | #1C1C1C |
+| Selected surface | #EAEAEA | #262626 |
+| Default border | #E5E5E5 | #292929 |
+| Strong border | #D4D4D4 | #404040 |
+| Primary foreground | #171717 | #EDEDED |
+| Secondary foreground | #666666 | #A3A3A3 |
+| Tertiary foreground | #737373 | #858585 |
+| Primary action | #171717 | #EDEDED |
+| Primary action foreground | #FFFFFF | #0A0A0A |
+| Canvas background | #EEEEEE | #101010 |
+
+These are proposed Nixio tokens, not a requirement to reproduce Vercel's exact palette.
+
+### Palette rules
+
+- Ordinary buttons, navigation, tabs, selected rows and branding should not use saturated accent colors.
+- Primary actions should generally use inverted monochrome fills.
+- Secondary actions should use restrained outlined or transparent treatments.
+- Hovered and selected states should be distinguishable through neutral surface changes.
+- Structural borders should be subtle.
+- Interactive boundaries should have sufficient contrast to remain recognizable.
+- Adjacent borders must not create unintended double-width lines.
+- Avoid excessive use of different gray surfaces.
+- Do not use pure white for every text element in dark mode.
+- Do not use excessively muted gray for important information.
+
+### Functional color exceptions
+
+Use restrained semantic colors for genuine warnings, errors, successful operations, destructive actions and other meaningful status information.
+
+Editing overlays may use non-monochrome colors where necessary to remain distinguishable against artwork.
+
+Never sacrifice canvas usability to enforce a purely grayscale editing overlay.
+
+Do not communicate status or selection through color alone.
+
+The monochromatic requirement applies to application chrome, not to the user's artwork, thumbnails, color pickers, document content or exported images.
+
+### Theme completeness
+
+Light mode and dark mode are equally important.
+
+Do not design dark mode first and treat light mode as a mechanical inversion.
+
+Review and refine each independently.
+
+Preserve the existing theme preference, system fallback behavior and storage compatibility. Update theme metadata and any hardcoded theme-dependent values where necessary.
+
+---
+
+## 9. Typography and text hierarchy
+
+Use Geist Sans as the preferred typography direction.
+
+Use Geist Mono selectively for technical values, dimensions, coordinates, percentages, model metadata and other information that benefits from fixed-width alignment.
+
+If permitted by repository conventions, consider bundling appropriately licensed local font assets.
+
+Do not add external font dependencies, runtime network requests or unnecessary packages.
+
+If Geist cannot be included appropriately, use a carefully selected local or system font stack with similar visual characteristics.
+
+Preserve excellent Vietnamese, English and Japanese character rendering.
+
+Use appropriate fallback fonts for missing glyphs.
+
+### Recommended type scale
+
+| Element | Target size |
+|---|---|
+| Main view heading | 22–26 px |
+| Dialog heading | 17–20 px |
+| Drawer heading | 14–16 px |
+| Panel heading | 13–14 px |
+| Standard interface text | 13–14 px |
+| Button label | 12–14 px |
+| Secondary label | 12–13 px |
+| Technical metadata | 11–12 px |
+
+Use deliberate font weights, line heights and letter spacing.
+
+Avoid excessive bold typography, oversized headings and tiny unreadable metadata.
+
+Typography should create hierarchy through weight, contrast and spacing rather than exaggerated font sizes.
+
+Use tabular numerals for frequently changing numerical values.
+
+Do not apply interface typography changes to user-authored manga text or existing typesetting font settings.
+
+---
+
+## 10. Component geometry, spacing and density
+
+Compactness is a central requirement.
+
+The interface should feel efficient rather than spacious for the sake of appearing modern.
+
+Use a consistent spacing scale based primarily on:
+
+2, 4, 8, 12, 16, 20, 24 and 32 px.
+
+### Recommended component dimensions
+
+| Component | Desktop target |
+|---|---|
+| Main application header | 44–48 px |
+| Contextual toolbar | 32–40 px |
+| Vertical tool rail | 40–44 px |
+| Standard button | 32–36 px |
+| Compact button | 28–32 px |
+| Icon button hit area | At least 32 px |
+| Standard input | 32–36 px |
+| Compact property field | 28–32 px |
+| Dense list row | 32–40 px |
+| Thumbnail row | Content-dependent |
+| Status bar | 24–28 px |
+| Standard icon | 16–18 px |
+| Small metadata icon | 12–14 px |
+| Panel padding | 12–16 px |
+
+These values are design targets, not rigid constraints.
+
+Do not force controls into fixed dimensions when localization, accessibility or content requires additional space.
+
+### Radius system
+
+- 4 px: small indicators and internal elements.
+- 6 px: compact buttons, inputs and list selections.
+- 8 px: larger grouped controls and secondary surfaces.
+- 12 px: dialogs, menus and floating panels.
+- 16 px: exceptional large surfaces only.
+- Full rounding: switches, circular indicators and other components whose function genuinely benefits from it.
+
+Avoid making every component pill-shaped.
+
+Structural panels should generally align flush rather than appearing as independent floating cards.
+
+The desired aesthetic is gently rounded and precise, not soft, bubbly or playful.
+
+### Elevation system
+
+Use thin borders and surface differentiation as the primary means of separating interface regions.
+
+Reserve shadows primarily for floating menus, popovers and dialogs.
+
+Avoid large shadows on stationary workspace panels.
+
+Define a consistent elevation hierarchy and ensure visual elevation matches actual interaction layering.
+
+### Screen-space efficiency
+
+At 1280 × 800 and 1440 × 900, the editing workspace should make excellent use of available space.
+
+Compare baseline and redesigned screenshots using identical window sizes.
+
+Assess:
+
+- Visible canvas area.
+- Header and toolbar height.
+- Sidebar widths.
+- Number of visible page entries.
+- Number of accessible inspector controls.
+- Unnecessary internal whitespace.
+- Frequency of avoidable scrolling.
+
+Do not reduce the usable canvas area at standard desktop sizes without a compelling functional reason.
+
+Do not achieve density by simply shrinking all text or interaction targets.
+
+---
+
+## 11. Shared component redesign
+
+Create a consistent visual treatment for all existing component families.
+
+This includes:
+
+- Primary buttons.
+- Secondary buttons.
+- Tertiary and ghost buttons.
+- Destructive buttons.
+- Icon buttons.
+- Button groups.
+- Segmented controls.
+- Navigation tabs.
+- Links.
+- Text inputs.
+- Number inputs.
+- Search inputs.
+- Textareas.
+- Select menus.
+- Checkboxes.
+- Radio controls.
+- Toggle switches.
+- Sliders.
+- Color pickers.
+- File upload controls.
+- Tooltips.
+- Dropdowns.
+- Contextual menus.
+- Accordions.
+- Dividers.
+- List rows.
+- Tables.
+- Badges.
+- Progress indicators.
+- Loading indicators.
+- Empty states.
+- Alerts.
+- Toasts.
+- Drawers.
+- Modal dialogs.
+- Scrollbars.
+- Resize handles.
+- Selection indicators.
+
+Every relevant component must support deliberately designed interaction states:
+
+- Default.
+- Hover.
+- Focus.
+- Pressed.
+- Selected.
+- Disabled.
+- Read-only.
+- Loading.
+- Invalid.
+- Warning.
+- Success.
+- Error.
+
+Use shared styles rather than independently implementing equivalent controls.
+
+Do not allow native browser defaults to clash with the surrounding interface. Preserve native semantics and accessibility when styling native controls.
+
+---
+
+## 12. Application shell and overall layout
+
+Redesign the overall application shell as a professional creative workstation.
+
+Retain the useful fundamental organization:
+
+```text
+Application header
+Project and contextual controls
+
+┌────────────┬──────┬──────────────────────┬────────────┐
+│ Project    │ Tool │                      │ Contextual │
+│ and pages  │ rail │    Editing canvas    │ inspector  │
+│            │      │                      │            │
+└────────────┴──────┴──────────────────────┴────────────┘
+
+Status and workspace information
+```
+
+This is a conceptual structure, not a rigid layout specification.
+
+Improve the relationships between these regions.
+
+The workspace should feel cohesive instead of being composed of unrelated boxes.
+
+### Layout requirements
+
+- Maximize the central canvas.
+- Keep frequently used controls immediately accessible.
+- Align panel headings and common controls.
+- Reduce redundant panel framing.
+- Use consistent internal scrolling behavior.
+- Avoid competing nested scroll containers.
+- Preserve sensible minimum widths.
+- Keep important controls reachable at smaller sizes.
+- Refine existing sidebar and inspector collapse controls.
+- Consider resizing capabilities only where justified and feasible.
+- Avoid introducing complicated layout customization that distracts from the redesign.
+
+Make the application feel balanced when either sidebar is hidden, when the AI assistant is open and when no page is loaded.
+
+---
+
+## 13. Header, navigation and global actions
+
+Redesign the application header into a compact, highly organized navigation surface.
+
+Inspect the existing header controls, project indicator, sidebar toggles, inspector toggle, locale selector, theme selector, notifications, AI assistant and export action.
+
+Create a clear visual hierarchy between:
+
+- Nixio branding.
+- Editor and library navigation.
+- Current project context.
+- Workspace visibility controls.
+- Global utilities.
+- Primary export actions.
+
+Use compact text controls and well-designed icon buttons rather than making every action an equally prominent rectangular button.
+
+Group less frequently used utilities only when the resulting navigation remains discoverable.
+
+Preserve tooltips, keyboard shortcuts and accessible names.
+
+Use understated active navigation indicators.
+
+Keep project saving and unsaved-change information visible without introducing oversized banners.
+
+Avoid unnecessary header height, bulky pills and large logo treatments.
+
+Refine the existing wordmark presentation while preserving Nixio's identity and application name.
+
+---
+
+## 14. First-launch experience and empty editor
+
+Redesign the first screen users encounter before opening a project or importing artwork.
+
+The empty state should clearly communicate what Nixio does and how to begin.
+
+Prioritize existing actions such as:
+
+- Add images.
+- Open an existing project.
+- Open the chapter library.
+- Start a new project.
+- Access templates.
+- Recover previous work when applicable.
+
+Use a focused, restrained composition integrated into the workspace.
+
+Do not introduce a marketing landing page inside the editor.
+
+Avoid giant illustrations, oversized headings and excessive instructional copy.
+
+The transition from empty state to active editing should feel natural and should not create unnecessary layout shifts.
+
+Also redesign empty states throughout the application, including layers, page lists, history, notifications, AI conversations, library results and QA findings.
+
+---
+
+## 15. Canvas and editing workspace
+
+The central canvas must remain the application's dominant visual surface.
+
+Refine:
+
+- Canvas background.
+- Dot grid.
+- Artwork presentation.
+- Empty canvas.
+- Canvas toolbar.
+- Zoom controls.
+- Fit-to-view controls.
+- Page navigation.
+- Panning feedback.
+- Selected text boxes.
+- Multi-selection.
+- Resize handles.
+- Rotation handles.
+- Cleanup regions.
+- Brush indicators.
+- Eyedropper feedback.
+- Before and after comparison.
+- Comparison slider.
+- Loading states.
+- Contextual tool controls.
+- Editing feedback.
+- Coordinate and dimension information.
+
+Make the canvas background subtle enough that it does not compete with manga artwork.
+
+Selection outlines must remain visible over white pages, black regions, gradients, screentones and colorful illustrations.
+
+Use contrasting or dual-tone outlines and functional color where necessary.
+
+Ensure visual overlay changes do not alter coordinate calculations, pointer targeting, transformation behavior, rendering accuracy or exported results.
+
+Preserve all existing zoom, pan, selection, keyboard and gesture behavior.
+
+Test with realistic manga and webtoon aspect ratios.
+
+---
+
+## 16. Vertical toolbar and contextual tool controls
+
+Refine the vertical editing rail into a professional creative-tool interface.
+
+Use consistent SVG icon geometry, optical sizing, stroke weight and alignment.
+
+Prefer simple, recognizable icons.
+
+Distinguish:
+
+- Normal tools.
+- Hovered tools.
+- Active tools.
+- Disabled tools.
+- Tools unavailable in the current environment.
+- Context-dependent tools.
+
+Active tools should generally use neutral selected surfaces, not green branding accents.
+
+Use grouping and subtle separators where useful.
+
+Improve accessible tooltips, including keyboard shortcuts.
+
+Review contextual controls for:
+
+- Brush size.
+- Brush color.
+- Paint opacity.
+- Clone stamp.
+- Seamless blending.
+- Eyedropper.
+- Inpainting.
+- Bubble detection.
+- Cleanup.
+- Raw processing.
+- Retouch undo and reset.
+
+Contextual controls should appear when relevant and should not permanently consume valuable workspace.
+
+Do not replace existing precise controls with decorative alternatives.
+
+---
+
+## 17. Project management, left sidebar and page navigation
+
+Redesign the entire project and page navigation region.
+
+Include:
+
+- New project.
+- Open project.
+- Save project.
+- Templates.
+- Recent projects.
+- Autosave status.
+- Recovery options.
+- Backup recovery.
+- Image import.
+- Drag and drop.
+- Page thumbnails.
+- Page ordering.
+- Page selection.
+- Page metadata.
+- Page processing status.
+- Bulk page operations.
+- Script import and editing.
+- Webtoon operations.
+
+Page rows should have carefully aligned thumbnails, readable labels and restrained status information.
+
+Make the currently active page and multi-selected pages clearly distinguishable.
+
+Reduce oversized import areas and repetitive action buttons.
+
+Bulk actions should appear contextually when relevant.
+
+Do not obscure destructive actions or remove confirmation behavior.
+
+Preserve drag-and-drop ordering, keyboard navigation, selection behavior and project persistence.
+
+---
+
+## 18. Script, translation and provider configuration
+
+Redesign the complete script and translation workflow, not merely its surrounding panel.
+
+Include:
+
+- Script file import.
+- Script text editing.
+- Script alignment.
+- Reading direction.
+- Source and target language.
+- Translation notes.
+- Glossary controls.
+- Style guide access.
+- Translation memory.
+- Approved translation suggestions.
+- Incremental translation.
+- Page and chapter translation.
+- Resume and stop controls.
+- Translation progress.
+- Provider selection.
+- Gemini configuration.
+- OpenAI-compatible configuration.
+- Local model configuration.
+- Model selection.
+- Endpoint configuration.
+- Credential management.
+- API key save and removal states.
+- Error and retry feedback.
+
+Organize configuration into logical groups.
+
+Frequently used translation controls should remain accessible without exposing every advanced configuration field simultaneously.
+
+Improve lengthy forms through alignment, progressive disclosure and clear descriptions.
+
+Preserve existing provider behavior, secure credential boundaries and network restrictions.
+
+Never expose credentials or sensitive paths in visual testing, screenshots or logs.
+
+---
+
+## 19. Inspector and typography controls
+
+Redesign the right inspector as a refined property editing panel.
+
+Use Figma-like functional organization interpreted through Nixio's monochromatic visual system.
+
+Inspect every existing property and accordion section.
+
+Include:
+
+- Text box list.
+- Selected text box properties.
+- Text editing.
+- Font selection.
+- Font import.
+- Font size.
+- Font weight.
+- Italic and uppercase controls.
+- Vertical text.
+- Automatic bubble fitting.
+- Line height.
+- Text alignment.
+- Position.
+- Width and height.
+- Rotation.
+- Text color.
+- Stroke width and color.
+- Shadow properties.
+- Text warping.
+- Background fills.
+- Fill shapes.
+- Cleanup configuration.
+- Typesetting presets.
+- Preset import and export.
+- Text box duplication and deletion.
+- Multi-selection.
+- Alignment and distribution.
+- Unplaced text queue.
+- Export actions.
+
+Use compact property rows with consistent label and value alignment.
+
+Place closely related numeric fields beside one another when space permits.
+
+Use segmented controls where they are functionally appropriate.
+
+Avoid wrapping every property group inside an individual card.
+
+Clearly communicate which properties apply to the current selection.
+
+Design separate empty, single-selection and multi-selection states.
+
+Keep advanced settings discoverable without overwhelming normal editing workflows.
+
+---
+
+## 20. Layers and retouching
+
+Redesign all layer-related interfaces.
+
+Include:
+
+- Layer list.
+- Layer selection.
+- Visibility controls.
+- Opacity.
+- Layer names.
+- Rename interactions.
+- Layer reordering.
+- Duplication.
+- Deletion.
+- Layer creation.
+- Retouch stroke list.
+- Stroke movement between layers.
+- Restore-original actions.
+
+Layer rows should be dense and highly readable.
+
+Make layer visibility and selection immediately recognizable.
+
+Provide predictable interaction feedback for drag-and-drop and reorder operations.
+
+Destructive operations must remain distinguishable.
+
+Preserve all layer behavior, limits, serialization and undo semantics.
+
+Also refine manual retouching controls, brush states, cleanup feedback and related dialogs.
+
+---
+
+## 21. History, tasks and workspace status
+
+Redesign the operation history interface.
+
+Include:
+
+- History drawer.
+- Search.
+- Current history position.
+- Undo and redo.
+- Named history entries.
+- Operation categories.
+- Timestamps or metadata where already supported.
+- Empty history.
+- Long history lists.
+
+Use a compact timeline or structured list appropriate to the existing behavior.
+
+Improve the task panel, including:
+
+- Queued tasks.
+- Running tasks.
+- Progress.
+- Completed operations.
+- Errors.
+- Cancellation.
+- Long-running native processing.
+
+Refine the bottom status bar.
+
+Prioritize useful workspace information such as page dimensions, selection count, text box count, active tool and zoom.
+
+Avoid unnecessary decoration or oversized status indicators.
+
+Ensure saved, saving, unsaved and failed-save states accurately reflect the underlying application state.
+
+Never imply that data has been saved or an operation has completed when it has not.
+
+---
+
+## 22. Comprehensive AI assistant redesign
+
+The AI assistant must receive the same level of attention as the main editor.
+
+It should resemble a premium AI-powered creative workspace integrated into Nixio.
+
+Inspect both static markup and dynamically generated UI in src/controllers/chat.js and related controllers.
+
+Redesign:
+
+- Drawer header.
+- Expand and collapse behavior.
+- Assistant welcome state.
+- Conversation layout.
+- User messages.
+- Assistant messages.
+- System notices.
+- Streaming responses.
+- Reasoning sections.
+- Markdown and preformatted content where supported.
+- Tool invocation rows.
+- Tool trace details.
+- Tool output.
+- Source and link displays.
+- Plan cards.
+- User question cards.
+- Custom-answer inputs.
+- Approval cards.
+- Bulk-operation confirmations.
+- Review cards.
+- Change lists.
+- Accept and reject actions.
+- Turn summaries.
+- Todo lists.
+- Error states.
+- Retry feedback.
+- Composer.
+- Send and stop controls.
+- Scroll-to-latest controls.
+- Model indicator.
+- Configuration drawer.
+- Skill selection.
+- Custom skill profiles.
+- Web search configuration.
+- Plan mode.
+- Review preferences.
+- Context compaction.
+- Context budget meter.
+- Token usage.
+- Cost accounting.
+- Budget warnings.
+- Per-model usage information.
+- Replay history.
+- Replay traces.
+- Replay export.
+- Clear conversation actions.
+
+Avoid excessive chat bubbles, colorful badges and large bordered containers.
+
+Use readable conversation typography, compact technical event rows and thoughtful expandable details.
+
+The message composer should feel refined without consuming disproportionate space.
+
+Keep important security confirmations, approvals and destructive operations explicit.
+
+Do not weaken the agent's permission model, approval workflow, web safety controls or provider restrictions.
+
+Test realistic assistant conversations containing multiple different event and card types.
+
+Use local deterministic fixtures or mocked responses for visual testing rather than spending API credits or exposing real credentials.
+
+---
+
+## 23. Chapter library and reader
+
+Comprehensively redesign the chapter library.
+
+Include:
+
+- Catalog import.
+- Search.
+- Search results.
+- Series list.
+- Chapter list.
+- Selected series.
+- Chapter selection.
+- Loading states.
+- Import and download actions.
+- No-results states.
+- Invalid or unavailable catalog states.
+- Long series names.
+- Chapter metadata.
+
+Use structured lists or restrained grids according to the actual content.
+
+Avoid a generic dashboard composed of oversized cards.
+
+Make the library feel consistent with the editing workspace.
+
+### Reader
+
+Redesign the reader interface, including:
+
+- Reader header.
+- Chapter title.
+- Page navigation.
+- Page selection.
+- Close action.
+- Image layout.
+- Loading states.
+- Long chapter behavior.
+- Error feedback.
+
+The artwork should remain the primary visual element.
+
+Reader controls should be accessible, compact and unobtrusive.
+
+Preserve existing image and chapter behavior.
+
+---
+
+## 24. Every dialog, modal, drawer and overlay
+
+Audit and redesign every existing dialog.
+
+The following known dialog IDs must be reviewed individually:
+
+| Existing interface | DOM identifier |
+|---|---|
+| Recent projects and recovery | project-library |
+| OCR result review | ocr-review |
+| OCR image preview | ocr-preview |
+| Export preflight and QA | preflight-dialog |
+| Project templates | template-dialog |
+| Project style guide | style-guide-dialog |
+| Find and replace | find-replace-dialog |
+| Keyboard shortcuts | shortcuts-dialog |
+| ZIP export | zip-dialog |
+| Application updates | update-dialog |
+| Webtoon stitching and slicing | webtoon-dialog |
+| Raw image cleanup | raw-cleanup-dialog |
+
+Also include the AI assistant, notifications panel, task panel, history panel and any additional dynamically created overlays or newly discovered dialogs.
+
+The above inventory is a minimum, not a closed list.
+
+### Dialog design requirements
+
+- Consistent heading treatment.
+- Appropriate content width.
+- Restrained corner rounding.
+- Clearly organized content.
+- Predictable footer actions.
+- Consistent close buttons.
+- Accessible focus management.
+- Clear primary and secondary actions.
+- Explicit destructive actions.
+- Internal scrolling for long content.
+- No clipping at smaller window sizes.
+
+Dialogs should adapt to their actual purpose.
+
+A simple confirmation should not have the same dimensions as a complex OCR review interface.
+
+Avoid unnecessarily large modals and excessive padding.
+
+---
+
+## 25. OCR, QA and export workflows
+
+These workflows deserve individual redesign attention because they contain specialized controls and information structures.
+
+### OCR
+
+Improve:
+
+- OCR language selection.
+- Layout configuration.
+- Rotation.
+- Scaling.
+- Denoising.
+- Grouping.
+- Cropping.
+- Preview.
+- Recognition progress.
+- Result review.
+- Confidence information.
+- Editable recognition results.
+- Apply and cancel actions.
+- Failure feedback.
+
+### QA and export preflight
+
+Improve:
+
+- Finding lists.
+- Severity indicators.
+- Finding status.
+- Page references.
+- Finding filters.
+- QA summaries.
+- Review actions.
+- Accepted, ignored, fixed and unresolved states.
+- Export blockers.
+
+Use readable structured rows and restrained semantic status colors.
+
+Important warnings must not become visually inconspicuous.
+
+### Export
+
+Improve:
+
+- Current-page export.
+- Chapter export.
+- Export profiles.
+- File format selection.
+- File naming.
+- Export configuration.
+- Preflight review.
+- Progress.
+- Cancellation.
+- Success and failure feedback.
+
+Preserve all existing export formats, rendering behavior, deterministic output requirements and platform-specific export capabilities.
+
+The redesign must not change the user's exported artwork.
+
+---
+
+## 26. Notifications, updates and system feedback
+
+Redesign all system feedback surfaces.
+
+Include:
+
+- Notification center.
+- Notification count.
+- Notification list.
+- Empty notifications.
+- Clear actions.
+- Toast notifications.
+- Update checking.
+- Available update information.
+- Release notes.
+- Downloadable assets.
+- Dismissed versions.
+- Network failures.
+- Autosave notices.
+- Undo notifications.
+- Long-running operations.
+- Native worker availability.
+
+Notifications should communicate information without overwhelming the workspace.
+
+Use compact, readable layouts.
+
+Reserve strong semantic color for genuine urgency or failure.
+
+Ensure toasts do not cover critical controls, especially when the AI assistant or another overlay is open.
+
+Preserve accessibility announcements and existing notification behavior.
+
+Do not redesign operating-system-owned dialogs or permissions prompts by bypassing native security mechanisms.
+
+---
+
+## 27. UX architecture and interaction improvements
+
+Do not treat the task as CSS-only visual styling.
+
+Improve usability where clear opportunities exist.
+
+Look for:
+
+- Redundant user actions.
+- Poorly grouped controls.
+- Unclear labels.
+- Inconsistent button placement.
+- Excessive scrolling.
+- Frequently used tools hidden behind unnecessary interactions.
+- Unclear selection states.
+- Poor information hierarchy.
+- Inconsistent confirmation flows.
+- Accidental destructive interactions.
+- Unnecessary layout changes.
+- Confusing disabled states.
+
+Apply progressive disclosure to advanced configuration.
+
+Keep frequent workflows immediately accessible.
+
+Use contextual actions when their relevance depends on selection.
+
+Avoid hiding basic operations inside nested menus solely to create a cleaner screenshot.
+
+A visually cleaner interface that requires significantly more interaction for common tasks is not an improvement.
+
+Review complete user journeys, not only isolated components.
+
+---
+
+## 28. Responsive design and window management
+
+Nixio is primarily a professional desktop workstation, but its browser interface must also remain functional.
+
+Test at minimum:
+
+- 1920 × 1080.
+- 1440 × 900.
+- 1280 × 800.
+- 1024 × 768.
+- 768 × 1024.
+- 390 × 844.
+- 320 px minimum width where supported.
+
+Inspect existing breakpoints and redesign them according to actual content needs.
+
+Do not blindly preserve existing breakpoint values if they produce poor layouts.
+
+### Requirements
+
+- No unintended page-level horizontal overflow.
+- No inaccessible toolbar actions.
+- No overlapping interface regions.
+- No clipped labels or inputs.
+- No dialogs extending beyond the usable viewport.
+- No unreachable primary actions.
+- Predictable panel collapse behavior.
+- Sensible handling of long content.
+- Appropriate touch interaction targets.
+- Preservation of browser zoom.
+
+Large desktop displays should provide more useful workspace instead of merely enlarging the interface.
+
+Smaller laptop windows should not feel like a collection of permanently oversized sidebars.
+
+On touch devices, use appropriately enlarged interaction targets even when their visible content remains compact.
+
+Test resizing while a project, dialog or assistant conversation is already open.
+
+---
+
+## 29. Iconography
+
+Use a consistent, professional icon language.
+
+Prefer the existing SVG icon infrastructure, refined or extended where appropriate.
+
+Use approximately consistent stroke weights, view boxes, optical sizes and corner treatments.
+
+Do not mix unrelated icon styles.
+
+Do not use emojis as substitutes for professional interface icons.
+
+Ensure icons remain recognizable at compact sizes.
+
+Use labels or accessible names for unfamiliar or ambiguous icons.
+
+Do not make critical actions dependent on users guessing the meaning of a symbol.
+
+Preserve existing keyboard shortcuts and tool descriptions.
+
+---
+
+## 30. Motion and microinteractions
+
+The application should feel responsive, deliberate and refined.
+
+Use animation only when it improves comprehension or makes a transition feel natural.
+
+Suggested timing:
+
+- 100–150 ms for small interaction transitions.
+- 150–200 ms for menus and popovers.
+- 180–250 ms for drawers and larger interface transitions.
+
+Prefer opacity and transform animations when appropriate.
+
+Avoid animating expensive layout properties unnecessarily.
+
+Preserve precise canvas interactions.
+
+Do not introduce:
+
+- Excessive bouncing.
+- Dramatic scaling.
+- Decorative entrance animations.
+- Continuous gradients.
+- Gratuitous parallax.
+- Delayed control feedback.
+- Animations that interfere with rapid editing.
+
+Respect prefers-reduced-motion throughout the application.
+
+Loading indicators should avoid flickering on operations that finish immediately.
+
+Where possible, preserve button dimensions and original action labels during loading.
+
+---
+
+## 31. Accessibility and localization
+
+Maintain or improve existing accessibility.
+
+Target WCAG 2.2 AA requirements for the application interface.
+
+Verify:
+
+- Text contrast.
+- Interactive control contrast.
+- Keyboard navigation.
+- Visible focus.
+- Focus restoration.
+- Modal focus management.
+- Accessible names.
+- Semantic HTML.
+- Screen reader announcements.
+- Keyboard shortcuts.
+- Disabled-state communication.
+- Touch target sizes.
+- Reduced-motion behavior.
+- Browser zoom.
+- Non-color status communication.
+
+Compact design must never mean illegible text or unusable controls.
+
+Preserve all three existing interface languages:
+
+- Vietnamese.
+- English.
+- Japanese.
+
+Inspect each language in the redesigned application.
+
+Test long labels, translated buttons, multiline descriptions, mixed-script content and font fallback.
+
+Do not hardcode new visible strings outside the existing localization architecture.
+
+Read docs/i18n.md before modifying interface copy.
+
+Preserve existing locale switching behavior and localization attributes.
+
+---
+
+## 32. Architectural constraints and implementation quality
+
+Respect the repository's existing architecture and AGENTS.md.
+
+Nixio uses vanilla JavaScript ES modules, CSS, Vite and Electron.
+
+Do not:
+
+- Migrate to React.
+- Migrate to Next.js.
+- Introduce Tailwind merely for styling convenience.
+- Replace the existing rendering architecture.
+- Install an unrelated component framework.
+- Add runtime dependencies without approval.
+- Introduce unnecessary network-loaded assets.
+- Rewrite unrelated controllers.
+- Change native IPC contracts.
+- Weaken application security.
+- Change the project file format.
+- Modify image processing algorithms.
+- Alter export behavior.
+- Break autosave or recovery.
+- Remove existing functionality.
+
+Vercel is a visual and interaction design reference, not a technology migration requirement.
+
+Prefer maintaining existing DOM IDs, data attributes and event contracts.
+
+When markup must change, audit all affected selectors, controller references, keyboard interactions and tests.
+
+### CSS quality
+
+The redesign should leave the stylesheet more coherent and maintainable.
+
+- Consolidate repeated styling patterns.
+- Remove obsolete visual rules after verifying they are unused.
+- Reduce contradictory selectors.
+- Avoid excessive specificity.
+- Avoid unnecessary !important declarations.
+- Replace scattered hardcoded theme values with semantic tokens.
+- Keep responsive rules understandable.
+- Preserve functional canvas and overlay positioning.
+- Avoid duplicated light and dark component definitions where tokens suffice.
+
+Do not simply append a large new override layer at the end of the stylesheet and leave conflicting legacy styles underneath.
+
+A substantial redesign should improve the underlying visual architecture, not accumulate technical debt.
+
+---
+
+## 33. Performance requirements
+
+Nixio performs computationally intensive creative and AI-assisted operations.
+
+The redesign must not make these operations feel slower.
+
+Avoid:
+
+- Expensive backdrop filters.
+- Excessive blur.
+- Large animated shadows.
+- Unnecessary DOM rerendering.
+- Heavy animation libraries.
+- Excessive observer usage.
+- Layout thrashing.
+- Unnecessary global event listeners.
+- Large decorative assets.
+- Unnecessary runtime JavaScript.
+
+Preserve smooth scrolling, typing, canvas manipulation and tool switching.
+
+Verify that UI updates during translation, OCR, streaming and native processing remain responsive.
+
+Do not introduce external resources required for normal offline operation.
+
+Keep asset additions small, justified and appropriately licensed.
+
+---
+
+## 34. Explicit anti-patterns
+
+The following are prohibited unless there is an exceptional, documented functional reason:
+
+- Generic AI-generated SaaS aesthetics.
+- Purple or blue gradient branding.
+- Neon accents.
+- Glassmorphism.
+- Excessive background blur.
+- Decorative glowing elements.
+- Oversized cards.
+- Large rounded containers around every section.
+- Giant buttons.
+- Giant headings.
+- Excessive whitespace.
+- Extremely rounded pill-shaped controls.
+- Unnecessary floating panels.
+- Excessive badges.
+- Repeated uppercase eyebrow labels.
+- Cards nested inside cards.
+- Thick borders.
+- Inconsistent shadows.
+- Unrelated icon styles.
+- Visually noisy tables.
+- Decorative illustrations that distract from the workspace.
+- Artificial dashboard statistics.
+- Unnecessary marketing copy.
+- Layout changes made solely to look different.
+- Tiny text used as a substitute for good layout.
+- Removing useful functionality in the name of minimalism.
+- Copying Vercel's marketing website into an image editor.
+- Recoloring the application while leaving its underlying design problems unresolved.
+
+Modern design is not synonymous with more decoration.
+
+The strongest solution should derive its character from typography, hierarchy, proportions, interaction quality and consistent execution.
+
+---
+
+## 35. Implementation strategy
+
+Work autonomously in coherent phases.
+
+### Phase 1: Research and audit
+
+- Synchronize with the repository.
+- Load the official frontend design skill.
+- Inspect Vercel and Geist references.
+- Understand existing application behavior.
+- Inventory all interfaces and states.
+- Capture baseline screenshots.
+- Identify visual and usability weaknesses.
+
+### Phase 2: Design foundations
+
+- Establish the monochrome palette.
+- Define typography.
+- Establish spacing and sizing.
+- Define radius and elevation systems.
+- Implement shared component styles.
+- Establish focus and interaction states.
+- Verify both themes.
+
+### Phase 3: Primary workspace
+
+- Redesign application shell.
+- Header and navigation.
+- Project context.
+- Toolbars.
+- Canvas.
+- Page management.
+- Inspector.
+- Layers.
+- History and status surfaces.
+
+### Phase 4: Specialized workflows
+
+- Script editing.
+- Translation.
+- Provider settings.
+- OCR.
+- Retouching.
+- Cleanup.
+- QA.
+- Export.
+- Project recovery.
+- Templates.
+
+### Phase 5: Secondary application surfaces
+
+- AI assistant.
+- Dynamic assistant components.
+- Chapter library.
+- Reader.
+- Notifications.
+- Updates.
+- Every dialog and overlay.
+- Remaining conditional interfaces.
+
+### Phase 6: Interaction and responsive refinement
+
+- Accessibility.
+- Localization.
+- Responsive layout.
+- Loading and error states.
+- Keyboard behavior.
+- Microinteractions.
+- Long-content handling.
+- Platform-specific states.
+
+### Phase 7: Visual quality assurance
+
+- Capture screenshots.
+- Review every surface.
+- Compare against baseline.
+- Perform systematic refinement.
+- Correct remaining inconsistencies.
+- Complete the coverage matrix.
+
+### Phase 8: Regression testing and delivery
+
+- Run required tests.
+- Resolve regressions.
+- Update documentation.
+- Review changes.
+- Prepare before-and-after evidence.
+- Prepare the final implementation report.
+
+Do not stop between phases merely to present a progress summary.
+
+Continue through the implementation unless a genuine blocker, security requirement or explicit approval boundary prevents it.
+
+If using subagents, establish the shared design system first and assign nonoverlapping implementation scopes.
+
+Do not allow different agents to invent incompatible design languages.
+
+Keep concurrency appropriate to available hardware.
+
+---
+
+## 36. Mandatory visual inspection and iteration loop
+
+A successful build does not demonstrate a successful redesign.
+
+Use Playwright, the existing browser testing infrastructure or another available screenshot-capable tool to inspect the actual rendered application.
+
+Capture screenshots using deterministic, realistic local fixtures.
+
+Do not rely exclusively on empty screens.
+
+### Required screenshot coverage
+
+Capture representative states of:
+
+- First-launch editor.
+- Populated editor.
+- Selected text box.
+- Multiple selected text boxes.
+- Inspector.
+- Layers.
+- Retouching controls.
+- Before-and-after comparison.
+- Project and page management.
+- Translation settings.
+- AI assistant with a realistic conversation.
+- AI assistant configuration.
+- AI tool traces.
+- AI approval and review cards.
+- AI usage and replay interfaces.
+- Chapter library.
+- Reader.
+- OCR review.
+- QA and export preflight.
+- Export configuration.
+- Project recovery.
+- Notifications.
+- History.
+- Every remaining dialog.
+- Responsive layouts.
+- Light theme.
+- Dark theme.
+
+Use mocked or fixture-driven states for interfaces that cannot safely be populated using real services.
+
+Do not modify production behavior merely to facilitate screenshots.
+
+### Minimum refinement process
+
+Perform at least three substantive visual review passes after the initial implementation.
+
+**Pass 1: Macro layout and hierarchy**
+
+Inspect overall composition, workspace proportions, navigation, canvas prominence and panel organization.
+
+Correct bulky or inefficient layouts.
+
+**Pass 2: Component consistency and visual craftsmanship**
+
+Inspect typography, alignment, spacing, icons, borders, radii, form controls and surface consistency.
+
+Correct individual visual imperfections.
+
+**Pass 3: Edge states and cross-application consistency**
+
+Inspect uncommon dialogs, dynamically rendered components, translated content, loading states, error states, narrow layouts and keyboard interaction.
+
+Find and eliminate remaining legacy visual patterns.
+
+Continue with additional passe... (Còn 10 KB)

@@ -161,6 +161,20 @@ test("RPM spec normalises buildroot timestamps only when an epoch is pinned", ()
   assert.match(withEpoch, new RegExp(`touch -h -d "@${EPOCH}"`))
   const without = buildRpmSpec({ version: "1.0.0", sourceDir: "/tmp/app", iconPath: "/tmp/icon.svg" })
   assert.doesNotMatch(without, /touch -h -d/)
+  assert.doesNotMatch(without, /use_source_date_epoch_as_buildtime|_buildhost/)
+})
+
+test("a pinned RPM fixes the header build time and host and touches files written during install", () => {
+  const spec = buildRpmSpec({ version: "1.0.0", sourceDir: "/tmp/app", iconPath: "/tmp/icon.svg", sourceDateEpoch: EPOCH })
+  assert.match(spec, /^%define use_source_date_epoch_as_buildtime 1$/m)
+  assert.match(spec, /^%define clamp_mtime_to_source_date_epoch 1$/m)
+  assert.match(spec, /^%define _buildhost reproducible$/m)
+  const install = spec.slice(spec.indexOf("%install"), spec.indexOf("%post"))
+  const touch = install.indexOf("touch -h -d")
+  // Every file the install section creates comes before the touch, so none keeps the build-time mtime.
+  for (const written of ["/usr/bin/nixio", ".desktop", "apps/nixio.svg", "packages/nixio.xml"]) {
+    assert.ok(install.lastIndexOf(written) < touch, `${written} is written before timestamps are pinned`)
+  }
 })
 
 test("packageRelease rejects an unpackaged app before doing any work", async () => {

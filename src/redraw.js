@@ -141,21 +141,26 @@ const emptyLayout = { patches: [], pending: null }
 let desktopQueue = Promise.resolve()
 
 export function redrawLayout(page, { cancellable = true } = {}) {
+  // Queued work must use the same image and geometry as its cache key.
+  const image = page.image
   const boxes = page.boxes.filter((box) => box.cleanup)
-  const rectangles = boxes.map(cleanupRectangle)
+  const rectangles = boxes.map((box) => {
+    const { x, y, w, h } = cleanupRectangle(box)
+    return { x, y, w, h }
+  })
   if (!rectangles.length) return emptyLayout
   const signature = JSON.stringify(
     rectangles.map(({ x, y, w, h }, index) => [
-      x, y, w, h, boxes[index].cleanupMode ?? "auto", boxes[index].cleanupStrokes, boxes[index].cleanupExpand,
+      x, y, w, h, boxes[index].cleanupMode ?? "auto", boxes[index].cleanupStrokes, boxes[index].cleanupExpand, boxes[index].cleanupFeather,
     ]),
   )
-  const cached = cachedRedraw.get(page.image)
+  const cached = cachedRedraw.get(image)
   if (cached?.signature === signature) {
     if (!cancellable) cached.cancellable = false
     return cached
   }
   const modes = boxes.map((box) => box.cleanupMode ?? "auto")
-  const masks = boxes.map((box) => ({ cleanupStrokes: structuredClone(box.cleanupStrokes), cleanupExpand: box.cleanupExpand }))
+  const masks = boxes.map((box) => ({ cleanupStrokes: structuredClone(box.cleanupStrokes), cleanupExpand: box.cleanupExpand, cleanupFeather: box.cleanupFeather }))
   if (cached?.cancellable && cached.pending) cached.superseded = true
   // Schedule native samples serially and keep the initial canvas paint independent of native I/O.
   const layout = { signature, patches: [], pending: null, cancellable, superseded: false }
@@ -164,9 +169,9 @@ export function redrawLayout(page, { cancellable = true } = {}) {
       try {
         for (const [index, rectangle] of rectangles.entries()) {
           if (layout.superseded && layout.cancellable) return
-          const patch = await cleanupPatch(page.image, rectangle, modes[index])
+          const patch = await cleanupPatch(image, rectangle, modes[index])
           if (layout.superseded && layout.cancellable) return
-          if (patch) layout.patches.push(await nativeMaskCleanup(patch, masks[index], page.image))
+          if (patch) layout.patches.push(await nativeMaskCleanup(patch, masks[index], image))
         }
       } finally {
         layout.pending = null
@@ -175,10 +180,10 @@ export function redrawLayout(page, { cancellable = true } = {}) {
     layout.pending = task
     desktopQueue = task.catch(() => {})
   } else {
-    layout.patches = rectangles.map((rect, index) => maskCleanup(cleanupPatch(page.image, rect, modes[index]), masks[index], page.image)).filter(Boolean)
+    layout.patches = rectangles.map((rect, index) => maskCleanup(cleanupPatch(image, rect, modes[index]), masks[index], image)).filter(Boolean)
   }
-  cachedRedraw.delete(page.image)
-  cachedRedraw.set(page.image, layout)
+  cachedRedraw.delete(image)
+  cachedRedraw.set(image, layout)
   if (cachedRedraw.size > 2) {
     const oldestKey = cachedRedraw.keys().next().value
     const oldest = cachedRedraw.get(oldestKey)

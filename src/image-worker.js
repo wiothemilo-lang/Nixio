@@ -1,8 +1,9 @@
+import { colorToAlpha } from "./color-to-alpha.js"
 import { inpaintRegion } from "./inpaint.js"
 import { cleanRawPixels } from "./raw-cleanup.js"
 
 self.addEventListener("message", (event) => {
-  const { id, operation, width, height, options, rgba, mask } = event.data ?? {}
+  const { id, operation, width, height, options, rgba, mask, key } = event.data ?? {}
   try {
     if (operation === "clean_raw") {
       const result = cleanRawPixels(new Uint8ClampedArray(rgba), width, height, options)
@@ -27,6 +28,12 @@ self.addEventListener("message", (event) => {
       const filled = inpaintRegion(pixels, width, height, new Uint8Array(mask))
       const buf = pixels.buffer
       self.postMessage({ id, ok: true, filled, data: buf }, [buf])
+      return
+    }
+    if (operation === "color_to_alpha") {
+      const result = colorToAlpha(new Uint8ClampedArray(rgba), key ?? [255, 255, 255], options)
+      if (result.length !== rgba.byteLength) throw new Error("Invalid color to alpha input.")
+      self.postMessage({ id, ok: true, data: result.buffer }, [result.buffer])
       return
     }
     throw new Error("Unknown image worker operation.")

@@ -5,14 +5,31 @@
 // controller turns a reviewed session into live state. Rejected changes are remembered per
 // project so an identical proposal is surfaced instead of being silently applied again.
 
+import { copyEditor } from "./history.js"
+import { addLayer, addStroke, cleanLayerName, ensurePageLayers, layerOpacity, layerStrokes, layerVisible, pageLayers, removeLayer } from "./layers.js"
+import { validateRetouchStroke } from "./retouch.js"
+import { cleanupRectangle } from "./cleanup.js"
+
 // Every box field a tool may rewrite. Order is the order the review card lists them in.
 export const CHANGE_FIELDS = [
   "text", "size", "font", "color", "align",
   "bold", "italic", "uppercase", "vertical", "bubbleFit",
   "warp", "warpAmount", "lineHeight", "strokeWidth", "strokeColor",
   "shadowBlur", "shadowColor", "fill", "fillShape", "fillColor",
-  "cleanup", "x", "y", "w", "h",
+  "cleanup", "cleanupMode", "cleanupExpand", "cleanupFeather", "x", "y", "w", "h",
 ]
+
+// Layer properties a tool may propose. A layer row addresses `layerId` instead of a box.
+export const LAYER_FIELDS = ["visible", "opacity", "name", "position"]
+
+export const LAYER_FIELD_LABELS = {
+  visible: "Hiển thị",
+  opacity: "Độ đục",
+  name: "Tên lớp",
+  position: "Thứ tự",
+}
+
+const STROKE_MODE_LABELS = { paint: "cọ vẽ", inpaint: "inpaint", erase: "tẩy", clone: "sao chép nền" }
 
 export const FIELD_LABELS = {
   text: "Nội dung",
@@ -36,6 +53,9 @@ export const FIELD_LABELS = {
   fillShape: "Hình nền",
   fillColor: "Màu nền",
   cleanup: "Xóa chữ gốc",
+  cleanupMode: "Chế độ xóa chữ",
+  cleanupExpand: "Nới vùng xóa",
+  cleanupFeather: "Làm mềm vùng xóa",
   x: "Vị trí ngang",
   y: "Vị trí dọc",
   w: "Chiều rộng",
@@ -43,23 +63,17 @@ export const FIELD_LABELS = {
   glossary: "Bảng thuật ngữ",
 }
 
-const NUMBER_FIELDS = new Set(["x", "y", "w", "h", "size", "warpAmount", "lineHeight", "strokeWidth", "shadowBlur"])
+const NUMBER_FIELDS = new Set([
+  "x", "y", "w", "h", "size", "warpAmount", "lineHeight", "strokeWidth", "shadowBlur",
+  "cleanupExpand", "cleanupFeather", "opacity",
+])
 
 const CHANGE_STATUSES = ["pending", "accepted", "applied", "rejected"]
 
 // A draft is a throwaway copy of the pages a write tool mutates. Images, files and object URLs
 // stay shared so a draft never duplicates a page bitmap.
 export function clonePagesForDraft(pages = []) {
-  return (pages ?? []).map((page) => {
-    const { image, file, url, ...data } = page ?? {}
-    let copy
-    try {
-      copy = structuredClone(data)
-    } catch {
-      copy = JSON.parse(JSON.stringify(data ?? {}))
-    }
-    return { ...copy, image, file, url }
-  })
+  return copyEditor({ pages: pages ?? [] }).pages
 }
 
 function sameValue(a, b) {
@@ -88,7 +102,22 @@ function snapshotBox(box) {
 // Identity of a proposed change: one page, one box, one field. Two tool calls that touch the same
 // field collapse into a single row whose `before` stays the live value and whose `after` is latest.
 export function changeKey(change) {
-  return [change?.pageId ?? "", change?.boxId ?? "", change?.field ?? "", change?.kind ?? ""].join("|")
+  // Box keys keep their historical shape because remembered rejections are stored by key.
+  const target = change?.kind === "stroke"
+    ? `stroke:${change.strokeId ?? ""}`
+    : ["layer", "layerAdded", "layerRemoved"].includes(change?.kind) ? `layer:${change.layerId ?? ""}` : change?.boxId ?? ""
+  return [change?.pageId ?? "", target, change?.field ?? "", change?.kind ?? ""].join("|")
+}
+
+function snapshotLayer(layer) {
+  return { id: layer.id, kind: layer.kind, name: layer.name, visible: layerVisible(layer), opacity: layerOpacity(layer) }
+}
+
+function layerValue(page, layer, field) {
+  if (field === "visible") return layerVisible(layer)
+  if (field === "opacity") return layerOpacity(layer)
+  if (field === "position") return pageLayers(page).indexOf(layer)
+  return layer[field]
 }
 
 /**
@@ -143,6 +172,62 @@ export function diffPages(beforePages = [], afterPages = [], { toolName = "", to
       if (afterIds.has(box.id)) continue
       push({ ...base, kind: "removed", field: "", boxId: box.id, boxText: box.text, before: snapshotBox(box), after: null })
     }
+
+    // Added layers come first so a stroke proposed into a new layer applies after its layer exists.
+    const liveLayers = pageLayers(livePage)
+    const afterLayers = pageLayers(afterPage)
+    const liveLayerIds = new Set(liveLayers.map((layer) => layer.id))
+    const afterLayerIds = new Set(afterLayers.map((layer) => layer.id))
+    afterLayers.forEach((layer, index) => {
+      if (liveLayerIds.has(layer.id)) return
+      push({
+        ...base, kind: "layerAdded", field: "", boxId: "", layerId: layer.id, layerName: layer.name,
+        before: null, after: { ...snapshotLayer(layer), index },
+      })
+    })
+    liveLayers.forEach((layer, index) => {
+      if (afterLayerIds.has(layer.id)) return
+      push({
+        ...base, kind: "layerRemoved", field: "", boxId: "", layerId: layer.id, layerName: layer.name,
+        before: { ...snapshotLayer(layer), index, strokeCount: layerStrokes(livePage, layer).length }, after: null,
+      })
+    })
+    // Positions are compared among layers on both sides, so adding one layer does not report every
+    // layer above it as moved.
+    const shared = (layers) => layers.filter((layer) => liveLayerIds.has(layer.id) && afterLayerIds.has(layer.id)).map((layer) => layer.id)
+    const liveOrder = shared(liveLayers)
+    const afterOrder = shared(afterLayers)
+    for (const layer of afterLayers) {
+      const liveLayer = liveLayers.find((item) => item.id === layer.id)
+      if (!liveLayer) continue
+      for (const field of LAYER_FIELDS) {
+        if (field === "position" && liveOrder.indexOf(layer.id) === afterOrder.indexOf(layer.id)) continue
+        const before = layerValue(livePage, liveLayer, field)
+        const after = layerValue(afterPage, layer, field)
+        if (sameValue(before, after)) continue
+        push({
+          ...base,
+          kind: "layer",
+          field,
+          boxId: "",
+          layerId: layer.id,
+          layerName: liveLayer.name,
+          before: normalizeValue(field, before),
+          after: normalizeValue(field, after),
+        })
+      }
+    }
+
+    // Only strokes a tool proposed carry `proposalId`; applying one strips it, so it never persists.
+    const liveProposals = new Set((livePage.retouchStrokes ?? []).map((stroke) => stroke.proposalId).filter(Boolean))
+    for (const stroke of afterPage.retouchStrokes ?? []) {
+      if (!stroke.proposalId || liveProposals.has(stroke.proposalId)) continue
+      const { proposalId, ...data } = stroke
+      push({
+        ...base, kind: "stroke", field: "", boxId: "", strokeId: proposalId, layerId: stroke.layerId ?? "",
+        before: null, after: structuredClone(data),
+      })
+    }
   }
 
   return changes
@@ -177,6 +262,9 @@ function clip(text, max = 42) {
 }
 
 function showValue(field, value) {
+  if (field === "cleanupMode") return value === "content-aware" ? "inpaint (content-aware)" : "tự động"
+  if (field === "opacity" && typeof value === "number") return `${Math.round(value * 100)}%`
+  if (field === "position" && typeof value === "number") return `#${value + 1}`
   if (typeof value === "boolean") return value ? "bật" : "tắt"
   if (value === null || value === undefined || value === "") return "—"
   if (typeof value === "number") return String(value)
@@ -196,13 +284,28 @@ export function describeChange(change) {
   }
   if (change.kind === "added") return `${page} · Thêm khung "${clip(change.boxText)}"`
   if (change.kind === "removed") return `${page} · Xóa khung "${clip(change.before?.text ?? change.boxText)}"`
+  if (change.kind === "layer") {
+    const label = LAYER_FIELD_LABELS[change.field] ?? change.field
+    return `${page} · Lớp "${clip(change.layerName, 24)}" · ${label}: ${showValue(change.field, change.before)} → ${showValue(change.field, change.after)}`
+  }
+  if (change.kind === "layerAdded") return `${page} · Thêm lớp "${clip(change.layerName, 24)}" (${change.after?.kind ?? ""})`
+  if (change.kind === "layerRemoved") {
+    const strokes = change.before?.strokeCount ? ` cùng ${change.before.strokeCount} nét vẽ` : ""
+    return `${page} · Xóa lớp "${clip(change.layerName, 24)}"${strokes}`
+  }
+  if (change.kind === "stroke") {
+    const stroke = change.after ?? {}
+    const mode = STROKE_MODE_LABELS[stroke.mode] ?? stroke.mode
+    return `${page} · Nét ${mode}${stroke.color ? ` ${stroke.color}` : ""} · ${stroke.points?.length ?? 0} điểm`
+  }
   const label = FIELD_LABELS[change.field] ?? change.field
   return `${page} · ${label}: ${showValue(change.field, change.before)} → ${showValue(change.field, change.after)}`
 }
 
 /** Collects the changes of one AI turn until the user reviews them. */
-export function createReviewSession({ turnId = "", at = Date.now() } = {}) {
+export function createReviewSession({ turnId = "", projectId = null, pages = null, at = Date.now() } = {}) {
   const changes = []
+  const images = pages ? new Map(pages.map((page) => [page.id, page.image])) : null
 
   const find = (id) => changes.find((change) => change.id === id) ?? null
   const summary = () => {
@@ -216,8 +319,12 @@ export function createReviewSession({ turnId = "", at = Date.now() } = {}) {
 
   return {
     turnId,
+    projectId,
     at,
     changes,
+    matchesPage(page) {
+      return !images || Boolean(page && images.has(page.id) && images.get(page.id) === page.image)
+    },
     /** Adds staged changes, collapsing repeats of the same field into one row. */
     add(list = []) {
       for (const incoming of list ?? []) {
@@ -230,6 +337,8 @@ export function createReviewSession({ turnId = "", at = Date.now() } = {}) {
           existing.after = incoming.after
           existing.blocked = Boolean(incoming.blocked)
           existing.boxText = incoming.boxText ?? existing.boxText
+          // A staged new layer renamed later in the turn must show the name it will be created with.
+          if (incoming.kind === "layerAdded") existing.layerName = incoming.layerName ?? existing.layerName
           if (incoming.kind === "added") existing.before = incoming.before
           existing.toolName = incoming.toolName || existing.toolName
           if (existing.kind === "modified" && sameValue(existing.before, existing.after)) {
@@ -238,9 +347,13 @@ export function createReviewSession({ turnId = "", at = Date.now() } = {}) {
           }
           continue
         }
+        // Rows, selections and apply calls are keyed by id, so a repeated id would make two changes
+        // indistinguishable; suffix it rather than trust every provider to mint unique call ids.
+        let id = incoming.id || `change-${changes.length + 1}`
+        for (let n = 2; changes.some((change) => change.id === id); n++) id = `${incoming.id || "change"}-${n}`
         changes.push({
           ...incoming,
-          id: incoming.id || `change-${changes.length + 1}`,
+          id,
           status: CHANGE_STATUSES.includes(incoming.status) ? incoming.status : "pending",
         })
       }
@@ -287,6 +400,58 @@ function pageOf(pages, pageId) {
   return (pages ?? []).find((page) => page.id === pageId) ?? null
 }
 
+function unchanged(left, right) {
+  if (left === right) return true
+  if (!left || !right || typeof left !== "object" || typeof right !== "object") return sameValue(left, right)
+  const keys = new Set([...Object.keys(left), ...Object.keys(right)])
+  return [...keys].every((key) => unchanged(left[key], right[key]))
+}
+
+function reviewConflict(pages, change, glossaryField, addedLayerIds = new Set()) {
+  if (change.kind === "glossary") return !glossaryField || !sameValue(glossaryField.value, change.before)
+  const page = pageOf(pages, change.pageId)
+  if (!page) return true
+  if (change.kind === "layer") {
+    const layer = pageLayers(page).find((item) => item.id === change.layerId)
+    return !layer || !sameValue(layerValue(page, layer, change.field), change.before)
+  }
+  if (change.kind === "layerAdded") return pageLayers(page).some((item) => item.id === change.layerId)
+  if (change.kind === "layerRemoved") {
+    // A layer the user renamed, restyled or painted into since the proposal is not the one reviewed.
+    const layer = pageLayers(page).find((item) => item.id === change.layerId)
+    if (!layer) return true
+    const { index, strokeCount, ...reviewed } = change.before ?? {}
+    return !unchanged(snapshotLayer(layer), reviewed) || layerStrokes(page, layer).length !== strokeCount
+  }
+  if (change.kind === "stroke") {
+    // The stroke paints into a retouch layer that has to exist now or arrive in the same batch.
+    const target = change.after?.layerId
+    return !validateRetouchStroke(change.after)
+      || !(pageLayers(page).some((item) => item.id === target && item.kind === "retouch") || addedLayerIds.has(target))
+  }
+  const box = page.boxes?.find((item) => item.id === change.boxId)
+  if (change.kind === "added") return Boolean(box)
+  if (!box) return true
+  // Only reviewed fields count: untracked box data such as rotation must not block a deletion.
+  if (change.kind === "removed") return !unchanged(snapshotBox(box), change.before)
+  return !sameValue(normalizeValue(change.field, box[change.field]), change.before)
+}
+
+function applyLayer(page, change) {
+  const layers = ensurePageLayers(page)
+  const layer = layers.find((item) => item.id === change.layerId)
+  if (!layer) return false
+  if (change.field === "visible") layer.visible = Boolean(change.after)
+  else if (change.field === "opacity") layer.opacity = Math.min(1, Math.max(0, Number(change.after) || 0))
+  else if (change.field === "name") layer.name = cleanLayerName(String(change.after ?? "")) || layer.name
+  else if (change.field === "position") {
+    const target = Math.min(layers.length - 1, Math.max(0, Math.round(Number(change.after) || 0)))
+    layers.splice(layers.indexOf(layer), 1)
+    layers.splice(target, 0, layer)
+  } else return false
+  return true
+}
+
 function applyOne(pages, change, glossaryField) {
   if (change.kind === "glossary") {
     if (!glossaryField) return false
@@ -300,6 +465,21 @@ function applyOne(pages, change, glossaryField) {
   }
   const page = pageOf(pages, change.pageId)
   if (!page) return false
+  if (change.kind === "layer") return applyLayer(page, change)
+  if (change.kind === "layerAdded") {
+    const { id, kind, name, visible, opacity, index } = change.after ?? {}
+    const layer = addLayer(page, kind, { id, name, index })
+    if (!layer) return false
+    layer.visible = visible !== false
+    layer.opacity = Math.min(1, Math.max(0, Number.isFinite(opacity) ? opacity : 1))
+    return true
+  }
+  if (change.kind === "layerRemoved") return removeLayer(page, change.layerId)
+  if (change.kind === "stroke") {
+    const stroke = validateRetouchStroke(change.after)
+    if (!stroke || !pageLayers(page).some((item) => item.id === stroke.layerId && item.kind === "retouch")) return false
+    return Boolean(addStroke(page, stroke, stroke.layerId))
+  }
   if (change.kind === "added") {
     if (!change.after) return false
     const box = { ...change.after }
@@ -313,7 +493,14 @@ function applyOne(pages, change, glossaryField) {
   }
   const box = (page.boxes ?? []).find((item) => item.id === change.boxId)
   if (!box || !change.field) return false
-  box[change.field] = change.after
+  if (change.after === undefined) delete box[change.field]
+  else box[change.field] = change.after
+  // Matches the editor's cleanup-mode control: content-aware fill keeps sampling the region the
+  // bubble covered when it was switched on, even if the text box moves later.
+  if (change.field === "cleanupMode" && change.after === "content-aware" && !box.cleanupRect) {
+    const { x, y, w, h } = cleanupRectangle(box)
+    box.cleanupRect = { x, y, w, h }
+  }
   return true
 }
 
@@ -322,19 +509,35 @@ function applyOne(pages, change, glossaryField) {
  * "every change that is not already rejected". Rows that were not chosen are marked rejected so
  * the caller can record them and the card can show the final state of each row.
  */
-export function applyAcceptedChanges({ pages = [], session, ids = null, glossaryField = null } = {}) {
+export function applyAcceptedChanges({ pages = [], session, ids = null, glossaryField = null, rejectOthers = true, projectId = null } = {}) {
   const wanted = ids ? new Set(ids) : null
   const applied = []
   const rejected = []
-  if (!session) return { applied, rejected }
+  const conflicted = []
+  if (!session) return { applied, rejected, conflicted }
+  const wrongProject = session.projectId != null && session.projectId !== projectId
+  // Check the whole batch before applying any row; a deletion may share a box with another row.
+  const chosenNow = (change) => change.status !== "applied" && (wanted ? wanted.has(change.id) : change.status !== "rejected")
+  const addedLayerIds = new Set(session.changes.filter((change) => change.kind === "layerAdded" && chosenNow(change)).map((change) => change.layerId))
+  const conflicts = new Set(session.changes.filter((change) => wrongProject
+    || (change.kind !== "glossary" && session.matchesPage?.(pageOf(pages, change.pageId)) === false)
+    || reviewConflict(pages, change, glossaryField, addedLayerIds)))
   for (const change of session.changes) {
     if (change.status === "applied") continue
     const chosen = wanted ? wanted.has(change.id) : change.status !== "rejected"
     if (!chosen) {
+      // A partial accept (one row, or "accept selected") leaves the rest open for a later decision.
+      if (!rejectOthers) continue
       change.status = "rejected"
       rejected.push(change)
       continue
     }
+    if (conflicts.has(change)) {
+      change.conflict = true
+      conflicted.push(change)
+      continue
+    }
+    change.conflict = false
     if (applyOne(pages, change, glossaryField)) {
       change.status = "applied"
       applied.push(change)
@@ -343,7 +546,24 @@ export function applyAcceptedChanges({ pages = [], session, ids = null, glossary
       rejected.push(change)
     }
   }
-  return { applied, rejected }
+  return { applied, rejected, conflicted }
+}
+
+export function buildReviewPreview({ pages = [], session, pageId, ids = null, projectId = null } = {}) {
+  const page = pageOf(pages, pageId)
+  if (!page || !session || session.matchesPage?.(page) === false || (session.projectId != null && session.projectId !== projectId)) return null
+  const wanted = ids ? new Set(ids) : null
+  const changes = session.changes.filter((change) => change.pageId === pageId
+    && ["pending", "accepted"].includes(change.status) && (!wanted || wanted.has(change.id)))
+  if (!changes.length) return null
+  const [proposedPage] = clonePagesForDraft([page])
+  const result = applyAcceptedChanges({
+    pages: [proposedPage],
+    session: { projectId, changes: structuredClone(changes) },
+    projectId,
+  })
+  if (!result.applied.length || result.conflicted.length) return null
+  return { projectId, page, proposedPage }
 }
 
 // --- Rejection memory -------------------------------------------------------------------------
@@ -429,7 +649,7 @@ export function explainNoChanges({
 } = {}) {
   const parts = []
   if (planMode) parts.push("Chế độ Kế hoạch chỉ khảo sát và lập kế hoạch nên chưa ghi gì vào dự án")
-  else if (!allowEdits) parts.push("Bạn đang tắt \"Cho phép sửa khung & thuật ngữ\" nên AI chỉ đọc và trả lời")
+  else if (!allowEdits) parts.push("Chế độ Hỏi (Ask) chỉ đọc nên AI chỉ đọc và trả lời")
   if (budgetBlocked) parts.push("Lượt đã bị dừng vì hạn mức chi phí AI")
   if (blocked > 0) parts.push(`${blocked} thay đổi trùng với thay đổi bạn đã từ chối trước đây nên không được đề xuất lại`)
   else if (rejected > 0) parts.push(`Bạn đã từ chối cả ${rejected} thay đổi được đề xuất`)
@@ -437,4 +657,67 @@ export function explainNoChanges({
   else parts.push("AI có gọi công cụ ghi nhưng không tạo ra khác biệt nào so với hiện trạng")
   const reason = parts.length ? parts.join("; ") : "Không có thay đổi nào được tạo ra"
   return `Lượt này không có thay đổi nào được áp dụng: ${reason}.`
+}
+
+/** Marks the given open changes as rejected and returns them, so the caller can remember them. */
+export function rejectChanges(session, ids = []) {
+  const wanted = new Set(ids ?? [])
+  const rejected = []
+  for (const change of session?.changes ?? []) {
+    if (!wanted.has(change.id) || change.status === "applied" || change.status === "rejected") continue
+    change.status = "rejected"
+    rejected.push(change)
+  }
+  return rejected
+}
+
+/**
+ * Whether a staged change stays inside an Edit-mode scope (see agent-mentions
+ * `resolveMentionScope`). No scope means no restriction. A new box is only in scope when the whole
+ * page is, because a box list names existing boxes.
+ */
+export function changeWithinScope(scope, change) {
+  if (!scope) return true
+  if (change?.kind === "glossary") return Boolean(scope.glossary)
+  const pages = scope.pages ?? {}
+  if (!Object.hasOwn(pages, change?.pageId ?? "")) return false
+  const allowed = pages[change.pageId]
+  if (allowed === null) return true
+  if (change.kind === "added") return false
+  return Array.isArray(allowed) && allowed.includes(change.boxId)
+}
+
+// Above this many changes, or with any box deletion, applying needs an explicit second click.
+export const reviewConfirmThreshold = 20
+
+export function reviewNeedsConfirmation(changes = [], { threshold = reviewConfirmThreshold } = {}) {
+  const list = (changes ?? []).filter(Boolean)
+  const pages = new Set(list.filter((change) => change.pageId).map((change) => change.pageId))
+  const boxes = new Set(list.filter((change) => change.boxId).map((change) => `${change.pageId}|${change.boxId}`))
+  const removals = list.filter((change) => change.kind === "removed" || change.kind === "layerRemoved").length
+  return { required: list.length > threshold || removals > 0, count: list.length, pages: pages.size, boxes: boxes.size, removals }
+}
+
+/** Review rows grouped per page in page order, with the project-wide glossary last. */
+export function groupChangesByPage(changes = []) {
+  const groups = new Map()
+  for (const change of changes ?? []) {
+    const key = change.kind === "glossary" ? "glossary" : change.pageId || "project"
+    if (!groups.has(key)) {
+      groups.set(key, { key, pageId: change.pageId || "", pageIndex: change.pageIndex || 0, pageName: change.pageName || "", changes: [] })
+    }
+    groups.get(key).changes.push(change)
+  }
+  const order = (group) => group.pageIndex || Number.MAX_SAFE_INTEGER
+  return [...groups.values()].sort((a, b) => order(a) - order(b))
+}
+
+/** The before/after text a word diff should show for a change, or null for a non-text change. */
+export function textChangeOf(change) {
+  if (!change) return null
+  if (change.kind === "glossary") return { before: String(change.before ?? ""), after: String(change.after ?? "") }
+  if (change.kind === "added") return { before: "", after: String(change.after?.text ?? change.boxText ?? "") }
+  if (change.kind === "removed") return { before: String(change.before?.text ?? change.boxText ?? ""), after: "" }
+  if (change.field === "text") return { before: String(change.before ?? ""), after: String(change.after ?? "") }
+  return null
 }

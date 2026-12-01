@@ -110,6 +110,7 @@ test("filenameStem strips a real file extension and keeps dots inside a title", 
   // Formats the app itself works with still lose their extension.
   assert.equal(filenameStem("01.png"), "01")
   assert.equal(filenameStem("trang-02.JPEG"), "trang-02")
+  assert.equal(filenameStem("trang-03.psd"), "trang-03")
   assert.equal(filenameStem("page.webp"), "page")
   assert.equal(filenameStem("kich-ban.docx"), "kich-ban")
   assert.equal(filenameStem("bang-thuat-ngu.xlsx"), "bang-thuat-ngu")

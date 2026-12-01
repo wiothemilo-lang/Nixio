@@ -1,8 +1,12 @@
+import { drawComicPage } from "./comic-page.js"
+import { applyPageTone } from "./page-tone.js"
+import { normalizeEffort } from "./reasoning-effort.js"
 import { autoFitBox, clamp, drawPage, makeBox, scanSourceImage, textOverflows } from "./canvas.js"
-import { groupDialogue, isImageFile, readDialogueFile, saveFile } from "./io.js"
+import { filenameStem, groupDialogue, isImageFile, readDialogueFile, saveFile } from "./io.js"
+import { isPsdFile, psdHeader, readPsdPage } from "./psd-import.js"
 import { setupLibrary } from "./library.js"
 import { matchDialogue, overlapScore, toCoordinates, toRectangle } from "./placement.js"
-import { projectPageLimit as pageLimit, projectSettingIds, projectStyle } from "./project.js"
+import { cleanupFeatherLimit, projectPageLimit as pageLimit, projectSettingIds, projectStyle } from "./project.js"
 import {
   exportProfilePresets,
   loadGlobalExportProfileId,
@@ -19,7 +23,8 @@ import {
   saveGlobalPresets,
   serializePresetsJson,
 } from "./presets.js"
-import { applyTheme, loadTheme, saveTheme } from "./theme.js"
+import { applyTheme, loadTheme } from "./theme.js"
+import { activeToolProfile } from "./workspace-ui.js"
 import { formatDate, formatTime, isMessage, msg } from "./i18n.js"
 import { holdFocus } from "./focus.js"
 import { compareMode, toggleCompare } from "./compare.js"
@@ -42,12 +47,11 @@ import { createQaReviewStore } from "./qa-review.js"
 
 import { checkUndoToken, copyEditor, EditHistory, HISTORY_HEAD, HISTORY_START } from "./history.js"
 import { cleanupRectangle, paintCleanupMask } from "./cleanup.js"
-import { translationLabel } from "./translation.js"
+import { translationLabel, translationSignature } from "./translation.js"
 import { resumePending } from "./incremental-translation.js"
 import { allFonts, loadCustomFont, registerFontName, restoreCustomFonts } from "./fonts.js"
 import { alignBoxes, distributeBoxes, duplicateBox, reorderBox } from "./tools.js"
-import { cleanRawPageImage, cleanRawPixels } from "./raw-cleanup.js"
-import { smartSlicePageImage, stitchPagesVertically } from "./webtoon.js"
+import { cleanRawPageImage, cleanRawPixels, despeckleRadius } from "./raw-cleanup.js"
 import { createNotificationCenter } from "./notifications.js"
 import {
   APP_VERSION,
@@ -69,13 +73,20 @@ import { setupLayers } from "./controllers/layers.js"
 import { setupGestures } from "./controllers/gestures.js"
 import { setupShortcuts } from "./controllers/shortcuts.js"
 import { setupChat } from "./controllers/chat.js"
+<<<<<<< HEAD
 import { setupModelBar } from "./controllers/model-bar.js"
+=======
+import { setupAgentPreview } from "./controllers/agent-preview.js"
+>>>>>>> origin/main
 import { setupUsage } from "./controllers/usage.js"
 import { setupReplay } from "./controllers/replay.js"
 import { setupLocale } from "./controllers/locale.js"
+import { setupWorkbench } from "./controllers/workbench.js"
 import { announce } from "./live-region.js"
 import { CREDENTIAL_SETTINGS_CODES, migrateLegacyCredentials } from "./credential-settings.js"
 import { createUsageLedger } from "./token-accounting.js"
+import { setupCommandPalette } from "./controllers/command-palette.js"
+import { buildNixioCommands, nixioCommandContext } from "./nixio-commands.js"
 
 const history = new EditHistory()
 const ownedUrls = new Set()
@@ -119,6 +130,31 @@ const settingLabels = new Map(projectSettings.map((field) => [
 let previewRedraw
 let cleanRawController = null
 let syncLayers = () => {}
+let pagesListSignature = ""
+let compareCanvasSource = null
+const pageThumbnails = new WeakMap()
+
+// Sidebar thumbnails render at 28x38 CSS px; downscaling large scans once into a WeakMap avoids
+// pinning dozens of full-resolution manga bitmaps inside the sidebar DOM.
+function pageThumbnailSrc(page) {
+  const image = page?.image
+  if (!image?.naturalWidth || !image.naturalHeight || image.naturalWidth <= 160) return page?.url ?? ""
+  const cached = pageThumbnails.get(image)
+  if (cached) return cached
+  try {
+    const targetW = 64
+    const targetH = Math.max(1, Math.min(128, Math.round((image.naturalHeight / image.naturalWidth) * targetW)))
+    const canvas = document.createElement("canvas")
+    canvas.width = targetW
+    canvas.height = targetH
+    canvas.getContext("2d").drawImage(image, 0, 0, targetW, targetH)
+    const dataUrl = canvas.toDataURL("image/png")
+    pageThumbnails.set(image, dataUrl)
+    return dataUrl
+  } catch {
+    return page?.url ?? ""
+  }
+}
 // The export summary describes the selected profile; a project switch can change that selection
 // without a change event, so onProjectSwitch runs the summary refresh once the export UI exists.
 let syncExportProfileSummary = () => {}
@@ -129,26 +165,29 @@ let refreshLocaleViews = () => {}
 const i18n = setupLocale({
   byId,
   onChange: () => {
-    syncThemeButton()
+    workbench?.refreshLocale()
     refreshStatus()
     refreshLocaleViews()
   },
 })
 const t = (key, params) => i18n.t(key, params)
 
-let currentTheme = applyTheme(loadTheme())
-function syncThemeButton() {
-  const btn = byId("toggle-theme")
-  if (!btn) return
-  const isDark = currentTheme === "dark"
-  btn.textContent = isDark ? t("header.theme.light") : t("header.theme.dark")
-  btn.setAttribute("aria-pressed", String(isDark))
+// The saved theme (dark, light or system) is applied before the first paint; the workbench owns
+// the theme controls from then on.
+applyTheme(loadTheme())
+// The IDE shell (src/controllers/workbench.js) is created once every controller it drives exists;
+// render paths call it through this optional reference until then.
+let workbench = null
+const effortSelect = byId("chat-effort")
+const effortStorageKey = "khung-thoai-chat-effort"
+try {
+  effortSelect.value = normalizeEffort(localStorage.getItem(effortStorageKey))
+} catch {
+  // The preference remains usable for this session if storage is unavailable.
 }
-syncThemeButton()
-byId("toggle-theme")?.addEventListener("click", () => {
-  currentTheme = applyTheme(saveTheme(currentTheme === "dark" ? "light" : "dark"))
-  syncThemeButton()
-})
+effortSelect.onchange = () => {
+  try { localStorage.setItem(effortStorageKey, normalizeEffort(effortSelect.value)) } catch {}
+}
 let nativeReady = false
 let nativeLanguages = []
 let formEditSnapshot = null
@@ -465,15 +504,18 @@ function syncHistoryPanel() {
   ;(restored ?? byId("history-search")).focus()
 }
 
-function toggleHistoryPanel(open = byId("history-panel").hidden) {
+// The timeline lives in the bottom panel's History tab; `focus: false` is used when the panel tab
+// itself drives the change, so switching tabs does not move the caret into the search box.
+function toggleHistoryPanel(open = byId("history-panel").hidden, { focus = true } = {}) {
   const panel = byId("history-panel")
   const button = byId("history-toggle")
   panel.hidden = !open
   button.setAttribute("aria-expanded", String(open))
+  workbench?.onHistoryToggle(open)
   if (open) {
     syncHistoryPanel()
-    byId("history-search").focus()
-  } else {
+    if (focus) byId("history-search").focus()
+  } else if (focus) {
     button.focus()
   }
 }
@@ -813,6 +855,8 @@ function syncProjectActions() {
   byId("open-project").disabled = projectBusy()
   byId("save-project").disabled = projectBusy()
   byId("new-project").disabled = projectBusy()
+  byId("open-comic-page").disabled = projectBusy() || state.pages.length >= pageLimit
+  byId("empty-create-comic").disabled = byId("open-comic-page").disabled
   byId("open-templates").disabled = projectBusy()
   byId("open-find").disabled = projectBusy()
   byId("open-style-guide").disabled = projectBusy()
@@ -820,6 +864,7 @@ function syncProjectActions() {
   byId("images").disabled = projectBusy()
   byId("script-file").disabled = projectBusy()
   syncHistoryPanel()
+  syncLayers()
 }
 
 let chat
@@ -850,9 +895,13 @@ function syncToolControls() {
   const tool = select.value
   const page = selectedPage()
   const hasRetouch = Boolean(page?.retouchStrokes?.length)
-  const isBrushTool = ["erase", "restore", "paint", "clone", "inpaint", "retouch-erase"].includes(tool)
+  const profile = activeToolProfile(tool)
+  const isBrushTool = profile.showBrush
   const activeLabel = byId("active-tool-label")
-  if (activeLabel) activeLabel.textContent = select.selectedOptions?.[0]?.textContent || tool
+  const toolText = select.selectedOptions?.[0]?.textContent || tool
+  if (activeLabel) activeLabel.textContent = toolText
+  const statusTool = byId("status-meta-tool")
+  if (statusTool) statusTool.textContent = toolText
   document.querySelectorAll("#tool-rail .rail-btn").forEach((btn) => {
     btn.setAttribute("aria-pressed", String(btn.dataset.tool === tool))
   })
@@ -860,10 +909,21 @@ function syncToolControls() {
   byId("paint-color-field").hidden = tool !== "paint"
   byId("paint-opacity-field").hidden = !["paint", "clone", "inpaint", "retouch-erase"].includes(tool)
   if (byId("clone-seamless-field")) byId("clone-seamless-field").hidden = tool !== "clone"
+  const eyedropperHidden = tool !== "eyedropper" || !byId("eyedropper-readout").textContent
+  byId("eyedropper-readout").hidden = eyedropperHidden
+  byId("wand-tolerance-field").hidden = tool !== "wand"
+  byId("wand-contiguous-field").hidden = tool !== "wand"
+  const hasVisibleBrushControls = isBrushTool || tool === "paint" || tool === "wand" || !eyedropperHidden
+  if (byId("cleanup-sep-brush")) byId("cleanup-sep-brush").hidden = !hasVisibleBrushControls
   byId("clean-raw").disabled = projectBusy() || !page
+  byId("open-page-tone").disabled = byId("clean-raw").disabled
   const cleanAllBtn = byId("clean-raw-all")
   if (cleanAllBtn) {
-    cleanAllBtn.textContent = cleanRawController ? "Dừng làm sạch" : "Làm sạch cả chương"
+    // Write the label span, not the button: the icon stays and the label can collapse to icon-only.
+    const label = cleanAllBtn.querySelector?.(".tb-label") ?? cleanAllBtn
+    const labelKey = cleanRawController ? "ide.toolbar.stopClean" : "ide.toolbar.cleanChapter"
+    label.setAttribute("data-i18n", labelKey)
+    label.textContent = t(labelKey)
     cleanAllBtn.disabled = cleanRawController ? false : (projectBusy() || !state.pages.length)
   }
   const detectBtn = byId("detect-bubbles")
@@ -872,7 +932,6 @@ function syncToolControls() {
   byId("clear-retouch").hidden = !hasRetouch
   byId("undo-retouch").disabled = projectBusy() || !hasRetouch
   byId("clear-retouch").disabled = projectBusy() || !hasRetouch
-  byId("eyedropper-readout").hidden = tool !== "eyedropper" || !byId("eyedropper-readout").textContent
 }
 
 function renderPages() {
@@ -899,6 +958,7 @@ function renderPages() {
   byId("translate-all").disabled = !count || projectBusy()
   byId("fit-page").disabled = current < 0
   byId("zoom-in").disabled = current < 0
+  byId("fit-width").disabled = current < 0
   byId("zoom-out").disabled = current < 0
   byId("compare-original").disabled = current < 0
   if (byId("split-compare")) byId("split-compare").disabled = current < 0
@@ -917,43 +977,82 @@ function renderPages() {
   byId("preview-ocr").disabled = projectBusy() || current < 0 || !nativeReady
   byId("run-local-ocr").disabled = projectBusy() || current < 0 || !nativeLanguages.length
   byId("cleanup-expand").disabled = projectBusy()
+  byId("cleanup-feather").disabled = projectBusy()
   if (byId("cleanup-mode")) byId("cleanup-mode").disabled = projectBusy()
   if (byId("open-webtoon")) byId("open-webtoon").disabled = projectBusy() || !count
-  byId("pages").replaceChildren(...state.pages.map((page, index) => {
-    const li = document.createElement("li")
-    if (state.selectedPageIds.has(page.id)) li.classList.add("page-selected")
-    const check = document.createElement("input")
-    check.type = "checkbox"
-    check.className = "page-check"
-    check.checked = state.selectedPageIds.has(page.id)
-    check.setAttribute("aria-label", `Chọn ${page.name} để thao tác hàng loạt`)
-    check.dataset.focusKey = "page-check:" + page.id
-    check.onchange = () => togglePageSelection(page)
-    const button = listButton(`${index + 1}. ${page.name}`, (event) => pageNameClick(page, event))
-    button.className = "page-name"
-    button.dataset.focusKey = "page:" + page.id
-    button.dataset.pageId = page.id
-    if (current === index) button.setAttribute("aria-current", "true")
-    const up = listButton("↑", () => movePage(index, -1), "Đưa lên " + page.name)
-    up.disabled = index === 0 || projectBusy()
-    up.id = "move-" + page.id + "--1"
-    up.dataset.focusKey = "page-up:" + page.id
-    const down = listButton("↓", () => movePage(index, 1), "Đưa xuống " + page.name)
-    down.disabled = index === count - 1 || projectBusy()
-    down.id = "move-" + page.id + "-1"
-    down.dataset.focusKey = "page-down:" + page.id
-    const remove = listButton("×", () => removePage(index), "Bỏ " + page.name)
-    remove.disabled = projectBusy()
-    remove.dataset.focusKey = "page-remove:" + page.id
-    const job = document.createElement("span")
-    job.className = "page-job"
-    job.dataset.state = page.translationJob?.state ?? "pending"
-    job.textContent = translationLabel(page, settings)
-    li.append(check, button, up, down, remove, job)
-    return li
-  }))
+  const sidebarEl = document.querySelector(".sidebar")
+  if (sidebarEl) sidebarEl.dataset.hasPages = String(count > 0)
+  const busy = projectBusy()
+  const nextPagesSig = JSON.stringify([
+    current,
+    busy,
+    state.pages.map((page) => [
+      page.id,
+      page.name,
+      page.url ?? "",
+      state.selectedPageIds.has(page.id),
+      page.translationJob?.state ?? "pending",
+      translationLabel(page, settings),
+      workbench?.pageStatus(page).status ?? "",
+    ]),
+    i18n.locale,
+  ])
+  if (nextPagesSig !== pagesListSignature) {
+    pagesListSignature = nextPagesSig
+    byId("pages").replaceChildren(...state.pages.map((page, index) => {
+      const li = document.createElement("li")
+      li.dataset.pageName = page.name
+      if (state.selectedPageIds.has(page.id)) li.classList.add("page-selected")
+      if (current === index) li.dataset.current = "true"
+      const check = document.createElement("input")
+      check.type = "checkbox"
+      check.className = "page-check"
+      check.checked = state.selectedPageIds.has(page.id)
+      check.setAttribute("aria-label", `Chọn ${page.name} để thao tác hàng loạt`)
+      check.dataset.focusKey = "page-check:" + page.id
+      check.onchange = () => togglePageSelection(page)
+      const thumb = document.createElement("img")
+      thumb.className = "page-thumb"
+      thumb.alt = ""
+      thumb.loading = "lazy"
+      thumb.decoding = "async"
+      const thumbSrc = pageThumbnailSrc(page)
+      if (thumbSrc) thumb.src = thumbSrc
+      const button = listButton(`${index + 1}. ${page.name}`, (event) => pageNameClick(page, event))
+      button.className = "page-name"
+      button.dataset.focusKey = "page:" + page.id
+      button.dataset.pageId = page.id
+      if (current === index) button.setAttribute("aria-current", "true")
+      const up = listButton("↑", () => movePage(index, -1), "Đưa lên " + page.name)
+      up.disabled = index === 0 || busy
+      up.id = "move-" + page.id + "--1"
+      up.dataset.focusKey = "page-up:" + page.id
+      const down = listButton("↓", () => movePage(index, 1), "Đưa xuống " + page.name)
+      down.disabled = index === count - 1 || busy
+      down.id = "move-" + page.id + "-1"
+      down.dataset.focusKey = "page-down:" + page.id
+      const remove = listButton("×", () => removePage(index), "Bỏ " + page.name)
+      remove.disabled = busy
+      remove.dataset.focusKey = "page-remove:" + page.id
+      const job = document.createElement("span")
+      job.className = "page-job"
+      job.dataset.state = page.translationJob?.state ?? "pending"
+      job.textContent = translationLabel(page, settings)
+      // The production state is a dot with a spoken label and a tooltip, never colour alone.
+      const pageState = workbench?.pageStatus(page)
+      const dot = document.createElement("span")
+      dot.className = "page-status"
+      dot.dataset.status = pageState?.status ?? "empty"
+      dot.setAttribute("role", "img")
+      dot.setAttribute("aria-label", pageState?.label ?? "")
+      dot.title = pageState?.label ?? ""
+      li.append(check, thumb, button, dot, up, down, remove, job)
+      return li
+    }))
+    restoreFocus()
+  }
+  workbench?.applyPageFilter()
   syncPageBulkBar()
-  restoreFocus()
 }
 
 // The bulk bar stays reachable even with nothing selected so select-all/clear are always one Tab
@@ -964,6 +1063,7 @@ function syncPageBulkBar() {
   const selected = state.selectedPageIds.size
   const busy = projectBusy()
   bar.hidden = !state.pages.length
+  bar.dataset.hasSelection = String(selected > 0)
   byId("page-bulk-count").textContent = selected
     ? `Đã chọn ${selected} trang`
     : "Chọn trang để thao tác hàng loạt."
@@ -1016,12 +1116,60 @@ function syncSplitCompare(page) {
     const source = scanSourceImage(page, { showCleanup: false })
     const w = source.naturalWidth
     const h = source.naturalHeight
-    if (compareCanvas.width !== w || compareCanvas.height !== h) {
+    if (compareCanvasSource !== source || compareCanvas.width !== w || compareCanvas.height !== h) {
       compareCanvas.width = w
       compareCanvas.height = h
+      compareCanvas.getContext("2d").drawImage(source, 0, 0)
+      compareCanvasSource = source
     }
-    compareCanvas.getContext("2d").drawImage(source, 0, 0)
+  } else if (compareCanvasSource || compareCanvas.width > 1 || compareCanvas.height > 1) {
+    compareCanvasSource = null
+    compareCanvas.width = 1
+    compareCanvas.height = 1
   }
+}
+
+// Fit shows the whole page inside the canvas area and never upscales; a tall webtoon strip fits
+// its width instead, since fitting its height would shrink the text past reading size. Before the
+// first layout (or while the canvas is hidden) the former 720px cap is the fallback.
+const FIT_MARGIN = 24
+const STRIP_ASPECT = 2.5
+
+function fitStageWidth(page, { widthOnly = false } = {}) {
+  const natural = page.image.naturalWidth
+  const box = viewport.getBoundingClientRect()
+  const width = box.width - FIT_MARGIN * 2
+  const height = box.height - FIT_MARGIN * 2
+  if (!(width > 80 && height > 80)) return Math.min(natural, 720)
+  const strip = page.image.naturalHeight / natural > STRIP_ASPECT
+  const scale = widthOnly || strip ? width / natural : Math.min(width / natural, height / page.image.naturalHeight)
+  return Math.max(120, Math.floor(natural * Math.min(scale, widthOnly ? Infinity : 1)))
+}
+
+function applyStageWidth(page) {
+  const fitted = state.fit && !state.zoom
+  const stageWidth = state.zoom
+    ? Math.max(120, Math.round(page.image.naturalWidth * state.zoom))
+    : fitted ? fitStageWidth(page) : page.image.naturalWidth
+  stage.style.width = stageWidth + "px"
+  stage.style.maxWidth = fitted ? "100%" : "none"
+  stage.style.flexShrink = fitted ? "1" : "0"
+}
+
+// Splitter drags and window resizes change the canvas size; a fitted page follows with a width
+// update only (overlays are positioned in percent), once per frame.
+if (typeof ResizeObserver === "function") {
+  let fitFrame = 0
+  new ResizeObserver(() => {
+    if (fitFrame || !state.fit || state.zoom) return
+    fitFrame = requestAnimationFrame(() => {
+      fitFrame = 0
+      const page = selectedPage()
+      if (!page || !state.fit || state.zoom) return
+      applyStageWidth(page)
+      gestures.updateZoomDisplay()
+    })
+  }).observe(viewport)
 }
 
 function renderCanvas() {
@@ -1046,12 +1194,7 @@ function renderCanvas() {
     gestures.updateZoomDisplay()
     return
   }
-  const stageWidth = state.zoom
-    ? Math.max(120, Math.round(page.image.naturalWidth * state.zoom))
-    : Math.min(page.image.naturalWidth, state.fit ? 720 : Infinity)
-  stage.style.width = stageWidth + "px"
-  stage.style.maxWidth = state.fit && !state.zoom ? "100%" : "none"
-  stage.style.flexShrink = state.fit && !state.zoom ? "1" : "0"
+  applyStageWidth(page)
   // The zoom readout reports the measured scale, so it has to run after the stage is resized.
   gestures.updateZoomDisplay()
   paintPreview(page)
@@ -1115,11 +1258,18 @@ function freezeCleanup(box) {
 
 function renderCleanupOverlay() {
   const canvas = byId("cleanup-overlay")
-  canvas.width = pageCanvas.width
-  canvas.height = pageCanvas.height
   const box = selectedBox()
   const tool = byId("cleanup-tool").value
-  if (!box || !["region", "erase", "restore"].includes(tool)) return
+  if (!box || !["region", "erase", "restore", "wand"].includes(tool)) {
+    if (canvas.width > 1 || canvas.height > 1) {
+      canvas.width = 1
+      canvas.height = 1
+    }
+    overlays.querySelector(".cleanup-region")?.remove()
+    return
+  }
+  canvas.width = pageCanvas.width
+  canvas.height = pageCanvas.height
   const rect = cleanupRectangle(box)
   const left = Math.floor(rect.x * canvas.width)
   const top = Math.floor(rect.y * canvas.height)
@@ -1236,6 +1386,7 @@ byId("reset-cleanup").onclick = () => {
   delete box.cleanupRect
   delete box.cleanupStrokes
   delete box.cleanupExpand
+  delete box.cleanupFeather
   delete box.cleanupMode
   freezeCleanup(box)
   render()
@@ -1402,12 +1553,14 @@ function readRawDialogOptions() {
     strength,
     denoise: Boolean(byId("raw-denoise")?.checked),
     sharpen: Boolean(byId("raw-sharpen")?.checked),
+    despeckle: despeckleRadius(byId("raw-despeckle")?.value),
   }
 }
 function paintRawPreview() {
   if (!rawPreviewSource) return
   const opts = readRawDialogOptions()
   if (byId("raw-strength-val")) byId("raw-strength-val").textContent = `${Math.round(opts.strength * 100)}%`
+  if (byId("raw-despeckle-val")) byId("raw-despeckle-val").textContent = String(opts.despeckle)
   const canvas = byId("raw-preview-canvas")
   const res = cleanRawPixels(rawPreviewSource.data, rawPreviewSource.width, rawPreviewSource.height, opts)
   canvas.width = rawPreviewSource.width
@@ -1420,6 +1573,7 @@ function paintRawPreview() {
 byId("raw-strength")?.addEventListener("input", paintRawPreview)
 byId("raw-denoise")?.addEventListener("change", paintRawPreview)
 byId("raw-sharpen")?.addEventListener("change", paintRawPreview)
+byId("raw-despeckle")?.addEventListener("input", paintRawPreview)
 byId("raw-close")?.addEventListener("click", () => rawDialog?.close())
 byId("raw-apply-page")?.addEventListener("click", () => {
   const opts = readRawDialogOptions()
@@ -1480,6 +1634,7 @@ byId("webtoon-stitch-run")?.addEventListener("click", async () => {
   renderPages()
   status(msg("status.webtoon.stitching", { from: startIdx + 1, to: endIdx + 1 }))
   try {
+    const { stitchPagesVertically } = await import("./webtoon.js")
     const subset = state.pages.slice(startIdx, endIdx + 1)
     const files = await stitchPagesVertically(subset, { maxPages: pageLimit - (state.pages.length - subset.length) })
     const decoded = []
@@ -1510,6 +1665,7 @@ byId("webtoon-slice-run")?.addEventListener("click", async () => {
   renderPages()
   status(msg("status.webtoon.slicing", { name: page.name }))
   try {
+    const { smartSlicePageImage } = await import("./webtoon.js")
     const files = await smartSlicePageImage(page, { targetHeight, profile })
     if (!files.length) {
       status(msg("status.webtoon.sliceUnneeded"))
@@ -1581,6 +1737,7 @@ byId("cleanup-tool").onchange = () => {
   const tool = byId("cleanup-tool").value
   if (tool === "pan") status(msg("status.tool.pan"))
   else if (tool === "bubble") status(msg("status.tool.bubble"))
+  else if (tool === "wand") status(msg("status.tool.wand"))
   else if (tool === "eyedropper") status(msg("status.tool.eyedropper"))
   else if (tool === "paint") status(msg("status.tool.paint"))
   else if (tool === "clone") status(msg("status.tool.clone"))
@@ -1681,6 +1838,9 @@ function renderInspector() {
     byId("box-font").value = box.font
     byId("box-color").value = box.color
     byId("box-align").value = box.align
+    document.querySelectorAll("#box-align-segmented [data-box-align]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.boxAlign === (box.align || "center")))
+    })
     byId("box-bold").checked = Boolean(box.bold)
     byId("box-italic").checked = Boolean(box.italic)
     byId("box-uppercase").checked = Boolean(box.uppercase)
@@ -1699,10 +1859,29 @@ function renderInspector() {
     byId("box-cleanup").checked = Boolean(box.cleanup)
     if (byId("cleanup-mode")) byId("cleanup-mode").value = box.cleanupMode ?? "auto"
     byId("cleanup-expand").value = box.cleanupExpand ?? 0
+    byId("cleanup-feather").value = box.cleanupFeather ?? 0
     const idx = boxes.findIndex((item) => item.id === box.id)
     byId("box-layer-down").disabled = idx <= 0 || projectBusy()
     byId("box-layer-up").disabled = idx < 0 || idx >= boxes.length - 1 || projectBusy()
     syncGeometryFields()
+  }
+  const dimsEl = byId("status-meta-dims")
+  if (dimsEl) {
+    const w = page?.image?.naturalWidth
+    const h = page?.image?.naturalHeight
+    dimsEl.hidden = !(w && h)
+    if (w && h) dimsEl.textContent = `${w} × ${h} px`
+  }
+  const boxesEl = byId("status-meta-boxes")
+  if (boxesEl) {
+    boxesEl.hidden = !page
+    if (page) boxesEl.textContent = t("ui.status.boxes", { count: boxes.length })
+  }
+  const selEl = byId("status-meta-selection")
+  if (selEl) {
+    const selCount = multiCount >= 2 ? multiCount : (box ? 1 : 0)
+    selEl.hidden = selCount === 0
+    if (selCount > 0) selEl.textContent = t("ui.status.selected", { count: selCount })
   }
   byId("boxes").replaceChildren(...boxes.map((item) => {
     const li = document.createElement("li")
@@ -1753,6 +1932,7 @@ function render() {
   renderCanvas()
   renderInspector()
   syncTranslationMemory()
+  workbench?.refresh()
 }
 
 async function openImage(file) {
@@ -1771,31 +1951,64 @@ async function openImage(file) {
   }
 }
 
-async function importPages(files) {
-  if (projectBusy()) return []
+// A PSD becomes a normal page: the flattened PNG is the page image and its text layers become boxes.
+// The PSD itself is not kept, so re-importing is the only way back to its layers.
+async function openPsdPage(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  psdHeader(bytes)
+  const { readPsd } = await import("ag-psd")
+  const { width, height, imageData, boxes, textBaked } = readPsdPage(bytes, { readPsd })
+  const canvas = document.createElement("canvas")
+  canvas.width = width
+  canvas.height = height
+  canvas.getContext("2d").putImageData(new ImageData(imageData.data, width, height), 0, 0)
+  const page = await openImage(await canvasPageFile(canvas, `${filenameStem(file.name)}.png`))
+  page.boxes = boxes.map((box) => ({ id: crypto.randomUUID(), ...box }))
+  for (const box of page.boxes) registerFontName(box.font)
+  return { page, textBaked }
+}
+
+async function importPages(files, { signal, requireAll = false } = {}) {
+  if (projectBusy() || signal?.aborted) return []
   commitLiveFormCheckpoint()
   state.importing = true
   syncProjectActions()
   const loaded = []
   const rejected = []
+  const psd = { pages: 0, boxes: 0, flattened: false }
   try {
     for (const file of files) {
-      if (state.pages.length + loaded.length >= pageLimit || !isImageFile(file)) {
+      const isPsd = isPsdFile(file)
+      if (state.pages.length + loaded.length >= pageLimit || (!isPsd && !isImageFile(file))) {
         rejected.push(file.name)
         continue
       }
       try {
-        loaded.push(await openImage(file))
+        if (isPsd) {
+          const { page, textBaked } = await openPsdPage(file)
+          loaded.push(page)
+          psd.pages++
+          psd.boxes += page.boxes.length
+          psd.flattened ||= textBaked && page.boxes.length > 0
+        } else {
+          loaded.push(await openImage(file))
+        }
       } catch {
         rejected.push(file.name)
       }
     }
+    if (signal?.aborted || (requireAll && rejected.length)) return []
     if (loaded.length) checkpoint(undefined, { label: `Thêm ${loaded.length} ảnh vào chương`, kind: "page" })
     state.pages.push(...loaded)
+    // Clear the importing flag before the post-import render so controls (including the layer stack)
+    // render in their enabled state on the first pass instead of waiting for a second pass.
+    state.importing = false
     if (loaded.length && !selectedPage()) selectPage(loaded[0])
     else render()
     if (rejected.length) {
       status(msg("status.images.addedSkipped", { added: loaded.length, skipped: rejected.length }), true)
+    } else if (psd.pages) {
+      status(msg(psd.flattened ? "status.psd.importedFlattened" : "status.psd.imported", { pages: psd.pages, boxes: psd.boxes }))
     } else if (loaded.length) {
       status(msg("status.images.added", { count: loaded.length }))
     }
@@ -1807,6 +2020,110 @@ async function importPages(files) {
     byId("images").value = ""
   }
 }
+async function canvasPageFile(canvas, name) {
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"))
+  if (!blob) throw new Error("PNG encoding failed.")
+  return new File([blob], name, { type: blob.type })
+}
+
+const comicPageDialog = byId("comic-page-dialog")
+const comicPageLayoutSelect = byId("comic-page-layout")
+const comicPageForm = byId("comic-page-form")
+const comicPageAdd = byId("add-comic-page")
+const comicPageName = byId("comic-page-name")
+let comicPageRequest
+function previewComicPage() {
+  drawComicPage(byId("comic-page-preview"), comicPageLayoutSelect.value, 320)
+}
+function openComicPageDialog() {
+  if (projectBusy() || state.pages.length >= pageLimit || comicPageDialog.open) return
+  previewComicPage()
+  comicPageDialog.showModal()
+  comicPageRequest?.abort()
+  comicPageRequest = new AbortController()
+  comicPageAdd.disabled = false
+}
+byId("open-comic-page").onclick = openComicPageDialog
+byId("empty-create-comic").onclick = openComicPageDialog
+byId("close-comic-page").onclick = () => {
+  comicPageRequest?.abort()
+  comicPageDialog.close()
+}
+comicPageDialog.addEventListener("cancel", () => comicPageRequest?.abort())
+comicPageLayoutSelect.onchange = previewComicPage
+comicPageForm.onsubmit = async (event) => {
+  event.preventDefault()
+  const request = comicPageRequest
+  if (!request || !comicPageDialog.open || projectBusy() || state.pages.length >= pageLimit || comicPageAdd.disabled) return
+  comicPageAdd.disabled = true
+  const chapterPages = state.pages
+  try {
+    const name = filenameStem(comicPageName.value.trim() || t("comic.defaultName", { index: state.pages.length + 1 }))
+    const canvas = document.createElement("canvas")
+    drawComicPage(canvas, comicPageLayoutSelect.value)
+    const file = await canvasPageFile(canvas, name + ".png")
+    if (request.signal.aborted || !comicPageDialog.open || state.pages !== chapterPages) return
+    const [page] = await importPages([file], { signal: request.signal })
+    if (!page) return
+    comicPageName.value = ""
+    comicPageDialog.close()
+    if (selectedPage() !== page) selectPage(page)
+  } catch {
+    if (!request.signal.aborted) status(msg("comic.failed"), true)
+  } finally {
+    if (request === comicPageRequest) comicPageAdd.disabled = false
+  }
+}
+
+const pageToneDialog = byId("page-tone-dialog")
+const pageToneMode = byId("page-tone-mode")
+let toneSource = null
+function drawToneImage(canvas, image, maximumEdge = Infinity) {
+  const scale = Math.min(1, maximumEdge / Math.max(image.naturalWidth, image.naturalHeight))
+  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale))
+  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale))
+  const context = canvas.getContext("2d", { willReadFrequently: true })
+  context.drawImage(image, 0, 0, canvas.width, canvas.height)
+  const pixels = context.getImageData(0, 0, canvas.width, canvas.height)
+  applyPageTone(pixels.data, pageToneMode.value)
+  context.putImageData(pixels, 0, 0)
+}
+function previewPageTone() {
+  if (toneSource) drawToneImage(byId("page-tone-preview"), toneSource.image, 480)
+}
+byId("open-page-tone").onclick = () => {
+  const page = selectedPage()
+  if (!page || projectBusy()) return
+  toneSource = page
+  previewPageTone()
+  pageToneDialog.showModal()
+}
+byId("close-page-tone").onclick = () => pageToneDialog.close()
+pageToneDialog.onclose = () => { if (!pageToneDialog.open) toneSource = null }
+pageToneMode.onchange = previewPageTone
+byId("page-tone-form").onsubmit = async (event) => {
+  event.preventDefault()
+  const page = toneSource
+  if (!page || projectBusy() || selectedPage() !== page) return
+  pageToneDialog.close()
+  commitLiveFormCheckpoint()
+  state.processingNative = true
+  renderPages()
+  try {
+    const canvas = document.createElement("canvas")
+    drawToneImage(canvas, page.image)
+    const decoded = await openImage(await canvasPageFile(canvas, filenameStem(page.name) + ".png"))
+    checkpoint(undefined, { label: t("tone.title"), kind: "raw-cleanup" })
+    replaceScan(page, decoded)
+    status(msg("tone.done", { name: page.name }))
+  } catch {
+    status(msg("tone.failed"), true)
+  } finally {
+    state.processingNative = false
+    render()
+  }
+}
+
 byId("images").onchange = (event) => importPages([...event.target.files])
 const dropzone = byId("dropzone")
 dropzone.ondragover = (event) => {
@@ -1819,23 +2136,42 @@ dropzone.ondrop = (event) => {
   dropzone.classList.remove("dragging")
   importPages([...event.dataTransfer.files])
 }
-setupLibrary(async (files) => {
-  const pages = await importPages(files)
-  if (!pages.length) throw new Error("Không còn chỗ hoặc không đọc được ảnh.")
+setupLibrary(async (files, { remote, target } = {}) => {
+  if (remote && target !== state.projectId) throw new Error("importFailed")
+  const pages = await importPages(files, { requireAll: remote })
+  if (!pages.length) throw new Error(remote ? "importFailed" : "Không còn chỗ hoặc không đọc được ảnh.")
   selectPage(pages[0])
   location.hash = "editor"
+}, {
+  t,
+  searchConfig: () => chat?.readSearchConfig(),
+  rankComics: (query, candidates, signal) => chat?.rankComics(query, candidates, signal),
+  getImportTarget: () => state.projectId,
 })
 
 byId("prev-page").onclick = () => changePage(-1)
 byId("next-page").onclick = () => changePage(1)
 function updateFitLabel() {
-  byId("fit-page").textContent = state.fit ? "Vừa trang" : "Kích thước gốc"
+  const label = byId("fit-page").querySelector(".tb-label")
+  const key = state.fit ? "ide.toolbar.fitPage" : "ide.toolbar.actualSize"
+  label.setAttribute("data-i18n", key)
+  label.textContent = t(key)
 }
 byId("fit-page").onclick = () => {
   state.zoom = null
   state.fit = !state.fit
   updateFitLabel()
   renderCanvas()
+}
+// Fit width is a computed zoom step, so the zoom buttons and Ctrl+wheel continue from it.
+byId("fit-width").onclick = () => {
+  const page = selectedPage()
+  if (!page) return
+  state.zoom = clamp(fitStageWidth(page, { widthOnly: true }) / page.image.naturalWidth, 0.1, 4)
+  state.fit = false
+  updateFitLabel()
+  renderCanvas()
+  viewport.scrollTop = 0
 }
 // Every path that switches a compare view reports the view the editor ends up in, so turning a
 // toggle off names the restored view instead of claiming the edit view came back.
@@ -2196,6 +2532,17 @@ byId("cleanup-expand").onchange = () => {
   render()
 }
 
+byId("cleanup-feather").onchange = () => {
+  const box = selectedBox()
+  if (!box || projectBusy()) return
+  commitLiveFormCheckpoint()
+  checkpoint(undefined, { label: t("ui.cleanup.feather"), kind: "cleanup" })
+  const feather = clamp(Math.round(Number(byId("cleanup-feather").value) || 0), 0, cleanupFeatherLimit)
+  if (feather) box.cleanupFeather = feather
+  else delete box.cleanupFeather
+  render()
+}
+
 const notifications = createNotificationCenter({ byId, locale: () => i18n.locale, t })
 // Panels that render their own copy redraw through here when the locale changes.
 refreshLocaleViews = () => {
@@ -2470,8 +2817,8 @@ shortcuts = setupShortcuts({
     owns: (target) => Boolean(target?.closest?.("#pages")),
   },
 })
-setupTasks(byId)
-setupOcr(shared)
+setupTasks(byId, { onActivity: (active) => workbench?.onTasks(active) })
+const ocr = setupOcr(shared)
 const layers = setupLayers({
   ...shared, editorSnapshot,
   commitLiveForm: commitLiveFormCheckpoint,
@@ -2487,10 +2834,17 @@ const exportUi = setupExports({
   changed: () => projects.changed(),
 })
 syncExportProfileSummary = exportUi.syncProfileSummary
+<<<<<<< HEAD
 modelBar = setupModelBar({ byId, t, onSettingsChange: refreshModelUi })
 chat = setupChat({
   ...shared,
   readChatEffort: modelBar.effort,
+=======
+const agentPreview = setupAgentPreview({ byId, t, drawPage, projectBusy, currentProjectId: () => state.projectId })
+chat = setupChat({
+  ...shared,
+  readEffort: () => normalizeEffort(effortSelect.value),
+>>>>>>> origin/main
   editorSnapshot,
   selectedIndex,
   selectPage,
@@ -2499,9 +2853,20 @@ chat = setupChat({
   onSkillChange: syncTranslationActions,
   registerFontName,
   renderFontOptions,
-  restoreHistory,
+  undoAction: undoCleanupAction,
+  runOcr: ocr.recognize,
+  previewReview: agentPreview.open,
+  readEditorHistory: () => history.entries().slice(-20),
   usageLedger,
   replay,
+  translationMemory,
+  revealBox: ({ pageId, boxId }) => {
+    const page = state.pages.find((item) => item.id === pageId)
+    if (!page) return
+    if (page.id !== state.pageId) selectPage(page)
+    const box = page.boxes.find((item) => item.id === boxId)
+    if (box) selectBox(box)
+  },
 })
 
 // The bulk bar's five actions reuse the single-page/chapter paths: translation goes through the
@@ -2516,6 +2881,43 @@ byId("bulk-delete").onclick = removeSelectedPages
 byId("bulk-select-all").onclick = selectAllPages
 byId("bulk-clear").onclick = clearPageSelection
 
+// The IDE shell: menus, activity bar, sidebar views, splitters, bottom panel, editor tabs, status
+// bar and theme. Every action it offers presses an existing button or calls a controller above.
+workbench = setupWorkbench({
+  byId,
+  t,
+  state,
+  selectPage,
+  selectedPage,
+  projectInfo: projects.projectInfo,
+  translationSignature: () => translationSignature(translation.settings()),
+  setHistoryOpen: (open) => toggleHistoryPanel(open, { focus: false }),
+  collectProblems: exportUi.collectProblems,
+  revealProblem: exportUi.revealProblem,
+  openAgent: () => chat?.open(),
+  importFiles: (files) => importPages(files),
+})
+if (byId("empty-add-images")) byId("empty-add-images").onclick = () => byId("images").click()
+if (byId("empty-open-project")) byId("empty-open-project").onclick = () => byId("open-project").click()
+if (byId("empty-open-library")) byId("empty-open-library").onclick = () => { location.hash = "library" }
+
+function syncAlignSegmented() {
+  const val = byId("box-align")?.value || "center"
+  document.querySelectorAll("#box-align-segmented [data-box-align]").forEach((btn) => {
+    btn.setAttribute("aria-pressed", String(btn.dataset.boxAlign === val))
+  })
+}
+byId("box-align")?.addEventListener("change", syncAlignSegmented)
+document.querySelectorAll("#box-align-segmented [data-box-align]").forEach((btn) => {
+  btn.onclick = () => {
+    const select = byId("box-align")
+    if (!select) return
+    select.value = btn.dataset.boxAlign
+    syncAlignSegmented()
+    select.dispatchEvent(new Event("change", { bubbles: true }))
+  }
+})
+
 restoreCustomFonts().then((restored) => {
   if (!restored.length) return
   renderFontOptions()
@@ -2527,3 +2929,17 @@ setTimeout(() => {
 }, 4000)
 
 render()
+
+// Command palette (Ctrl/Cmd+Shift+P, F1): commands press the existing buttons or call the
+// controllers above, so it adds no new state or guards of its own.
+setupCommandPalette({
+  document,
+  t,
+  getContext: () => nixioCommandContext({ state, selectedPage, projectBusy, locale: () => i18n.locale }),
+  commands: buildNixioCommands({
+    byId,
+    setLocale: (code) => i18n.setLocale(code),
+    openZipExport: (pages) => exportUi.openZipExport(pages),
+    selectedPage,
+  }),
+})
