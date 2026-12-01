@@ -196,13 +196,15 @@ export function setupWorkbench({
 
   function showView(view, { toggle = true } = {}) {
     // Coming back from the library always reveals the view; only a click on the view already on
-    // screen in the editor collapses it.
+    // screen in the editor collapses it. Zen hides every panel, so asking for a view leaves it:
+    // otherwise the settings screen would open behind a hidden sidebar and look disabled.
     const fromLibrary = inLibrary()
     if (fromLibrary) win.location.hash = "editor"
     const next = toggle && !fromLibrary
       ? activateView(prefs, view)
       : { sidebarView: view, sidebarCollapsed: false }
     maximized = false
+    zen = false
     persist(next)
     applyLayout()
     if (!next.sidebarCollapsed) {

@@ -9,6 +9,7 @@ const { checkForUpdates } = require("./updater.cjs")
 const { CredentialStore } = require("./credential-store.cjs")
 const { CREDENTIAL_CHANNELS, CredentialService, sanitizeCredentialError, trustedChannel } = require("./credential-ipc.cjs")
 const { PROVIDER_CHANNELS, ProviderTransport, providerChannel, sanitizeProviderError } = require("./provider-transport.cjs")
+const { MODEL_CONFIG_CHANNELS, ModelConfigStore, sanitizeModelConfigError } = require("./model-config.cjs")
 
 const origin = "app://khung-thoai"
 const entry = origin + "/index.html"
@@ -115,6 +116,10 @@ app.whenReady().then(() => {
       if (contents && !contents.isDestroyed()) contents.send(PROVIDER_CHANNELS.event, payload)
     },
   })
+  // The model catalogue is a plain document in userData; the renderer never names the path.
+  const modelConfig = new ModelConfigStore({ userData: app.getPath("userData") })
+  handle(MODEL_CONFIG_CHANNELS.read, () => modelConfig.read(), sanitizeModelConfigError)
+  handle(MODEL_CONFIG_CHANNELS.write, (text) => modelConfig.write(text), sanitizeModelConfigError)
   handle(CREDENTIAL_CHANNELS.status, (provider, endpoint) => credentials.status(provider, endpoint), sanitizeCredentialError)
   handle(CREDENTIAL_CHANNELS.save, (provider, endpoint, secret) => credentials.save(provider, endpoint, secret), sanitizeCredentialError)
   handle(CREDENTIAL_CHANNELS.remove, (provider, endpoint) => credentials.remove(provider, endpoint), sanitizeCredentialError)

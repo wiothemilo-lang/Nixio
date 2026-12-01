@@ -1,0 +1,286 @@
+// The "Model & nhà cung cấp tùy chỉnh" settings section.
+//
+// It is a front end for `src/model-config.js`: the catalogue is offered as a picker, the raw JSON is
+// editable in place, and applying a choice writes the same sidebar fields the translation controller
+// and the agent already read. Nothing here invents a second selection: the sidebar stays authoritative,
+// so Dịch and Trợ lý AI can never point at different endpoints.
+import {
+  allModelNames,
+  defaultModelConfig,
+  modelConfigProvider,
+  modelConfigStorageKey,
+  modelsForEndpoint,
+  parseModelConfig,
+  serializeModelConfig,
+} from "../model-config.js"
+
+const ERROR_KEYS = Object.freeze({
+  empty: "settings.model.error.empty",
+  syntax: "settings.model.error.syntax",
+  shape: "settings.model.error.shape",
+  version: "settings.model.error.version",
+  providers: "settings.model.error.providers",
+  tooLarge: "settings.model.error.tooLarge",
+  storage: "settings.model.error.storage",
+})
+
+const GEMINI_ID = "gemini"
+
+export function setupSettingsModels({
+  byId,
+  t,
+  status = () => {},
+  doc = globalThis.document,
+  storage = globalThis.localStorage,
+  desktop = globalThis.khungThoaiDesktop,
+  onApply = () => {},
+} = {}) {
+  let config = defaultModelConfig()
+  let source = "defaults"
+
+  const providerSelect = byId("model-config-provider")
+  const modelInput = byId("model-config-model")
+  const modelList = byId("model-config-model-list")
+  const jsonArea = byId("model-config-json")
+  const statusEl = byId("model-config-status")
+
+  function option(value, label) {
+    const element = doc.createElement("option")
+    element.value = value
+    element.textContent = label
+    return element
+  }
+
+  function setStatus(message, isError = false) {
+    statusEl.textContent = message
+    statusEl.dataset.error = String(isError)
+  }
+
+  function fail(code) {
+    setStatus(t(ERROR_KEYS[code] ?? ERROR_KEYS.storage), true)
+  }
+
+  function provider() {
+    return modelConfigProvider(config, providerSelect.value)
+  }
+
+  // Gemini's model field is a project setting with a fixed list, so catalogue models are appended to
+  // its options instead of replacing them; a project that already points at a model keeps working.
+  function syncGeminiOptions() {
+    const select = byId("gemini-model")
+    if (!select) return
+    const models = modelConfigProvider(config, GEMINI_ID)?.models ?? []
+    for (const entry of [...select.options]) {
+      if (entry.dataset.configModel && !models.includes(entry.dataset.configModel)) entry.remove()
+    }
+    for (const model of models) {
+      if ([...select.options].some((entry) => entry.value === model)) continue
+      const created = option(model, model)
+      created.dataset.configModel = model
+      select.append(created)
+    }
+  }
+
+  // The picker mirrors the sidebar: the provider whose endpoint is live is selected, and the live
+  // model fills the field unless the user is typing in it.
+  function refresh() {
+    const providerField = byId("translation-provider")
+    const openAi = providerField?.value === "openai"
+    const liveUrl = byId("llm-base-url")?.value.trim() ?? ""
+    const liveModel = openAi ? byId("llm-model")?.value.trim() ?? "" : byId("gemini-model")?.value ?? ""
+    const current = openAi
+      ? config.providers.find((entry) => entry.type === "openai" && entry.baseUrl === liveUrl) ?? null
+      : modelConfigProvider(config, GEMINI_ID)
+    providerSelect.value = current?.id ?? config.providers[0]?.id ?? ""
+    fillModels()
+    if (doc.activeElement !== modelInput) modelInput.value = liveModel
+  }
+
+  function fillModels() {
+    const models = provider()?.models ?? []
+    modelList.replaceChildren(...models.map((model) => option(model, model)))
+    if (!modelInput.value && models.length) modelInput.value = modelConfigProvider(config, providerSelect.value)?.defaultModel ?? ""
+  }
+
+  function render() {
+    providerSelect.replaceChildren(...config.providers.map((entry) => option(entry.id, entry.label)))
+    if (!providerSelect.value) providerSelect.value = config.providers[0]?.id ?? ""
+    // A locale switch re-renders the section; an edit the user is typing must survive it.
+    if (doc.activeElement !== jsonArea) jsonArea.value = serializeModelConfig(config)
+    byId("model-config-source").textContent = t("settings.model.source." + source)
+    syncGeminiOptions()
+    const names = allModelNames(config)
+    modelList.replaceChildren(...names.map((model) => option(model, model)))
+    byId("llm-model-list")?.replaceChildren(...names.map((model) => option(model, model)))
+    fillModels()
+    refresh()
+  }
+
+  // --- Selection ----------------------------------------------------------------------------------
+  // The sidebar fields are the API: dispatching the same events a user would fire keeps credentials
+  // scoped to the right endpoint and records the project-setting checkpoint for the Gemini model.
+  function commit(id, value) {
+    const element = byId(id)
+    if (!element || element.value === value) return
+    element.value = value
+    if (id === "gemini-model") {
+      // The model is a project setting: focus opens the snapshot the change is checkpointed against,
+      // exactly like the composer picker does, so the edit is undoable and marks the project dirty.
+      element.dispatchEvent(new Event("focus"))
+      element.dispatchEvent(new Event("input", { bubbles: true }))
+    }
+    element.dispatchEvent(new Event("change", { bubbles: true }))
+  }
+
+  function apply() {
+    const entry = provider()
+    const model = modelInput.value.trim()
+    if (!entry) return setStatus(t("settings.model.notice.noProvider"), true)
+    if (entry.type === "gemini") {
+      commit("translation-provider", "gemini")
+      if (model) commit("gemini-model", model)
+    } else {
+      commit("translation-provider", "openai")
+      commit("llm-base-url", entry.baseUrl)
+      if (model) commit("llm-model", model)
+    }
+    setStatus(t("settings.model.notice.applied", { provider: entry.label, model: model || entry.label }))
+    onApply()
+  }
+
+  // --- Persistence --------------------------------------------------------------------------------
+  function mirror() {
+    try {
+      storage?.setItem(modelConfigStorageKey, jsonArea.value)
+    } catch {
+      // A browser with storage disabled still keeps the catalogue until the page reloads.
+    }
+  }
+
+  async function store(text) {
+    if (desktop?.configWrite) {
+      try {
+        await desktop.configWrite(text)
+        source = "file"
+        return true
+      } catch {
+        fail("tooLarge")
+        return false
+      }
+    }
+    source = "browser"
+    return true
+  }
+
+  async function save() {
+    const parsed = parseModelConfig(jsonArea.value)
+    if (!parsed.ok) return fail(parsed.error)
+    jsonArea.value = serializeModelConfig(parsed.config)
+    config = parsed.config
+    if (!(await store(jsonArea.value))) return
+    mirror()
+    render()
+    setStatus(t("settings.model.notice.saved"))
+    status(t("settings.model.notice.saved"))
+  }
+
+  async function load() {    let text = null
+    if (desktop?.configRead) {
+      try {
+        const answer = await desktop.configRead()
+        if (answer?.tooLarge) fail("tooLarge")
+        text = answer?.text ?? null
+        source = "file"
+      } catch {
+        fail("storage")
+      }
+    } else {
+      try {
+        text = storage?.getItem(modelConfigStorageKey) ?? null
+        source = "browser"
+      } catch {
+        fail("storage")
+      }
+    }
+    if (text) {
+      const parsed = parseModelConfig(text)
+      if (parsed.ok) config = parsed.config
+      else fail(parsed.error)
+    }
+    render()
+  }
+
+  function exportFile() {
+    try {
+      const blob = new Blob([jsonArea.value], { type: "application/json" })
+      const url = URL.createObjectURL(blob)
+      const anchor = doc.createElement("a")
+      anchor.href = url
+      anchor.download = "model-config.json"
+      anchor.click()
+      // The click has already started the download; the URL is released on the next task.
+      setTimeout(() => URL.revokeObjectURL(url), 0)
+      setStatus(t("settings.model.notice.exported"))
+    } catch {
+      fail("storage")
+    }
+  }
+
+  async function importFile(file) {
+    if (!file) return
+    try {
+      const text = await file.text()
+      jsonArea.value = text
+      await save()
+    } catch {
+      fail("storage")
+    }
+  }
+
+  function reset() {
+    config = defaultModelConfig()
+    render()
+    setStatus(t("settings.model.notice.reset"))
+  }
+
+  // A hand edit made outside the app is picked up without restarting it.
+  async function reload() {
+    await load()
+    setStatus(t("settings.model.notice.reloaded"))
+  }
+
+  // Models of the live endpoint, for the composer picker: the same catalogue the settings screen shows.
+  function choicesForEndpoint(baseUrl) {
+    return modelsForEndpoint(config, baseUrl)
+  }
+
+  providerSelect.onchange = () => {
+    const entry = provider()
+    modelInput.value = entry?.defaultModel ?? ""
+    fillModels()
+  }
+  byId("model-config-apply").onclick = apply
+  // The async handlers return their promise so a caller (and the tests) can await the write.
+  byId("model-config-save").onclick = () => save()
+  byId("model-config-export").onclick = exportFile
+  byId("model-config-reset").onclick = reset
+  byId("model-config-import").onclick = () => byId("model-config-file").click()
+  byId("model-config-reload").onclick = () => reload()
+  byId("model-config-file").onchange = (event) => {
+    const file = event.target.files?.[0]
+    event.target.value = ""
+    return importFile(file)
+  }
+
+  void load()
+
+  return {
+    refresh,
+    render,
+    save,
+    reload,
+    choicesForEndpoint,
+    geminiModels: () => [...(modelConfigProvider(config, GEMINI_ID)?.models ?? [])],
+    config: () => config,
+  }
+}

@@ -82,6 +82,7 @@ import { announce } from "./live-region.js"
 import { CREDENTIAL_SETTINGS_CODES, migrateLegacyCredentials } from "./credential-settings.js"
 import { createUsageLedger } from "./token-accounting.js"
 import { setupCommandPalette } from "./controllers/command-palette.js"
+import { setupSettingsModels } from "./controllers/settings-models.js"
 import { buildNixioCommands, nixioCommandContext } from "./nixio-commands.js"
 
 const history = new EditHistory()
@@ -864,6 +865,9 @@ function syncProjectActions() {
 }
 
 let chat
+// The settings screen's model catalogue (src/controllers/settings-models.js); the composer reads it
+// through `readModelChoices` once both controllers exist.
+let settingsModels = null
 function syncTranslationActions() {
   const settings = translation.settings()
   byId("resume-translation").disabled = projectBusy() || !resumePending(state.pages, settings)
@@ -2539,6 +2543,7 @@ refreshLocaleViews = () => {
   notifications.render()
   dialogs?.renderFindResults()
   chat?.refreshWelcome?.()
+  settingsModels?.render()
 }
 const notify = (options) => notifications.notify(options)
 
@@ -2764,6 +2769,7 @@ const translation = setupTranslation({
   onSettingsChange: () => {
     syncTranslationActions()
     chat?.refreshModelBadge()
+    settingsModels?.refresh()
   },
 })
 syncTranslationMemory = () => translation.syncMemory()
@@ -2850,6 +2856,25 @@ chat = setupChat({
     if (page.id !== state.pageId) selectPage(page)
     const box = page.boxes.find((item) => item.id === boxId)
     if (box) selectBox(box)
+  },
+  readModelChoices: (baseUrl) => settingsModels?.choicesForEndpoint(baseUrl) ?? [],
+  applyModel: (model) => {
+    const field = byId("llm-model")
+    if (!field || field.value === model) return
+    field.value = model
+    field.dispatchEvent(new Event("change", { bubbles: true }))
+  },
+})
+
+// Settings > Model & nhà cung cấp: the hand-editable catalogue. Applying a choice writes the same
+// sidebar fields the translation controller and the agent read, so both follow one selection.
+settingsModels = setupSettingsModels({
+  byId,
+  t,
+  status,
+  onApply: () => {
+    syncTranslationActions()
+    chat?.refreshModelBadge()
   },
 })
 

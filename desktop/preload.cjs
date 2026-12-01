@@ -27,6 +27,9 @@ contextBridge.exposeInMainWorld("khungThoaiDesktop", {
   appInfo: () => invoke("app-info"),
   checkUpdate: () => invoke("check-update"),
   openExternal: (url) => invoke("open-external", url),
+  // The model catalogue: one fixed document under userData, edited from the settings screen.
+  configRead: () => invoke("config-read"),
+  configWrite: (text) => invoke("config-write", text),
   credentialStatus: (provider, endpoint) => invoke("credential-status", provider, endpoint),
   // Write-only: the key travels in and only a status and an opaque handle come back.
   credentialSave: (provider, endpoint, secret) => invoke("credential-save", provider, endpoint, secret),
