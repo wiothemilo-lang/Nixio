@@ -3075,10 +3075,10 @@ updateDesktop?.updateReady?.().then(async (outcome) => {
     key: "app-update-rollback",
   })
   if (outcome?.recovery) {
-    // The recovery reference is consumed once main hands it over, so a silent failure here would
-    // leave the backup on disk with nothing pointing at it in the UI flow.
+    // Keep the restart marker until loading succeeds so another launch can retry recovery.
     try {
       await projects.resumeAfterUpdate(outcome.recovery)
+      if (!(await updateDesktop.updateRecovered(outcome.recovery))) throw new Error("updateBackupFailed")
     } catch {
       notify({
         kind: "warning",

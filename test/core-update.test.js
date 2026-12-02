@@ -9,7 +9,7 @@ import updates from "../desktop/core-update.cjs"
 import { packageCoreUpdate } from "../scripts/package-release.mjs"
 
 const { coreAssetName, workerName } = corePackage
-const { CoreUpdate } = updates
+const { CoreUpdate, acknowledgeRecovery } = updates
 const runtime = { platform: "linux", arch: "x64", electron: "45.5.0" }
 
 async function fixture(t) {
@@ -138,4 +138,34 @@ test("a prerelease core is staged, replaced by its successor and by the stable r
   // SemVer 2.0: a prerelease never displaces the release it belongs to.
   const older = await artifact("1.4.2-beta.1")
   await assert.rejects(manager.stage(older.file, older), { message: "updateUnavailable" })
+})
+
+test("the restart recovery reference survives launches until the matching snapshot is acknowledged", async (t) => {
+  const { artifact, updater } = await fixture(t)
+  const manager = updater()
+  const candidate = await artifact("1.4.2")
+  const recovery = {
+    projectId: "0e3f1f1c-a02c-4ba6-8519-9e74498f21b7",
+    snapshotId: "update-1764000000000-6f1e0c0d-7f26-4f0d-9a0f-0e0a2f8f1b2c.khungthoai",
+  }
+  await manager.stage(candidate.file, candidate, recovery)
+  manager.healthy(manager.select().version)
+  assert.deepEqual(updater().state().recovery, recovery)
+  assert.equal(acknowledgeRecovery(manager, null), false)
+  assert.equal(acknowledgeRecovery(manager, { ...recovery, snapshotId: recovery.snapshotId.replace("1764", "1765") }), false)
+  assert.deepEqual(manager.state().recovery, recovery)
+  assert.equal(acknowledgeRecovery(manager, recovery), true)
+  assert.equal(updater().state().recovery, null)
+  assert.equal(acknowledgeRecovery(manager, recovery), false)
+})
+
+test("recovery acknowledgement works with the state/save contract of an older bootstrap", () => {
+  const recovery = {
+    projectId: "0e3f1f1c-a02c-4ba6-8519-9e74498f21b7",
+    snapshotId: "update-1764000000000-6f1e0c0d-7f26-4f0d-9a0f-0e0a2f8f1b2c.khungthoai",
+  }
+  let state = { active: "1.4.2", recovery }
+  const manager = { state: () => state, save: (next) => { state = next } }
+  assert.equal(acknowledgeRecovery(manager, recovery), true)
+  assert.deepEqual(state, { active: "1.4.2", recovery: null })
 })

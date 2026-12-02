@@ -121,7 +121,7 @@ try {
   const [updated] = restarted.contexts()[0].pages()
   await updated.getByText("Draft before update", { exact: true }).first().waitFor({ state: "attached" })
   assert.equal(await updated.evaluate(async () => (await window.khungThoaiDesktop.appInfo()).version), next)
-  assert.equal(manager.state().recovery, null)
+  await waitFor(() => manager.state().recovery === null, "acknowledgement after loading the project")
   const disconnected = once(restarted, "disconnected", { signal: AbortSignal.timeout(20000) })
   await updated.evaluate(() => { window.khungThoaiDesktop.closeWindow().catch(() => {}) }).catch(() => {})
   await disconnected

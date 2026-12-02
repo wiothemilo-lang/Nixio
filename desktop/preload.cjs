@@ -32,6 +32,7 @@ contextBridge.exposeInMainWorld("khungThoaiDesktop", {
   applyUpdate: (name, backupId) => invoke("update-apply", name, backupId),
   rollbackUpdate: (backupId) => invoke("update-rollback", backupId),
   updateState: () => invoke("update-state"),
+  updateRecovered: (reference) => invoke("update-recovered", reference),
   updateReady: () => invoke("update-ready"),
   onUpdateProgress: (callback) => ipcRenderer.on("khung-thoai:update-progress", (_event, percent) => callback(percent)),
   openExternal: (url) => invoke("open-external", url),

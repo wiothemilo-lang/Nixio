@@ -199,4 +199,14 @@ class CoreUpdate {
   }
 }
 
-module.exports = { CoreUpdate }
+// The manager belongs to the installed bootstrap, which can predate the downloaded main.
+// Use its existing state/save contract so older installations can acknowledge recovery too.
+function acknowledgeRecovery(manager, reference) {
+  const state = manager.state()
+  if (!validRecovery(reference) || reference.projectId !== state.recovery?.projectId ||
+      reference.snapshotId !== state.recovery?.snapshotId) return false
+  manager.save({ ...state, recovery: null })
+  return true
+}
+
+module.exports = { CoreUpdate, acknowledgeRecovery }

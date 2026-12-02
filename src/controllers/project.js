@@ -205,7 +205,7 @@ export function setupProjects({
   }
 
   async function loadProject(file) {
-    if (!file || projectBusy()) return
+    if (!file || projectBusy()) return false
     const loaded = []
     state.openingProject = true
     renderPages()
@@ -266,7 +266,7 @@ export function setupProjects({
         )
       ) {
         status("Đã hủy mở dự án.")
-        return
+        return false
       }
       const projectId =
         project.projectId ?? file.projectId ?? crypto.randomUUID()
@@ -307,8 +307,10 @@ export function setupProjects({
       selectPage(loaded[project.currentPage])
       onProjectSwitch?.()
       status(`Đã mở dự án với ${loaded.length} trang.`)
+      return true
     } catch (error) {
       status("Không mở được dự án. " + error.message, true)
+      return false
     } finally {
       if (file.nativeOpenId) await desktop.projectDiscardOpen(file.nativeOpenId)
       releaseUnusedImages()
@@ -326,11 +328,12 @@ export function setupProjects({
       file = await openDesktopProject(mode)
     } catch (error) {
       status("Không mở được dự án. " + error.message, true)
+      return false
     } finally {
       state.openingProject = false
       renderPages()
     }
-    if (file) await loadProject(file)
+    return file ? loadProject(file) : false
   }
   byId("recover-project").onclick = async () => {
     const info = await desktop.projectStatus()
@@ -1033,7 +1036,7 @@ export function setupProjects({
 
   async function resumeAfterUpdate(reference) {
     await nativeStartup
-    if (nativeReady) await openNativeProject(reference)
+    if (!nativeReady || !(await openNativeProject(reference))) throw new Error("updateBackupFailed")
   }
 
   async function createUpdateBackup() {

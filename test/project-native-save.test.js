@@ -186,3 +186,41 @@ test("a manual native save leaves another tab's browser recovery record intact",
   assert.equal(kept[0].id, seeded.id)
   assert.equal(kept[0].revision, 4)
 })
+
+test("update recovery reports a missing or unreadable snapshot instead of claiming success", async (t) => {
+  const api = await boot()
+  const open = harness.desktop.projectOpen
+  t.after(() => { harness.desktop.projectOpen = open })
+  const reference = { projectId: harness.state.projectId, snapshotId: "update-snapshot" }
+
+  await assert.rejects(harness.resolve(api.resumeAfterUpdate(reference)), { message: "updateBackupFailed" })
+  harness.desktop.projectOpen = async () => { throw new Error("snapshot missing") }
+  await assert.rejects(harness.resolve(api.resumeAfterUpdate(reference)), { message: "updateBackupFailed" })
+  assert.match(harness.lastStatus().text, /snapshot missing/)
+  assert.equal(harness.state.openingProject, false)
+})
+
+test("update recovery reports invalid project bytes and succeeds only after loading the snapshot", async (t) => {
+  const api = await boot()
+  const { writeProject } = await import("../src/project.js")
+  const open = harness.desktop.projectOpen
+  const read = harness.desktop.projectRead
+  t.after(() => { harness.desktop.projectOpen = open; harness.desktop.projectRead = read })
+  const reference = { projectId: harness.state.projectId, snapshotId: "update-snapshot" }
+  let bytes = new Uint8Array([1, 2, 3])
+  harness.desktop.projectOpen = async () => ({
+    id: "snapshot-reader", name: "backup.khungthoai", size: bytes.length, recovery: true,
+  })
+  harness.desktop.projectRead = async () => bytes
+  await assert.rejects(harness.resolve(api.resumeAfterUpdate(reference)), { message: "updateBackupFailed" })
+  assert.equal(harness.state.pages.length, 0)
+
+  const project = writeProject({
+    pages: harness.pages(1), queue: [], currentPage: 0, fit: true,
+    settings: Object.fromEntries(api.projectSettings.map(({ id, value }) => [id, value])),
+  })
+  bytes = new Uint8Array(await project.arrayBuffer())
+  await harness.resolve(api.resumeAfterUpdate(reference))
+  assert.equal(harness.state.pages.length, 1)
+  assert.equal(harness.state.openingProject, false)
+})

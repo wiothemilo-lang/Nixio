@@ -7,6 +7,7 @@ const { ProjectFiles } = require("./project-files.cjs")
 const { webSearch, fetchUrl, isSafePublicHttpsUrl } = require("./web-search.cjs")
 const { checkForUpdates } = require("./updater.cjs")
 const { CheckThrottle } = require("./update-throttle.cjs")
+const { acknowledgeRecovery } = require("./core-update.cjs")
 const { UpdateDownload } = require("./update-download.cjs")
 const { coreAssetName, extension } = require("./core-package.cjs")
 const { version } = require("../package.json")
@@ -226,7 +227,7 @@ function startApplication() {
     if (bootResultSent) return null
     bootResultSent = true
     let recovery
-    try { recovery = boot.manager?.takeRecovery() } catch {}
+    try { recovery = boot.manager?.state().recovery } catch {}
     return { applied, version, failed: boot.failed, recovery }
   }
   handle("khung-thoai:update-ready", async () => {
@@ -244,6 +245,8 @@ function startApplication() {
       boot.restartPrevious()
     }
   })
+  handle("khung-thoai:update-recovered", (reference) =>
+    boot.manager ? acknowledgeRecovery(boot.manager, reference) : false, () => "updateBackupFailed")
   const updateErrors = new Set(["updateUnavailable", "updateCanceled", "updateIntegrityFailed", "updateBackupFailed", "updateApplyFailed"])
   const updateError = (error) => updateErrors.has(error?.message) ? error.message : "updateDownloadFailed"
   handle("khung-thoai:update-stage", (name) => updates.stage(name), updateError)
