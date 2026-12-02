@@ -205,7 +205,10 @@ test("update recovery reports invalid project bytes and succeeds only after load
   const { writeProject } = await import("../src/project.js")
   const open = harness.desktop.projectOpen
   const read = harness.desktop.projectRead
-  t.after(() => { harness.desktop.projectOpen = open; harness.desktop.projectRead = read })
+  t.after(() => {
+    harness.desktop.projectOpen = open
+    harness.desktop.projectRead = read
+  })
   const reference = { projectId: harness.state.projectId, snapshotId: "update-snapshot" }
   let bytes = new Uint8Array([1, 2, 3])
   harness.desktop.projectOpen = async () => ({
