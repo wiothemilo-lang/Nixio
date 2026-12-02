@@ -210,6 +210,7 @@ stateDiagram-v2
 ### 4.4 Chuẩn bị cập nhật Desktop
 
 - Main gửi khả năng áp dụng gói nhẹ và danh sách gói đã xác minh cho renderer. Hộp thoại dùng danh sách này để hiện nút cập nhật nhẹ riêng và lọc bộ cài theo máy đang chạy.
+- Main dùng manager của mã đang chạy cho thao tác cập nhật, giữ nguyên quyền bật/tắt, runtime và phiên bản nền từ bootstrap đã cài. Callback xác nhận khởi động vẫn thuộc bootstrap.
 - Mỗi lượt xác minh chữ ký có thứ tự riêng. Kết quả cũ trả về sau lượt mới giữ kết quả của chính nó và nhường quyền cập nhật danh sách gói cho lượt mới nhất.
 - Main xác định gói theo tên tài sản của đúng release và hệ điều hành/kiến trúc. Gói cần URL GitHub đúng repo, kích thước và digest SHA-256 do API của release công bố. Tải streaming vào tệp `.part`, dùng HTTPS đã pin DNS, kiểm tra host chuyển hướng, rồi đổi tên sau khi xác minh. Renderer nhận tên và tiến độ, không nhận đường dẫn.
 - `update-backup` dùng chung phiên ghi KTR1 và định dạng `.khungthoai`. Worker commit vào đích tạm. Main đọc lại kích thước và SHA-256 trước khi công bố snapshot `update-…`. Giữ 3 bản trước cập nhật mỗi dự án, độc lập với 10 mốc tự lưu thường. Danh sách phục hồi đọc được cả các mốc cũ và bản `.bak` cạnh tệp lưu tay.

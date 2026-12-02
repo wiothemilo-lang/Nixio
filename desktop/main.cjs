@@ -7,7 +7,7 @@ const { ProjectFiles } = require("./project-files.cjs")
 const { webSearch, fetchUrl, isSafePublicHttpsUrl } = require("./web-search.cjs")
 const { checkForUpdates } = require("./updater.cjs")
 const { CheckThrottle } = require("./update-throttle.cjs")
-const { acknowledgeRecovery } = require("./core-update.cjs")
+const { CoreUpdate, acknowledgeRecovery } = require("./core-update.cjs")
 const { UpdateDownload } = require("./update-download.cjs")
 const { coreAssetName, extension } = require("./core-package.cjs")
 const { version } = require("../package.json")
@@ -105,6 +105,8 @@ function createWindow() {
 
 function start(context) {
   boot = context
+  // The installed bootstrap can predate this core. Runtime operations must use this build's fixes.
+  if (boot.manager) boot.manager = new CoreUpdate(app.getPath("userData"), boot.manager.runtime, boot.manager.baseVersion)
   app.whenReady().then(startApplication).catch((error) => {
     if (boot.healthy) boot.restartPrevious()
     else console.error(error)

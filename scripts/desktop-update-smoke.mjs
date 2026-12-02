@@ -231,10 +231,52 @@ try {
   const [restored] = restarted.contexts()[0].pages()
   assert.equal(await restored.evaluate(async () => (await window.khungThoaiDesktop.appInfo()).version), next)
   assert.equal(await restored.evaluate(async () => (await window.khungThoaiDesktop.updateState()).failedVersion), broken)
+  const restoredExit = once(restarted, "disconnected", { signal: AbortSignal.timeout(20000) })
   await restored.evaluate(() => { window.khungThoaiDesktop.closeWindow().catch(() => {}) }).catch(() => {})
+  await restoredExit
+  restarted = null
+
+  // The selected core must own runtime fixes even when the installed bootstrap has an older manager.
+  app = await _electron.launch({ executablePath, args, env, timeout: 30000 })
+  const rollbackPage = await app.firstWindow()
+  rollbackPage.on("dialog", (dialog) => dialog.accept())
+  await rollbackPage.waitForFunction(() => document.getElementById("autosave-status").textContent.includes("Tự lưu mỗi 20 giây"))
+  await rollbackPage.locator("#project-file").setInputFiles({
+    name: "Draft.khungthoai", mimeType: "application/octet-stream",
+    buffer: Buffer.from(await project.arrayBuffer()),
+  })
+  await rollbackPage.getByText("Draft before update", { exact: true }).first().waitFor({ state: "attached" })
+  await app.evaluate(({ ipcMain }, version) => {
+    const path = process.getBuiltinModule("path")
+    const { createRequire } = process.getBuiltinModule("module")
+    const installed = createRequire(path.join(process.resourcesPath, "app.asar", "package.json"))
+    installed("./desktop/core-update.cjs").CoreUpdate.prototype.rollback = () => {
+      throw new Error("The installed manager cannot perform this operation")
+    }
+    ipcMain.removeHandler("khung-thoai:check-update")
+    ipcMain.handle("khung-thoai:check-update", () => ({
+      value: { ok: true, hasUpdate: false, currentVersion: version, latestVersion: version, release: { assets: [] } },
+    }))
+  }, next)
+  await rollbackPage.locator("#menu-help-trigger").click()
+  await rollbackPage.locator("#check-update").click()
+  await rollbackPage.locator("#update-rollback").waitFor({ state: "visible" })
+  await rm(devtools, { force: true })
+  const rollbackExit = once(app.process(), "exit", { signal: AbortSignal.timeout(20000) })
+  await rollbackPage.locator("#update-rollback").click().catch((error) => {
+    if (!/closed|destroyed/i.test(error.message)) throw error
+  })
+  assert.equal((await rollbackExit)[0], 0)
+  app = null
+  await waitFor(() => manager.state().active === null && manager.state().recovery === null, "manual rollback and project recovery")
+  restarted = await connectRelaunch()
+  const [embeddedPage] = restarted.contexts()[0].pages()
+  assert.equal(await embeddedPage.evaluate(async () => (await window.khungThoaiDesktop.appInfo()).version), embedded)
+  await embeddedPage.getByText("Draft before update", { exact: true }).first().waitFor({ state: "attached" })
+  await embeddedPage.evaluate(() => { window.khungThoaiDesktop.closeWindow().catch(() => {}) }).catch(() => {})
   await restarted.close()
   restarted = null
-  console.log("PASS: packaged lightweight update and automatic rollback after a failed boot")
+  console.log("PASS: update UI, backup integrity, automatic recovery and manual rollback from an updated core")
 } finally {
   await restarted?.close().catch(() => {})
   await app?.close().catch(() => {})
