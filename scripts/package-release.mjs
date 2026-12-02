@@ -171,7 +171,7 @@ export function buildRpmSpec({ version, sourceDir, iconPath, arch = "x86_64", so
     `mkdir -p %{buildroot}/opt/${PACKAGE_ID}`,
     `mkdir -p %{buildroot}/usr/bin`,
     `mkdir -p %{buildroot}/usr/share/applications`,
-    `mkdir -p %{buildroot}/usr/share/icons/hicolor/scalable/apps`,
+    `mkdir -p %{buildroot}/usr/share/icons/hicolor/512x512/apps`,
     `mkdir -p %{buildroot}/usr/share/mime/packages`,
     `cp -a "${sourceDir}/." "%{buildroot}/opt/${PACKAGE_ID}/"`,
     `cat << 'EOF' > "%{buildroot}/usr/bin/${PACKAGE_ID}"`,
@@ -181,7 +181,7 @@ export function buildRpmSpec({ version, sourceDir, iconPath, arch = "x86_64", so
     `cat << 'EOF' > "%{buildroot}/usr/share/applications/${PACKAGE_ID}.desktop"`,
     buildDesktopEntry().trimEnd(),
     "EOF",
-    `cp "${iconPath}" "%{buildroot}/usr/share/icons/hicolor/scalable/apps/${PACKAGE_ID}.svg"`,
+    `cp "${iconPath}" "%{buildroot}/usr/share/icons/hicolor/512x512/apps/${PACKAGE_ID}.png"`,
     `cat << 'EOF' > "%{buildroot}/usr/share/mime/packages/${PACKAGE_ID}.xml"`,
     buildMimeXml().trimEnd(),
     "EOF",
@@ -208,7 +208,7 @@ export function buildRpmSpec({ version, sourceDir, iconPath, arch = "x86_64", so
     `/opt/${PACKAGE_ID}`,
     `/usr/bin/${PACKAGE_ID}`,
     `/usr/share/applications/${PACKAGE_ID}.desktop`,
-    `/usr/share/icons/hicolor/scalable/apps/${PACKAGE_ID}.svg`,
+    `/usr/share/icons/hicolor/512x512/apps/${PACKAGE_ID}.png`,
     `/usr/share/mime/packages/${PACKAGE_ID}.xml`,
     "",
   ].join("\n")
@@ -239,6 +239,8 @@ export function buildInnoSetupScript({ version, sourceDir, outputDir, outputBase
     "Compression=lzma2/ultra64",
     "SolidCompression=yes",
     "WizardStyle=modern",
+    `SetupIconFile=${winSource}\\resources\\icon.ico`,
+    "UninstallDisplayIcon={app}\\Nixio.exe",
     "ArchitecturesAllowed=x64compatible",
     "ArchitecturesInstallIn64BitMode=x64compatible",
     `VersionInfoVersion=${numericVer}.0`,
@@ -449,7 +451,12 @@ const MANIFEST_INPUT_GLOBS = [
   "package-lock.json",
   "vite.config.js",
   "index.html",
-  "desktop/assets/icon.svg",
+  "desktop/assets/icon.png",
+  "desktop/assets/icon.ico",
+  "desktop/assets/icon.icns",
+  "desktop/assets/icon-source.png",
+  "public/assets/nixio-icon.png",
+  "scripts/build-icons.mjs",
   "desktop/core-package.cjs",
   "desktop/updater-core.mjs",
   "desktop/release-signature.cjs",
@@ -547,7 +554,7 @@ function directorySizeKb(dir) {
 function packageLinux({ version, arch, sourceDir, outDir, sourceDateEpoch }) {
   const debArch = arch === "arm64" ? "arm64" : "amd64"
   const rpmArch = arch === "arm64" ? "aarch64" : "x86_64"
-  const iconPath = path.join(root, "desktop", "assets", "icon.svg")
+  const iconPath = path.join(root, "desktop", "assets", "icon.png")
   const stageRoot = path.join(root, "release-stage", `linux-${arch}`)
   rmSync(stageRoot, { recursive: true, force: true })
 
@@ -558,7 +565,7 @@ function packageLinux({ version, arch, sourceDir, outDir, sourceDateEpoch }) {
   mkdirSync(debOpt, { recursive: true })
   mkdirSync(path.join(debRoot, "usr", "bin"), { recursive: true })
   mkdirSync(path.join(debRoot, "usr", "share", "applications"), { recursive: true })
-  mkdirSync(path.join(debRoot, "usr", "share", "icons", "hicolor", "scalable", "apps"), { recursive: true })
+  mkdirSync(path.join(debRoot, "usr", "share", "icons", "hicolor", "512x512", "apps"), { recursive: true })
   mkdirSync(path.join(debRoot, "usr", "share", "mime", "packages"), { recursive: true })
 
   cpSync(sourceDir, debOpt, { recursive: true, verbatimSymlinks: true })
@@ -566,7 +573,7 @@ function packageLinux({ version, arch, sourceDir, outDir, sourceDateEpoch }) {
   writeFileSync(launcherPath, buildLinuxLauncher(), "utf8")
   chmodSync(launcherPath, 0o755)
   writeFileSync(path.join(debRoot, "usr", "share", "applications", `${PACKAGE_ID}.desktop`), buildDesktopEntry(), "utf8")
-  cpSync(iconPath, path.join(debRoot, "usr", "share", "icons", "hicolor", "scalable", "apps", `${PACKAGE_ID}.svg`))
+  cpSync(iconPath, path.join(debRoot, "usr", "share", "icons", "hicolor", "512x512", "apps", `${PACKAGE_ID}.png`))
   writeFileSync(path.join(debRoot, "usr", "share", "mime", "packages", `${PACKAGE_ID}.xml`), buildMimeXml(), "utf8")
 
   const installedSizeKb = directorySizeKb(debOpt)

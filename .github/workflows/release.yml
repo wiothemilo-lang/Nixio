@@ -299,6 +299,8 @@ jobs:
           - **Windows 10/11**: Cài [UB-Mannheim Tesseract](https://github.com/UB-Mannheim/tesseract/wiki) hoặc \`winget install UB-Mannheim.TesseractOCR\`
 
           ## Điểm nổi bật trong ${TAG}
+          - **Icon và logo Nixio mới**: dùng cùng hình nhận diện cho giao diện, tab trình duyệt và ứng dụng Windows/macOS/Linux.
+          - **Giữ bản nháp sau cập nhật**: chỉ xóa yêu cầu phục hồi khi đã mở đúng bản sao, lỗi đọc được thông báo và lần khởi động sau có thể thử lại.
           - **Workspace kiểu IDE lấy canvas làm trung tâm**: explorer và tab trang truyện, thanh hoạt động, bảng dưới, bảng lệnh (Ctrl+Shift+P) và dock Trợ lý AI co giãn được; menu Tệp/Sửa/Xem đầy đủ, hoạt động cả khi cửa sổ hẹp.
           - **Trợ lý AI chỉnh ảnh thật, qua duyệt an toàn** (35 công cụ):
             - Xóa chữ và vá nền bằng pipeline có sẵn (tô nền bong bóng hoặc inpainting PatchMatch, nới và làm mềm vùng xóa), vẽ nét retouch (inpaint, tô màu, tẩy, sao chép nền Poisson), thêm/xóa/chỉnh lớp.

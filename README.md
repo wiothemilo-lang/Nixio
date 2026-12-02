@@ -1,3 +1,5 @@
+![Biểu tượng Nixio](public/assets/nixio-icon.png)
+
 # Nixio
 
 Công cụ biên tập, xóa chữ (redraw), OCR, dịch thuật và dàn thoại truyện tranh/manga chạy trên **trình duyệt Web** và **ứng dụng Desktop (Electron + lõi xử lý ảnh C#/.NET 10 tự chứa)**.

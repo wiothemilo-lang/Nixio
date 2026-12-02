@@ -26,8 +26,8 @@ Chạy tay:
 
 ```sh
 npm run desktop:package -- linux-x64          # cần desktop-dist/ sẵn có
-node scripts/verify-release-repro.mjs linux-x64 1.4.2          # chỉ so packaging
-node scripts/verify-release-repro.mjs linux-x64 1.4.2 --app    # build app 2 lần + package 2 lần
+node scripts/verify-release-repro.mjs linux-x64 1.4.3          # chỉ so packaging
+node scripts/verify-release-repro.mjs linux-x64 1.4.3 --app    # build app 2 lần + package 2 lần
 SOURCE_DATE_EPOCH=1700000000 node scripts/package-release.mjs linux-x64
 ```
 
@@ -56,3 +56,7 @@ node scripts/sign-release.mjs release-assets    # đọc NXUPDATE_SIGNING_KEY r�
 ```
 
 Chữ ký phủ đúng bộ `{version, platform, arch, electron, sha256}` mà manifest gói cưỡng chế, và được ghi thành asset cạnh gói nên nằm trong `SHA256SUMS.txt`. Job `publish` chạy bước ký trước khi sinh `SHA256SUMS.txt`; thiếu secret thì release vẫn publish nhưng ghi cảnh báo, và app chỉ tải gói cài đặt cho tới khi có bản được ký. Đổi khoá thì commit khoá mới: máy đang chạy bản cũ vẫn dùng khoá cũ trong asar của nó cho tới lần cập nhật kế tiếp.
+
+## Icon ứng dụng
+
+Ảnh gốc được giữ ở `desktop/assets/icon-source.png`. Chạy `node scripts/build-icons.mjs` với ImageMagick để tạo PNG 512 px cho Linux, ICO nhiều kích thước cho Windows, ICNS đến 1024 px cho macOS và PNG 256 px cho giao diện. Các tệp tạo sẵn được commit để CI đóng gói không cần ImageMagick. Packager nhúng icon vào executable/bundle, main dùng PNG cho cửa sổ và các gói Linux cài PNG vào hicolor/512x512.
