@@ -112,6 +112,7 @@ function start(context) {
 }
 
 function startApplication() {
+  if (process.platform === "darwin") app.dock.setIcon(path.join(__dirname, "assets", "icon.png"))
   const workerOptions = boot.worker
     ? { ocrDirectory: path.join(process.resourcesPath, "native-worker", "ocr") }
     : {}
