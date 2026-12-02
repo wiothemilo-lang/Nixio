@@ -31,7 +31,8 @@ export const isInstallerAsset = (name) => typeof name === "string" && installerP
 // file that remembers what was installed all have to agree, prerelease suffix included.
 const versionPattern = /^(?:0|[1-9]\d{0,7})\.(?:0|[1-9]\d{0,7})\.(?:0|[1-9]\d{0,7})(?:-[0-9A-Za-z.-]+)?$/
 
-export const validVersion = (version) => typeof version === "string" && version.length <= 40 && versionPattern.test(version)
+export const validVersion = (version) => typeof version === "string" && version.length <= 40 &&
+  versionPattern.test(version) && parseSemver(version) !== null
 
 export function newerVersion(version, current) {
   if (!validVersion(version) || !validVersion(current)) return false
@@ -54,13 +55,15 @@ export function rpmVersionParts(version) {
 
 export function parseSemver(raw) {
   const cleaned = String(raw || "").trim().replace(/^v/i, "")
-  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(cleaned)
-  if (!match) return null
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(cleaned)
+  if (!match || !match.slice(1, 4).every((part) => Number.isSafeInteger(Number(part)))) return null
+  const prerelease = match[4] ? match[4].split(".") : []
+  if (prerelease.some((part) => /^0\d+$/.test(part))) return null
   return {
     major: Number(match[1]),
     minor: Number(match[2]),
     patch: Number(match[3]),
-    prerelease: match[4] ? match[4].split(".").filter(Boolean) : [],
+    prerelease,
   }
 }
 
@@ -83,11 +86,15 @@ export function compareSemver(a, b) {
     const ia = pa[i]
     const ib = pb[i]
     if (ia === ib) continue
-    const na = /^\d+$/.test(ia) ? Number(ia) : null
-    const nb = /^\d+$/.test(ib) ? Number(ib) : null
-    if (na !== null && nb !== null) return na > nb ? 1 : -1
-    if (na !== null) return -1
-    if (nb !== null) return 1
+    const numericA = /^\d+$/.test(ia)
+    const numericB = /^\d+$/.test(ib)
+    if (numericA && numericB) {
+      // Numeric prerelease identifiers have no SemVer length bound and can exceed Number precision.
+      if (ia.length !== ib.length) return ia.length > ib.length ? 1 : -1
+      return ia > ib ? 1 : -1
+    }
+    if (numericA) return -1
+    if (numericB) return 1
     return ia > ib ? 1 : -1
   }
   return 0

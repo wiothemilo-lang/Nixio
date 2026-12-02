@@ -228,3 +228,65 @@ test("a prerelease release still offers its verified installer under the RPM nam
   // The name spelled from the tag instead of the split version does not exist.
   assert.deepEqual(await verifiedAssets({ ...prerelease, release: { tagName: "v1.6.0-beta.1", assets: [{ ...signed, name: "nixio-1.6.0-beta.1-1.x86_64.rpm" }] } }, "linux", "x64"), [])
 })
+
+test("an older signature check cannot replace a newer release selection", async (t) => {
+  const directory = await temporary(t)
+  let finishOlder
+  const older = [{ ...asset, name: "older.exe" }]
+  const newer = [{ ...asset, name: "newer.exe" }]
+  const updater = new UpdateDownload(directory, {
+    verify: (release) => release.latestVersion === "1.4.2"
+      ? new Promise((resolve) => { finishOlder = resolve })
+      : Promise.resolve(newer),
+  })
+  const pending = updater.select(result())
+  assert.deepEqual(await updater.select({ ...result(), latestVersion: "1.4.3" }), ["newer.exe"])
+  finishOlder(older)
+  assert.deepEqual(await pending, ["older.exe"])
+  assert.deepEqual(updater.available, newer)
+})
+
+test("a release tag with build metadata still offers its verified installer", async () => {
+  const tag = "v1.4.2+build.7"
+  const tagged = {
+    ...result(),
+    release: {
+      tagName: tag,
+      assets: [{ ...asset, downloadUrl: url.replace("v1.4.2", tag) }],
+    },
+  }
+  assert.deepEqual((await verifiedAssets(tagged, "win32", "x64")).map((item) => item.name), [name])
+  tagged.release.assets[0].downloadUrl = url.replace("v1.4.2", encodeURIComponent(tag))
+  assert.deepEqual((await verifiedAssets(tagged, "win32", "x64")).map((item) => item.name), [name])
+})
+
+test("a no-update result supersedes an older pending package selection", async (t) => {
+  const directory = await temporary(t)
+  let finishOlder
+  const updater = new UpdateDownload(directory, {
+    verify: (release) => release.hasUpdate
+      ? new Promise((resolve) => { finishOlder = resolve })
+      : Promise.resolve([]),
+  })
+  const pending = updater.select(result())
+  assert.deepEqual(await updater.select({ ...result(), hasUpdate: false }), [])
+  finishOlder([asset])
+  await pending
+  assert.deepEqual(updater.available, [])
+  await assert.rejects(updater.stage(name), { message: "updateUnavailable" })
+})
+
+test("a build-metadata tag keeps signature verification for its lightweight package", async () => {
+  const runtime = { platform: "win32", arch: "x64", electron: "45.5.0" }
+  const tag = "v1.4.2+build.7"
+  const coreName = coreAssetName("1.4.2", runtime)
+  const make = (name) => ({
+    ...asset, name,
+    downloadUrl: "https://github.com/wiothemilo-lang/Nixio/releases/download/" + encodeURIComponent(tag) + "/" + name,
+  })
+  const tagged = result([make(name), make(coreName), { ...make(coreName + ".sig"), size: 89 }])
+  tagged.release.tagName = tag
+  const selected = await coreSelection(tagged, runtime)
+  assert.deepEqual(selected.map((item) => item.name), [coreName, name])
+  assert.equal(selected[0].signed, true)
+})

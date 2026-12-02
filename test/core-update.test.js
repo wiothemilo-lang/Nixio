@@ -3,6 +3,7 @@ import test from "node:test"
 import os from "node:os"
 import path from "node:path"
 import { createHash } from "node:crypto"
+import { closeSync, openSync } from "node:fs"
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import corePackage from "../desktop/core-package.cjs"
 import updates from "../desktop/core-update.cjs"
@@ -168,4 +169,16 @@ test("recovery acknowledgement works with the state/save contract of an older bo
   const manager = { state: () => state, save: (next) => { state = next } }
   assert.equal(acknowledgeRecovery(manager, recovery), true)
   assert.deepEqual(state, { active: "1.4.2", recovery: null })
+})
+
+test("framing-only validation rejects a null manifest with the integrity error", async (t) => {
+  const { root } = await fixture(t)
+  const file = path.join(root, "invalid.nxupdate")
+  await writeFile(file, corePackage.packageHeader(null))
+  const fd = openSync(file)
+  try {
+    assert.throws(() => corePackage.readPackage(fd), { message: "updateIntegrityFailed" })
+  } finally {
+    closeSync(fd)
+  }
 })

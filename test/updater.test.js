@@ -543,3 +543,20 @@ test("the update dialog exposes one verified lightweight action and only this de
   assert.deepEqual(updateOptions({ ...result, hasUpdate: false }, bridge), { core: null, installers: [], reason: null })
   assert.deepEqual(updateOptions(result), { core: null, installers: [foreign, installer], reason: "coreDesktopOnly" })
 })
+
+test("release ordering preserves large numeric prerelease identifiers", () => {
+  const older = "1.4.4-9007199254740992"
+  const newer = "1.4.4-9007199254740993"
+  assert.equal(compareSemver(newer, older), 1)
+  assert.equal(compareSemver(older, newer), -1)
+  assert.equal(corePackage.newerVersion(newer, older), true)
+})
+
+test("invalid SemVer identifiers cannot become release or core versions", () => {
+  for (const version of ["01.4.4", "1.04.4", "1.4.04", "1.4.4-beta..1", "1.4.4-01", "1.4.4+build..7"]) {
+    assert.equal(parseSemver(version), null, version)
+    assert.equal(corePackage.validVersion(version), false, version)
+    assert.equal(normalizeReleasePayload(release(version), "1.4.3").hasUpdate, false, version)
+  }
+  assert.notEqual(parseSemver("1.4.4-beta-1.0+build.007"), null)
+})

@@ -60,3 +60,5 @@ Chữ ký phủ đúng bộ `{version, platform, arch, electron, sha256}` mà ma
 ## Icon ứng dụng
 
 Ảnh gốc được giữ ở `desktop/assets/icon-source.png`. Chạy `node scripts/build-icons.mjs` với ImageMagick để tạo PNG 512 px cho Linux, ICO nhiều kích thước cho Windows, ICNS đến 1024 px cho macOS và PNG 256 px cho giao diện. Các tệp tạo sẵn được commit để CI đóng gói không cần ImageMagick. Packager nhúng icon vào executable/bundle, main dùng PNG cho cửa sổ và các gói Linux cài PNG vào hicolor/512x512.
+
+Phiên bản cập nhật tuân theo thứ tự SemVer cho cả số thử nghiệm dài vượt độ chính xác của JavaScript Number. Tag chứa build metadata được đối chiếu theo phiên bản đã chuẩn hóa, chấp nhận URL tải có dấu cộng được mã hóa. Manifest JSON rỗng bị từ chối bằng lỗi toàn vẹn trước khi ký hoặc staging.

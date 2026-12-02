@@ -69,3 +69,10 @@ test("a read-only state directory keeps the check working for the running sessio
   assert.equal(guard.record(), true)
   assert.equal(guard.allows(false), false)
 })
+
+test("an oversized check file is refused instead of accepting a truncated JSON prefix", async (t) => {
+  const directory = await temporary(t)
+  const file = path.join(directory, "update-check.json")
+  await writeFile(file, JSON.stringify({ checkedAt: 1000 }).padEnd(1024, " "))
+  assert.equal(new CheckThrottle(directory, { now: () => 2000 }).allows(false), true)
+})

@@ -169,6 +169,29 @@ try {
   await assert.rejects(page.evaluate((name) => window.khungThoaiDesktop.applyUpdate(name, null), nextAsset.name),
     { message: /updateBackupFailed/ })
   assert.equal(manager.state().pending, null)
+  await app.evaluate(({ app }) => {
+    const path = process.getBuiltinModule("path")
+    const fs = process.getBuiltinModule("fs")
+    const { createRequire } = process.getBuiltinModule("module")
+    const require = createRequire(path.join(app.getAppPath(), "package.json"))
+    const { ProjectFiles } = require("./desktop/project-files.cjs")
+    const reference = ProjectFiles.prototype.updateBackupReference
+    let corruptOnce = true
+    ProjectFiles.prototype.updateBackupReference = async function (id) {
+      if (corruptOnce) {
+        corruptOnce = false
+        const file = this.updateBackup.file
+        const bytes = fs.readFileSync(file)
+        bytes[0] ^= 0xff
+        fs.writeFileSync(file, bytes)
+      }
+      return reference.call(this, id)
+    }
+  })
+  await page.locator("#update-reveal").click()
+  await page.waitForFunction(() => document.getElementById("update-progress").textContent.includes("Không xác nhận được bản sao"))
+  assert.equal(manager.state().pending, null)
+  assert.equal(await page.locator("#update-reveal").isEnabled(), true)
   await rm(devtools, { force: true })
   const exit = once(app.process(), "exit", { signal: AbortSignal.timeout(20000) }).catch((error) => {
     throw new Error("The update did not restart the embedded app", { cause: error })

@@ -131,11 +131,12 @@ class ProjectFiles {
       }
       if (item.received !== item.expectedSize) throw new Error("updateBackupFailed")
       await this.worker.call("fileCommit", { id: item.nativeId })
-      if ((await stat(item.target)).size !== item.expectedSize || await fileDigest(item.target) !== item.hash.digest("hex") ||
+      const digest = item.hash.digest("hex")
+      if ((await stat(item.target)).size !== item.expectedSize || await fileDigest(item.target) !== digest ||
           item.projectId !== this.activeId || this.writers.get(id) !== item) throw new Error("updateBackupFailed")
       await rename(item.target, item.file)
       await this.catalog.committed(item.projectId, item.title, null, { update: true })
-      this.updateBackup = { id, projectId: item.projectId, file: item.file, size: item.expectedSize }
+      this.updateBackup = { id, projectId: item.projectId, file: item.file, size: item.expectedSize, digest }
       return { backupId: id }
     } catch {
       await this.worker.call("fileCancel", { id: item.nativeId }).catch(() => {})
@@ -152,7 +153,9 @@ class ProjectFiles {
     const backup = this.updateBackup
     if (!backup || backup.id !== id || backup.projectId !== this.activeId) return false
     const info = await stat(backup.file).catch(() => null)
-    return backup === this.updateBackup && info?.isFile() && info.size === backup.size
+    if (!info?.isFile() || info.size !== backup.size) return false
+    const digest = await fileDigest(backup.file).catch(() => null)
+    return backup === this.updateBackup && backup.projectId === this.activeId && digest === backup.digest
   }
 
   async updateBackupReference(id) {

@@ -210,9 +210,10 @@ stateDiagram-v2
 ### 4.4 Chuẩn bị cập nhật Desktop
 
 - Main gửi khả năng áp dụng gói nhẹ và danh sách gói đã xác minh cho renderer. Hộp thoại dùng danh sách này để hiện nút cập nhật nhẹ riêng và lọc bộ cài theo máy đang chạy.
+- Mỗi lượt xác minh chữ ký có thứ tự riêng. Kết quả cũ trả về sau lượt mới giữ kết quả của chính nó và nhường quyền cập nhật danh sách gói cho lượt mới nhất.
 - Main xác định gói theo tên tài sản của đúng release và hệ điều hành/kiến trúc. Gói cần URL GitHub đúng repo, kích thước và digest SHA-256 do API của release công bố. Tải streaming vào tệp `.part`, dùng HTTPS đã pin DNS, kiểm tra host chuyển hướng, rồi đổi tên sau khi xác minh. Renderer nhận tên và tiến độ, không nhận đường dẫn.
 - `update-backup` dùng chung phiên ghi KTR1 và định dạng `.khungthoai`. Worker commit vào đích tạm. Main đọc lại kích thước và SHA-256 trước khi công bố snapshot `update-…`. Giữ 3 bản trước cập nhật mỗi dự án, độc lập với 10 mốc tự lưu thường. Danh sách phục hồi đọc được cả các mốc cũ và bản `.bak` cạnh tệp lưu tay.
-- Renderer khóa thao tác trong lúc lưu và kiểm tra `{projectId, generation, revision}`. Main chỉ áp dụng gói nhỏ, quay về bản trước hoặc mở thư mục chứa bộ cài khi nhận ID của bản sao đã kiểm tra thuộc dự án đang hoạt động.
+- Renderer khóa thao tác trong lúc lưu và kiểm tra `{projectId, generation, revision}`. Main chỉ áp dụng gói nhỏ, quay về bản trước hoặc mở thư mục chứa bộ cài khi nhận ID của bản sao thuộc dự án đang hoạt động và đọc lại SHA-256 khớp bản đã ghi.
 - Trên Windows/macOS/Linux (x64 và arm64), bootstrap trong gói cài đặt chọn mã ứng dụng và worker từ thư mục cập nhật riêng trong hồ sơ, sau khi kiểm tra tính toàn vẹn và phiên bản Electron. Tiến trình đặc quyền dùng mã nhúng. Cấu hình dự án, credential vault và OCR vẫn ở vị trí cũ.
 - Main xác nhận bản thử sau khi renderer đã khởi tạo qua IPC tin cậy và worker trả lời `capabilities`. Bootstrap ghi trạng thái thử trước khi nạp mã. Nếu lỗi khởi động, lần khởi động kế tiếp chọn bản trước hoặc bản nhúng. Tệp bộ chọn được ghi nguyên tử. Mã đã áp dụng và một phiên bản trước được giữ để phục hồi. Renderer mở lại dự án bằng ID bản sao trước cập nhật sau khi quy trình kiểm tra khởi động hoàn tất. Main chỉ xóa yêu cầu phục hồi khi renderer xác nhận đã mở đúng ID bản sao. Lỗi đọc hoặc lỗi worker giữ yêu cầu để thử lại khi khởi động sau.
 

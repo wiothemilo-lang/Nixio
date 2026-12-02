@@ -10,8 +10,9 @@ const maxStateBytes = 256
 
 function readLastCheck(file) {
   try {
-    if (!lstatSync(file).isFile()) return 0
-    const raw = readFileSync(file, "utf8").slice(0, maxStateBytes)
+    const info = lstatSync(file)
+    if (!info.isFile() || info.size > maxStateBytes) return 0
+    const raw = readFileSync(file, "utf8")
     const value = JSON.parse(raw)?.checkedAt
     return Number.isSafeInteger(value) && value > 0 ? value : 0
   } catch {

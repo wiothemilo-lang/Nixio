@@ -8,7 +8,7 @@ const { pipeline } = require("node:stream/promises")
 const { resolvePublicAddress } = require("./web-search.cjs")
 const { coreAssetName, extension, maxCoreSize, validVersion } = require("./core-package.cjs")
 const signature = require("./release-signature.cjs")
-const { rpmVersionParts } = require("./updater-core.mjs")
+const { parseSemver, rpmVersionParts } = require("./updater-core.mjs")
 const { REPO_SLUG } = require("./updater.cjs")
 
 const maxPackageBytes = 512 * 1024 * 1024
@@ -69,8 +69,9 @@ async function verifiedAssets(result, platform, arch, core, failed, {
   request = requestPackage, lookup = resolvePublicAddress, key = signature.publicKey(),
   signal = AbortSignal.timeout(10000),
 } = {}) {
-  // A release tagged without the leading "v" is still the same release; only the tag text differs.
-  if (!result?.hasUpdate || result.release?.tagName.replace(/^v/i, "") !== result.latestVersion) return []
+  // Prefixes and build metadata identify the release URL; package versions track SemVer precedence.
+  const tag = result?.release?.tagName
+  if (!result?.hasUpdate || !parseSemver(tag) || tag.replace(/^v/i, "").split("+", 1)[0] !== result.latestVersion) return []
   const names = releasePackageNames(result.latestVersion, platform, arch)
   const preferred = core && failed !== result.latestVersion && coreAssetName(result.latestVersion, core)
   if (preferred) names.unshift(preferred)
@@ -78,7 +79,8 @@ async function verifiedAssets(result, platform, arch, core, failed, {
   for (const name of names) {
     const asset = result.release.assets.find((item) => item.name === name)
     const url = releaseUrl(result.release.tagName, name)
-    if (asset?.downloadUrl !== url || !/^sha256:[a-f0-9]{64}$/.test(asset.digest ?? "") ||
+    const encodedUrl = releaseUrl(encodeURIComponent(result.release.tagName), encodeURIComponent(name))
+    if ((asset?.downloadUrl !== url && asset?.downloadUrl !== encodedUrl) || !/^sha256:[a-f0-9]{64}$/.test(asset.digest ?? "") ||
         !Number.isSafeInteger(asset.size) || asset.size <= 0 || asset.size > (name === preferred ? maxCoreSize : maxPackageBytes)) continue
     const candidate = { ...asset, url, ...(name === preferred && { version: result.latestVersion }) }
     if (name === preferred) {
@@ -192,22 +194,31 @@ async function downloadPackage(asset, directory, {
 }
 
 class UpdateDownload {
-  constructor(directory, { platform = process.platform, arch = process.arch, core, progress, download = downloadPackage } = {}) {
+  constructor(directory, {
+    platform = process.platform, arch = process.arch, core, progress,
+    download = downloadPackage, verify = verifiedAssets,
+  } = {}) {
     this.directory = path.join(directory, "updates")
     this.platform = platform
     this.arch = arch
     this.core = core
     this.progress = progress
     this.download = download
+    this.verify = verify
     this.available = []
+    this.selection = 0
     this.staged = null
     this.active = null
     this.handingOff = false
   }
 
   async select(result, failed) {
-    if (result?.ok) this.available = await verifiedAssets(result, this.platform, this.arch, this.core, failed)
-    return this.available.map(({ name }) => name)
+    if (!result?.ok) return this.available.map(({ name }) => name)
+    const selection = ++this.selection
+    const available = await this.verify(result, this.platform, this.arch, this.core, failed)
+    // A destroyed renderer can leave a signature check in flight while its replacement checks again.
+    if (selection === this.selection) this.available = available
+    return available.map(({ name }) => name)
   }
 
   async stage(name) {

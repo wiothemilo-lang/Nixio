@@ -28,7 +28,7 @@ function coreAssetName(version, { platform, arch, electron }) {
 }
 
 const validParts = (manifest) => parts.every((part) => {
-  const entry = manifest[part]
+  const entry = manifest?.[part]
   return Number.isSafeInteger(entry?.size) && entry.size > 0 && entry.size <= maxPartSize &&
     typeof entry.sha256 === "string" && /^[a-f0-9]{64}$/.test(entry.sha256)
 })
