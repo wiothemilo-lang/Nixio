@@ -1232,14 +1232,20 @@
   <dialog id="update-dialog">
     <h2 id="update-dialog-title">Cập nhật Nixio</h2>
     <p id="update-version-row" class="update-version-row muted"></p>
+    <p id="update-guidance" class="muted" role="status" hidden></p>
+    <button type="button" id="update-light" class="button primary" hidden><span data-i18n="update.downloadCore">Tải bản cập nhật nhẹ</span> <span id="update-light-size" class="muted"></span></button>
     <pre id="update-notes" class="update-notes"></pre>
-    <div id="update-assets" class="update-assets" hidden></div>
+    <details id="update-installers" hidden>
+      <summary data-i18n="update.fullInstallers">Bộ cài đặt đầy đủ</summary>
+      <div id="update-assets" class="update-assets" hidden></div>
+    </details>
     <p id="update-progress" class="muted" role="status" hidden></p>
     <div class="form-actions">
       <button type="button" id="update-reveal" class="button primary" data-i18n="update.backupAndOpen" hidden>Sao lưu và mở thư mục cài đặt</button>
       <button type="button" id="update-rollback" class="button" data-i18n="update.rollback" hidden>Sao lưu và quay về phiên bản trước</button>
       <button type="button" id="update-cancel-download" class="button" data-i18n="update.cancelDownload" hidden>Hủy tải</button>
-      <button type="button" id="update-open-release" class="button primary" data-i18n="update.openRelease">Mở trang phát hành</button>
+      <button type="button" id="update-recheck" class="button" data-i18n="update.recheck">Kiểm tra lại</button>
+      <button type="button" id="update-open-release" class="button" data-i18n="update.openRelease">Mở trang phát hành</button>
       <button type="button" id="update-dismiss-version" class="button" data-i18n="update.dismiss">Bỏ qua bản này</button>
       <button type="button" id="update-close" class="button" data-i18n="dialog.close">Đóng</button>
     </div>

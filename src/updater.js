@@ -38,6 +38,27 @@ export function normalizeReleasePayload(payload, currentVersion = APP_VERSION) {
   }
 }
 
+// Main decides which release assets passed platform and signature checks. Presentation only
+// chooses among that allowlist, so a visible button can never authorize an unverified core.
+export function updateOptions(result, desktopBridge) {
+  if (!result?.ok || !result.hasUpdate) {
+    return { core: null, installers: [], reason: result?.ok ? null : "checkOffline" }
+  }
+  const assets = Array.isArray(result.release?.assets) ? result.release.assets : []
+  const verified = new Set(result.verifiedPackages ?? [])
+  const canStage = typeof desktopBridge?.stageUpdate === "function"
+  const canApply = canStage && typeof desktopBridge?.applyUpdate === "function" && result.coreUpdateSupported !== false
+  const core = canApply && !result.coreUpdateFailed && !result.coreUnverified ? assets.find((asset) => isCoreAsset(asset.name) && verified.has(asset.name)) ?? null : null
+  const installers = assets.filter((asset) => isInstallerAsset(asset.name) && (!canStage || verified.has(asset.name)))
+  let reason = "lightweightHint"
+  if (!desktopBridge) reason = "coreDesktopOnly"
+  else if (!canApply) reason = "coreUnsupported"
+  else if (result.coreUpdateFailed) reason = "coreUpdateFailed"
+  else if (result.coreUnverified) reason = "coreUnverified"
+  else if (!core) reason = "coreUnavailable"
+  return { core, installers, reason }
+}
+
 export function readUpdatePrefs(storage = globalThis.localStorage) {
   try {
     const raw = JSON.parse(storage?.getItem(STORAGE_KEY) || "null")

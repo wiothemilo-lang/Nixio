@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { once } from "node:events"
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { cp, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module"
 import os from "node:os"
 import path from "node:path"
@@ -33,7 +33,7 @@ delete env.ELECTRON_RUN_AS_NODE
 
 async function asset(version, source) {
   const file = await packageCoreUpdate({ version, runtime, resources: source, outDir: profile })
-  return { file, name: path.basename(file), version, digest: "sha256:" + await sha256File(file) }
+  return { file, name: path.basename(file), version, size: (await stat(file)).size, digest: "sha256:" + await sha256File(file) }
 }
 
 async function waitFor(read, description) {
@@ -81,26 +81,91 @@ try {
       }],
     }],
   })
-  const backup = await page.evaluate(async ({ id, bytes }) => {
-    const desktop = window.khungThoaiDesktop
-    await desktop.projectActivate(id)
-    const backup = await desktop.projectBegin("update-backup", "Draft backup.khungthoai", id, bytes.length)
-    await desktop.projectWrite(backup.id, "fileAppend", {}, new Uint8Array(bytes))
-    return (await desktop.projectWrite(backup.id, "fileCommit")).backupId
-  }, { id: projectId, bytes: [...new Uint8Array(await project.arrayBuffer())] })
+  page.on("dialog", (dialog) => dialog.accept())
+  await page.locator("#project-file").setInputFiles({
+    name: "Draft.khungthoai", mimeType: "application/octet-stream",
+    buffer: Buffer.from(await project.arrayBuffer()),
+  })
+  await page.getByText("Draft before update", { exact: true }).first().waitFor({ state: "attached" })
 
-  // Replace only the release transport with the local artifact. Apply, backup validation,
-  // staging, restarting and the renderer restoring the exact project all use production code.
-  await app.evaluate(({ app }, asset) => {
+  // Replace release metadata and its download transport with a local artifact. The renderer's
+  // buttons, staging, verified project backup, apply and restart all use their normal handlers.
+  await app.evaluate(({ app, ipcMain }, asset) => {
     const path = process.getBuiltinModule("path")
     const { createRequire } = process.getBuiltinModule("module")
     const require = createRequire(path.join(app.getAppPath(), "package.json"))
     const { UpdateDownload } = require("./desktop/update-download.cjs")
-    UpdateDownload.prototype.handoff = async (name, useFile) => {
-      if (name !== asset.name) throw new Error("unexpected update request")
-      await useFile(asset.file, asset)
+    const stage = UpdateDownload.prototype.stage
+    UpdateDownload.prototype.stage = function (name) {
+      if (globalThis.updateSmokeDownloadFails) throw new Error("updateDownloadFailed")
+      this.available = [asset]
+      this.download = async () => asset.file
+      return stage.call(this, name)
     }
+    const installer = { name: "nixio_" + asset.version + "_amd64.deb", size: 400, downloadUrl: "https://github.com/wiothemilo-lang/Nixio/releases" }
+    globalThis.updateSmokeResult = {
+      ok: true, currentVersion: app.getVersion(), latestVersion: asset.version,
+      hasUpdate: true, coreUpdateSupported: true,
+      release: { assets: [{ name: asset.name, size: asset.size }, installer] },
+      verifiedPackages: [asset.name, installer.name],
+    }
+    ipcMain.removeHandler("khung-thoai:check-update")
+    ipcMain.handle("khung-thoai:check-update", () => ({ value: globalThis.updateSmokeResult }))
   }, nextAsset)
+
+  // Start offline, then retry the same dialog through unavailable, unsigned and supported states.
+  const fixture = await app.evaluate(() => globalThis.updateSmokeResult)
+  await app.evaluate(() => {
+    globalThis.updateSmokeResult = { ok: false, currentVersion: globalThis.updateSmokeResult.currentVersion }
+  })
+  await page.locator("#menu-help-trigger").click()
+  await page.locator("#check-update").click()
+  await page.locator("#update-dialog").waitFor({ state: "visible" })
+  assert.match(await page.locator("#update-guidance").textContent(), /Chưa kiểm tra/)
+  assert.equal(await page.locator("#update-recheck").isEnabled(), true)
+  await app.evaluate((_electron, fixture) => {
+    globalThis.updateSmokeResult = { ...fixture, hasUpdate: false, latestVersion: fixture.currentVersion }
+  }, fixture)
+  await page.locator("#update-recheck").click()
+  await page.waitForFunction(() => document.getElementById("update-dialog-title").textContent.includes("mới nhất"))
+  assert.equal(await page.locator("#update-light").isVisible(), false)
+
+  await app.evaluate((_electron, fixture) => {
+    globalThis.updateSmokeResult = { ...fixture, coreUpdateSupported: false }
+  }, fixture)
+  await page.locator("#update-recheck").click()
+  await page.waitForFunction(() => document.getElementById("update-guidance").textContent.includes("chưa hỗ trợ áp dụng"))
+  assert.equal(await page.locator("#update-light").isVisible(), true)
+  assert.equal(await page.locator("#update-light").isDisabled(), true)
+  await app.evaluate((_electron, fixture) => {
+    globalThis.updateSmokeResult = { ...fixture, verifiedPackages: [fixture.verifiedPackages[1]] }
+  }, fixture)
+  await page.locator("#update-recheck").click()
+  await page.waitForFunction(() => document.getElementById("update-guidance").textContent.includes("chưa có gói nhẹ tương thích"))
+  assert.equal(await page.locator("#update-light").isVisible(), true)
+  assert.equal(await page.locator("#update-light").isDisabled(), true)
+  assert.equal(await page.locator("#update-installers").getAttribute("open") !== null, true)
+
+  await app.evaluate((_electron, fixture) => {
+    globalThis.updateSmokeResult = { ...fixture, coreUnverified: true, verifiedPackages: [fixture.verifiedPackages[1]] }
+  }, fixture)
+  await page.locator("#update-recheck").click()
+  await page.waitForFunction(() => document.getElementById("update-guidance").textContent.includes("chữ ký"))
+  assert.equal(await page.locator("#update-light").isDisabled(), true)
+
+  await app.evaluate((_electron, fixture) => { globalThis.updateSmokeResult = fixture }, fixture)
+  await page.locator("#update-recheck").click()
+  await page.waitForFunction(() => !document.getElementById("update-light").disabled)
+  assert.equal(await page.locator("#update-installers").getAttribute("open"), null)
+  assert.equal(await page.locator("#update-light-size").textContent() !== "", true)
+  await app.evaluate(() => { globalThis.updateSmokeDownloadFails = true })
+  await page.locator("#update-light").click()
+  await page.waitForFunction(() => document.getElementById("update-progress").textContent.includes("Không thể chuẩn bị"))
+  assert.equal(await page.locator("#update-light").isEnabled(), true)
+  await app.evaluate(() => { globalThis.updateSmokeDownloadFails = false })
+  await page.locator("#update-light").click()
+  await page.locator("#update-reveal").waitFor({ state: "visible" })
+  assert.match(await page.locator("#update-reveal").textContent(), /Sao lưu và khởi động lại/)
   await assert.rejects(page.evaluate((name) => window.khungThoaiDesktop.applyUpdate(name, null), nextAsset.name),
     { message: /updateBackupFailed/ })
   assert.equal(manager.state().pending, null)
@@ -108,8 +173,7 @@ try {
   const exit = once(app.process(), "exit", { signal: AbortSignal.timeout(20000) }).catch((error) => {
     throw new Error("The update did not restart the embedded app", { cause: error })
   })
-  const invoke = page.evaluate(({ name, backup }) => window.khungThoaiDesktop.applyUpdate(name, backup),
-    { name: nextAsset.name, backup }).catch((error) => {
+  const invoke = page.locator("#update-reveal").click().catch((error) => {
     if (!/closed|destroyed/i.test(error.message)) throw error
   })
   const [[exitCode]] = await Promise.all([exit, invoke])

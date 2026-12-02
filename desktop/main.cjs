@@ -213,6 +213,7 @@ function startApplication() {
     return {
       ...result,
       verifiedPackages,
+      coreUpdateSupported: Boolean(boot.manager),
       coreUpdateFailed: Boolean(failed && failed === result.latestVersion),
       // The release carries a core package for this runtime that did not survive verification.
       coreUnverified: Boolean(wanted && !verifiedPackages.includes(wanted) &&

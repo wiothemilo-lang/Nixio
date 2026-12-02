@@ -60,7 +60,7 @@ import {
   dismissUpdateVersion,
   formatBytes,
   isCoreAsset,
-  isInstallerAsset,
+  updateOptions,
   openExternalUrl,
 } from "./updater.js"
 
@@ -2596,6 +2596,8 @@ const updateProgress = byId("update-progress")
 const updateReveal = byId("update-reveal")
 const updateCancel = byId("update-cancel-download")
 const updateRollback = byId("update-rollback")
+const updateLight = byId("update-light")
+const updateRecheck = byId("update-recheck")
 const isCoreUpdate = isCoreAsset
 let coreUpdateState = null
 const updateDesktop = globalThis.window?.khungThoaiDesktop
@@ -2611,6 +2613,10 @@ function showUpdateProgress(key, params) {
 function syncUpdateDialog() {
   const busy = updatePhase !== null
   for (const button of byId("update-assets").querySelectorAll("button")) button.disabled = busy
+  const options = updateOptions(activeUpdateResult, updateDesktop)
+  updateLight.hidden = !activeUpdateResult?.hasUpdate || !updateDesktop || isCoreUpdate(stagedUpdate)
+  updateLight.disabled = busy || !options.core
+  updateRecheck.disabled = busy
   updateReveal.hidden = !stagedUpdate
   updateReveal.disabled = busy
   const handoffKey = isCoreUpdate(stagedUpdate) ? "update.backupAndRestart" : "update.backupAndOpen"
@@ -2647,6 +2653,11 @@ async function stageUpdatePackage(name) {
 updateDesktop?.onUpdateProgress?.((percent) => {
   if (updatePhase === "download") showUpdateProgress("downloadProgress", { percent })
 })
+updateLight.onclick = () => {
+  const { core } = updateOptions(activeUpdateResult, updateDesktop)
+  if (core) return stageUpdatePackage(core.name)
+}
+updateRecheck.onclick = () => runUpdateCheck({ force: true })
 updateCancel.onclick = () => updateDesktop?.cancelUpdate?.().catch(showUpdateError)
 updateDialog.addEventListener("cancel", (event) => { if (updatePhase) event.preventDefault() })
 async function finishUpdate(action) {
@@ -2692,19 +2703,24 @@ function showUpdateDialog(result) {
     : ""
   byId("update-version-row").textContent = result.hasUpdate
     ? t("update.dialog.versions", { current: result.currentVersion, latest: result.latestVersion, released: dateText })
-    : t("update.dialog.current", { current: result.currentVersion, released: dateText })
+    : t(result.ok ? "update.dialog.current" : "update.dialog.currentOnly", { current: result.currentVersion, released: dateText })
   byId("update-notes").textContent = release.notes
     || (result.hasUpdate
       ? t("update.dialog.notesHint")
       : result.ok ? t("update.dialog.notesLatest") : "")
 
+  const options = updateOptions(result, updateDesktop)
+  const guidance = byId("update-guidance")
+  guidance.hidden = !options.reason
+  guidance.textContent = options.reason ? t("update." + options.reason, { version: result.latestVersion }) : ""
+  byId("update-light-size").textContent = options.core ? formatBytes(options.core.size) : ""
   const assetsEl = byId("update-assets")
   const verified = new Set(result.verifiedPackages ?? [])
-  const assets = (release.assets ?? [])
-    .filter((asset) => isInstallerAsset(asset.name) ||
-      (isCoreUpdate(asset.name) && updateDesktop?.applyUpdate && verified.has(asset.name)))
-    .sort((a, b) => Number(isCoreUpdate(b.name)) - Number(isCoreUpdate(a.name)))
+  const assets = options.installers
   assetsEl.hidden = !result.hasUpdate || !assets.length
+  const installers = byId("update-installers")
+  installers.hidden = assetsEl.hidden
+  installers.open = !options.core && !installers.hidden
   if (!assetsEl.hidden) {
     assetsEl.replaceChildren(
       ...assets.map((asset) => {
@@ -2713,8 +2729,7 @@ function showUpdateDialog(result) {
         btn.className = "button"
         const nameSpan = document.createElement("span")
         const canVerify = updateDesktop?.stageUpdate && verified.has(asset.name)
-        nameSpan.textContent = isCoreUpdate(asset.name)
-          ? t("update.downloadCore") : canVerify ? t("update.downloadVerified", { name: asset.name }) : "↓ " + asset.name
+        nameSpan.textContent = canVerify ? t("update.downloadVerified", { name: asset.name }) : "↓ " + asset.name
         const sizeSpan = document.createElement("span")
         sizeSpan.className = "muted"
         sizeSpan.textContent = formatBytes(asset.size)
@@ -2729,9 +2744,6 @@ function showUpdateDialog(result) {
   }
   byId("update-dismiss-version").hidden = !result.hasUpdate
   if (stagedUpdate) showUpdateProgress(isCoreUpdate(stagedUpdate) ? "verifiedCore" : "verified")
-  else if (result.coreUpdateFailed) showUpdateProgress("coreUpdateFailed", { version: result.latestVersion })
-  else if (result.coreUnverified) showUpdateProgress("coreUnverified")
-  else if (!result.ok) showUpdateProgress("checkOffline")
   syncUpdateDialog()
   if (!updateDialog.open) updateDialog.showModal()
 }
@@ -2755,13 +2767,14 @@ async function runUpdateCheck({ force = false } = {}) {
   checkingUpdate = true
   const checkBtn = byId("check-update")
   if (force && checkBtn) checkBtn.disabled = true
+  if (force) updateRecheck.disabled = true
   if (force) status(msg("status.update.checking"))
   try {
     const result = await checkAppUpdate({ force, currentVersion: APP_VERSION })
     if (result.skipped) return
     if (!result.ok) {
       if (force) {
-        if (coreUpdateState?.canRollback) showUpdateDialog(result)
+        showUpdateDialog(result)
         status(result.error || t("status.update.checkFailed"), true)
         notify({
           kind: "warning",
@@ -2792,7 +2805,7 @@ async function runUpdateCheck({ force = false } = {}) {
       })
       if (force) showUpdateDialog(result)
     } else if (force) {
-      if (coreUpdateState?.canRollback) showUpdateDialog(result)
+      showUpdateDialog(result)
       status(msg("status.update.latest", { version: result.currentVersion }))
       notify({
         kind: "success",
@@ -2802,8 +2815,12 @@ async function runUpdateCheck({ force = false } = {}) {
       })
     }
   } catch {
-    // Keep silent on unexpected startup check errors.
+    if (force) {
+      showUpdateDialog({ ok: false, currentVersion: APP_VERSION })
+      status(t("status.update.checkFailed"), true)
+    }
   } finally {
+    updateRecheck.disabled = updatePhase !== null
     checkingUpdate = false
     if (force && checkBtn) checkBtn.disabled = false
   }

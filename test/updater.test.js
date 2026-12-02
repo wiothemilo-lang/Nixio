@@ -14,6 +14,7 @@ import {
   isInstallerAsset,
   normalizeReleasePayload,
   parseSemver,
+  updateOptions,
 } from "../src/updater.js"
 
 const require = createRequire(import.meta.url)
@@ -516,4 +517,29 @@ test("desktop updater uses the pinned HTTPS transport for the release API", asyn
     assert.equal(servername, host)
     assert.equal(headers.Host, host)
   }
+})
+
+test("the update dialog exposes one verified lightweight action and only this desktop's verified installers", () => {
+  const core = { name: "Nixio-2.0.0-linux-x64-core-e45.5.0.nxupdate", size: 100 }
+  const installer = { name: "nixio_2.0.0_amd64.deb" }
+  const foreign = { name: "Nixio-2.0.0-mac-arm64.dmg" }
+  const unsigned = { name: "Nixio-2.0.0-win-x64-core-e45.5.0.nxupdate" }
+  const result = {
+    ok: true, hasUpdate: true, latestVersion: "2.0.0",
+    verifiedPackages: [core.name, installer.name],
+    release: { assets: [foreign, core, installer, unsigned, { name: core.name + ".sig" }] },
+  }
+  const bridge = { stageUpdate() {}, applyUpdate() {} }
+  assert.deepEqual(updateOptions(result, bridge), { core, installers: [installer], reason: "lightweightHint" })
+  assert.equal(updateOptions({ ...result, verifiedPackages: [installer.name] }, bridge).core, null)
+  assert.equal(updateOptions({ ...result, verifiedPackages: [installer.name] }, bridge).reason, "coreUnavailable")
+  assert.equal(updateOptions({ ...result, coreUnverified: true }, bridge).reason, "coreUnverified")
+  assert.equal(updateOptions({ ...result, coreUnverified: true }, bridge).core, null)
+  assert.equal(updateOptions({ ...result, coreUpdateFailed: true }, bridge).reason, "coreUpdateFailed")
+  assert.equal(updateOptions({ ...result, coreUpdateFailed: true }, bridge).core, null)
+  assert.equal(updateOptions({ ...result, coreUpdateSupported: false }, bridge).reason, "coreUnsupported")
+  assert.equal(updateOptions(result, { stageUpdate() {} }).reason, "coreUnsupported")
+  assert.equal(updateOptions({ ok: false }, bridge).reason, "checkOffline")
+  assert.deepEqual(updateOptions({ ...result, hasUpdate: false }, bridge), { core: null, installers: [], reason: null })
+  assert.deepEqual(updateOptions(result), { core: null, installers: [foreign, installer], reason: "coreDesktopOnly" })
 })
