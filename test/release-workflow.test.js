@@ -127,3 +127,27 @@ test("a missing RPM artifact still prints why the notes were refused (#review)",
   assert.equal(result.status, 1)
   assert.match(result.stdout + result.stderr, /No \.rpm artifact was uploaded/)
 })
+
+test("the notes heredoc escapes every backtick it prints", async () => {
+  // The heredoc is unquoted so ${TAG} and friends interpolate, which makes a bare backtick a command
+  // substitution: ``.sig`` and ``SHA256SUMS.txt`` both vanished from the v1.4.2 release page.
+  const yaml = await readFile(path.join(root, ".github/workflows/release.yml"), "utf8")
+  const start = yaml.indexOf("cat << EOF > release-notes.md")
+  const body = yaml.slice(start, yaml.indexOf("\n          EOF", start)).split("\n").slice(1)
+  assert.ok(body.length > 10, "the notes heredoc must exist")
+  for (const line of body) {
+    assert.equal(line.split("\\`").length - 1, line.split("`").length - 1, `unescaped backtick: ${line.trim()}`)
+  }
+})
+
+test("the rendered notes keep every asset name and substitute every variable", async () => {
+  const yaml = await readFile(path.join(root, ".github/workflows/release.yml"), "utf8")
+  const start = yaml.indexOf("cat << EOF > release-notes.md")
+  const raw = yaml.slice(start, yaml.indexOf("\n          EOF", start)).split("\n").slice(1)
+  const notes = raw.join("\n").replace(/\\`/g, "`")
+  // Only the variables bash fills in may survive in the heredoc.
+  const leftovers = [...notes.matchAll(/\$CORE_NOTE|\$\{?[A-Z_]+\}?/g)].map((match) => match[0])
+  assert.deepEqual([...new Set(leftovers)].sort(), ["$CORE_NOTE", "${RPM_FILE}", "${TAG}", "${VER}"])
+  // A backticked name bash replaces has to reach the published text, so the guide's table keeps it.
+  assert.match(notes.replace(/\$\{VER\}/g, "1.4.2"), /`Nixio-1\.4\.2-win-x64-setup\.exe`/)
+})
