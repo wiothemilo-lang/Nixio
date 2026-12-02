@@ -60,6 +60,8 @@ export function setupLibrary(importPages, {
   let seriesList = []
   let selection
   let busy = false
+  let readingCatalog = false
+  let catalogRequest = 0
   let discovery
   let readerUrls = []
   const discoveryDialog = get("comic-discovery-dialog")
@@ -68,11 +70,12 @@ export function setupLibrary(importPages, {
   const currentChapter = () => selection?.chapters[Number(chapterSelect.value)]
 
   function syncAbilities() {
-    chapterSelect.disabled = busy || !selection?.chapters.length
-    actionButtons.forEach((button) => { button.disabled = busy || !currentChapter() })
-    get("open-comic-discovery").disabled = busy
+    const unavailable = busy || readingCatalog
+    chapterSelect.disabled = unavailable || !selection?.chapters.length
+    actionButtons.forEach((button) => { button.disabled = unavailable || !currentChapter() })
+    get("open-comic-discovery").disabled = unavailable
     get("catalog-file").disabled = busy
-    get("catalog-search").disabled = busy
+    get("catalog-search").disabled = unavailable
     const chapter = currentChapter()
     get("library-chapter-source").hidden = !chapter?.source
     if (chapter?.source) {
@@ -101,8 +104,8 @@ export function setupLibrary(importPages, {
       button.className = "button"
       button.textContent = series.title
       button.setAttribute("aria-pressed", String(selection === series))
-      button.disabled = busy
-      button.onclick = () => { if (!busy) selectSeries(series) }
+      button.disabled = busy || readingCatalog
+      button.onclick = () => { if (!busy && !readingCatalog) selectSeries(series) }
       return button
     }))
     if (seriesList.length && !match.length) {
@@ -137,7 +140,7 @@ export function setupLibrary(importPages, {
   }
 
   get("open-comic-discovery").onclick = () => {
-    if (busy || discoveryDialog.open) return
+    if (busy || readingCatalog || discoveryDialog.open) return
     discoveryStatus.textContent = ""
     discoveryDialog.showModal()
   }
@@ -155,7 +158,7 @@ export function setupLibrary(importPages, {
   get("comic-discovery-form").onsubmit = async (event) => {
     event.preventDefault()
     const query = get("comic-discovery-query").value.trim().slice(0, 160)
-    if (busy || discovery || !query || !get("comic-discovery-permission").checked) return
+    if (busy || readingCatalog || discovery || !query || !get("comic-discovery-permission").checked) return
     const controller = new AbortController()
     const { signal } = controller
     discovery = controller
@@ -203,16 +206,27 @@ export function setupLibrary(importPages, {
 
   get("catalog-file").addEventListener("change", async (event) => {
     const file = event.target.files[0]
-    if (!file) return
+    if (!file || busy) return
+    const request = ++catalogRequest
+    readingCatalog = true
+    syncAbilities()
     try {
-      replaceCatalog(catalogData(JSON.parse(await file.text())))
+      const contents = await file.text()
+      if (request !== catalogRequest) return
+      replaceCatalog(catalogData(JSON.parse(contents)))
       status.textContent = `Đã nhập ${seriesList.length} truyện.`
     } catch (error) {
-      status.textContent = error.message
+      if (request === catalogRequest) status.textContent = error.message
     } finally {
-      event.target.value = ""
+      if (request === catalogRequest) {
+        readingCatalog = false
+        event.target.value = ""
+        syncAbilities()
+        renderResults()
+      }
     }
   })
+
   get("catalog-search").addEventListener("input", renderResults)
   chapterSelect.addEventListener("change", syncAbilities)
 
@@ -238,7 +252,7 @@ export function setupLibrary(importPages, {
   }
   get("read-chapter").onclick = async () => {
     const chapter = currentChapter()
-    if (!chapter || busy) return
+    if (!chapter || busy || readingCatalog) return
     const title = selection.title
     closeReader()
     if (!chapter.source) {
@@ -267,7 +281,10 @@ export function setupLibrary(importPages, {
   }
   get("reader-page").onchange = (event) => get("reader-images").children[Number(event.target.value)]?.scrollIntoView()
   for (const [id, run] of [
-    ["import-chapter", async (files, _name, chapter, target) => importPages(files, { remote: Boolean(chapter.source), target })],
+    ["import-chapter", async (files, _name, chapter, target) => {
+      if (getImportTarget() !== target) throw new Error("importFailed")
+      return importPages(files, { remote: Boolean(chapter.source), target })
+    }],
     ["download-chapter", async (files, name) => {
       const { default: JSZip } = await import("jszip")
       const zip = new JSZip()
@@ -277,7 +294,7 @@ export function setupLibrary(importPages, {
   ]) {
     get(id).onclick = async () => {
       const chapter = currentChapter()
-      if (!chapter || busy) return
+      if (!chapter || busy || readingCatalog) return
       const name = filenameStem(selection.title + " - " + chapter.title)
       const target = getImportTarget()
       busy = true
@@ -289,7 +306,7 @@ export function setupLibrary(importPages, {
           ? t("library.discovery.pagesLoaded", { count: chapter.pages.length })
           : `Đã tải ${chapter.pages.length} ảnh.`
       } catch (error) {
-        status.textContent = chapter.source ? explainError(error) : error instanceof TypeError ? "Không tải được ảnh. Kiểm tra mạng và quyền CORS của máy chủ ảnh." : error.message
+        status.textContent = chapter.source || errorKeys.has(error?.message) ? explainError(error) : error instanceof TypeError ? "Không tải được ảnh. Kiểm tra mạng và quyền CORS của máy chủ ảnh." : error.message
       } finally {
         busy = false
         syncAbilities()

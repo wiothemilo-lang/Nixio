@@ -127,7 +127,10 @@ export async function openDesktopProject(mode) {
   } catch (error) {
     await desktop.projectDiscardOpen(transfer.id).catch(() => {})
     throw error
-  } finally { await desktop.projectCancelRead(transfer.id) }
+  } finally {
+    // Reader disposal must not mask the read result or its original failure.
+    await desktop.projectCancelRead(transfer.id).catch(() => {})
+  }
 }
 
 export function imagePixels(image, region) {

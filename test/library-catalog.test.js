@@ -84,3 +84,78 @@ test("a search typed after the import still filters the new catalog", async () =
   assert.equal(results.length, 1)
   assert.equal(results[0].textContent, "Không tìm thấy truyện.")
 })
+
+test("a chapter downloaded for one project is never imported into a different project", async (t) => {
+  const byId = installDom()
+  const { setupLibrary } = await import("../src/library.js")
+  let target = "first-project"
+  const imported = []
+  setupLibrary(async (files) => { imported.push(files) }, { getImportTarget: () => target })
+  byId("chapter-select").value = "0"
+  await byId("catalog-file").dispatch("change", {
+    target: { files: [{ text: async () => JSON.stringify(catalog) }], value: "" },
+  })
+  const previousFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = previousFetch })
+  let finish
+  globalThis.fetch = async () => new Promise((resolve) => { finish = resolve })
+  const pending = byId("import-chapter").onclick()
+  target = "second-project"
+  finish(new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "image/png" } }))
+  await pending
+  assert.equal(imported.length, 0)
+  assert.equal(byId("import-chapter").disabled, false)
+})
+
+test("a slower previous catalog read cannot overwrite the latest file selection", async () => {
+  const byId = installDom()
+  const { setupLibrary } = await import("../src/library.js")
+  setupLibrary(async () => {})
+  let finishFirst
+  const first = byId("catalog-file").dispatch("change", {
+    target: { files: [{ text: () => new Promise((resolve) => { finishFirst = resolve }) }], value: "" },
+  })
+  const newer = { series: [{ ...catalog.series[0], title: "Truyện mới" }] }
+  await byId("catalog-file").dispatch("change", {
+    target: { files: [{ text: async () => JSON.stringify(newer) }], value: "" },
+  })
+  finishFirst(JSON.stringify(catalog))
+  await first
+  assert.equal(byId("catalog-results").children[0].textContent, "Truyện mới")
+})
+
+test("a chapter still imports normally when its target project remains active", async (t) => {
+  const byId = installDom()
+  const { setupLibrary } = await import("../src/library.js")
+  const imported = []
+  setupLibrary(async (files, options) => { imported.push({ files, options }) }, { getImportTarget: () => "project" })
+  byId("chapter-select").value = "0"
+  await byId("catalog-file").dispatch("change", {
+    target: { files: [{ text: async () => JSON.stringify(catalog) }], value: "" },
+  })
+  const previousFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = previousFetch })
+  globalThis.fetch = async () => new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "image/png" } })
+  await byId("import-chapter").onclick()
+  assert.equal(imported.length, 1)
+  assert.equal(imported[0].files.length, 1)
+  assert.equal(imported[0].options.target, "project")
+  assert.equal(byId("import-chapter").disabled, false)
+})
+
+test("a stale catalog failure cannot overwrite the newer result or clear its file input", async () => {
+  const byId = installDom()
+  const { setupLibrary } = await import("../src/library.js")
+  setupLibrary(async () => {})
+  let failFirst
+  const oldTarget = { files: [{ text: () => new Promise((_resolve, reject) => { failFirst = reject }) }], value: "old.json" }
+  const first = byId("catalog-file").dispatch("change", { target: oldTarget })
+  await byId("catalog-file").dispatch("change", {
+    target: { files: [{ text: async () => JSON.stringify(catalog) }], value: "new.json" },
+  })
+  failFirst(new Error("old file read failed"))
+  await first
+  assert.equal(byId("library-status").textContent, "Đã nhập 1 truyện.")
+  assert.equal(oldTarget.value, "old.json")
+  assert.equal(byId("catalog-search").disabled, false)
+})

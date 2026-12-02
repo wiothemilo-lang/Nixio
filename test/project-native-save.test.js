@@ -227,3 +227,27 @@ test("update recovery reports invalid project bytes and succeeds only after load
   assert.equal(harness.state.pages.length, 1)
   assert.equal(harness.state.openingProject, false)
 })
+
+test("a discarded open handle cannot leave the project stuck busy after recovery", async (t) => {
+  const api = await boot()
+  const { writeProject } = await import("../src/project.js")
+  const original = {
+    projectOpen: harness.desktop.projectOpen,
+    projectRead: harness.desktop.projectRead,
+    projectDiscardOpen: harness.desktop.projectDiscardOpen,
+  }
+  t.after(() => { Object.assign(harness.desktop, original) })
+  const project = writeProject({
+    pages: harness.pages(1), queue: [], currentPage: 0, fit: true,
+    settings: Object.fromEntries(api.projectSettings.map(({ id, value }) => [id, value])),
+  })
+  const bytes = new Uint8Array(await project.arrayBuffer())
+  harness.desktop.projectOpen = async () => ({
+    id: "snapshot-reader", name: "backup.khungthoai", size: bytes.length, recovery: true,
+  })
+  harness.desktop.projectRead = async () => bytes
+  harness.desktop.projectDiscardOpen = async () => { throw new Error("bridge closed during cleanup") }
+  await harness.resolve(api.resumeAfterUpdate({ projectId: harness.state.projectId, snapshotId: "snapshot" }))
+  assert.equal(harness.state.openingProject, false)
+  assert.equal(harness.state.pages.length, 1)
+})

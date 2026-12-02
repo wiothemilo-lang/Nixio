@@ -312,9 +312,9 @@ export function setupProjects({
       status("Không mở được dự án. " + error.message, true)
       return false
     } finally {
-      if (file.nativeOpenId) await desktop.projectDiscardOpen(file.nativeOpenId)
-      releaseUnusedImages()
+      if (file.nativeOpenId) await desktop.projectDiscardOpen(file.nativeOpenId).catch(() => {})
       state.openingProject = false
+      releaseUnusedImages()
       renderPages()
     }
   }
