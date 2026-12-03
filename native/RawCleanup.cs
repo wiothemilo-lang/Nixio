@@ -15,6 +15,9 @@ internal static class RawCleanup
         var denoise = (bool?)options["denoise"] ?? true;
         var sharpen = (bool?)options["sharpen"] ?? true;
 
+        var requestedRadius = (double?)options["despeckle"] ?? 0;
+        if (!double.IsFinite(requestedRadius)) throw new InvalidDataException("Invalid despeckle radius.");
+        var radius = (int)Math.Clamp(Math.Floor(requestedRadius + 0.5), 0, 3);
         var pixelCount = width * height;
         var output = new byte[data.Length];
         Buffer.BlockCopy(data, 0, output, 0, data.Length);
@@ -50,9 +53,10 @@ internal static class RawCleanup
             ["blackPoint"] = blackPoint,
             ["whitePoint"] = whitePoint,
             ["grayscale"] = isMostlyGrayscale,
+            ["despeckle"] = radius,
         };
         if (strength == 0 || visible == 0)
-            return (Metadata(0, 255), output);
+            return (Metadata(0, 255), RankFilter.Median(output, width, height, radius));
 
         var blackTarget = Math.Max(1, (int)(visible * (0.012 * strength + 0.003)));
         var whiteTarget = Math.Max(1, (int)(visible * (1.0 - (0.055 * strength + 0.01))));
@@ -178,7 +182,7 @@ internal static class RawCleanup
             else for (var y = 1; y < height - 1; y++) SharpenRow(y);
         }
 
-        return (Metadata(low, high), output);
+        return (Metadata(low, high), RankFilter.Median(output, width, height, radius));
     }
 
     private static byte ClampByte(float v) => v <= 0f ? (byte)0 : v >= 255f ? (byte)255 : (byte)MathF.Round(v);

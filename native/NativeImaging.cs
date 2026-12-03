@@ -29,17 +29,18 @@ internal static class NativeImaging
         return (width, height);
     }
 
-    internal static byte[] Mask(JsonObject options, byte[] data)
+    internal static byte[] Mask(JsonObject options, byte[] data, bool alphaInput = false)
     {
         var (width, height) = Dimensions(options, data.Length);
-        var mask = Enumerable.Repeat((byte)255, width * height).ToArray();
+        var mask = new byte[width * height];
+        for (var i = 0; i < mask.Length; i++) mask[i] = alphaInput ? data[i * 4 + 3] : (byte)255;
         var originX = (double?)options["left"] ?? 0;
         var originY = (double?)options["top"] ?? 0;
         var imageWidth = (double?)options["imageWidth"] ?? width;
         var imageHeight = (double?)options["imageHeight"] ?? height;
         if (imageWidth <= 0 || imageHeight <= 0 || !double.IsFinite(imageWidth + imageHeight + originX + originY))
             throw new InvalidDataException("Invalid mask coordinates.");
-        foreach (var stroke in options["strokes"]?.AsArray() ?? [])
+        foreach (var stroke in alphaInput ? new JsonArray() : options["strokes"]?.AsArray() ?? [])
         {
             var radius = (double)stroke!["size"]! * Math.Min(imageWidth, imageHeight) / 2;
             var mode = (string)stroke["mode"]!;
@@ -118,8 +119,9 @@ internal static class NativeImaging
                 }
             }
         }
+        mask = MaskFilters.Feather(mask, width, height, (double?)options["feather"] ?? 0);
         for (var index = 0; index < mask.Length; index++)
-            data[index * 4 + 3] = (byte)((data[index * 4 + 3] * mask[index] + 127) / 255);
+            data[index * 4 + 3] = alphaInput ? mask[index] : (byte)((data[index * 4 + 3] * mask[index] + 127) / 255);
         return data;
     }
 

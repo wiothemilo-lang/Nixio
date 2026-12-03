@@ -12,7 +12,7 @@ internal static class NativeRpc
     internal const int ProtocolVersion = 1;
     internal const int ProtocolMinimum = 1;
     internal static readonly string[] Operations =
-        ["redraw", "mask", "inpaint", "content_aware_cleanup", "seamless_clone", "clean_raw", "preprocess", "ocr", "png", "zip", "project"];
+        ["tone", "wand", "mask_adjust", "redraw", "mask", "inpaint", "content_aware_cleanup", "seamless_clone", "clean_raw", "preprocess", "ocr", "png", "zip", "project"];
 
     internal static JsonObject OperationVersions()
     {
@@ -66,6 +66,9 @@ internal static class NativeRpc
                 {
                     "capabilities" => (await LocalOcr.Capabilities(), []),
                     "redraw" => Redraw(options, data),
+                    "tone" => PageTone.Execute(options, data),
+                    "wand" => (new JsonObject(), MaskFilters.Wand(options, data)),
+                    "mask_adjust" => (new JsonObject(), NativeImaging.Mask(options, data, true)),
                     "mask" => (new JsonObject(), NativeImaging.Mask(options, data)),
                     "inpaint" => PatchMatchInpaint.Execute(options, data),
                     "content_aware_cleanup" => PatchMatchInpaint.ExecuteContentAware(options, data),

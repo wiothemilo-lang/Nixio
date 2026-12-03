@@ -1,11 +1,11 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { setupPageTone } from "../src/controllers/page-tone.js"
-import { pageToneDefaults } from "../src/page-tone.js"
+import { applyPageTone, pageToneDefaults } from "../src/page-tone.js"
 import { EditHistory } from "../src/history.js"
 import { selectedPages } from "../src/page-selection.js"
 
-function fixture({ encode, decode, pages = 1, selectedIds = [] } = {}) {
+function fixture({ encode, decode, processPixels, pages = 1, selectedIds = [] } = {}) {
   const elements = new Map()
   const byId = (id) => {
     if (!elements.has(id)) elements.set(id, {
@@ -55,6 +55,13 @@ function fixture({ encode, decode, pages = 1, selectedIds = [] } = {}) {
   let selected = page
   setupPageTone({
     byId, state, shared,
+    // Canvas fixtures store one sample pixel at a synthetic page size; kernel dimensions are
+    // exercised by pixel-ops/native tests, while these tests keep the real history/controller.
+    processPixels: processPixels ?? ((operation, options, bytes) => {
+      const data = bytes.slice()
+      applyPageTone(data, options.mode, options)
+      return data
+    }),
     document: { createElement: canvas },
     selectedPage: () => selected,
     selectedPagesInOrder: () => selectedPages(state.pages, state.selectedPageIds),
@@ -197,8 +204,7 @@ test("a decoded tone result is discarded if its project, page or source changed 
     const f = fixture({ decode: () => new Promise((done) => { resolve = done }) })
     f.open()
     const pending = f.submit()
-    await Promise.resolve()
-    await Promise.resolve()
+    for (let i = 0; i < 10 && !resolve; i++) await Promise.resolve()
     mutate(f)
     resolve({ url: "unused" })
     await pending
@@ -343,4 +349,20 @@ test("automatic threshold has a preview and full-resolution output without requi
   assert.equal(f.byId("page-tone-apply").disabled, false)
   await f.submit()
   assert.deepEqual(f.calls.encoded[0].pixels, [0, 0, 0, 255])
+})
+
+test("stopping while a pixel engine is pending discards the result before PNG encoding", async () => {
+  let finish
+  const f = fixture({ processPixels: () => new Promise(resolve => { finish = resolve }) })
+  f.open()
+  const pending = f.submit()
+  assert.equal(f.state.processingNative, true)
+  f.byId("page-tone-stop").onclick()
+  finish(new Uint8ClampedArray(4))
+  await pending
+  assert.equal(f.calls.encoded.length, 0)
+  assert.equal(f.history.size, 0)
+  assert.equal(f.page.image, f.image)
+  assert.equal(f.state.processingNative, false)
+  assert.deepEqual(f.calls.statuses, [["tone.stopped"]])
 })

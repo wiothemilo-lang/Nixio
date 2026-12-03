@@ -28,7 +28,7 @@ flowchart LR
     end
 
     UI --> Bridge --> Trusted --> Allow
-    Allow -->|"pixel ops: capabilities, mask, inpaint,<br/>content_aware_cleanup, seamless_clone,<br/>clean_raw, preprocess, ocr, png"| IW
+    Allow -->|"pixel ops: capabilities, mask, inpaint,<br/>content_aware_cleanup, seamless_clone,<br/>clean_raw, tone, wand, mask_adjust, preprocess, ocr, png"| IW
     Allow -->|"ocr / preprocess / png + taskId"| TQ --> TW
     Trusted -->|"project-* channels"| PF --> FW
     Trusted -->|"web-search / fetch-url / check-update / open-external"| WS
@@ -49,6 +49,12 @@ Nixio dùng một ứng dụng và một trạng thái dự án, không ghép ba
 | Render và xử lý ảnh | [src/canvas.js](../src/canvas.js), [src/redraw.js](../src/redraw.js), [src/retouch.js](../src/retouch.js), [src/mask-ops.js](../src/mask-ops.js), cùng worker JS/C# | Các triển khai clean-room PatchMatch và Poisson trong [native/PatchMatchInpaint.cs](../native/PatchMatchInpaint.cs), [native/PoissonBlend.cs](../native/PoissonBlend.cs) ghi rõ cảm hứng PhotoCraft và tài liệu thuật toán; không phải dependency PhotoCraft SDK hay toàn bộ editor PhotoCraft. Web có fallback riêng, không suy ra tương đương native. |
 
 Các thuật toán liên quan PhotoCraft đã có còn nằm trong `src/wand.js`, `src/rank-filter.js`, `src/page-tone.js`, `src/color-to-alpha.js` và hình học chữ của renderer. Chúng tiếp tục phục vụ workflow manga (mask xóa chữ, phục hồi nền, retouch và dàn thoại); không thay thế bằng một engine ảnh mới cho Agent.
+
+### Xử lý ảnh ngoài luồng giao diện
+
+`src/image-processing.js` nối kernel mask vào C# (`wand`, `mask_adjust`), sau đó Worker nếu native thiếu/cũ/lỗi. Tone histogram/Otsu từ 4 MP chọn C# (`tone`); LUT nhẹ và trang nhỏ chọn Worker để tránh chi phí truyền RGBA qua KTR1. `src/image-worker-client.js` giữ một Worker module dùng chung cho Raw, tone, median, mask và PSD; timeout/lỗi deserialization kết thúc các request đang đợi và thay Worker, sự kiện muộn từ Worker cũ bị bỏ. Đầu vào được giữ nguyên cho history/fallback; đầu ra dùng transferable ArrayBuffer. Không hỗ trợ Worker mới chạy JS đồng bộ dự phòng.
+
+Median nằm trong `RawCleanup` C#, metadata `despeckle` ngăn lọc lại tại renderer. Brush vẫn rasterize và composite bằng Canvas để giữ cạnh nét; chỉ flood-fill đũa thần và expand/feather đi qua kernel native/Worker. `redrawLayout` dùng pending render khi Web cần mask bất đồng bộ, giữ cache signature, cờ superseded và đường export đợi xử lý xong. PSD được parse/ghép bằng `ag-psd` trong Worker, trả ảnh và metadata đã validate bởi cùng `readPsdPage`; main/renderer vẫn sở hữu URL và trạng thái trang. Không đổi framing KTR1, phiên bản dự án hoặc ranh giới filesystem.
 
 ### 1.2 Hợp đồng ngữ cảnh chỉ đọc và phạm vi tool
 
@@ -228,7 +234,7 @@ Mô tả theo hướng phòng thủ: mỗi hàng là một điểm mà dữ li�
 | Preload → main (IPC) | Mọi handler `ipcMain.handle` đều bọc bởi `trusted()`: `event.sender === mainWindow.webContents`, `senderFrame` không có parent, và `senderFrame.url` (bỏ fragment) đúng bằng `app://khung-thoai/index.html`. Frame lạ nhận `{error: "Untrusted desktop frame."}` ([desktop/main.cjs:93-99](../desktop/main.cjs)). |
 | Điều hướng & cửa sổ | `setWindowOpenHandler` deny, `will-navigate` prevent, `will-attach-webview` prevent; `did-start-navigation` chỉ dọn dẹp khi là main frame, **không** in-place và URL khác entry — chuyển giữa `#editor`/`#library` giữ nguyên TaskQueue và phiên file, còn điều hướng thật đóng queue, hủy phiên file và `cancelAll()` các lượt provider ([desktop/main.cjs](../desktop/main.cjs)). CSP chặt qua header trên scheme `app` ([desktop/main.cjs:13-21](../desktop/main.cjs)). |
 | Static assets | `localFile()` chỉ phục vụ file nằm dưới `dist/` sau `path.resolve` + kiểm `path.relative` — chặn path traversal ([desktop/main.cjs:43-50](../desktop/main.cjs)). Quyền permission (camera, notification…) bị deny toàn bộ. |
-| Renderer → native op | Allowlist cứng trong `khung-thoai:native`: `capabilities, mask, inpaint, content_aware_cleanup, seamless_clone, clean_raw, preprocess, ocr, png` — `redraw` đi kênh riêng `redraw-texture`, file ops không bao giờ lộ ra renderer ([desktop/main.cjs:100-105](../desktop/main.cjs)). |
+| Renderer → native op | Allowlist cứng trong `khung-thoai:native`: `capabilities, mask, inpaint, content_aware_cleanup, seamless_clone, clean_raw, tone, wand, mask_adjust, preprocess, ocr, png` — `redraw` đi kênh riêng `redraw-texture`, file ops không bao giờ lộ ra renderer ([desktop/main.cjs:100-105](../desktop/main.cjs)). |
 | Renderer → kho khóa của OS | Chỉ ba kênh `credential-status`, `credential-save`, `credential-remove`; không có kênh đọc, liệt kê hay xuất. Scope được main suy ra từ cặp `provider`/`endpoint` do chính main canonical hóa (HTTPS, hoặc HTTP với loopback literal; từ chối userinfo/query/fragment), renderer chỉ nhận handle băm 31 ký tự. Mọi lỗi được thay bằng chuỗi cố định nên cause native, stack hay path không tới renderer ([desktop/credential-ipc.cjs](../desktop/credential-ipc.cjs)). Ciphertext nằm ở `userData/credentials/<handle>` (file 0600, thư mục 0700) và chỉ được coi là đã bảo vệ khi tag của safeStorage chứng minh provider của OS — `v10` DPAPI/Keychain, `v11` Secret Service, `v12` portal; tag lạ bị từ chối thay vì tin ([desktop/credential-store.cjs](../desktop/credential-store.cjs)). |
 | Renderer → danh mục model | Hai kênh `config-read`/`config-write` sau `trusted()`; main đọc/ghi đúng một tệp cố định `userData/model-config.json` (tên tệp không do renderer chọn, ≤ 256 KiB, tệp tạm + `rename`, mode 0600). Renderer chỉ thấy chuỗi JSON và mã lỗi cố định (`MODEL_CONFIG_WRITE_FAILED`, `MODEL_CONFIG_TOO_LARGE`); tệp không chứa khóa API ([desktop/model-config.cjs](../desktop/model-config.cjs), [src/model-config.js](../src/model-config.js)). |
 | Renderer → provider | `provider-request`, `provider-stream`, `provider-activate`, `provider-cancel` chỉ nhận `provider`, `operation`, `model`, `payload`, `endpoint` (chỉ với OpenAI-compatible) và `timeoutMs` đã kiểm biên. Main tự dựng URL từ scope canonical, đọc khóa từ kho, ghim đúng IP đã phân giải, áp hạn chót cho cả lượt, và redact mọi dạng phản chiếu của khóa (literal, base64, base64url, URL-encode) trước khi body tới renderer ([desktop/provider-transport.cjs](../desktop/provider-transport.cjs), [src/provider-bridge.js](../src/provider-bridge.js)). |
@@ -262,6 +268,8 @@ Tổng hợp từ [Extending the worker](../native/README.md#extending-the-worke
 7. **Giữ giao thức**: metadata request vẫn `{version, operation, options, protocol: {min, max}}`; payload ≤512 MiB, JSON ≤4 MiB; không thêm field bắt buộc phá tương thích; chỉ bump dải protocol khi đổi framing.
 8. **Test theo native/README**: error recovery (operation lỗi không làm mất đồng bộ stream), biên (0/512 MiB, ảnh méo), alpha compositing nếu liên quan pixel, và cancellation nếu đi qua TaskQueue — xem `test/native-framing.test.js`, `test/task-queue.test.js`, `test/recovery-catalog.test.js`.
 9. **Cập nhật tài liệu**: thêm operation vào danh sách protocol trong `native/README.md` và sơ đồ §1 của tài liệu này nếu thêm vai trò worker/kênh IPC mới.
+
+Các operation pixel `tone`, `wand`, `mask_adjust` áp dụng checklist này: kernel nằm ở `native/PageTone.cs`, `native/MaskFilters.cs` và `NativeImaging.Mask`, được đăng ký trong dispatch/operations và allowlist sau `trusted()`. Chỉ nhận option và RGBA, không có path/handle. `test/native-filters.test.js` kiểm biên, alpha, stream phục hồi và parity; native/README mô tả tham số. `clean_raw` chỉ thêm option/metadata median tương thích ngược; không bump protocol.
 
 ## 8. Walkthrough (docs-only): operation giả định `inkBounds`
 

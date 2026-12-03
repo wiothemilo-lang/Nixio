@@ -3,7 +3,8 @@ import { setupPageTone } from "./controllers/page-tone.js"
 import { normalizeEffort } from "./reasoning-effort.js"
 import { autoFitBox, clamp, drawPage, makeBox, scanSourceImage, textOverflows } from "./canvas.js"
 import { filenameStem, groupDialogue, isImageFile, readDialogueFile, saveFile } from "./io.js"
-import { isPsdFile, psdHeader, readPsdPage } from "./psd-import.js"
+import { readPsdPageAsync } from "./image-processing.js"
+import { isPsdFile, psdHeader } from "./psd-import.js"
 import { setupLibrary } from "./library.js"
 import { matchDialogue, overlapScore, toCoordinates, toRectangle } from "./placement.js"
 import { cleanupFeatherLimit, projectPageLimit as pageLimit, projectSettingIds, projectStyle } from "./project.js"
@@ -1952,8 +1953,7 @@ async function openImage(file) {
 async function openPsdPage(file) {
   const bytes = new Uint8Array(await file.arrayBuffer())
   psdHeader(bytes)
-  const { readPsd } = await import("ag-psd")
-  const { width, height, imageData, boxes, textBaked } = readPsdPage(bytes, { readPsd })
+  const { width, height, imageData, boxes, textBaked } = await readPsdPageAsync(bytes)
   const canvas = document.createElement("canvas")
   canvas.width = width
   canvas.height = height

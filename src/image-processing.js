@@ -1,0 +1,33 @@
+import { runImageWorker } from "./image-worker-client.js"
+import { transformPixels } from "./pixel-ops.js"
+import { psdHeader, readPsdPage, PsdImportError } from "./psd-import.js"
+
+export async function processImagePixels(operation, options, bytes, {
+  native = globalThis.khungThoaiDesktop?.native,
+  worker = runImageWorker,
+} = {}) {
+  // Measured KTR1 copies dominate cheap LUT passes. Keep those on the transferable Worker;
+  // native histogram passes pay off on large pages, while spatial filters benefit at patch sizes.
+  const nativeTone = ["auto-threshold", "contrast"].includes(options.mode) && options.width * options.height >= 4_000_000
+  if (native && operation !== "despeckle" && (operation !== "tone" || nativeTone)) {
+    try {
+      const response = await native(operation, options, bytes)
+      if (response?.data?.byteLength === bytes.byteLength) return new Uint8ClampedArray(response.data)
+    } catch { /* Optional native engine; retain the Web path for missing/older workers. */ }
+  }
+  const response = await worker(operation, options, bytes)
+  if (response?.ok && response.data?.byteLength === bytes.byteLength) return new Uint8ClampedArray(response.data)
+  return transformPixels(operation, options, bytes)
+}
+
+export async function readPsdPageAsync(bytes, { worker = runImageWorker } = {}) {
+  psdHeader(bytes)
+  const response = await worker("psd", {}, bytes, 120000)
+  if (response?.ok && response.page && response.data?.byteLength === response.page.width * response.page.height * 4) {
+    const page = response.page
+    return { ...page, imageData: { width: page.width, height: page.height, data: new Uint8ClampedArray(response.data) } }
+  }
+  if (response && !response.ok) throw new PsdImportError(["PSD_UNSUPPORTED", "PSD_TOO_LARGE", "PSD_NO_COMPOSITE"].includes(response.error) ? response.error : "PSD_UNSUPPORTED")
+  const { readPsd } = await import("ag-psd")
+  return readPsdPage(bytes, { readPsd })
+}

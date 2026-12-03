@@ -1,3 +1,4 @@
+import { processImagePixels } from "../image-processing.js"
 import { applyPageTone, pageToneDefaults } from "../page-tone.js"
 
 export function setupPageTone({
@@ -5,6 +6,7 @@ export function setupPageTone({
   checkpoint, replaceScan, renderPages, render, status, msg, t,
   canvasPageFile, openImage, filenameStem,
   selectedPagesInOrder = () => [],
+  processPixels = processImagePixels,
   document: doc = globalThis.document,
   shared = {},
   releaseImage = (decoded) => URL.revokeObjectURL(decoded.url),
@@ -141,7 +143,12 @@ export function setupPageTone({
         progressBar.value = run.completed
         progressText.textContent = t("tone.progress", { count: run.completed, total: targets.length })
         const canvas = doc.createElement("canvas")
-        draw(canvas, target.image, effect, values)
+        draw(canvas, target.image, "", values)
+        const context = canvas.getContext("2d", { willReadFrequently: true })
+        const pixels = context.getImageData(0, 0, canvas.width, canvas.height)
+        pixels.data.set(await processPixels("tone", { ...values, width: canvas.width, height: canvas.height, mode: effect }, pixels.data))
+        context.putImageData(pixels, 0, 0)
+        if (run.cancelled || !current(target)) { stale = !run.cancelled; break }
         const file = await canvasPageFile(canvas, filenameStem(target.page.name) + ".png")
         // Release the full-resolution pixel buffer before decoding the replacement image.
         canvas.width = canvas.height = 1
