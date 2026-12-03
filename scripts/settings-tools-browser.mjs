@@ -36,6 +36,11 @@ try {
       assert.ok(await page.locator(".settings-pages").evaluate(el => el.scrollWidth <= el.clientWidth), `${tab} content overflow at ${width}`)
     }
   }
+  for (const query of ["cap nhat", "cập nhật"]) {
+    await page.locator("#settings-search").fill(query)
+    assert.equal(await page.locator('#settings-dialog [data-proxy="check-update"]').isVisible(), true)
+  }
+  await page.locator("#settings-search").fill("")
   await page.locator("#settings-tab-editor").click()
   await page.locator("#preference-brushSize").fill("47")
   await page.locator("#preference-brushSize").blur()
@@ -46,6 +51,8 @@ try {
   assert.equal(await page.locator("#preference-bubbleTolerance").isVisible(), true)
   await page.locator("#settings-search").fill("")
   await page.locator("#settings-tab-processing").click()
+  await page.locator("#preference-bubbleClickTolerance").fill("52")
+  await page.locator("#preference-bubbleClickTolerance").blur()
   await page.locator("#preference-processingEngine").selectOption("worker")
   await mkdir(new URL("../artifacts", import.meta.url), { recursive: true })
   await page.screenshot({ path: new URL("../artifacts/settings-window.png", import.meta.url).pathname })
@@ -56,6 +63,9 @@ try {
   await page.locator("#settings-tab-editor").click()
   assert.equal(await page.locator("#preference-brushSize").inputValue(), "47")
   assert.equal(await page.locator("#brush-size").inputValue(), "47")
+  await page.locator("#settings-tab-processing").click()
+  assert.equal(await page.locator("#preference-bubbleClickTolerance").inputValue(), "52")
+  assert.equal(await page.locator("#preference-bubbleTolerance").inputValue(), "40")
   await page.locator("#settings-tab-ai").click()
   assert.equal(await page.locator("#translation-provider").isVisible(), true)
   await page.locator("#settings-search").fill("không tồn tại 123")

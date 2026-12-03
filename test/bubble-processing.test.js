@@ -17,7 +17,7 @@ test("bubble tools use native by default and send the personalized bounds to the
   const rect = { x: .2, y: .2, w: .1, h: .1 }
   let calls = 0
   const actual = await detectImageBubbles(image, { mode: "single", clickX: .3, clickY: .3 }, {
-    doc, preferences: { bubbleTolerance: 61, bubbleInset: .12 },
+    doc, preferences: { bubbleTolerance: 30, bubbleClickTolerance: 61, bubbleInset: .12 },
     native: async (operation, options) => {
       calls++
       assert.equal(operation, "bubbles")
@@ -45,4 +45,19 @@ test("bubble tools honor Worker preference, validate native replies and preserve
   assert.deepEqual(await detectImageBubbles(image, {}, { ...options, preferences: { processingEngine: "worker" } }), expected)
   assert.equal(nativeCalls, 1)
   assert.deepEqual(await detectImageBubbles(image, {}, { ...options, native: async () => { throw new Error("Old worker") }, worker: async () => ({ ok: true, rectangles: expected }) }), expected)
+})
+
+test("single click keeps the brighter seed and slightly shaded bubble together by default", async () => {
+  const { image, doc, pixels, width } = probe()
+  for (let y = 20; y < 40; y++) for (let x = 25; x < 40; x++) pixels.set([213, 213, 213, 255], (y * width + x) * 4)
+  const click = { mode: "single", clickX: .28, clickY: .34 }
+  const deps = { doc, native: null, worker: async () => null, preferences: {} }
+  const found = await detectImageBubbles(image, click, deps)
+  assert.equal(found.length, 1)
+  assert.ok(found[0].w > .2)
+  assert.deepEqual(await detectImageBubbles(image, click, { ...deps, preferences: { bubbleClickTolerance: 40 } }), [])
+  await detectImageBubbles(image, {}, { ...deps, worker: async (_op, options) => {
+    assert.equal(options.tolerance, 40)
+    return null
+  } })
 })

@@ -1,6 +1,6 @@
 import { detectAllBubbles, detectBubbleRect, orderBubbleRectangles } from "./bubble.js"
 import { runImageWorker } from "./image-worker-client.js"
-import { loadPersonalPreferences } from "./personal-preferences.js"
+import { loadPersonalPreferences, personalPreferenceDefaults } from "./personal-preferences.js"
 
 export async function detectImageBubbles(image, options = {}, {
   native = globalThis.khungThoaiDesktop?.native,
@@ -19,7 +19,10 @@ export async function detectImageBubbles(image, options = {}, {
   const context = canvas.getContext("2d", { willReadFrequently: true })
   context.drawImage(image, 0, 0, width, height)
   const pixels = context.getImageData(0, 0, width, height).data
-  const settings = { width, height, tolerance: preferences.bubbleTolerance, insetRatio: preferences.bubbleInset, ...options }
+  const tolerance = options.mode === "single"
+    ? (preferences.bubbleClickTolerance ?? personalPreferenceDefaults.bubbleClickTolerance)
+    : (preferences.bubbleTolerance ?? personalPreferenceDefaults.bubbleTolerance)
+  const settings = { width, height, tolerance, insetRatio: preferences.bubbleInset, ...options }
   const valid = rectangles => Array.isArray(rectangles) && rectangles.length <= 24 && rectangles.every(rect =>
     [rect.x, rect.y, rect.w, rect.h].every(Number.isFinite) && rect.x >= 0 && rect.y >= 0 && rect.w > 0 && rect.h > 0 && rect.x + rect.w <= 1.000001 && rect.y + rect.h <= 1.000001)
   if (native && preferences.processingEngine !== "worker") {

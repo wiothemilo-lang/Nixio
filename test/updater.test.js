@@ -629,6 +629,17 @@ test("detectWebUpdateTarget and recommendUpdate pick the suitable package across
     { name: "nixio-1.4.4-linux-x64.tar.gz", size: 136 },
   ]
   const webResult = { ok: true, hasUpdate: true, latestVersion: "1.4.4", release: { assets: allAssets } }
+  const mobileRec = recommendUpdate(webResult, { navigator: mobileNav })
+  assert.equal(mobileRec.recommendedKind, null)
+  assert.equal(mobileRec.recommendedInstaller, null)
+  assert.deepEqual(mobileRec.matchingInstallers, allAssets)
+  const unknownMac = recommendUpdate(webResult, { navigator: macSafariNav })
+  assert.equal(unknownMac.recommendedInstaller, null)
+  assert.deepEqual(unknownMac.matchingInstallers, allAssets.slice(2, 4))
+  const armMac = recommendUpdate(webResult, { target: detectWebUpdateTarget(macSafariNav, macArmEntropy) })
+  assert.equal(armMac.recommendedInstaller.name, "Nixio-1.4.4-mac-arm64.dmg")
+  const intelMac = recommendUpdate(webResult, { target: detectWebUpdateTarget(macSafariNav, { architecture: "x86" }) })
+  assert.equal(intelMac.recommendedInstaller.name, "Nixio-1.4.4-mac-x64.dmg")
   const linuxWebRec = recommendUpdate(webResult, { navigator: linuxArchNav })
   assert.equal(linuxWebRec.recommendedKind, "installer")
   assert.equal(linuxWebRec.recommendedInstaller.name, "nixio-1.4.4-linux-x64.tar.gz")

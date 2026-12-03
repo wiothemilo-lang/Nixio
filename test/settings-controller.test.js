@@ -262,6 +262,21 @@ test("select options count as searchable text", () => {
   assert.equal(page(doc, "ai").hidden, false)
 })
 
+test("settings search accepts Vietnamese without accents and keeps kana voicing distinct", () => {
+  const { doc, byId, search } = buildSettings()
+  byId("locale-select").append(option("Đổi giao diện"), option("グレー"))
+  setupSettings({ byId, doc, storage: memoryStorage() })
+  const find = query => {
+    search.value = query
+    search.dispatch("input")
+    return byId("settings-search-empty").hidden
+  }
+  assert.equal(find("DOI   giao dien"), true)
+  assert.equal(find("Tiếng Việt"), true)
+  assert.equal(find("グレー"), true)
+  assert.equal(find("クレー"), false)
+})
+
 test("changing a nonempty query reopens matching groups after the previous filter hid them", () => {
   const { doc, byId, search } = buildSettings()
   setupSettings({ byId, doc, storage: memoryStorage() })
