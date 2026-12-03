@@ -13,7 +13,9 @@ import {
   buildLinuxLauncher,
   buildMimeXml,
   buildRpmSpec,
+  buildTarArgs,
   electronVersion,
+  normalizeTreePermissions,
   normalizeVersion,
   rpmVersionParts,
 } from "../scripts/package-release.mjs"
@@ -67,7 +69,34 @@ test("Fedora RPM spec configures non-stripping Electron build, Fedora deps, and 
   assert.match(spec, /AutoReqProv:\s+no/)
   assert.match(spec, /Requires:\s+gtk3, nss, libXScrnSaver, mesa-libgbm, alsa-lib/)
   assert.match(spec, /Recommends:\s+tesseract/)
+  assert.match(spec, /chmod 0755 "%\{buildroot\}\/opt\/nixio"/)
+  assert.match(spec, /chmod -R a\+rX "%\{buildroot\}\/opt\/nixio"/)
   assert.match(spec, /chmod 4755 "\/opt\/nixio\/chrome-sandbox"/)
+})
+
+test("Linux packages normalise 0700 packager directories to world-readable/traversable modes", async (t) => {
+  if (process.platform === "win32") return t.skip("POSIX file modes only apply on Unix")
+  const { chmod, stat } = await import("node:fs/promises")
+  const dir = await mkdtemp(path.join(os.tmpdir(), "nixio-perms-"))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const sub = path.join(dir, "resources")
+  const bin = path.join(dir, "Nixio")
+  const data = path.join(sub, "app.asar")
+  await mkdir(sub, { mode: 0o700 })
+  await writeFile(bin, "#!/bin/sh\n")
+  await writeFile(data, "asar")
+  await chmod(dir, 0o700)
+  await chmod(sub, 0o700)
+  await chmod(bin, 0o700)
+  await chmod(data, 0o600)
+
+  normalizeTreePermissions(dir)
+
+  assert.equal((await stat(dir)).mode & 0o777, 0o755)
+  assert.equal((await stat(sub)).mode & 0o777, 0o755)
+  assert.equal((await stat(bin)).mode & 0o777, 0o755)
+  assert.equal((await stat(data)).mode & 0o777, 0o644)
+  assert.ok(buildTarArgs({ archivePath: "a.tar", stageDir: "/s", folderName: "f", epochSeconds: 1700000000 }).includes("--mode=a+rX"))
 })
 
 test("Inno Setup script generates Windows 10/11 64-bit installer with stable AppId and .khungthoai association", () => {

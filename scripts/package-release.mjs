@@ -174,6 +174,10 @@ export function buildRpmSpec({ version, sourceDir, iconPath, arch = "x86_64", so
     `mkdir -p %{buildroot}/usr/share/icons/hicolor/512x512/apps`,
     `mkdir -p %{buildroot}/usr/share/mime/packages`,
     `cp -a "${sourceDir}/." "%{buildroot}/opt/${PACKAGE_ID}/"`,
+    // @electron/packager creates its output directory with mode 0700 on Linux; ensure /opt/nixio
+    // and its payload are readable/traversable by non-root users after system installation.
+    `chmod 0755 "%{buildroot}/opt/${PACKAGE_ID}"`,
+    `chmod -R a+rX "%{buildroot}/opt/${PACKAGE_ID}"`,
     `cat << 'EOF' > "%{buildroot}/usr/bin/${PACKAGE_ID}"`,
     buildLinuxLauncher().trimEnd(),
     "EOF",
@@ -435,6 +439,24 @@ export function normalizeTreeTimestamps(dir, epochSeconds) {
   lutimesSync(dir, time, time)
 }
 
+export function normalizeTreePermissions(dir) {
+  const visit = (current) => {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) continue
+      const full = path.join(current, entry.name)
+      const mode = statSync(full).mode & 0o777
+      if (entry.isDirectory()) {
+        chmodSync(full, mode | 0o755)
+        visit(full)
+      } else {
+        chmodSync(full, mode | 0o444 | (mode & 0o100 ? 0o111 : 0))
+      }
+    }
+  }
+  chmodSync(dir, (statSync(dir).mode & 0o777) | 0o755)
+  visit(dir)
+}
+
 export function buildTarArgs({ archivePath, stageDir, folderName, epochSeconds }) {
   return [
     "-cf", archivePath,
@@ -442,6 +464,7 @@ export function buildTarArgs({ archivePath, stageDir, folderName, epochSeconds }
     "--dereference",
     `--mtime=@${normalizeSourceDateEpoch(epochSeconds)}`,
     "--owner=0", "--group=0", "--numeric-owner",
+    "--mode=a+rX",
     "-C", stageDir, folderName,
   ]
 }
@@ -569,6 +592,7 @@ function packageLinux({ version, arch, sourceDir, outDir, sourceDateEpoch }) {
   mkdirSync(path.join(debRoot, "usr", "share", "mime", "packages"), { recursive: true })
 
   cpSync(sourceDir, debOpt, { recursive: true, verbatimSymlinks: true })
+  normalizeTreePermissions(debOpt)
   const launcherPath = path.join(debRoot, "usr", "bin", PACKAGE_ID)
   writeFileSync(launcherPath, buildLinuxLauncher(), "utf8")
   chmodSync(launcherPath, 0o755)
