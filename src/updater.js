@@ -173,6 +173,16 @@ export function describeReleaseAsset(asset, t) {
   return info.arch ? `${info.platform} ${info.arch}` : info.platform
 }
 
+export function installCommandForAsset(name) {
+  if (typeof name !== "string" || !/^[A-Za-z0-9._-]+$/.test(name)) return ""
+  const info = classifyReleaseAsset(name)
+  if (info.kind !== "installer" || info.platform !== "linux") return ""
+  if (info.packageKind === "rpm") return `sudo dnf upgrade ./${name}`
+  if (info.packageKind === "deb") return `sudo apt install ./${name}`
+  if (info.packageKind === "tar.gz") return `tar -xzf ${name}`
+  return ""
+}
+
 export function parseInlineMarkdown(text) {
   const spans = []
   const source = String(text || "")

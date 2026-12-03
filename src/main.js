@@ -63,6 +63,7 @@ import {
   describeUpdateTarget,
   dismissUpdateVersion,
   formatBytes,
+  installCommandForAsset,
   isCoreAsset,
   openExternalUrl,
   parseReleaseNotesBlocks,
@@ -2576,6 +2577,11 @@ const updateRollback = byId("update-rollback")
 const updateLight = byId("update-light")
 const updateRecommendedInstaller = byId("update-recommended-installer")
 const updateRecheck = byId("update-recheck")
+const updateInstallCommandBox = byId("update-install-command-box")
+const updateInstallCommand = byId("update-install-command")
+const updateCopyCommand = byId("update-copy-command")
+let copyCommandTimer = null
+let lastInstallCommand = ""
 const isCoreUpdate = isCoreAsset
 let coreUpdateState = null
 const updateDesktop = globalThis.window?.khungThoaiDesktop
@@ -2731,6 +2737,18 @@ function syncUpdateDialog() {
   updateRollback.hidden = !coreUpdateState?.canRollback
   updateRollback.disabled = busy
   updateCancel.hidden = updatePhase !== "download"
+  const installCmd = stagedUpdate && !isCoreUpdate(stagedUpdate) ? installCommandForAsset(stagedUpdate) : ""
+  if (updateInstallCommandBox && updateInstallCommand && updateCopyCommand) {
+    updateInstallCommandBox.hidden = !installCmd
+    updateInstallCommand.textContent = installCmd
+    updateCopyCommand.disabled = busy || !installCmd
+    if (installCmd !== lastInstallCommand) {
+      lastInstallCommand = installCmd
+      if (copyCommandTimer) { clearTimeout(copyCommandTimer); copyCommandTimer = null }
+      updateCopyCommand.dataset.i18n = "update.copyCommand"
+      updateCopyCommand.textContent = t("update.copyCommand")
+    }
+  }
   for (const id of ["update-close", "update-dismiss-version", "update-open-release"]) byId(id).disabled = busy
   const recCard = byId("update-recommendation")
   if (recCard) {
@@ -2780,6 +2798,23 @@ updateRecommendedInstaller.onclick = () => {
 }
 updateRecheck.onclick = () => runUpdateCheck({ force: true })
 updateCancel.onclick = () => updateDesktop?.cancelUpdate?.().catch(showUpdateError)
+if (updateCopyCommand) {
+  updateCopyCommand.onclick = async () => {
+    const cmd = updateInstallCommand?.textContent || ""
+    if (!cmd || !navigator.clipboard?.writeText) return
+    try {
+      await navigator.clipboard.writeText(cmd)
+      updateCopyCommand.dataset.i18n = "update.commandCopied"
+      updateCopyCommand.textContent = t("update.commandCopied")
+      if (copyCommandTimer) clearTimeout(copyCommandTimer)
+      copyCommandTimer = setTimeout(() => {
+        copyCommandTimer = null
+        updateCopyCommand.dataset.i18n = "update.copyCommand"
+        updateCopyCommand.textContent = t("update.copyCommand")
+      }, 2000)
+    } catch {}
+  }
+}
 updateDialog.addEventListener("cancel", (event) => { if (updatePhase) event.preventDefault() })
 async function finishUpdate(action) {
   if (updatePhase) return

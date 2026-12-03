@@ -13,6 +13,7 @@ import {
   describeUpdateTarget,
   dismissUpdateVersion,
   formatBytes,
+  installCommandForAsset,
   isCoreAsset,
   isInstallerAsset,
   normalizeReleasePayload,
@@ -737,4 +738,25 @@ test("describeUpdateTarget, describeReleaseAsset, and parseReleaseNotesBlocks re
   assert.equal(blocks[2].rows[0][1][0].type, "code")
   assert.equal(blocks[3].type, "list")
   assert.equal(blocks[3].items.length, 2)
+})
+
+test("installCommandForAsset returns safe Linux install commands and rejects unsafe or non-Linux names", () => {
+  assert.equal(
+    installCommandForAsset("nixio-1.4.4-1.x86_64.rpm"),
+    "sudo dnf upgrade ./nixio-1.4.4-1.x86_64.rpm",
+  )
+  assert.equal(
+    installCommandForAsset("nixio_1.4.4_amd64.deb"),
+    "sudo apt install ./nixio_1.4.4_amd64.deb",
+  )
+  assert.equal(
+    installCommandForAsset("nixio-1.4.4-linux-x64.tar.gz"),
+    "tar -xzf nixio-1.4.4-linux-x64.tar.gz",
+  )
+  assert.equal(installCommandForAsset("Nixio-1.4.4-win-x64-Setup.exe"), "")
+  assert.equal(installCommandForAsset("Nixio-1.4.4-mac-arm64.dmg"), "")
+  assert.equal(installCommandForAsset("Nixio-1.4.4-linux-x64-core-e45.5.0.nxupdate"), "")
+  assert.equal(installCommandForAsset("nixio-1.4.4.rpm; rm -rf /"), "")
+  assert.equal(installCommandForAsset("../nixio-1.4.4-1.x86_64.rpm"), "")
+  assert.equal(installCommandForAsset(""), "")
 })

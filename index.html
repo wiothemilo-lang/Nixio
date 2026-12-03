@@ -848,9 +848,13 @@
 
   <dialog id="project-library">
     <h2 data-i18n="projectLibrary.title">Dự án gần đây và phục hồi</h2>
+    <p class="muted" data-i18n="projectLibrary.hint">Bản sao lưu trước cập nhật (tối đa 3 bản mỗi dự án) được giữ riêng khỏi vòng xoay tự lưu.</p>
     <p id="project-library-busy" class="muted" hidden></p>
     <p id="project-library-empty" class="muted" data-i18n="projectLibrary.empty">Chưa có dự án đã lưu.</p>
-    <button type="button" class="button" id="legacy-recovery" hidden data-i18n="projectLibrary.legacy">Khôi phục phiên tự lưu cũ</button>
+    <div class="project-library-actions">
+      <button type="button" class="button primary" id="project-library-backup-now" hidden data-i18n="projectLibrary.backupNow">Tạo bản sao lưu ngay</button>
+      <button type="button" class="button" id="legacy-recovery" hidden data-i18n="projectLibrary.legacy">Khôi phục phiên tự lưu cũ</button>
+    </div>
     <div id="recent-projects"></div>
     <form method="dialog"><button class="button" data-i18n="dialog.close">Đóng</button></form>
   </dialog>
@@ -1077,6 +1081,13 @@
       </details>
     </details>
     <p id="update-progress" class="muted" role="status" hidden></p>
+    <div id="update-install-command-box" class="update-install-command-box" hidden>
+      <p class="muted" data-i18n="update.installCommandHint">Sau khi đóng Nixio, mở terminal trong thư mục vừa tải và chạy:</p>
+      <div class="update-install-command-row">
+        <code id="update-install-command"></code>
+        <button type="button" id="update-copy-command" class="button" data-i18n="update.copyCommand">Sao chép lệnh</button>
+      </div>
+    </div>
     <div class="form-actions">
       <button type="button" id="update-reveal" class="button primary" data-i18n="update.backupAndOpen" hidden>Sao lưu và mở thư mục cài đặt</button>
       <button type="button" id="update-rollback" class="button" data-i18n="update.rollback" hidden>Sao lưu và quay về phiên bản trước</button>

@@ -251,3 +251,50 @@ test("a discarded open handle cannot leave the project stuck busy after recovery
   assert.equal(harness.state.openingProject, false)
   assert.equal(harness.state.pages.length, 1)
 })
+
+test("project library lets the user create a verified backup snapshot on demand", async (t) => {
+  const api = await boot()
+  const originalList = harness.desktop.projectList
+  const originalWrite = harness.desktop.projectWrite
+  let snapshots = []
+  t.after(() => {
+    harness.desktop.projectList = originalList
+    harness.desktop.projectWrite = originalWrite
+  })
+  harness.desktop.projectList = async () => [{
+    id: harness.state.projectId,
+    title: "Dự án hiện tại",
+    saved: false,
+    snapshots,
+  }]
+  harness.desktop.projectWrite = async (id, operation, ...rest) => {
+    const result = await originalWrite(id, operation, ...rest)
+    if (operation === "fileCommit") return { ...result, backupId: "snap-update-1" }
+    return result
+  }
+
+  // With no pages open, the manual backup button stays hidden.
+  harness.byId("recent-projects-button").onclick()
+  await harness.drive(() => harness.pending() === 0)
+  const backupBtn = harness.byId("project-library-backup-now")
+  assert.equal(backupBtn.hidden, true)
+
+  // With pages open, clicking it writes a verified update backup and refreshes the list.
+  harness.state.pages = harness.pages(1)
+  api.changed()
+  harness.byId("recent-projects-button").onclick()
+  await harness.drive(() => harness.pending() === 0)
+  assert.equal(backupBtn.hidden, false)
+  assert.equal(backupBtn.disabled, false)
+
+  snapshots = [{ id: "snap-update-1", kind: "update", updatedAt: 1700000000000 }]
+  backupBtn.onclick()
+  await waitFor(() => harness.calls.commits.includes("update-backup"))
+  assert.equal(harness.lastStatus().isError, false)
+  assert.equal(harness.lastStatus().text, "projectLibrary.backupCreated")
+
+  const section = harness.byId("recent-projects").children[0]
+  const updateSnapshotBtn = section.children.find((child) => child.dataset?.snapshotId === "snap-update-1")
+  assert.ok(updateSnapshotBtn)
+  assert.equal(updateSnapshotBtn.className, "button backup-snapshot-update")
+})

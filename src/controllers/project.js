@@ -398,7 +398,7 @@ export function setupProjects({
         }
         if (project.backup) {
           const restore = document.createElement("button")
-          restore.className = "button"
+          restore.className = "button backup-snapshot-disk"
           restore.textContent = t("update.restoreDiskBackup")
           restore.disabled = busy
           if (busy) restore.title = busyReason
@@ -410,7 +410,7 @@ export function setupProjects({
         }
         for (const snapshot of project.snapshots) {
           const restore = document.createElement("button")
-          restore.className = "button"
+          restore.className = snapshot.kind === "update" ? "button backup-snapshot-update" : "button"
           restore.disabled = busy
           if (busy) restore.title = busyReason
           const date = new Date(snapshot.updatedAt).toLocaleString(dateLocale(locale()))
@@ -431,6 +431,12 @@ export function setupProjects({
         }
         destination.append(section)
       }
+      const backupNow = byId("project-library-backup-now")
+      if (backupNow) {
+        backupNow.hidden = !nativeReady || !state.pages.length
+        backupNow.disabled = busy
+        backupNow.title = busy ? busyReason : ""
+      }
       const legacy = await desktop.projectStatus()
       const legacyButton = byId("legacy-recovery")
       legacyButton.hidden = !legacy.recovery
@@ -446,6 +452,22 @@ export function setupProjects({
   byId("legacy-recovery").onclick = () => {
     byId("project-library").close()
     openNativeProject("recovery")
+  }
+  const backupNowButton = byId("project-library-backup-now")
+  if (backupNowButton) {
+    backupNowButton.onclick = async () => {
+      backupNowButton.disabled = true
+      try {
+        await createUpdateBackup()
+        status(t("projectLibrary.backupCreated"))
+        await showLibrary()
+      } catch (error) {
+        const key = error?.message === "updateBusy" ? "update.updateBusy" : "update.updateBackupFailed"
+        status(t(key), true)
+      } finally {
+        backupNowButton.disabled = projectBusy() || hasGesture()
+      }
+    }
   }
   byId("recent-projects-button").onclick = showLibrary
 

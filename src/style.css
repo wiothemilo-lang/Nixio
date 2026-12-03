@@ -4756,11 +4756,76 @@ dialog .form-actions:last-child {
   cursor: pointer;
 }
 
-/* Recent Projects Dialog */
-#recent-projects {
+.update-install-command-box {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.update-install-command-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.update-install-command-row code {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  font-size: var(--fs-xs);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+/* Recent Projects Dialog */
+.project-library-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+#recent-projects {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#recent-projects > section {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+#recent-projects > section > p {
+  margin: 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+#recent-projects > section > .button {
+  justify-content: flex-start;
+  text-align: left;
+  height: auto;
+  min-height: var(--control-h);
+  padding: 6px 10px;
+  white-space: normal;
+}
+
+#recent-projects > section > .backup-snapshot-update {
+  border-color: var(--accent-text);
+  background: var(--accent-soft);
+  color: var(--accent-text);
 }
 
 #recent-projects > div,
