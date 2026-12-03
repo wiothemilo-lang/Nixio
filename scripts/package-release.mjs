@@ -1,9 +1,10 @@
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import {
   chmodSync,
   closeSync,
   cpSync,
   createReadStream,
+  createWriteStream,
   existsSync,
   lutimesSync,
   mkdirSync,
@@ -11,11 +12,15 @@ import {
   readdirSync,
   readFileSync,
   readSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs"
+import { pipeline } from "node:stream/promises"
+import corePackage from "../desktop/core-package.cjs"
+import { normalizeVersion as normalizeReleaseVersion, rpmVersionParts } from "../desktop/updater-core.mjs"
 import { spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import path from "node:path"
@@ -30,18 +35,10 @@ export const INNO_APP_ID = "{{7B6A2E3F-9C4D-4E5A-8B1F-4A9E6D2C8F01}"
 export const HOMEPAGE = "https://github.com/wiothemilo-lang/Nixio"
 
 export function normalizeVersion(raw = pkg.version) {
-  const clean = String(raw || pkg.version || "1.0.0").trim().replace(/^v/i, "")
-  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(clean)) {
-    throw new Error(`Invalid release version: ${raw}`)
-  }
-  return clean
+  return normalizeReleaseVersion(raw || pkg.version)
 }
 
-export function rpmVersionParts(version) {
-  const [base, pre] = normalizeVersion(version).split("-", 2)
-  const release = pre ? `0.1.${pre.replace(/[^0-9A-Za-z.]/g, "_")}` : "1"
-  return { version: base, release }
-}
+export { rpmVersionParts }
 
 export function buildDesktopEntry() {
   return [
@@ -174,7 +171,7 @@ export function buildRpmSpec({ version, sourceDir, iconPath, arch = "x86_64", so
     `mkdir -p %{buildroot}/opt/${PACKAGE_ID}`,
     `mkdir -p %{buildroot}/usr/bin`,
     `mkdir -p %{buildroot}/usr/share/applications`,
-    `mkdir -p %{buildroot}/usr/share/icons/hicolor/scalable/apps`,
+    `mkdir -p %{buildroot}/usr/share/icons/hicolor/512x512/apps`,
     `mkdir -p %{buildroot}/usr/share/mime/packages`,
     `cp -a "${sourceDir}/." "%{buildroot}/opt/${PACKAGE_ID}/"`,
     `cat << 'EOF' > "%{buildroot}/usr/bin/${PACKAGE_ID}"`,
@@ -184,7 +181,7 @@ export function buildRpmSpec({ version, sourceDir, iconPath, arch = "x86_64", so
     `cat << 'EOF' > "%{buildroot}/usr/share/applications/${PACKAGE_ID}.desktop"`,
     buildDesktopEntry().trimEnd(),
     "EOF",
-    `cp "${iconPath}" "%{buildroot}/usr/share/icons/hicolor/scalable/apps/${PACKAGE_ID}.svg"`,
+    `cp "${iconPath}" "%{buildroot}/usr/share/icons/hicolor/512x512/apps/${PACKAGE_ID}.png"`,
     `cat << 'EOF' > "%{buildroot}/usr/share/mime/packages/${PACKAGE_ID}.xml"`,
     buildMimeXml().trimEnd(),
     "EOF",
@@ -211,7 +208,7 @@ export function buildRpmSpec({ version, sourceDir, iconPath, arch = "x86_64", so
     `/opt/${PACKAGE_ID}`,
     `/usr/bin/${PACKAGE_ID}`,
     `/usr/share/applications/${PACKAGE_ID}.desktop`,
-    `/usr/share/icons/hicolor/scalable/apps/${PACKAGE_ID}.svg`,
+    `/usr/share/icons/hicolor/512x512/apps/${PACKAGE_ID}.png`,
     `/usr/share/mime/packages/${PACKAGE_ID}.xml`,
     "",
   ].join("\n")
@@ -242,6 +239,8 @@ export function buildInnoSetupScript({ version, sourceDir, outputDir, outputBase
     "Compression=lzma2/ultra64",
     "SolidCompression=yes",
     "WizardStyle=modern",
+    `SetupIconFile=${winSource}\\resources\\icon.ico`,
+    "UninstallDisplayIcon={app}\\Nixio.exe",
     "ArchitecturesAllowed=x64compatible",
     "ArchitecturesInstallIn64BitMode=x64compatible",
     `VersionInfoVersion=${numericVer}.0`,
@@ -452,7 +451,17 @@ const MANIFEST_INPUT_GLOBS = [
   "package-lock.json",
   "vite.config.js",
   "index.html",
-  "desktop/assets/icon.svg",
+  "desktop/assets/icon.png",
+  "desktop/assets/icon.ico",
+  "desktop/assets/icon.icns",
+  "desktop/assets/icon-source.png",
+  "public/assets/nixio-icon.png",
+  "scripts/build-icons.mjs",
+  "desktop/core-package.cjs",
+  "desktop/updater-core.mjs",
+  "desktop/release-signature.cjs",
+  "desktop/release-key.pub",
+  "scripts/sign-release.mjs",
   ".github/workflows/release.yml",
   "scripts/desktop-build.mjs",
   "scripts/package-release.mjs",
@@ -545,7 +554,7 @@ function directorySizeKb(dir) {
 function packageLinux({ version, arch, sourceDir, outDir, sourceDateEpoch }) {
   const debArch = arch === "arm64" ? "arm64" : "amd64"
   const rpmArch = arch === "arm64" ? "aarch64" : "x86_64"
-  const iconPath = path.join(root, "desktop", "assets", "icon.svg")
+  const iconPath = path.join(root, "desktop", "assets", "icon.png")
   const stageRoot = path.join(root, "release-stage", `linux-${arch}`)
   rmSync(stageRoot, { recursive: true, force: true })
 
@@ -556,7 +565,7 @@ function packageLinux({ version, arch, sourceDir, outDir, sourceDateEpoch }) {
   mkdirSync(debOpt, { recursive: true })
   mkdirSync(path.join(debRoot, "usr", "bin"), { recursive: true })
   mkdirSync(path.join(debRoot, "usr", "share", "applications"), { recursive: true })
-  mkdirSync(path.join(debRoot, "usr", "share", "icons", "hicolor", "scalable", "apps"), { recursive: true })
+  mkdirSync(path.join(debRoot, "usr", "share", "icons", "hicolor", "512x512", "apps"), { recursive: true })
   mkdirSync(path.join(debRoot, "usr", "share", "mime", "packages"), { recursive: true })
 
   cpSync(sourceDir, debOpt, { recursive: true, verbatimSymlinks: true })
@@ -564,7 +573,7 @@ function packageLinux({ version, arch, sourceDir, outDir, sourceDateEpoch }) {
   writeFileSync(launcherPath, buildLinuxLauncher(), "utf8")
   chmodSync(launcherPath, 0o755)
   writeFileSync(path.join(debRoot, "usr", "share", "applications", `${PACKAGE_ID}.desktop`), buildDesktopEntry(), "utf8")
-  cpSync(iconPath, path.join(debRoot, "usr", "share", "icons", "hicolor", "scalable", "apps", `${PACKAGE_ID}.svg`))
+  cpSync(iconPath, path.join(debRoot, "usr", "share", "icons", "hicolor", "512x512", "apps", `${PACKAGE_ID}.png`))
   writeFileSync(path.join(debRoot, "usr", "share", "mime", "packages", `${PACKAGE_ID}.xml`), buildMimeXml(), "utf8")
 
   const installedSizeKb = directorySizeKb(debOpt)
@@ -742,6 +751,57 @@ function packageMac({ version, arch, sourceDir, outDir }) {
   return [dmgFile, zipFile]
 }
 
+export async function packageCoreUpdate({ version, runtime, resources, outDir }) {
+  const { coreAssetName, workerName, packageHeader, parts, validManifest } = corePackage
+  const name = coreAssetName(version, runtime)
+  if (!name) return null
+  const files = {
+    app: path.join(resources, "app.asar"),
+    worker: path.join(resources, "native-worker", workerName(runtime.platform)),
+  }
+  const manifest = { version, ...runtime }
+  for (const part of parts) {
+    const file = files[part]
+    manifest[part] = { size: statSync(file).size, sha256: await sha256File(file) }
+  }
+  if (!validManifest(manifest, version, runtime)) throw new Error("Desktop core package exceeds its supported size.")
+  async function* contents() {
+    yield packageHeader(manifest)
+    for (const part of parts) yield* createReadStream(files[part])
+  }
+  const target = path.join(outDir, name)
+  const temporary = target + "." + randomUUID() + ".part"
+  try {
+    await pipeline(contents(), createWriteStream(temporary, { flags: "wx" }))
+    renameSync(temporary, target)
+    return target
+  } finally {
+    rmSync(temporary, { force: true })
+  }
+}
+
+// The packaged app keeps resources beside the binary on Windows and Linux, but inside the bundle on
+// macOS; the core package has to read app.asar and the worker where they actually are.
+export function appResources(sourceDir, family) {
+  return family === "osx"
+    ? path.join(sourceDir, MAC_APP_BUNDLE, "Contents", "Resources")
+    : path.join(sourceDir, "resources")
+}
+
+// The package writer drops a `version` next to the app; the installed Electron is the same build and
+// is the only source macOS has.
+export function electronVersion(sourceDir, rootDir = root) {
+  for (const candidate of [path.join(sourceDir, "version"), path.join(rootDir, "node_modules", "electron", "dist", "version")]) {
+    try {
+      const value = readFileSync(candidate, "utf8").trim().replace(/^v/, "")
+      if (value) return value
+    } catch {
+      // Try the next source.
+    }
+  }
+  throw new Error("Could not determine the packaged Electron version.")
+}
+
 export async function packageRelease({ rid, version, outDir = path.join(root, "release-dist") } = {}) {
   const resolvedVersion = normalizeVersion(version || process.env.RELEASE_VERSION || pkg.version)
   const defaultFamily = { win32: "win", darwin: "osx", linux: "linux" }[process.platform] ?? "linux"
@@ -765,6 +825,16 @@ export async function packageRelease({ rid, version, outDir = path.join(root, "r
       ? packageWindows({ version: resolvedVersion, arch, sourceDir, outDir })
       : packageMac({ version: resolvedVersion, arch, sourceDir, outDir })
 
+  // The envelope version must match the application manifest embedded in app.asar.
+  if (resolvedVersion === pkg.version) {
+    const core = await packageCoreUpdate({
+      version: resolvedVersion,
+      runtime: { platform: platformName, arch, electron: electronVersion(sourceDir) },
+      resources: appResources(sourceDir, family),
+      outDir,
+    })
+    if (core) artifacts.push(core)
+  }
   const manifest = await buildInputManifest({ version: resolvedVersion, sourceDateEpoch })
   writeFileSync(path.join(outDir, "release-manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8")
   return { artifacts, manifest }

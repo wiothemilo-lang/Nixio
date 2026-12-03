@@ -1,3 +1,5 @@
+import { runImageWorker } from "./image-worker-client.js"
+import { processImagePixels } from "./image-processing.js"
 import { desktop } from "./native.js"
 import { rankFilter } from "./rank-filter.js"
 
@@ -172,70 +174,11 @@ function cleanRawCore(rgba, width, height, { strength = 0.7, denoise = true, sha
   return { data: out, blackPoint: low, whitePoint: high, grayscale: isMostlyGrayscale }
 }
 
-let webWorker = null
-let workerSeq = 0
-const workerPending = new Map()
-// A request that is never answered would keep cleanRawPageImage() pending forever, and the caller
-// holds the editor busy until it returns: a killed worker, a message that cannot be deserialized and
-// a worker that simply stops all have to end the wait, so every request carries a deadline.
 export const WORKER_TIMEOUT_MS = 45000
 
-function settlePendingWorkerRequests(value = null) {
-  const pending = [...workerPending.values()]
-  workerPending.clear()
-  for (const settle of pending) settle(value)
-}
-
-function resetWebWorker() {
-  webWorker?.terminate()
-  webWorker = null
-  settlePendingWorkerRequests(null)
-}
-
-export function runCleanRawInWebWorker(rgba, width, height, options, timeoutMs = WORKER_TIMEOUT_MS) {
-  if (typeof Worker === "undefined") return Promise.resolve(null)
-  return new Promise((resolve) => {
-    let id = null
-    try {
-      if (!webWorker) {
-        webWorker = new Worker(new URL("./image-worker.js", import.meta.url), { type: "module" })
-        webWorker.addEventListener("message", (event) => {
-          const { id, ok, data, meta } = event.data ?? {}
-          const cb = workerPending.get(id)
-          if (!cb) return
-          workerPending.delete(id)
-          cb(ok && data ? { data: new Uint8ClampedArray(data), ...meta } : null)
-        })
-        // Both events mean this worker will never answer: "messageerror" is a message that could not
-        // be deserialized, and "error" is the worker script itself failing. Either way the pending
-        // callers are released and the worker is dropped instead of being reused half-broken.
-        webWorker.addEventListener("error", () => resetWebWorker())
-        webWorker.addEventListener("messageerror", () => resetWebWorker())
-      }
-      id = ++workerSeq
-      const copy = new Uint8ClampedArray(rgba)
-      const timer = setTimeout(() => {
-        if (!workerPending.delete(id)) return
-        // The worker is wedged; the next page starts from a fresh one instead of queueing behind it.
-        resetWebWorker()
-        resolve(null)
-      }, timeoutMs)
-      workerPending.set(id, (value) => {
-        clearTimeout(timer)
-        resolve(value)
-      })
-      webWorker.postMessage(
-        { id, operation: "clean_raw", width, height, options, rgba: copy.buffer },
-        [copy.buffer],
-      )
-    } catch {
-      // postMessage itself can throw (a transfer that cannot be serialized); the request was already
-      // registered, so it has to be released here rather than left in the map forever.
-      if (id !== null) workerPending.delete(id)
-      resetWebWorker()
-      resolve(null)
-    }
-  })
+export async function runCleanRawInWebWorker(rgba, width, height, options, timeoutMs = WORKER_TIMEOUT_MS) {
+  const response = await runImageWorker("clean_raw", { ...options, width, height }, rgba, timeoutMs)
+  return response?.ok && response.data ? { data: new Uint8ClampedArray(response.data), ...response.meta } : null
 }
 
 /**
@@ -261,11 +204,15 @@ export async function cleanRawPageImage(page, { strength = 0.7, denoise = true, 
     try {
       const response = await desktop.native(
         "clean_raw",
-        { width, height, strength, denoise, sharpen },
+        { width, height, strength, denoise, sharpen, despeckle: despeckleRadius(despeckle) },
         new Uint8Array(imageData.data.buffer, imageData.data.byteOffset, imageData.data.byteLength),
       )
       if (response?.data?.length === imageData.data.length) {
-        cleanedRgba = despeckleResult({ data: new Uint8ClampedArray(response.data) }, width, height, despeckle).data
+        cleanedRgba = new Uint8ClampedArray(response.data)
+        const radius = despeckleRadius(despeckle)
+        if (radius && response.result?.despeckle !== radius) {
+          cleanedRgba = await processImagePixels("despeckle", { width, height, radius }, cleanedRgba)
+        }
         meta = response.result
         engine = "native-cs"
       }

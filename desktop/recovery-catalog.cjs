@@ -3,7 +3,9 @@ const path = require("node:path")
 const { randomUUID } = require("node:crypto")
 
 const validId = (id) => typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id)
-const validSnapshot = (id) => typeof id === "string" && /^\d+-[0-9a-f-]{36}\.khungthoai$/i.test(id)
+const validSnapshot = (id) => typeof id === "string" && /^(?:update-)?\d+-[0-9a-f-]{36}\.khungthoai$/i.test(id)
+const updateSnapshot = (id) => id.startsWith("update-")
+const fileExists = async (file) => (await stat(file).catch(() => null))?.isFile() === true
 
 class RecoveryCatalog {
   constructor(directory) {
@@ -18,8 +20,15 @@ class RecoveryCatalog {
   }
 
   async metadata(id) {
-    try { return JSON.parse(await readFile(path.join(this.folder(id), "metadata.json"), "utf8")) }
-    catch { return { id, title: "Dự án", updatedAt: 0, path: null } }
+    const folder = this.folder(id)
+    let raw
+    try { raw = JSON.parse(await readFile(path.join(folder, "metadata.json"), "utf8")) } catch { raw = null }
+    return {
+      id,
+      title: typeof raw?.title === "string" && raw.title.trim() ? raw.title : "Dự án",
+      updatedAt: Number.isFinite(raw?.updatedAt) ? raw.updatedAt : 0,
+      path: typeof raw?.path === "string" && path.isAbsolute(raw.path) ? raw.path : null,
+    }
   }
 
   // The title the user gave the project, or null when it has no catalogue entry yet: metadata()
@@ -47,27 +56,34 @@ class RecoveryCatalog {
     return result
   }
 
-  async prepare(id) {
+  async prepare(id, { update = false } = {}) {
     const folder = this.folder(id)
     await mkdir(folder, { recursive: true })
     this.lastTimestamp = Math.max(Date.now(), this.lastTimestamp + 1)
-    return path.join(folder, this.lastTimestamp + "-" + randomUUID() + ".khungthoai")
+    return path.join(folder, (update ? "update-" : "") + this.lastTimestamp + "-" + randomUUID() + ".khungthoai")
   }
 
   async snapshots(id) {
     const folder = this.folder(id)
-    const names = (await readdir(folder).catch(() => [])).filter(validSnapshot).sort().reverse()
-    return Promise.all(names.map(async (name) => ({
-      id: name, updatedAt: Number(name.split("-")[0]), size: (await stat(path.join(folder, name))).size,
-    })))
+    const names = (await readdir(folder).catch(() => [])).filter(validSnapshot)
+    const entries = await Promise.all(names.map(async (name) => {
+      const info = await stat(path.join(folder, name)).catch(() => null)
+      if (!info?.isFile() || info.size === 0) return null
+      return {
+        id: name, updatedAt: Number(name.replace(/^update-/, "").split("-")[0]), size: info.size,
+        ...(updateSnapshot(name) && { kind: "update" }),
+      }
+    }))
+    return entries.filter(Boolean).sort((a, b) => b.updatedAt - a.updatedAt)
   }
 
-  async committed(id, title, sourcePath) {
+  async committed(id, title, sourcePath, { update = false } = {}) {
     const changes = { title, updatedAt: Date.now() }
     if (sourcePath) changes.path = sourcePath
     await this.update(id, changes)
     const snapshots = await this.snapshots(id)
-    for (const item of snapshots.slice(10)) await unlink(path.join(this.folder(id), item.id)).catch(() => {})
+    const sameKind = snapshots.filter((item) => (item.kind === "update") === update)
+    for (const item of sameKind.slice(update ? 3 : 10)) await unlink(path.join(this.folder(id), item.id)).catch(() => {})
   }
 
   async list() {
@@ -77,20 +93,25 @@ class RecoveryCatalog {
       const { path, ...metadata } = await this.metadata(id)
       // The catalogue entry is sent to the renderer; only the fact that a saved file exists is useful
       // there, never the absolute path main keeps for `resolve()`.
-      return { ...metadata, saved: Boolean(path), snapshots: await this.snapshots(id) }
+      return {
+        ...metadata,
+        saved: Boolean(path && await fileExists(path)),
+        backup: Boolean(path && await fileExists(path + ".bak")),
+        snapshots: await this.snapshots(id),
+      }
     }))
     return projects.sort((a, b) => b.updatedAt - a.updatedAt)
   }
 
-  async resolve(projectId, snapshotId) {
+  async resolve(projectId, snapshotId, backup = false) {
     if (snapshotId) {
       if (!validSnapshot(snapshotId)) throw new Error("Mốc phục hồi không hợp lệ.")
       return path.join(this.folder(projectId), snapshotId)
     }
     const metadata = await this.metadata(projectId)
     if (!metadata.path) throw new Error("Dự án này chưa có tệp lưu thủ công.")
-    return metadata.path
+    return backup ? metadata.path + ".bak" : metadata.path
   }
 }
 
-module.exports = { RecoveryCatalog, validId }
+module.exports = { RecoveryCatalog, validId, validSnapshot }

@@ -1,10 +1,24 @@
+import { transformPixels } from "./pixel-ops.js"
+import { readPsdPage } from "./psd-import.js"
 import { colorToAlpha } from "./color-to-alpha.js"
 import { inpaintRegion } from "./inpaint.js"
 import { cleanRawPixels } from "./raw-cleanup.js"
 
-self.addEventListener("message", (event) => {
+self.addEventListener("message", async (event) => {
   const { id, operation, width, height, options, rgba, mask, key } = event.data ?? {}
   try {
+    if (operation === "psd") {
+      const { readPsd, initializeCanvas } = await import("ag-psd")
+      initializeCanvas((w, h) => new OffscreenCanvas(w, h), (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }))
+      const { imageData, ...page } = readPsdPage(new Uint8Array(rgba), { readPsd })
+      self.postMessage({ id, ok: true, page, data: imageData.data.buffer }, [imageData.data.buffer])
+      return
+    }
+    if (["tone", "wand", "mask_adjust", "despeckle"].includes(operation)) {
+      const pixels = transformPixels(operation, { ...options, width, height }, new Uint8ClampedArray(rgba))
+      self.postMessage({ id, ok: true, data: pixels.buffer }, [pixels.buffer])
+      return
+    }
     if (operation === "clean_raw") {
       const result = cleanRawPixels(new Uint8ClampedArray(rgba), width, height, options)
       const buf = result.data.buffer

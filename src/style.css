@@ -42,6 +42,10 @@
   --fs-xs: 11px;
   --fs-sm: 12px;
   --fs-md: 13px;
+  /* Dense metadata: badges, counters and canvas hints, where --fs-xs would wrap a row. */
+  --fs-2xs: 10px;
+  --fs-heading: 18px;
+  --fs-display: 20px;
   --fs-agent: 13.5px;
   --fs-title: 15px;
 
@@ -99,6 +103,7 @@
   --info-border: #bfdbfe;
 
   /* Radii: 4px controls, 6px containers; full only for dots and counters */
+  --radius-2xs: 2px;
   --radius-xs: 4px;
   --radius-sm: 4px;
   --radius-md: 6px;
@@ -112,6 +117,21 @@
   --shadow-lg: 0 12px 32px rgba(24, 24, 27, 0.16);
   --shadow-stage: 0 1px 3px rgba(24, 24, 27, 0.12), 0 0 0 1px rgba(24, 24, 27, 0.08);
   --backdrop: rgba(24, 24, 27, 0.4);
+
+  /* Canvas overlays sit on artwork, not on the shell: their alpha washes and paper colours stay the
+     same in both themes, so they are defined once here instead of per component. */
+  --paper: #ffffff;
+  --handle-ink: #ffffff;
+  --handle-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --outline-line: rgba(23, 23, 23, 0.28);
+  --accent-wash: rgba(59, 130, 246, 0.06);
+  --accent-wash-strong: rgba(59, 130, 246, 0.1);
+  --selection-wash: rgba(2, 132, 199, 0.08);
+  --warn-wash: rgba(217, 119, 6, 0.12);
+  --scrim: rgba(10, 10, 10, 0.84);
+  --scrim-ink: #ffffff;
+  --scrim-ink-soft: #ededed;
+  --split-ring: rgba(255, 255, 255, 0.65);
 
   /* Motion: short, functional transitions only */
   --dur-fast: 90ms;
@@ -194,7 +214,7 @@ body {
   background: var(--bg);
   color: var(--ink);
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: var(--fs-md);
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -243,7 +263,7 @@ label:has(> .sr-only:focus-visible), label:has(+ .sr-only:focus-visible) {
 
 ::-webkit-scrollbar-thumb {
   background: var(--border-strong);
-  border-radius: 3px;
+  border-radius: var(--radius-2xs);
 }
 
 ::-webkit-scrollbar-thumb:hover {
@@ -283,14 +303,14 @@ a {
 
 .muted {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.45;
 }
 
 .field-error,
 .find-error {
   margin: 2px 0 0;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--danger);
   line-height: 1.4;
 }
@@ -328,7 +348,7 @@ textarea {
   border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--ink);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
@@ -352,8 +372,15 @@ textarea {
   background: var(--surface-selected);
 }
 
-.button:disabled {
-  opacity: 0.42;
+/* Disabled controls turn neutral instead of fading: a 42%-opacity primary read as a broken blue
+   button, and faded text on a light surface was hard to scan. */
+.button:disabled,
+.button.primary:disabled,
+.button.danger:disabled {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--subtle);
+  opacity: 1;
   cursor: not-allowed;
 }
 
@@ -402,7 +429,7 @@ textarea {
 .button.small {
   height: 25px;
   padding: 0 8px;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
 }
 
 .file-label:not(.primary) {
@@ -433,7 +460,7 @@ textarea {
   border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--ink);
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   transition:
     border-color var(--dur-fast) var(--ease),
     background-color var(--dur-fast) var(--ease),
@@ -516,8 +543,8 @@ input[type="color"]::-webkit-color-swatch-wrapper {
 }
 
 input[type="color"]::-webkit-color-swatch {
-  border: 1px solid rgba(0, 0, 0, 0.14);
-  border-radius: 3px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-2xs);
 }
 
 input[type="range"] {
@@ -533,7 +560,7 @@ input[type="range"] {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   font-weight: 500;
   color: var(--muted);
   min-width: 0;
@@ -550,7 +577,7 @@ input[type="range"] {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--ink-2);
   cursor: pointer;
   user-select: none;
@@ -588,7 +615,7 @@ details > summary {
   gap: 8px;
   cursor: pointer;
   user-select: none;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--ink);
   padding: 6px 0;
@@ -645,7 +672,7 @@ kbd {
   background: var(--surface-2);
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
   line-height: 1;
   white-space: nowrap;
 }
@@ -727,8 +754,7 @@ kbd {
   width: 20px;
   height: 20px;
   border-radius: var(--radius-xs);
-  background: var(--ink);
-  color: var(--bg);
+  overflow: hidden;
 }
 
 .wordmark-text {
@@ -1004,7 +1030,7 @@ kbd {
   top: 8px;
   bottom: 8px;
   width: 2px;
-  border-radius: 0 2px 2px 0;
+  border-radius: 0 var(--radius-2xs) var(--radius-2xs) 0;
   background: var(--accent);
 }
 
@@ -1210,6 +1236,125 @@ details.view-section[open] > summary::before {
   padding: var(--space-1) var(--space-4) var(--space-4);
 }
 
+/* Settings view: a searchable, tabbed page like a desktop settings screen. Rows pair a label and
+   an optional hint with the control below, so the narrow sidebar never squeezes a select. */
+.settings-toolbar {
+  padding: var(--space-2) var(--space-4) 0;
+}
+
+.settings-toolbar input {
+  width: 100%;
+}
+
+.settings-tabs {
+  display: flex;
+  gap: 2px;
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.settings-tab {
+  flex: 1 1 0;
+  height: var(--control-h-sm);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.settings-tab:hover {
+  color: var(--ink);
+}
+
+.settings-tab[aria-selected="true"] {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.settings-empty {
+  padding: var(--space-5) var(--space-4);
+  font-size: var(--fs-sm);
+  text-align: center;
+}
+
+.settings-page {
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.settings-group:first-child {
+  border-top: none;
+}
+
+.settings-group-title {
+  margin: 0;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.settings-subgroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.settings-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.settings-item-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-item-label {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.settings-item-hint {
+  font-size: var(--fs-xs);
+}
+
+.settings-item-control {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.settings-item-control > select,
+.settings-item-control > input {
+  width: 100%;
+}
+
+.settings-version {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.settings-catalogue {
+  margin: 0;
+}
+
 .view-body > .side-section {
   border-top: 1px solid var(--border-subtle);
 }
@@ -1258,7 +1403,10 @@ details.view-section[open] > summary::before {
 /* Explorer tree */
 .tree-node > summary {
   justify-content: flex-start;
-  padding: 0;
+  /* Clear the marker's default padding vertically only: the row class supplies the horizontal inset,
+     and zeroing it put the page count flush against the sidebar border. */
+  padding-top: 0;
+  padding-bottom: 0;
 }
 
 .tree-node > summary::after {
@@ -1320,6 +1468,10 @@ details.tree-node[open] > summary .icon:first-child {
 }
 
 .tree-meta {
+  /* The count never shrinks or wraps: a wrapped "1 / 50" used to spill out of the 24px row and
+     collide with the view header above it. The label before it carries the ellipsis instead. */
+  flex: 0 0 auto;
+  white-space: nowrap;
   color: var(--subtle);
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
@@ -1436,7 +1588,7 @@ details.tree-node[open] > summary .icon:first-child {
   flex: 0 0 auto;
   object-fit: cover;
   border: 1px solid var(--border);
-  border-radius: 2px;
+  border-radius: var(--radius-2xs);
   background: var(--surface-2);
 }
 
@@ -1975,13 +2127,14 @@ details.tree-node[open] > summary .icon:first-child {
   display: none;
 }
 
-/* With the agent docked on a laptop screen the row is narrower than its content; the quick actions
-   drop to icons (label kept for screen readers, full text in the tooltip) instead of scrolling. */
+/* With the agent docked on a laptop screen the row is narrower than its content; the labelled row
+   needs 1136px in every shipped locale, so it drops to icons (label kept for screen readers, full
+   text in the tooltip) below 1140px instead of scrolling actions out behind a hidden scrollbar. */
 .canvas-toolbar {
   container: canvas-toolbar / inline-size;
 }
 
-@container canvas-toolbar (max-width: 860px) {
+@container canvas-toolbar (max-width: 1140px) {
   .tb-label {
     position: absolute;
     width: 1px;
@@ -2236,12 +2389,11 @@ details.tree-node[open] > summary .icon:first-child {
   width: 40px;
   height: 40px;
   border-radius: var(--radius-lg);
-  background: var(--ink);
-  color: var(--bg);
+  overflow: hidden;
 }
 
 .welcome-title {
-  font-size: 20px;
+  font-size: var(--fs-display);
   font-weight: 600;
   letter-spacing: -0.01em;
 }
@@ -2331,7 +2483,7 @@ details.tree-node[open] > summary .icon:first-child {
 .stage {
   position: relative;
   margin: auto;
-  background: #ffffff;
+  background: var(--paper);
   box-shadow: var(--shadow-stage);
   user-select: none;
   line-height: 0;
@@ -2388,39 +2540,39 @@ details.tree-node[open] > summary .icon:first-child {
 .outline {
   position: absolute;
   pointer-events: auto;
-  border: 1px solid rgba(23, 23, 23, 0.28);
-  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--outline-line);
+  background: transparent;
   cursor: move;
   transition: border-color var(--dur-fast) var(--ease);
 }
 
 .outline:hover {
   border-color: var(--ink);
-  background: rgba(37, 128, 245, 0.06);
+  background: var(--accent-wash);
 }
 
 .outline[aria-current] {
   border: 1.5px solid var(--accent);
-  background: rgba(37, 128, 245, 0.08);
+  background: var(--accent-wash-strong);
   z-index: 4;
 }
 
 .outline.multi-selected {
-  border: 1.5px solid #0284c7;
-  background: rgba(2, 132, 199, 0.08);
+  border: 1.5px solid var(--selection-multi);
+  background: var(--selection-wash);
   z-index: 3;
 }
 
 .outline.multi-selected[aria-current] {
   border: 1.5px solid var(--accent);
-  box-shadow: inset 0 0 0 1px #0284c7;
+  box-shadow: inset 0 0 0 1px var(--selection-multi);
   z-index: 5;
 }
 
 .outline.cleanup-region,
 .cleanup-rect {
   border: 1.5px dashed var(--warn);
-  background: rgba(217, 119, 6, 0.12);
+  background: var(--warn-wash);
   pointer-events: none;
   z-index: 6;
 }
@@ -2431,10 +2583,10 @@ details.tree-node[open] > summary .icon:first-child {
   position: absolute;
   width: 9px;
   height: 9px;
-  border-radius: 2px;
-  background: #ffffff;
+  border-radius: var(--radius-2xs);
+  background: var(--handle-ink);
   border: 1.5px solid var(--accent);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  box-shadow: var(--handle-shadow);
   z-index: 8;
   transform: translate(-50%, -50%);
 }
@@ -2463,9 +2615,9 @@ details.tree-node[open] > summary .icon:first-child {
   width: 10px;
   height: 10px;
   border-radius: var(--radius-full);
-  background: #ffffff;
+  background: var(--handle-ink);
   border: 1.5px solid var(--accent);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  box-shadow: var(--handle-shadow);
   transform: translate(-50%, -50%);
   cursor: grab;
   z-index: 8;
@@ -2490,7 +2642,7 @@ details.tree-node[open] > summary .icon:first-child {
 .draft-rect {
   position: absolute;
   border: 1.5px dashed var(--accent);
-  background: rgba(37, 128, 245, 0.12);
+  background: var(--accent-wash-strong);
   pointer-events: none;
   z-index: 9;
 }
@@ -2520,7 +2672,7 @@ details.tree-node[open] > summary .icon:first-child {
   height: 16px;
   border-radius: var(--radius-full);
   border: 1.5px solid var(--accent);
-  box-shadow: 0 0 0 1px #ffffff;
+  box-shadow: 0 0 0 1px var(--handle-ink);
   transform: translate(-50%, -50%);
   pointer-events: none;
   z-index: 10;
@@ -2534,7 +2686,7 @@ details.tree-node[open] > summary .icon:first-child {
   left: var(--split-pos, 50%);
   width: 2px;
   background: var(--action-primary);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.65);
+  box-shadow: 0 0 0 1px var(--split-ring);
   transform: translateX(-50%);
   cursor: ew-resize;
   z-index: 12;
@@ -2556,7 +2708,7 @@ details.tree-node[open] > summary .icon:first-child {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1;
 }
 
@@ -2565,9 +2717,9 @@ details.tree-node[open] > summary .icon:first-child {
   top: 10px;
   padding: 3px 7px;
   border-radius: var(--radius-xs);
-  background: rgba(10, 10, 10, 0.84);
-  color: #ffffff;
-  font-size: 11px;
+  background: var(--scrim);
+  color: var(--scrim-ink);
+  font-size: var(--fs-xs);
   font-weight: 600;
   line-height: 1.2;
   white-space: nowrap;
@@ -2584,10 +2736,10 @@ details.tree-node[open] > summary .icon:first-child {
   transform: translateX(-50%);
   padding: 3px 8px;
   border-radius: var(--radius-xs);
-  background: rgba(10, 10, 10, 0.84);
-  color: #ededed;
+  background: var(--scrim);
+  color: var(--scrim-ink-soft);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
   line-height: 1.25;
   white-space: nowrap;
   pointer-events: none;
@@ -2653,7 +2805,7 @@ details.tree-node[open] > summary .icon:first-child {
   border-radius: var(--radius-full);
   background: var(--surface-selected);
   color: var(--ink-2);
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
   line-height: 16px;
   text-align: center;
   letter-spacing: 0;
@@ -2892,7 +3044,7 @@ details.tree-node[open] > summary .icon:first-child {
   border-radius: var(--radius-xs);
   background: var(--surface-2);
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
 }
 
 .history-entry-move {
@@ -2960,9 +3112,15 @@ button.status-item:hover {
 }
 
 #status-project {
+  /* A flex item cannot ellipsize its own text, so the project name is a block that keeps the status
+     bar's padding and centres one line inside it. */
+  display: block;
+  min-width: 0;
   max-width: 220px;
+  line-height: calc(var(--status-h) - 1px);
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 #status-problems[data-state="error"] svg:first-of-type {
@@ -3019,7 +3177,7 @@ button.status-item:hover {
   border-radius: var(--radius-full);
   background: var(--action-primary);
   color: var(--action-primary-ink);
-  font-size: 9.5px;
+  font-size: var(--fs-2xs);
   font-weight: 600;
   line-height: 14px;
   text-align: center;
@@ -3066,7 +3224,7 @@ button.status-item:hover {
 
 .box-batch-actions .button {
   height: 28px;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
 }
 
 .box-list,
@@ -3119,7 +3277,7 @@ button.status-item:hover {
   background: transparent;
   padding: 2px 0;
   text-align: left;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--ink);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3131,7 +3289,7 @@ button.status-item:hover {
 .stroke-list li .button {
   height: 22px;
   padding: 0 6px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 
 .multi-select-panel {
@@ -3153,7 +3311,7 @@ button.status-item:hover {
 .align-grid .button {
   height: 26px;
   padding: 0 4px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 
 .box-quick-actions {
@@ -3165,7 +3323,7 @@ button.status-item:hover {
 .box-quick-actions .button {
   height: 26px;
   padding: 0 6px;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
 }
 
 #inspector-empty {
@@ -3174,7 +3332,7 @@ button.status-item:hover {
   border-radius: var(--radius-sm);
   background: var(--surface-2);
   text-align: center;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--muted);
 }
 
@@ -3190,7 +3348,7 @@ button.status-item:hover {
 }
 
 .prop-group > summary {
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--ink);
   padding: 6px 0;
@@ -3342,7 +3500,7 @@ button.status-item:hover {
   grid-row: 1;
   height: 24px;
   padding: 0 6px;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   font-weight: 500;
   border-color: transparent;
   background: transparent;
@@ -3369,7 +3527,7 @@ button.status-item:hover {
   border-radius: var(--radius-xs);
   background: transparent;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -3422,7 +3580,7 @@ button.status-item:hover {
   background: transparent;
   padding: 2px 0;
   text-align: left;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--ink);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3437,7 +3595,7 @@ button.status-item:hover {
   border-radius: var(--radius-xs);
   background: var(--surface);
   color: var(--ink-2);
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
   cursor: pointer;
 }
 
@@ -3449,14 +3607,14 @@ button.status-item:hover {
 .stroke-layer {
   flex: 1 0 100%;
   height: 26px;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   margin-top: 2px;
 }
 
 .layer-empty {
   padding: 10px;
   text-align: center;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--muted);
 }
 
@@ -3470,7 +3628,7 @@ button.status-item:hover {
 .export-format-grid .button {
   height: 28px;
   padding: 0 6px;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
 }
 
 /* ==========================================================================
@@ -3525,7 +3683,7 @@ button.status-item:hover {
 }
 
 .chat-header h2 {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   letter-spacing: -0.01em;
   white-space: nowrap;
@@ -3542,7 +3700,7 @@ button.status-item:hover {
   background: var(--surface-2);
   color: var(--ink-2);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--fs-2xs);
   font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
@@ -3561,7 +3719,7 @@ button.status-item:hover {
 .chat-header-actions .button {
   height: 25px;
   padding: 0 7px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 
 .chat-controls { flex: 0 0 auto; min-width: 0; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--surface); }
@@ -3601,7 +3759,7 @@ button.status-item:hover {
 
 .usage-model-name {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--ink);
   word-break: break-all;
@@ -3639,7 +3797,7 @@ button.status-item:hover {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
 }
 
 .chat-replay-item:hover {
@@ -3668,7 +3826,7 @@ button.status-item:hover {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
 }
 
 .chat-replay-turn {
@@ -3702,7 +3860,7 @@ button.status-item:hover {
   flex-wrap: wrap;
   align-items: center;
   gap: 5px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 
 .chat-replay-tool[data-state="error"] {
@@ -3716,7 +3874,7 @@ button.status-item:hover {
   background: var(--surface-2);
   border: 1px solid var(--border);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--fs-2xs);
   color: var(--muted);
 }
 
@@ -3725,7 +3883,7 @@ button.status-item:hover {
 .chat-replay-step,
 .chat-replay-end {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
@@ -3736,7 +3894,7 @@ button.status-item:hover {
   border-radius: var(--radius-xs);
   background: var(--surface);
   border: 1px solid var(--border);
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
   overflow-x: auto;
   white-space: pre-wrap;
 }
@@ -3747,7 +3905,7 @@ button.status-item:hover {
   background: var(--warn-bg);
   border: 1px solid var(--warn-border);
   color: var(--warn);
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 
 /* Chat Log & Messages */
@@ -3793,14 +3951,14 @@ button.status-item:hover {
   border-left: 2px solid var(--border-strong);
   background: var(--surface-2);
   border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
-  font-size: 11.5px;
+  font-size: var(--fs-xs);
   color: var(--muted);
 }
 
 .chat-thought > summary,
 .chat-thinking > summary {
   padding: 2px 0;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 500;
   color: var(--muted);
 }
@@ -3817,14 +3975,14 @@ button.status-item:hover {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .chat-context-meter,
 .chat-usage,
 .chat-stats {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
   font-variant-numeric: tabular-nums;
   color: var(--subtle);
 }
@@ -3859,14 +4017,14 @@ button.status-item:hover {
 }
 
 .library-header h1 {
-  font-size: 18px;
+  font-size: var(--fs-heading);
   font-weight: 600;
   letter-spacing: -0.025em;
   margin-bottom: 4px;
 }
 
 .library-lead {
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   color: var(--muted);
 }
 
@@ -3898,7 +4056,7 @@ button.status-item:hover {
 }
 
 .library-subhead {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -3993,7 +4151,7 @@ button.status-item:hover {
 }
 
 .reader-tools h2 {
-  font-size: 13.5px;
+  font-size: var(--fs-md);
   font-weight: 600;
   margin-right: auto;
 }
@@ -4002,7 +4160,7 @@ button.status-item:hover {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--muted);
 }
 
@@ -4026,7 +4184,7 @@ button.status-item:hover {
   display: block;
   width: 100%;
   height: auto;
-  background: #ffffff;
+  background: var(--paper);
   box-shadow: var(--shadow-stage);
 }
 
@@ -4060,7 +4218,7 @@ button.status-item:hover {
 }
 
 .notifications-header h2 {
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   font-weight: 600;
 }
 
@@ -4102,7 +4260,7 @@ button.status-item:hover {
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 600;
 }
 
@@ -4115,7 +4273,7 @@ button.status-item:hover {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   flex: 0 0 auto;
 }
 
@@ -4130,7 +4288,7 @@ button.status-item:hover {
 .notif-time {
   margin-left: auto;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
   font-weight: 400;
   color: var(--subtle);
   font-variant-numeric: tabular-nums;
@@ -4146,7 +4304,7 @@ button.status-item:hover {
 .notif-actions .button {
   height: 24px;
   padding: 0 8px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 
 /* Toast Stack */
@@ -4179,7 +4337,7 @@ body:has(#chat-panel:not([hidden])) .toast-container {
   background: var(--surface);
   color: var(--ink);
   box-shadow: var(--shadow-md);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.45;
 }
 
@@ -4193,7 +4351,7 @@ body:has(#chat-panel:not([hidden])) .toast-container {
 .toast-error { border-left-color: var(--danger); }
 
 .toast-icon {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.4;
   flex: 0 0 auto;
 }
@@ -4267,24 +4425,25 @@ dialog > form[method="dialog"]:only-of-type:not(:first-child) {
 }
 
 dialog h2 {
-  font-size: 15px;
+  font-size: var(--fs-title);
   font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--ink);
 }
 
 dialog h3 {
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--ink);
 }
 
-dialog > .form-actions:last-child,
-#zip-dialog form .form-actions {
+/* Every dialog closes on an action row: right-aligned, separated by a rule, whether the row sits
+   directly in the dialog or inside its <form>. */
+dialog .form-actions:last-child {
   justify-content: flex-end;
-  padding-top: 10px;
-  border-top: 1px solid var(--border);
+  padding-top: var(--space-3);
   margin-top: 2px;
+  border-top: 1px solid var(--border);
 }
 
 .dialog-group {
@@ -4328,7 +4487,7 @@ dialog > .form-actions:last-child,
   display: flex;
   flex-direction: column;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .qa-finding.qa-error {
@@ -4349,7 +4508,7 @@ dialog > .form-actions:last-child,
 .qa-controls .button {
   height: 25px;
   padding: 0 8px;
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 
 /* OCR Review & Preview Dialogs */
@@ -4381,7 +4540,7 @@ dialog > .form-actions:last-child,
   height: auto;
   border-radius: var(--radius-xs);
   border: 1px solid var(--border);
-  background: #ffffff;
+  background: var(--paper);
 }
 
 /* Style Guide Dialog */
@@ -4415,7 +4574,7 @@ dialog > .form-actions:last-child,
   gap: 16px;
   padding: 7px 12px;
   border-bottom: 1px solid var(--border-subtle);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .shortcuts-list > div:last-child {
@@ -4432,7 +4591,7 @@ dialog > .form-actions:last-child,
   background: var(--surface-2);
   color: var(--ink);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 500;
   white-space: nowrap;
   flex: 0 0 auto;
@@ -4452,7 +4611,7 @@ dialog > .form-actions:last-child,
   border-radius: var(--radius-sm);
   background: var(--surface-2);
   font-family: var(--font-sans);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.55;
   white-space: pre-wrap;
   max-height: 220px;
@@ -4496,6 +4655,11 @@ dialog > .form-actions:last-child,
 @media (max-width: 1180px) {
   .command-center-kbd,
   .titlebar-button-text {
+    display: none;
+  }
+  /* The measurements repeat what the properties pane and the canvas already show; the project, page,
+     message and notification bell are the items that must survive on a laptop-width window. */
+  .status-meta {
     display: none;
   }
 }
@@ -4611,7 +4775,8 @@ dialog > .form-actions:last-child,
 }
 
 #comic-page-form,
-#page-tone-form {
+#page-tone-form:not([hidden]),
+#page-tone-progress:not([hidden]) {
   display: grid;
   gap: 12px;
 }
@@ -4619,4 +4784,37 @@ dialog > .form-actions:last-child,
 #comic-page-preview,
 #page-tone-preview {
   justify-self: center;
+}
+
+.wordmark-mark img,
+.welcome-mark img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+#page-tone-form:not([hidden]),
+#page-tone-progress:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.tone-fields {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3);
+  min-width: 0;
+}
+
+.tone-fields:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: var(--space-3);
+}
+
+.tone-fields legend {
+  color: var(--muted);
+  padding-inline: var(--space-1);
 }

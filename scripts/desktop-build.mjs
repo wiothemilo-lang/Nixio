@@ -34,11 +34,12 @@ if (mode === "app") {
     executableName: "Nixio",
     platform,
     arch,
+    icon: path.join(root, "desktop/assets/icon"),
     ...(platform === "darwin" ? macPackagerOptions() : {}),
     asar: true,
     overwrite: true,
     out: path.join(root, "desktop-dist"),
-    extraResource: [worker],
+    extraResource: [worker, ...(platform === "win32" ? [path.join(root, "desktop/assets/icon.ico")] : [])],
     ignore: /^(\/(?:node_modules|native|scripts|src|test|desktop-dist|release-dist|release-stage|release-verify|artifacts|\.git)(?:\/|$)|\/(?:package-lock\.json|index\.html|vite\.config\.js|.*\.md)$)/,
   })
   paths.forEach((location) => console.log(location))

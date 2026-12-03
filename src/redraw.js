@@ -164,7 +164,7 @@ export function redrawLayout(page, { cancellable = true } = {}) {
   if (cached?.cancellable && cached.pending) cached.superseded = true
   // Schedule native samples serially and keep the initial canvas paint independent of native I/O.
   const layout = { signature, patches: [], pending: null, cancellable, superseded: false }
-  if (globalThis.khungThoaiDesktop) {
+  if (globalThis.khungThoaiDesktop || (typeof Worker !== "undefined" && masks.some((mask) => mask.cleanupFeather || mask.cleanupStrokes?.some((stroke) => stroke.wand)))) {
     const task = desktopQueue.then(async () => {
       try {
         for (const [index, rectangle] of rectangles.entries()) {

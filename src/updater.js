@@ -1,102 +1,62 @@
-export const APP_VERSION = "1.4.1"
-export const REPO_SLUG = "wiothemilo-lang/Nixio"
-export const RELEASES_API_URL = `https://api.github.com/repos/${REPO_SLUG}/releases/latest`
-export const RELEASES_PAGE_URL = `https://github.com/${REPO_SLUG}/releases`
+import {
+  APP_VERSION,
+  RELEASES_API_URL,
+  RELEASES_PAGE_URL,
+  REPO_SLUG,
+  compareSemver,
+  isCoreAsset,
+  isInstallerAsset,
+  normalizeReleasePayload as normalizeRelease,
+  parseSemver,
+} from "../desktop/updater-core.mjs"
+
+export {
+  APP_VERSION,
+  RELEASES_API_URL,
+  RELEASES_PAGE_URL,
+  REPO_SLUG,
+  compareSemver,
+  isCoreAsset,
+  isInstallerAsset,
+  parseSemver,
+}
 
 const STORAGE_KEY = "khung-thoai-update-state"
 const CHECK_COOLDOWN_MS = 24 * 60 * 60 * 1000
 
-export function parseSemver(raw) {
-  const cleaned = String(raw || "").trim().replace(/^v/i, "")
-  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(cleaned)
-  if (!match) return null
-  return {
-    major: Number(match[1]),
-    minor: Number(match[2]),
-    patch: Number(match[3]),
-    prerelease: match[4] ? match[4].split(".").filter(Boolean) : [],
-  }
-}
-
-export function compareSemver(a, b) {
-  const va = typeof a === "string" ? parseSemver(a) : a
-  const vb = typeof b === "string" ? parseSemver(b) : b
-  if (!va || !vb) return 0
-  if (va.major !== vb.major) return va.major > vb.major ? 1 : -1
-  if (va.minor !== vb.minor) return va.minor > vb.minor ? 1 : -1
-  if (va.patch !== vb.patch) return va.patch > vb.patch ? 1 : -1
-  const pa = va.prerelease
-  const pb = vb.prerelease
-  if (!pa.length && !pb.length) return 0
-  if (!pa.length) return 1
-  if (!pb.length) return -1
-  const len = Math.max(pa.length, pb.length)
-  for (let i = 0; i < len; i++) {
-    if (i >= pa.length) return -1
-    if (i >= pb.length) return 1
-    const ia = pa[i]
-    const ib = pb[i]
-    if (ia === ib) continue
-    const na = /^\d+$/.test(ia) ? Number(ia) : null
-    const nb = /^\d+$/.test(ib) ? Number(ib) : null
-    if (na !== null && nb !== null) return na > nb ? 1 : -1
-    if (na !== null) return -1
-    if (nb !== null) return 1
-    return ia > ib ? 1 : -1
-  }
-  return 0
-}
-
-function safeGitHubUrl(rawUrl, fallback = RELEASES_PAGE_URL) {
-  try {
-    const parsed = new URL(String(rawUrl || "").trim())
-    if (parsed.protocol !== "https:") return fallback
-    const host = parsed.hostname.toLowerCase()
-    if (host === "github.com" || host.endsWith(".github.com") || host.endsWith(".githubusercontent.com")) {
-      return parsed.toString()
-    }
-  } catch {
-    // Fall back to releases page.
-  }
-  return fallback
-}
-
+// The browser cannot install a core package, so the web build hides those assets instead of
+// offering a download that does nothing there. The desktop bridge result is already normalised
+// by main, which keeps them for the in-app update.
 export function normalizeReleasePayload(payload, currentVersion = APP_VERSION) {
-  const tagName = String(payload?.tag_name || "").trim()
-  const parsedLatest = parseSemver(tagName)
-  const latestVersion = parsedLatest
-    ? `${parsedLatest.major}.${parsedLatest.minor}.${parsedLatest.patch}${parsedLatest.prerelease.length ? "-" + parsedLatest.prerelease.join(".") : ""}`
-    : tagName.replace(/^v/i, "")
-  const parsedCurrent = parseSemver(currentVersion)
-  const hasUpdate = Boolean(parsedLatest && parsedCurrent && compareSemver(parsedLatest, parsedCurrent) > 0)
-  const rawBody = String(payload?.body || "").trim()
-  const notes = rawBody.length > 4000 ? rawBody.slice(0, 4000) + "…" : rawBody
-  const assets = Array.isArray(payload?.assets)
-    ? payload.assets
-      .filter((asset) => asset && typeof asset.name === "string" && asset.browser_download_url)
-      .slice(0, 12)
-      .map((asset) => ({
-        name: asset.name.slice(0, 180),
-        size: Number(asset.size) || 0,
-        downloadUrl: safeGitHubUrl(asset.browser_download_url, RELEASES_PAGE_URL),
-      }))
-    : []
-
+  const normalized = normalizeRelease(payload, currentVersion)
   return {
-    ok: true,
-    currentVersion: String(currentVersion || APP_VERSION),
-    latestVersion: latestVersion || String(currentVersion || APP_VERSION),
-    hasUpdate,
+    ...normalized,
     release: {
-      tagName,
-      name: String(payload?.name || tagName || latestVersion).slice(0, 200),
-      url: safeGitHubUrl(payload?.html_url, RELEASES_PAGE_URL),
-      publishedAt: typeof payload?.published_at === "string" ? payload.published_at : "",
-      notes,
-      assets,
+      ...normalized.release,
+      assets: normalized.release.assets.filter((asset) => !isCoreAsset(asset.name)),
     },
-    checkedAt: new Date().toISOString(),
   }
+}
+
+// Main decides which release assets passed platform and signature checks. Presentation only
+// chooses among that allowlist, so a visible button can never authorize an unverified core.
+export function updateOptions(result, desktopBridge) {
+  if (!result?.ok || !result.hasUpdate) {
+    return { core: null, installers: [], reason: result?.ok ? null : "checkOffline" }
+  }
+  const assets = Array.isArray(result.release?.assets) ? result.release.assets : []
+  const verified = new Set(result.verifiedPackages ?? [])
+  const canStage = typeof desktopBridge?.stageUpdate === "function"
+  const canApply = canStage && typeof desktopBridge?.applyUpdate === "function" && result.coreUpdateSupported !== false
+  const core = canApply && !result.coreUpdateFailed && !result.coreUnverified ? assets.find((asset) => isCoreAsset(asset.name) && verified.has(asset.name)) ?? null : null
+  const installers = assets.filter((asset) => isInstallerAsset(asset.name) && (!canStage || verified.has(asset.name)))
+  let reason = "lightweightHint"
+  if (!desktopBridge) reason = "coreDesktopOnly"
+  else if (!canApply) reason = "coreUnsupported"
+  else if (result.coreUpdateFailed) reason = "coreUpdateFailed"
+  else if (result.coreUnverified) reason = "coreUnverified"
+  else if (!core) reason = "coreUnavailable"
+  return { core, installers, reason }
 }
 
 export function readUpdatePrefs(storage = globalThis.localStorage) {
@@ -155,7 +115,10 @@ export async function checkAppUpdate({
   apiUrl = RELEASES_API_URL,
 } = {}) {
   const prefs = readUpdatePrefs(storage)
-  if (!force && prefs.lastCheckedAt && now - prefs.lastCheckedAt < cooldownMs) {
+  // A timestamp in the future (clock moved back, restored storage) must not hold the cooldown until
+  // the machine catches up. Main keeps the same rule for its own timestamp.
+  const elapsed = now - prefs.lastCheckedAt
+  if (!force && prefs.lastCheckedAt && elapsed >= 0 && elapsed < cooldownMs) {
     return { ok: true, skipped: true, reason: "cooldown", currentVersion: currentVersion || APP_VERSION, hasUpdate: false }
   }
 
@@ -164,7 +127,7 @@ export async function checkAppUpdate({
 
   if (desktopBridge?.checkUpdate) {
     try {
-      result = await desktopBridge.checkUpdate()
+      result = await desktopBridge.checkUpdate(force)
       if (result?.currentVersion) version = result.currentVersion
     } catch (error) {
       return {

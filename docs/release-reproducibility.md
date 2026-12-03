@@ -26,10 +26,14 @@ Chạy tay:
 
 ```sh
 npm run desktop:package -- linux-x64          # cần desktop-dist/ sẵn có
-node scripts/verify-release-repro.mjs linux-x64 1.4.1          # chỉ so packaging
-node scripts/verify-release-repro.mjs linux-x64 1.4.1 --app    # build app 2 lần + package 2 lần
+node scripts/verify-release-repro.mjs linux-x64 1.4.3          # chỉ so packaging
+node scripts/verify-release-repro.mjs linux-x64 1.4.3 --app    # build app 2 lần + package 2 lần
 SOURCE_DATE_EPOCH=1700000000 node scripts/package-release.mjs linux-x64
 ```
+
+Khi phân phối qua GitHub Releases, updater Desktop sử dụng thuộc tính `digest` và `size` của tài sản đúng release để kiểm tra gói đã tải. `SHA256SUMS.txt` vẫn được công bố để kiểm tra tải thủ công.
+
+Với bản ổn định trùng phiên bản nguồn, mỗi nền tảng/kiến trúc cũng xuất gói `.nxupdate` định danh đúng phiên bản Electron của bản đóng gói. Gói ghi manifest UTF-8 và hai tệp `app.asar` và worker C# theo thứ tự cố định, với độ dài và SHA-256 cho từng tệp. Không chép Electron, OCR đi kèm, timestamp hoặc đường dẫn máy build vào gói. Gói được đưa vào `SHA256SUMS.txt` và bộ đối chiếu Linux. Khi thay Electron hoặc định dạng gói lõi, chọn gói cài đặt đầy đủ. Tăng định danh định dạng trong tên gói nếu bootstrap cũ không đọc được định dạng mới.
 
 ## Phần còn chưa tái lập (và lý do)
 
@@ -41,3 +45,20 @@ SOURCE_DATE_EPOCH=1700000000 node scripts/package-release.mjs linux-x64
 - **asar**: thứ tự entry trong archive do `@electron/packager`/`asar` quyết định theo thứ tự duyệt file; chưa có sort tường minh.
 - **Native worker**: `PublishSingleFile`+`PublishTrimmed` deterministic khi cùng SDK + `ContinuousIntegrationBuild`, nhưng đổi RID hoặc SDK vẫn đổi byte (kỳ vọng đúng).
 - Gate so sánh **hai lần build trong cùng một job** (cùng toolchain resolve một lần); chưa so chéo digest giữa các job CI độc lập.
+
+## Chữ ký gói cập nhật nhẹ
+
+Mỗi `.nxupdate` phải được ký Ed25519 trước khi publish. Khoá công khai đã commit ở `desktop/release-key.pub` (SPKI DER, base64); khoá riêng nằm ở repo secret `NXUPDATE_SIGNING_KEY` (PKCS#8 DER base64 hoặc PEM).
+
+```sh
+node scripts/sign-release.mjs --keygen          # in ra cặp khoá mới
+node scripts/sign-release.mjs release-assets    # đọc NXUPDATE_SIGNING_KEY rồi ghi <gói>.sig
+```
+
+Chữ ký phủ đúng bộ `{version, platform, arch, electron, sha256}` mà manifest gói cưỡng chế, và được ghi thành asset cạnh gói nên nằm trong `SHA256SUMS.txt`. Job `publish` chạy bước ký trước khi sinh `SHA256SUMS.txt`; thiếu secret thì release vẫn publish nhưng ghi cảnh báo, và app chỉ tải gói cài đặt cho tới khi có bản được ký. Đổi khoá thì commit khoá mới: máy đang chạy bản cũ vẫn dùng khoá cũ trong asar của nó cho tới lần cập nhật kế tiếp.
+
+## Icon ứng dụng
+
+Ảnh gốc được giữ ở `desktop/assets/icon-source.png`. Chạy `node scripts/build-icons.mjs` với ImageMagick để tạo PNG 512 px cho Linux, ICO nhiều kích thước cho Windows, ICNS đến 1024 px cho macOS và PNG 256 px cho giao diện. Các tệp tạo sẵn được commit để CI đóng gói không cần ImageMagick. Packager nhúng icon vào executable/bundle, main dùng PNG cho cửa sổ và các gói Linux cài PNG vào hicolor/512x512.
+
+Phiên bản cập nhật tuân theo thứ tự SemVer cho cả số thử nghiệm dài vượt độ chính xác của JavaScript Number. Tag chứa build metadata được đối chiếu theo phiên bản đã chuẩn hóa, chấp nhận URL tải có dấu cộng được mã hóa. Manifest JSON rỗng bị từ chối bằng lỗi toàn vẹn trước khi ký hoặc staging.

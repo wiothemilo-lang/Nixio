@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { randomUUID } from "node:crypto"
@@ -47,4 +47,67 @@ test("a project without a catalogue entry reports no title, so its file name sur
   assert.equal(await library.title(id), null, "an empty title is no title")
   await library.update(id, { title: "  Chapter 3  " })
   assert.equal(await library.title(id), "Chapter 3")
+})
+
+test("an update backup becomes restorable only after a complete matching readback", async (t) => {
+  const folder = await mkdtemp(path.join(os.tmpdir(), "nixio-update-files-"))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const bytes = Buffer.from("KHUNGTHOAI\n project bytes for testing")
+  let target
+  let chunks
+  let corrupt = true
+  const files = new ProjectFiles({ call: async (operation, options, data) => {
+    if (operation === "fileBegin") {
+      target = options.path
+      chunks = []
+    }
+    if (operation === "fileAppend") chunks.push(data)
+    if (operation === "fileCommit") {
+      const actual = corrupt ? Buffer.alloc(bytes.length) : Buffer.concat(chunks)
+      await writeFile(target, actual)
+    }
+    return { result: { id: "native-id" } }
+  } }, folder)
+  const bad = await files.begin("update-backup", "Draft", files.activeId, bytes.length)
+  await files.write(bad.id, "fileAppend", {}, bytes)
+  await assert.rejects(files.write(bad.id, "fileCommit"), { message: "updateBackupFailed" })
+  assert.deepEqual(await files.catalog.snapshots(files.activeId), [])
+  assert.equal(await files.updateBackupReady(bad.id), false)
+
+  corrupt = false
+  const good = await files.begin("update-backup", "Draft", files.activeId, bytes.length)
+  await files.write(good.id, "fileAppend", {}, bytes)
+  await assert.rejects(files.write(good.id, "fileAppend", {}, bytes), { message: "updateBackupFailed" })
+  assert.equal(await files.updateBackupReady(good.id), false)
+  const update = await files.begin("update-backup", "Draft", files.activeId, bytes.length)
+  await files.write(update.id, "fileAppend", {}, bytes)
+  assert.deepEqual(await files.write(update.id, "fileCommit"), { backupId: update.id })
+  assert.equal(await files.updateBackupReady(update.id), true)
+  const [snapshot] = await files.catalog.snapshots(files.activeId)
+  assert.equal(snapshot.kind, "update")
+  assert.deepEqual(await files.updateBackupReference(update.id), { projectId: files.activeId, snapshotId: snapshot.id })
+  assert.deepEqual(await readFile(await files.catalog.resolve(files.activeId, snapshot.id)), bytes)
+  const backupFile = await files.catalog.resolve(files.activeId, snapshot.id)
+  await writeFile(backupFile, Buffer.alloc(bytes.length))
+  assert.equal(await files.updateBackupReady(update.id), false, "same-sized damage must block the update")
+  assert.equal(await files.updateBackupReference(update.id), null)
+  await writeFile(backupFile, bytes)
+  assert.equal(await files.updateBackupReady(update.id), true)
+  await files.activate(randomUUID())
+  assert.equal(await files.updateBackupReady(update.id), false)
+  assert.equal(await files.updateBackupReference(update.id), null)
+})
+
+test("opening a sibling project backup creates a recovery session", async (t) => {
+  const folder = await mkdtemp(path.join(os.tmpdir(), "nixio-sibling-backup-"))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const { library, files } = await shell(folder)
+  const id = randomUUID()
+  const file = path.join(folder, "chapter.khungthoai")
+  await library.update(id, { title: "Chapter", path: file })
+  await writeFile(file + ".bak", "previous project")
+  const reopened = await files.open({ projectId: id, backup: true })
+  assert.equal(reopened.recovery, true)
+  assert.equal(reopened.name, "chapter.khungthoai.bak")
+  assert.equal(reopened.title, "Chapter")
 })

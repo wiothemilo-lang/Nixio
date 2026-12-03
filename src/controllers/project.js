@@ -47,6 +47,7 @@ export function setupProjects({
   render,
   checkpoint,
   status,
+  t = (key) => key,
   projectBusy,
   hasGesture,
   onCapabilities,
@@ -141,18 +142,13 @@ export function setupProjects({
       if (nativeReady) {
         state.savingProject = true
         renderPages()
-        if (
-          !(await saveDesktopProject(
-            file,
-            "project",
-            name + projectExtension,
-            state.projectId,
-          ))
-        ) {
+        const saved = await saveDesktopProject(file, "project", name + projectExtension, state.projectId)
+        if (!saved) {
           status("Đã hủy lưu dự án.", true)
           return false
         }
-        status("Đã lưu dự án vào máy.")
+        const backupKept = saved.backup === "kept"
+        status(backupKept ? t("update.backupKept") : "Đã lưu dự án vào máy.", backupKept)
         diskRevision = snapshotRevision
         lastSaveReminderRev = snapshotRevision
         refreshDirty()
@@ -160,9 +156,9 @@ export function setupProjects({
         // session says nothing about a diverging snapshot elsewhere.
         await refreshWebRecovery()
         notify?.({
-          kind: "success",
+          kind: backupKept ? "info" : "success",
           title: "Đã lưu dự án",
-          message: `${name}${projectExtension} đã được lưu an toàn.`,
+          message: backupKept ? t("update.backupKept") : `${name}${projectExtension} đã được lưu an toàn.`,
           key: "project-save",
         })
         return true
@@ -209,7 +205,7 @@ export function setupProjects({
   }
 
   async function loadProject(file) {
-    if (!file || projectBusy()) return
+    if (!file || projectBusy()) return false
     const loaded = []
     state.openingProject = true
     renderPages()
@@ -270,7 +266,7 @@ export function setupProjects({
         )
       ) {
         status("Đã hủy mở dự án.")
-        return
+        return false
       }
       const projectId =
         project.projectId ?? file.projectId ?? crypto.randomUUID()
@@ -311,12 +307,14 @@ export function setupProjects({
       selectPage(loaded[project.currentPage])
       onProjectSwitch?.()
       status(`Đã mở dự án với ${loaded.length} trang.`)
+      return true
     } catch (error) {
       status("Không mở được dự án. " + error.message, true)
+      return false
     } finally {
-      if (file.nativeOpenId) await desktop.projectDiscardOpen(file.nativeOpenId)
-      releaseUnusedImages()
+      if (file.nativeOpenId) await desktop.projectDiscardOpen(file.nativeOpenId).catch(() => {})
       state.openingProject = false
+      releaseUnusedImages()
       renderPages()
     }
   }
@@ -330,11 +328,12 @@ export function setupProjects({
       file = await openDesktopProject(mode)
     } catch (error) {
       status("Không mở được dự án. " + error.message, true)
+      return false
     } finally {
       state.openingProject = false
       renderPages()
     }
-    if (file) await loadProject(file)
+    return file ? loadProject(file) : false
   }
   byId("recover-project").onclick = async () => {
     const info = await desktop.projectStatus()
@@ -397,13 +396,27 @@ export function setupProjects({
           }
           section.append(open)
         }
+        if (project.backup) {
+          const restore = document.createElement("button")
+          restore.className = "button"
+          restore.textContent = t("update.restoreDiskBackup")
+          restore.disabled = busy
+          if (busy) restore.title = busyReason
+          restore.onclick = () => {
+            byId("project-library").close()
+            openNativeProject({ projectId: project.id, backup: true })
+          }
+          section.append(restore)
+        }
         for (const snapshot of project.snapshots) {
           const restore = document.createElement("button")
           restore.className = "button"
           restore.disabled = busy
           if (busy) restore.title = busyReason
-          restore.textContent =
-            "Khôi phục " + new Date(snapshot.updatedAt).toLocaleString(dateLocale(locale()))
+          const date = new Date(snapshot.updatedAt).toLocaleString(dateLocale(locale()))
+          restore.textContent = snapshot.kind === "update"
+            ? t("update.restoreBackup", { date })
+            : "Khôi phục " + date
           // The label is a locale time, which is ambiguous within a second; the id names the exact
           // revision the button opens, for the recovery smoke test and for assistive tooling.
           restore.dataset.snapshotId = snapshot.id
@@ -704,6 +717,7 @@ export function setupProjects({
       autosaving = false
     }
   }
+  let nativeStartup
   if (desktop?.native) {
     byId("local-processing").hidden = false
     // Nixio #107: the line changes once the worker answers, so it is a live region; an OCR error
@@ -715,7 +729,7 @@ export function setupProjects({
       element.textContent = text
     }
     setNativeStatus("Đang kiểm tra worker C#…")
-    nativeCapabilities()
+    nativeStartup = nativeCapabilities()
       .then(async (capabilities) => {
         nativeReady = Boolean(capabilities)
         const nativeLanguages = capabilities?.languages ?? []
@@ -1020,6 +1034,31 @@ export function setupProjects({
     return false
   }
 
+  async function resumeAfterUpdate(reference) {
+    await nativeStartup
+    if (!nativeReady || !(await openNativeProject(reference))) throw new Error("updateBackupFailed")
+  }
+
+  async function createUpdateBackup() {
+    if (projectBusy() || hasGesture()) throw new Error("updateBusy")
+    commitLiveForm?.()
+    if (!(await waitForWrites()) || projectBusy() || hasGesture()) throw new Error("updateBusy")
+    if (!nativeReady) throw new Error("updateBackupFailed")
+    commitLiveForm?.()
+    const snapshot = { revision, generation, projectId: state.projectId }
+    state.savingProject = true
+    renderPages()
+    try {
+      const result = await saveDesktopProject(projectBlob(), "update-backup", displayName() + projectExtension, snapshot.projectId)
+      if (!result?.backupId || !isCurrentSession(snapshot) || revision !== snapshot.revision) throw new Error("updateBackupFailed")
+      // This copy is independently verified. It does not change the file's manual-save status.
+      return result.backupId
+    } finally {
+      state.savingProject = false
+      renderPages()
+    }
+  }
+
   async function requestClose() {
     if (closing) return
     closing = true
@@ -1053,6 +1092,8 @@ export function setupProjects({
 
   return {
     projectInfo,
+    createUpdateBackup,
+    resumeAfterUpdate,
     changed() {
       revision++
       refreshDirty()

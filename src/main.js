@@ -1,9 +1,10 @@
 import { drawComicPage } from "./comic-page.js"
-import { applyPageTone } from "./page-tone.js"
+import { setupPageTone } from "./controllers/page-tone.js"
 import { normalizeEffort } from "./reasoning-effort.js"
 import { autoFitBox, clamp, drawPage, makeBox, scanSourceImage, textOverflows } from "./canvas.js"
 import { filenameStem, groupDialogue, isImageFile, readDialogueFile, saveFile } from "./io.js"
-import { isPsdFile, psdHeader, readPsdPage } from "./psd-import.js"
+import { readPsdPageAsync } from "./image-processing.js"
+import { isPsdFile, psdHeader } from "./psd-import.js"
 import { setupLibrary } from "./library.js"
 import { matchDialogue, overlapScore, toCoordinates, toRectangle } from "./placement.js"
 import { cleanupFeatherLimit, projectPageLimit as pageLimit, projectSettingIds, projectStyle } from "./project.js"
@@ -59,6 +60,8 @@ import {
   checkAppUpdate,
   dismissUpdateVersion,
   formatBytes,
+  isCoreAsset,
+  updateOptions,
   openExternalUrl,
 } from "./updater.js"
 
@@ -84,6 +87,7 @@ import { CREDENTIAL_SETTINGS_CODES, migrateLegacyCredentials } from "./credentia
 import { createUsageLedger } from "./token-accounting.js"
 import { setupCommandPalette } from "./controllers/command-palette.js"
 import { setupSettingsModels } from "./controllers/settings-models.js"
+import { setupSettings } from "./controllers/settings.js"
 import { buildNixioCommands, nixioCommandContext } from "./nixio-commands.js"
 
 const history = new EditHistory()
@@ -868,6 +872,8 @@ function refreshModelUi() {
 // The settings screen's model catalogue (src/controllers/settings-models.js); the composer reads it
 // through `readModelChoices` once both controllers exist.
 let settingsModels = null
+// The settings view shell (src/controllers/settings.js): tabs, filter, About version.
+let settingsView = null
 function syncTranslationActions() {
   const settings = translation.settings()
   byId("resume-translation").disabled = projectBusy() || !resumePending(state.pages, settings)
@@ -1950,8 +1956,7 @@ async function openImage(file) {
 async function openPsdPage(file) {
   const bytes = new Uint8Array(await file.arrayBuffer())
   psdHeader(bytes)
-  const { readPsd } = await import("ag-psd")
-  const { width, height, imageData, boxes, textBaked } = readPsdPage(bytes, { readPsd })
+  const { width, height, imageData, boxes, textBaked } = await readPsdPageAsync(bytes)
   const canvas = document.createElement("canvas")
   canvas.width = width
   canvas.height = height
@@ -2069,54 +2074,11 @@ comicPageForm.onsubmit = async (event) => {
   }
 }
 
-const pageToneDialog = byId("page-tone-dialog")
-const pageToneMode = byId("page-tone-mode")
-let toneSource = null
-function drawToneImage(canvas, image, maximumEdge = Infinity) {
-  const scale = Math.min(1, maximumEdge / Math.max(image.naturalWidth, image.naturalHeight))
-  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale))
-  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale))
-  const context = canvas.getContext("2d", { willReadFrequently: true })
-  context.drawImage(image, 0, 0, canvas.width, canvas.height)
-  const pixels = context.getImageData(0, 0, canvas.width, canvas.height)
-  applyPageTone(pixels.data, pageToneMode.value)
-  context.putImageData(pixels, 0, 0)
-}
-function previewPageTone() {
-  if (toneSource) drawToneImage(byId("page-tone-preview"), toneSource.image, 480)
-}
-byId("open-page-tone").onclick = () => {
-  const page = selectedPage()
-  if (!page || projectBusy()) return
-  toneSource = page
-  previewPageTone()
-  pageToneDialog.showModal()
-}
-byId("close-page-tone").onclick = () => pageToneDialog.close()
-pageToneDialog.onclose = () => { if (!pageToneDialog.open) toneSource = null }
-pageToneMode.onchange = previewPageTone
-byId("page-tone-form").onsubmit = async (event) => {
-  event.preventDefault()
-  const page = toneSource
-  if (!page || projectBusy() || selectedPage() !== page) return
-  pageToneDialog.close()
-  commitLiveFormCheckpoint()
-  state.processingNative = true
-  renderPages()
-  try {
-    const canvas = document.createElement("canvas")
-    drawToneImage(canvas, page.image)
-    const decoded = await openImage(await canvasPageFile(canvas, filenameStem(page.name) + ".png"))
-    checkpoint(undefined, { label: t("tone.title"), kind: "raw-cleanup" })
-    replaceScan(page, decoded)
-    status(msg("tone.done", { name: page.name }))
-  } catch {
-    status(msg("tone.failed"), true)
-  } finally {
-    state.processingNative = false
-    render()
-  }
-}
+setupPageTone({
+  byId, state, selectedPage, projectBusy, commitLiveFormCheckpoint,
+  checkpoint, replaceScan, renderPages, render, status, msg, t,
+  canvasPageFile, openImage, filenameStem, selectedPagesInOrder,
+})
 
 byId("images").onchange = (event) => importPages([...event.target.files])
 const dropzone = byId("dropzone")
@@ -2544,6 +2506,7 @@ refreshLocaleViews = () => {
   dialogs?.renderFindResults()
   chat?.refreshWelcome?.()
   settingsModels?.render()
+  settingsView?.applyFilter()
 }
 const notify = (options) => notifications.notify(options)
 
@@ -2588,27 +2551,137 @@ function notifyOverflowIfAny(page, sourceLabel = "") {
 
 const updateDialog = byId("update-dialog")
 let activeUpdateResult = null
+let updatePhase = null
+let stagedUpdate = null
+const updateProgress = byId("update-progress")
+const updateReveal = byId("update-reveal")
+const updateCancel = byId("update-cancel-download")
+const updateRollback = byId("update-rollback")
+const updateLight = byId("update-light")
+const updateRecheck = byId("update-recheck")
+const isCoreUpdate = isCoreAsset
+let coreUpdateState = null
+const updateDesktop = globalThis.window?.khungThoaiDesktop
+const updateErrorKeys = new Set([
+  "updateUnavailable", "updateCanceled", "updateIntegrityFailed", "updateBackupFailed", "updateApplyFailed", "updateBusy",
+])
+
+function showUpdateProgress(key, params) {
+  updateProgress.hidden = false
+  updateProgress.textContent = t("update." + key, params)
+}
+
+function syncUpdateDialog() {
+  const busy = updatePhase !== null
+  for (const button of byId("update-assets").querySelectorAll("button")) button.disabled = busy
+  const options = updateOptions(activeUpdateResult, updateDesktop)
+  updateLight.hidden = !activeUpdateResult?.hasUpdate || !updateDesktop || isCoreUpdate(stagedUpdate)
+  updateLight.disabled = busy || !options.core
+  updateRecheck.disabled = busy
+  updateReveal.hidden = !stagedUpdate
+  updateReveal.disabled = busy
+  const handoffKey = isCoreUpdate(stagedUpdate) ? "update.backupAndRestart" : "update.backupAndOpen"
+  updateReveal.dataset.i18n = handoffKey
+  updateReveal.textContent = t(handoffKey)
+  updateRollback.hidden = !coreUpdateState?.canRollback
+  updateRollback.disabled = busy
+  updateCancel.hidden = updatePhase !== "download"
+  for (const id of ["update-close", "update-dismiss-version", "update-open-release"]) byId(id).disabled = busy
+}
+
+function showUpdateError(error) {
+  showUpdateProgress(updateErrorKeys.has(error?.message) ? error.message : "updateDownloadFailed")
+}
+
+async function stageUpdatePackage(name) {
+  if (updatePhase) return
+  stagedUpdate = null
+  updatePhase = "download"
+  syncUpdateDialog()
+  showUpdateProgress("downloadProgress", { percent: 0 })
+  try {
+    await updateDesktop.stageUpdate(name)
+    stagedUpdate = name
+    showUpdateProgress(isCoreUpdate(stagedUpdate) ? "verifiedCore" : "verified")
+  } catch (error) {
+    showUpdateError(error)
+  } finally {
+    updatePhase = null
+    syncUpdateDialog()
+  }
+}
+
+updateDesktop?.onUpdateProgress?.((percent) => {
+  if (updatePhase === "download") showUpdateProgress("downloadProgress", { percent })
+})
+updateLight.onclick = () => {
+  const { core } = updateOptions(activeUpdateResult, updateDesktop)
+  if (core) return stageUpdatePackage(core.name)
+}
+updateRecheck.onclick = () => runUpdateCheck({ force: true })
+updateCancel.onclick = () => updateDesktop?.cancelUpdate?.().catch(showUpdateError)
+updateDialog.addEventListener("cancel", (event) => { if (updatePhase) event.preventDefault() })
+async function finishUpdate(action) {
+  if (updatePhase) return
+  updatePhase = "backup"
+  syncUpdateDialog()
+  showUpdateProgress("backingUp")
+  try {
+    const backupId = await projects.createUpdateBackup()
+    if (action === "reveal") {
+      await updateDesktop.revealUpdate(stagedUpdate, backupId)
+      showUpdateProgress("folderOpened")
+    } else {
+      showUpdateProgress("restarting")
+      if (action === "apply") await updateDesktop.applyUpdate(stagedUpdate, backupId)
+      else await updateDesktop.rollbackUpdate(backupId)
+    }
+  } catch (error) {
+    if (["updateUnavailable", "updateIntegrityFailed"].includes(error?.message)) stagedUpdate = null
+    showUpdateError(error)
+  } finally {
+    updatePhase = null
+    syncUpdateDialog()
+  }
+}
+
+updateReveal.onclick = () => {
+  if (stagedUpdate) return finishUpdate(isCoreUpdate(stagedUpdate) ? "apply" : "reveal")
+}
+updateRollback.onclick = () => finishUpdate("rollback")
+
 function showUpdateDialog(result) {
-  if (!updateDialog || !result) return
+  if (!updateDialog || !result || updatePhase) return
+  if (activeUpdateResult?.latestVersion !== result.latestVersion) stagedUpdate = null
+  updateProgress.hidden = true
   activeUpdateResult = result
   const release = result.release ?? {}
   byId("update-dialog-title").textContent = result.hasUpdate
     ? t("update.dialog.available", { version: result.latestVersion })
-    : t("update.dialog.latest")
+    : t(result.ok ? "update.dialog.latest" : "update.dialog.offline")
   const dateText = release.publishedAt
     ? " · " + t("update.dialog.released", { date: formatDate(i18n.locale, release.publishedAt) })
     : ""
   byId("update-version-row").textContent = result.hasUpdate
     ? t("update.dialog.versions", { current: result.currentVersion, latest: result.latestVersion, released: dateText })
-    : t("update.dialog.current", { current: result.currentVersion, released: dateText })
+    : t(result.ok ? "update.dialog.current" : "update.dialog.currentOnly", { current: result.currentVersion, released: dateText })
   byId("update-notes").textContent = release.notes
     || (result.hasUpdate
       ? t("update.dialog.notesHint")
-      : t("update.dialog.notesLatest"))
+      : result.ok ? t("update.dialog.notesLatest") : "")
 
+  const options = updateOptions(result, updateDesktop)
+  const guidance = byId("update-guidance")
+  guidance.hidden = !options.reason
+  guidance.textContent = options.reason ? t("update." + options.reason, { version: result.latestVersion }) : ""
+  byId("update-light-size").textContent = options.core ? formatBytes(options.core.size) : ""
   const assetsEl = byId("update-assets")
-  const assets = Array.isArray(release.assets) ? release.assets : []
+  const verified = new Set(result.verifiedPackages ?? [])
+  const assets = options.installers
   assetsEl.hidden = !result.hasUpdate || !assets.length
+  const installers = byId("update-installers")
+  installers.hidden = assetsEl.hidden
+  installers.open = !options.core && !installers.hidden
   if (!assetsEl.hidden) {
     assetsEl.replaceChildren(
       ...assets.map((asset) => {
@@ -2616,12 +2689,14 @@ function showUpdateDialog(result) {
         btn.type = "button"
         btn.className = "button"
         const nameSpan = document.createElement("span")
-        nameSpan.textContent = "↓ " + asset.name
+        const canVerify = updateDesktop?.stageUpdate && verified.has(asset.name)
+        nameSpan.textContent = canVerify ? t("update.downloadVerified", { name: asset.name }) : "↓ " + asset.name
         const sizeSpan = document.createElement("span")
         sizeSpan.className = "muted"
         sizeSpan.textContent = formatBytes(asset.size)
         btn.append(nameSpan, sizeSpan)
         btn.onclick = () => {
+          if (canVerify) return stageUpdatePackage(asset.name)
           openExternalUrl(asset.downloadUrl).catch(() => {})
         }
         return btn
@@ -2629,7 +2704,9 @@ function showUpdateDialog(result) {
     )
   }
   byId("update-dismiss-version").hidden = !result.hasUpdate
-  updateDialog.showModal()
+  if (stagedUpdate) showUpdateProgress(isCoreUpdate(stagedUpdate) ? "verifiedCore" : "verified")
+  syncUpdateDialog()
+  if (!updateDialog.open) updateDialog.showModal()
 }
 
 byId("update-open-release").onclick = () => {
@@ -2651,12 +2728,14 @@ async function runUpdateCheck({ force = false } = {}) {
   checkingUpdate = true
   const checkBtn = byId("check-update")
   if (force && checkBtn) checkBtn.disabled = true
+  if (force) updateRecheck.disabled = true
   if (force) status(msg("status.update.checking"))
   try {
     const result = await checkAppUpdate({ force, currentVersion: APP_VERSION })
     if (result.skipped) return
     if (!result.ok) {
       if (force) {
+        showUpdateDialog(result)
         status(result.error || t("status.update.checkFailed"), true)
         notify({
           kind: "warning",
@@ -2687,6 +2766,7 @@ async function runUpdateCheck({ force = false } = {}) {
       })
       if (force) showUpdateDialog(result)
     } else if (force) {
+      showUpdateDialog(result)
       status(msg("status.update.latest", { version: result.currentVersion }))
       notify({
         kind: "success",
@@ -2696,8 +2776,12 @@ async function runUpdateCheck({ force = false } = {}) {
       })
     }
   } catch {
-    // Keep silent on unexpected startup check errors.
+    if (force) {
+      showUpdateDialog({ ok: false, currentVersion: APP_VERSION })
+      status(t("status.update.checkFailed"), true)
+    }
   } finally {
+    updateRecheck.disabled = updatePhase !== null
     checkingUpdate = false
     if (force && checkBtn) checkBtn.disabled = false
   }
@@ -2877,6 +2961,10 @@ settingsModels = setupSettingsModels({
   },
 })
 
+// Settings view shell: category tabs, live filter and the About version line. The controls inside
+// stay owned by their own controllers (locale, theme, credentials, model catalogue).
+settingsView = setupSettings({ byId })
+
 // The bulk bar's five actions reuse the single-page/chapter paths: translation goes through the
 // same processPages job as "Dịch cả lượt", export through the ZIP dialog's page list, and the
 // page edits record one checkpoint each so undo restores the whole batch at once.
@@ -2951,3 +3039,34 @@ setupCommandPalette({
     selectedPage,
   }),
 })
+
+updateDesktop?.updateReady?.().then(async (outcome) => {
+  coreUpdateState = await updateDesktop.updateState()
+  syncUpdateDialog()
+  if (outcome?.applied) notify({
+    kind: "success",
+    title: t("update.appliedTitle"),
+    message: t("update.appliedMessage", { version: outcome.version }),
+    key: "app-update-applied",
+  })
+  if (outcome?.failed) notify({
+    kind: "warning",
+    title: t("update.rollbackTitle"),
+    message: t("update.coreUpdateFailed", { version: outcome.failed }),
+    key: "app-update-rollback",
+  })
+  if (outcome?.recovery) {
+    // Keep the restart marker until loading succeeds so another launch can retry recovery.
+    try {
+      await projects.resumeAfterUpdate(outcome.recovery)
+      if (!(await updateDesktop.updateRecovered(outcome.recovery))) throw new Error("updateBackupFailed")
+    } catch {
+      notify({
+        kind: "warning",
+        title: t("update.resumeFailedTitle"),
+        message: t("update.resumeFailedMessage"),
+        key: "app-update-resume",
+      })
+    }
+  }
+}).catch(() => {})

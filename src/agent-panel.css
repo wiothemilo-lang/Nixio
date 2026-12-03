@@ -4,31 +4,37 @@
    with per-theme fallbacks so the panel stays legible if a token is renamed or not loaded yet. */
 
 #chat-panel {
-  --ap-bg: var(--bg-sidebar, #202023);
-  --ap-inset: var(--bg-app, #18181b);
-  --ap-surface: var(--bg-secondary, #252528);
-  --ap-elevated: var(--bg-elevated, #2c2c30);
-  --ap-hover: var(--bg-hover, #303035);
-  --ap-active: var(--bg-active, #37373d);
-  --ap-border: var(--border-subtle, #303036);
+  /* The panel reads the shared tokens, so a theme change moves it with the rest of the shell. The
+     literals are only the fallback for a host that has not loaded style.css yet. */
+  --ap-bg: var(--surface, #202023);
+  --ap-inset: var(--bg, #18181b);
+  --ap-surface: var(--surface-2, #252528);
+  --ap-elevated: var(--surface-raised, #2c2c30);
+  --ap-hover: var(--surface-hover, #303035);
+  --ap-active: var(--surface-selected, #37373d);
+  --ap-border: var(--border, #303036);
   --ap-border-strong: var(--border-strong, #414148);
-  --ap-text: var(--text-primary, #e4e4e7);
-  --ap-text-2: var(--text-secondary, #a1a1aa);
-  --ap-muted: var(--text-muted, #71717a);
+  --ap-text: var(--ink, #e4e4e7);
+  --ap-text-2: var(--ink-2, #a1a1aa);
+  --ap-muted: var(--muted, #71717a);
   --ap-accent: var(--accent, #60a5fa);
   --ap-on-accent: #0b1220;
   --ap-success: var(--success, #4ade80);
-  --ap-warning: var(--warning, #fbbf24);
-  --ap-error: var(--error, #f87171);
+  --ap-warning: var(--warn, #fbbf24);
+  --ap-error: var(--danger, #f87171);
   --ap-ins-bg: rgba(74, 222, 128, 0.14);
   --ap-del-bg: rgba(248, 113, 113, 0.14);
   --ap-warn-bg: rgba(251, 191, 36, 0.08);
-  --ap-popover-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+  --ap-popover-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.32));
+  --ap-r-xs: var(--radius-2xs, 2px);
   --ap-r-sm: var(--radius-sm, 4px);
   --ap-r-md: var(--radius-md, 6px);
-  --ap-fs: var(--fs-ui, 12.5px);
-  --ap-fs-small: var(--fs-small, 11px);
-  --ap-fs-msg: var(--fs-agent, 13.5px);
+  --ap-r-full: var(--radius-full, 999px);
+  /* The panel used to read a --fs-ui token this codebase never defines, so it silently rendered at
+     its 12.5px fallback instead of the shared content size. */
+  --ap-fs: var(--fs-md);
+  --ap-fs-small: var(--fs-xs);
+  --ap-fs-msg: var(--fs-agent);
   --ap-mono: var(--font-mono, ui-monospace, "SFMono-Regular", Consolas, monospace);
 
   display: flex;
@@ -37,31 +43,18 @@
   min-height: 0;
   background: var(--ap-bg);
   color: var(--ap-text);
-  font-family: var(--font-ui, var(--font-sans, system-ui, sans-serif));
+  font-family: var(--font-sans, system-ui, sans-serif);
   font-size: var(--ap-fs);
 }
 
+/* Cards, bubbles and the timeline sit one elevation step above the panel; that step is white in the
+   light palette and --surface-2 in the dark one. */
 :root:not([data-theme="dark"]) #chat-panel {
-  --ap-bg: var(--bg-sidebar, #f7f7f8);
-  --ap-inset: var(--bg-app, #f0f0f2);
-  --ap-surface: var(--bg-secondary, #ffffff);
-  --ap-elevated: var(--bg-elevated, #ffffff);
-  --ap-hover: var(--bg-hover, #ececee);
-  --ap-active: var(--bg-active, #e2e2e6);
-  --ap-border: var(--border-subtle, #e4e4e7);
-  --ap-border-strong: var(--border-strong, #d4d4d8);
-  --ap-text: var(--text-primary, #18181b);
-  --ap-text-2: var(--text-secondary, #52525b);
-  --ap-muted: var(--text-muted, #71717a);
-  --ap-accent: var(--accent, #2563eb);
+  --ap-surface: var(--surface-raised, #ffffff);
   --ap-on-accent: #ffffff;
-  --ap-success: var(--success, #15803d);
-  --ap-warning: var(--warning, #b45309);
-  --ap-error: var(--error, #dc2626);
   --ap-ins-bg: rgba(22, 163, 74, 0.12);
   --ap-del-bg: rgba(220, 38, 38, 0.1);
   --ap-warn-bg: rgba(217, 119, 6, 0.08);
-  --ap-popover-shadow: 0 8px 24px rgba(15, 15, 20, 0.12);
 }
 
 #chat-panel :focus-visible {
@@ -342,7 +335,7 @@
   padding: 0 10px;
   transform: translateX(-50%);
   border: 1px solid var(--ap-border-strong);
-  border-radius: 11px;
+  border-radius: var(--ap-r-full);
   background: var(--ap-elevated);
   color: var(--ap-text);
   font-size: var(--ap-fs-small);
@@ -364,7 +357,7 @@
 
 #chat-panel .agent-empty-title {
   color: var(--ap-text);
-  font-size: 13px;
+  font-size: var(--fs-md);
   font-weight: 600;
 }
 
@@ -560,6 +553,9 @@
 #chat-panel .agent-chip-detail {
   max-width: 120px;
   overflow: hidden;
+  /* Without nowrap the detail wraps and the second line is what `overflow: hidden` cuts, so no
+     ellipsis ever appeared on a long page name. */
+  white-space: nowrap;
   color: var(--ap-muted);
   text-overflow: ellipsis;
 }
@@ -572,7 +568,7 @@
   height: 16px;
   padding: 0;
   border: 0;
-  border-radius: 3px;
+  border-radius: var(--ap-r-xs);
   background: transparent;
   color: var(--ap-muted);
   cursor: pointer;
@@ -643,7 +639,7 @@
   background: transparent;
   color: var(--ap-muted);
   font-family: var(--ap-mono);
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
 }
 
 #chat-panel .chat-context-meter[data-level="warn"] {
@@ -721,7 +717,7 @@
   gap: 1px;
   padding: 1px;
   border: 1px solid var(--ap-border);
-  border-radius: 5px;
+  border-radius: var(--ap-r-sm);
   background: var(--ap-inset);
 }
 
@@ -781,7 +777,7 @@
   width: 26px;
   height: 26px;
   padding: 0;
-  border-radius: 5px;
+  border-radius: var(--ap-r-sm);
   cursor: pointer;
 }
 
@@ -843,7 +839,7 @@
   flex: none;
   color: var(--ap-muted);
   font-family: var(--ap-mono);
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
 }
 
 #chat-panel .agent-mention-detail {
@@ -899,7 +895,7 @@
   width: 12px;
   height: 12px;
   border: 1.5px solid var(--ap-muted);
-  border-radius: 50%;
+  border-radius: var(--ap-r-full);
   background: transparent;
 }
 
@@ -1097,10 +1093,10 @@
   flex: none;
   padding: 0 4px;
   border: 1px solid var(--ap-border);
-  border-radius: 3px;
+  border-radius: var(--ap-r-xs);
   color: var(--ap-text-2);
   font-family: var(--ap-mono);
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
 }
 
 #chat-panel .agent-step-warn {
@@ -1116,7 +1112,7 @@
   min-width: 34px;
   color: var(--ap-muted);
   font-family: var(--ap-mono);
-  font-size: 10.5px;
+  font-size: var(--fs-2xs);
   text-align: right;
 }
 
@@ -1422,14 +1418,14 @@
 }
 
 #chat-panel .agent-diff del {
-  border-radius: 2px;
+  border-radius: var(--ap-r-xs);
   background: var(--ap-del-bg);
   color: var(--ap-error);
   text-decoration: line-through;
 }
 
 #chat-panel .agent-diff ins {
-  border-radius: 2px;
+  border-radius: var(--ap-r-xs);
   background: var(--ap-ins-bg);
   color: var(--ap-success);
   text-decoration: none;

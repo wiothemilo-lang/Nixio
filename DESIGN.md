@@ -27,6 +27,11 @@ nhau; phân tách bằng viền `1px`, bo `4–6px`, bóng chỉ dành cho bề 
 - **Thích ứng:** dưới `1200px` Trợ lý AI nổi đè lên bàn vẽ thay vì chiếm cột; các cột neo co về mức
   tối thiểu trước khi bàn vẽ hẹp hơn `420px`; cửa sổ thấp hơn `820px` mở bảng dưới ở trạng thái thu
   gọn; `≤ 1020px` thanh bên nổi; `≤ 640px` thanh công cụ dọc chuyển ngang (`aria-orientation`).
+- **Không cắt chữ, không tràn ngầm:** thanh công cụ theo ngữ cảnh dùng container query và bỏ nhãn chữ
+  (giữ nhãn cho trình đọc màn hình, chữ đầy đủ trong tooltip) khi hẹp hơn `1140px` — hàng có nhãn cần
+  1136px ở cả ba ngôn ngữ. Thanh trạng thái ẩn nhóm số đo trang trí (`aria-hidden`) dưới `1180px`, và
+  tên dự án cắt bằng dấu ba chấm thay vì bị xén giữa từ. Bộ đếm trang trong cây (`1 / 50`) không bao
+  giờ xuống dòng.
 - **Chế độ tập trung** (`Ctrl+K Z`, thoát bằng Esc) chỉ giữ bàn vẽ, thanh công cụ dọc và thanh
   trạng thái; **Phóng to bàn vẽ** ẩn thanh bên, bảng dưới và Trợ lý AI tạm thời.
 
@@ -42,6 +47,10 @@ nhau; phân tách bằng viền `1px`, bo `4–6px`, bóng chỉ dành cho bề 
 | `Ctrl/Cmd+O`, `Ctrl/Cmd+S` | Mở / lưu dự án |
 | `Ctrl/Cmd+K` rồi `Z` | Chế độ tập trung |
 | `Ctrl/Cmd+Shift+P` | Bảng lệnh (nút Trung tâm lệnh phát sự kiện `nixio:command-palette`) |
+| `Esc` | Đóng menu đang mở (kể cả menu vừa bấm bằng chuột) và trả tiêu điểm về nút menu |
+
+Menu trên thanh tiêu đề đóng khi chọn một mục, kể cả mục chỉ nối thẳng vào một `id` không có
+`data-proxy`; khi mục đó mở hộp thoại thì tiêu điểm ở lại trong hộp thoại thay vì nhảy về thanh menu.
 
 Các phím cũ (`Ctrl+Z/Y`, `Ctrl+H/F`, `Ctrl+Shift+H`, `\`, `?`, Space…) giữ nguyên ở
 `src/controllers/shortcuts.js`.
@@ -69,11 +78,22 @@ không bao giờ chạm vào điểm ảnh của trang.
 | Thành công / cảnh báo / lỗi | `--success` / `--warn` / `--danger` | `#15803D` / `#92400E` / `#B91C1C` | `#4ADE80` / `#FBBF24` / `#F87171` |
 
 - Khoảng cách `--space-1…5` = `4/6/8/12/16px`; chiều cao điều khiển `--control-h-sm/--control-h`
-  = `22/26px`; bo `--radius-xs/sm` = `4px`, `--radius-md` = `6px`, `--radius-lg` = `8px`.
-- Cỡ chữ: `--fs-xs` 11px (tiêu đề bảng, trạng thái), `--fs-sm` 12px (menu, nút), `--fs-md` 13px
-  (nội dung), `--fs-agent` 13.5px (hội thoại AI). Phông giao diện `--font-sans` (Inter → Geist → phông
+  = `22/26px`; bo `--radius-2xs` = `2px` (ô màu, tay nắm, thanh cuộn), `--radius-xs/sm` = `4px`,
+  `--radius-md` = `6px`, `--radius-lg` = `8px`, `--radius-full` cho chấm và bộ đếm.
+- Cỡ chữ: `--fs-2xs` 10px (nhãn dày: huy hiệu, bộ đếm, gợi ý trên bàn vẽ), `--fs-xs` 11px (tiêu đề
+  bảng, trạng thái), `--fs-sm` 12px (menu, nút), `--fs-md` 13px (nội dung), `--fs-agent` 13.5px (hội
+  thoại AI), `--fs-title` 15px (tiêu đề hộp thoại), `--fs-heading` 18px và `--fs-display` 20px (chỉ
+  tiêu đề trang Thư viện và màn hình chào). Phông giao diện `--font-sans` (Inter → Geist → phông
   hệ thống có đủ tiếng Việt, Nhật; Hàn/Trung rơi về `system-ui`), tách biệt với phông dàn chữ trên trang.
-  Mọi họ phông đều phải ghim trong `test/visual/fontconfig.conf`.
+  Mọi họ phông đều phải ghim trong `test/visual/fontconfig.conf`. `test/design-tokens.test.js` chặn
+  mọi cỡ chữ, bo góc hay mã màu viết thẳng ngoài khối token.
+- **Lớp phủ trên bàn vẽ** đọc token riêng vì chúng nằm trên ảnh truyện chứ không trên nền giao diện và
+  giữ nguyên ở cả hai giao diện: `--paper` (giấy trắng của trang), `--handle-ink`/`--handle-shadow`
+  (tay nắm), `--outline-line`, `--accent-wash`/`--accent-wash-strong` (khung đang trỏ và vùng đang vẽ),
+  `--selection-wash` (nhóm đang chọn, đi với `--selection-multi`), `--warn-wash` (vùng làm sạch),
+  `--scrim`/`--scrim-ink`/`--scrim-ink-soft` (nhãn so sánh) và `--split-ring`.
+- Hộp thoại luôn kết thúc bằng một hàng thao tác căn phải, có đường kẻ ngăn, dù hàng đó nằm trực tiếp
+  trong `<dialog>` hay trong `<form>` của nó.
 - Chữ chỉ dùng `--accent-text`, không dùng `--accent` (test `accessibility.test.js` kiểm tra tương
   phản và quy tắc này). Màu trạng thái chỉ xuất hiện ở trạng thái thật và luôn đi kèm nhãn hoặc
   tooltip, không bao giờ là tín hiệu duy nhất.
@@ -89,8 +109,8 @@ Nguồn: [index.html](index.html), [src/style.css](src/style.css),
 
 Nhánh đã được tích hợp trên `origin/main` có các tính năng tạo trang truyện, chỉnh tông ảnh và khám phá nguồn raw được phép; giữ lại toàn bộ các luồng này trong shell mới.
 
-- `npm test`: 1.099 test, 1.072 pass, 0 fail, 27 native integration test skip khi chưa có worker đã build.
-- `npm run test:coverage`: controller 79,57% (workbench 88,58%, command palette 97,55%); mọi controller vượt sàn 25%.
+- `npm test`: 1.265 test, 1.238 pass, 0 fail, 27 native integration test skip khi chưa có worker đã build.
+- `npm run test:coverage`: controller 80,51% dòng (workbench 89,06%, command palette 97,55%); mọi controller vượt sàn 25%.
 - `npm run build`: pass. `npm run eval:agent`: 5/5 fixture pass; đây không phải lượt gọi nhà cung cấp AI trực tiếp.
 - Kiểm tra Preview tại 1280×720, 1366×768 và 1920×1080, cả Tối/Sáng: không tràn ngang trang; toolbar chuyển thành icon khi canvas hẹp. Đã kiểm tra tab đóng không xoá trang, menu bằng bàn phím và phục hồi focus, tìm lệnh không dấu, bật/tắt panel, splitter bằng bàn phím, chế độ tập trung, ba ngôn ngữ, tạo trang/chỉnh tông và chọn ngữ cảnh `@`.
 - `npm run test:visual`: đạt cả 3 ảnh (editor-light, editor-dark, library), mỗi ảnh 0 pixel khác sau khi cập nhật baseline theo bố cục IDE mới đã được phê duyệt ngày 30/11/2026. Giữ nguyên ngưỡng 40 pixel với sai số mỗi kênh ±8; đã xem lại cả ba ảnh chuẩn trên Linux/Chromium 159.

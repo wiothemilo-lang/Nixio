@@ -34,6 +34,7 @@ Khảo sát tối thiểu trước khi viết dòng đầu tiên:
 10. **Giới hạn dữ liệu là hợp đồng:** layer tối đa 24, bộ nhớ dịch 4000, QA 2000, mẫu dự án 40 (+4 dựng sẵn). Nâng giới hạn phải sửa hằng số, test và README cùng lúc.
 11. **Lỗi ra renderer là chuỗi cố định hoặc mã lỗi**, không kèm stack, path hay cause native.
 12. **Không đổi hành vi xuất, redraw, tự lưu hay phục hồi mà không có test đi kèm.**
+13. **Chuẩn hoá payload phát hành chỉ có một bản** ở `desktop/updater-core.mjs` (SemVer 2.0, allowlist host GitHub, `digest`, trần 40 tệp): main `require` file đó, renderer import nó. `src/` không được đóng gói nên module dùng chung phải nằm trong `desktop/`. Gói nhẹ chỉ được chào khi chữ ký Ed25519 khớp `desktop/release-key.pub`.
 
 ## 3. Quy ước mã
 
@@ -77,7 +78,7 @@ Node 22.12+, `node:test` + `node:assert/strict`; tên test là câu mô tả hà
 - Mọi con số trong README phải đếm lại từ code (`grep`, output test), không chép từ tài liệu cũ.
 - Thêm operation native → `native/README.md` và checklist §7 của `docs/architecture.md`.
 - Thêm ngôn ngữ → `docs/i18n.md`; đổi build/release → `docs/release-reproducibility.md`.
-- Release: cập nhật `package.json`, `APP_VERSION` trong `src/updater.js`, release notes, rồi chạy `node scripts/check-release-notes.mjs`.
+- Release: cập nhật `package.json` (nguồn duy nhất của phiên bản, `APP_VERSION` đọc từ đó), release notes, rồi chạy `node scripts/check-release-notes.mjs`. Gói `.nxupdate` do CI ký bằng secret `NXUPDATE_SIGNING_KEY`; đổi khoá phải commit `desktop/release-key.pub` mới.
 
 ## 7. An toàn vận hành
 
@@ -90,7 +91,7 @@ Node 22.12+, `node:test` + `node:assert/strict`; tên test là câu mô tả hà
 
 | Vị trí | Vấn đề | Hướng xử lý |
 |---|---|---|
-| `src/updater.js` | `APP_VERSION = "1.4.1"` trùng `package.json` | Bump cùng lúc với release notes |
+| `desktop/updater-core.mjs` | `APP_VERSION` đọc từ `package.json` lúc nạp (ESM dùng chung cho main & renderer, nằm ở `desktop/` vì `src/` không được đóng gói) | Không hardcode lại số phiên bản trong code; bump `package.json` + release notes |
 | 27 test native | Bị skip khi thiếu `dotnet` | Không coi là đã kiểm chứng native |
 
 Đã đối chiếu tài liệu Google ngày 28/11/2026: `gemini-3.1-flash-lite` và `gemini-3.5-flash-lite` đều là model stable, không còn là lệch đã biết. Nhãn "Harness v2.5" đã được sửa thành v3 ở `src/agent-context.js` và `src/controllers/chat.js`.

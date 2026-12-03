@@ -131,6 +131,8 @@ function buildShell({ height = 1080, width = 1600, storage = memoryStorage() } =
   const proxyItem = add("button", { role: "menuitem", "data-proxy": "open-find" }, popup)
   const ocrItem = add("button", { role: "menuitem", "data-proxy": "run-local-ocr", "data-proxy-requires": "local-processing" }, popup)
   const zenItem = add("button", { role: "menuitem", "data-workbench": "zen" }, popup)
+  // Real markup wires several rows straight to an element id, with no data-* hook for the delegate.
+  const idItem = add("button", { role: "menuitem", id: "open-templates" }, popup)
   const darkItem = add("button", { role: "menuitemradio", "data-theme-choice": "dark" }, popup)
   const glossaryLeaf = add("button", { "data-activity-target": "glossary" })
   add("button", { id: "open-settings", "data-workbench": "view-settings" })
@@ -144,13 +146,14 @@ function buildShell({ height = 1080, width = 1600, storage = memoryStorage() } =
   ids.get("open-chat").onclick = () => { chat.hidden = !chat.hidden }
 
   const documentListeners = new Map()
+  const shellState = { openDialog: null }
   const doc = {
     body,
     activeElement: null,
     documentElement: { dataset: {}, style: { setProperty(key, value) { doc.documentElement.style[key] = value } } },
     createElement: (tag) => element(tag),
     createElementNS: (_ns, tag) => element(tag),
-    querySelector: (selector) => (selector === "dialog[open]" ? null : body.querySelector(selector)),
+    querySelector: (selector) => (selector === "dialog[open]" ? shellState.openDialog : body.querySelector(selector)),
     querySelectorAll: (selector) => {
       if (selector === "#menubar [data-menu-trigger]") return menubar.querySelectorAll("[data-menu-trigger]")
       return body.querySelectorAll(selector)
@@ -181,7 +184,7 @@ function buildShell({ height = 1080, width = 1600, storage = memoryStorage() } =
     matchMedia: () => ({ matches: false, addEventListener() {} }),
   }
   const byId = (id) => ids.get(id) ?? null
-  return { doc, win, byId, storage, chat, trigger, popup, proxyItem, ocrItem, zenItem, darkItem, glossaryLeaf }
+  return { doc, win, byId, storage, chat, trigger, popup, proxyItem, ocrItem, zenItem, darkItem, idItem, glossaryLeaf, shellState }
 }
 
 globalThis.CustomEvent = class {
@@ -443,6 +446,46 @@ test("menu actions restore trigger focus before running and preserve action-owne
   doc.fire("click", { target: proxyItem })
   assert.equal(doc.activeElement, target, "the action keeps the focus it establishes")
 })
+
+test("Escape dismisses a menu opened by click and returns focus to its trigger", () => {
+  const { doc, trigger, popup } = setup()
+  trigger.focus()
+  trigger.dispatch("click")
+  assert.equal(popup.hidden, false)
+  assert.equal(doc.activeElement, trigger, "a mouse-opened menu leaves focus on the trigger")
+  doc.fire("keydown", { key: "Escape" })
+  assert.equal(popup.hidden, true, "Escape must close the popup while focus sits on the trigger")
+  assert.equal(trigger.getAttribute("aria-expanded"), "false")
+  assert.equal(doc.activeElement, trigger)
+  doc.fire("keydown", { key: "Escape" })
+  assert.equal(trigger.getAttribute("aria-expanded"), "false", "a second Escape is a no-op")
+})
+
+test("a menu row wired straight to an id closes the menu and leaves a dialog its focus", () => {
+  const { doc, trigger, popup, idItem, shellState } = setup()
+  const dialog = { id: "template-dialog" }
+  const dialogField = { id: "template-name" }
+  idItem.onclick = () => {
+    shellState.openDialog = dialog
+    doc.activeElement = dialogField
+  }
+  trigger.dispatch("click")
+  assert.equal(popup.hidden, false)
+  // A real click runs the row's own handler at the target, then bubbles to the document delegate.
+  idItem.dispatch("click")
+  doc.fire("click", { target: idItem })
+  assert.equal(popup.hidden, true, "the menu must not stay on top of the dialog the row opened")
+  assert.equal(doc.activeElement, dialogField, "the dialog keeps the focus it established")
+
+  shellState.openDialog = null
+  idItem.onclick = () => {}
+  trigger.dispatch("click")
+  idItem.dispatch("click")
+  doc.fire("click", { target: idItem })
+  assert.equal(popup.hidden, true)
+  assert.equal(doc.activeElement, trigger, "without a dialog, focus returns to the menubar trigger")
+})
+
 
 test("theme events and the title bar button walk dark, light and system", () => {
   const { doc, byId, storage } = setup()

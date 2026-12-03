@@ -511,15 +511,24 @@ export function setupWorkbench({
       if (openMenu.popup.contains(event.target) || openMenu.trigger.contains(event.target)) return
       closeMenu()
     })
+    // A menu opened by click leaves focus on its trigger, outside the popup that owns the Escape
+    // handler above, so dismissing it has to work from the document as well.
+    doc.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || !openMenu) return
+      event.preventDefault()
+      closeMenu({ focusTrigger: true })
+    })
   }
 
   // One delegated handler serves every proxy, workbench action and theme choice, wherever it sits
   // (menus, welcome screen, explorer tree, activity bar).
   function onCommandClick(event) {
     const element = event.target?.closest?.("[data-proxy], [data-workbench], [data-theme-choice], [data-activity-target]")
+    // Rows wired straight to an element id (Templates…, Export, Shortcuts…) carry no data-* hook of
+    // their own, so the menu closes on any row click instead of staying on top of the surface the row
+    // opened. Focus only returns to the trigger when that surface is not a dialog that now owns it.
+    if (openMenu?.popup.contains(event.target) && event.target.closest?.("[role^='menuitem']")) closeMenu({ focusTrigger: !doc.querySelector("dialog[open]") })
     if (!element || element.disabled) return
-    const inMenu = Boolean(openMenu?.popup.contains(element))
-    if (inMenu) closeMenu({ focusTrigger: true })
     if (element.dataset.proxy) {
       const { target, unavailable } = proxyTarget(element)
       if (!unavailable && !target.disabled) target.click()

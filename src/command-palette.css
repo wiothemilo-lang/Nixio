@@ -1,17 +1,18 @@
-/* Command palette (Ctrl/Cmd+Shift+P, F1). Colours resolve through the workbench tokens first, then
-   the legacy style.css tokens, then literal fallbacks so the palette stays legible either way. */
+/* Command palette (Ctrl/Cmd+Shift+P, F1). Colours read the shared tokens; the literals are only a
+   fallback so the palette stays legible if it is loaded before style.css. */
 #command-palette {
-  --cp-bg: var(--bg-elevated, var(--surface-raised, #ffffff));
+  --cp-bg: var(--surface-raised, #ffffff);
   --cp-border: var(--border-strong, #d4d4d8);
-  --cp-text: var(--text-primary, var(--ink, #18181b));
-  --cp-text-2: var(--text-secondary, #52525b);
-  --cp-muted: var(--text-muted, var(--muted, #71717a));
-  --cp-hover: var(--bg-hover, var(--surface-hover, #f4f4f5));
-  --cp-active: var(--bg-active, var(--surface-selected, #e4e4e7));
+  --cp-text: var(--ink, #18181b);
+  --cp-text-2: var(--ink-2, #52525b);
+  --cp-muted: var(--muted, #71717a);
+  --cp-hover: var(--surface-hover, #f4f4f5);
+  --cp-active: var(--surface-selected, #e4e4e7);
   --cp-accent: var(--accent, #2563eb);
   --cp-mark: var(--accent, #2563eb);
+  /* Lighter than the modal --backdrop: the palette previews the workbench instead of blocking it. */
   --cp-backdrop: rgba(24, 24, 27, 0.18);
-  --cp-shadow: 0 8px 24px rgba(24, 24, 27, 0.14);
+  --cp-shadow: var(--shadow-md, 0 8px 24px rgba(24, 24, 27, 0.14));
   position: fixed;
   inset: 0;
   width: min(560px, calc(100vw - 32px));
@@ -24,23 +25,14 @@
   background: var(--cp-bg);
   color: var(--cp-text);
   box-shadow: var(--cp-shadow);
-  font-family: var(--font-ui, var(--font-sans, system-ui, sans-serif));
-  font-size: var(--fs-ui, 12.5px);
+  font-family: var(--font-sans, system-ui, sans-serif);
+  font-size: var(--fs-sm, 12px);
   overflow: hidden;
 }
 
 :root[data-theme="dark"] #command-palette {
-  --cp-bg: var(--bg-elevated, #2c2c30);
-  --cp-border: var(--border-strong, #414148);
-  --cp-text: var(--text-primary, #e4e4e7);
-  --cp-text-2: var(--text-secondary, #a1a1aa);
-  --cp-muted: var(--text-muted, #71717a);
-  --cp-hover: var(--bg-hover, #303035);
-  --cp-active: var(--bg-active, #37373d);
-  --cp-accent: var(--accent, #60a5fa);
-  --cp-mark: var(--accent, #60a5fa);
   --cp-backdrop: rgba(0, 0, 0, 0.32);
-  --cp-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  --cp-shadow: 0 12px 32px rgba(0, 0, 0, 0.4);
 }
 
 #command-palette[open] {
@@ -64,7 +56,7 @@
   background: transparent;
   color: var(--cp-text);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-md);
   outline: none;
   box-shadow: none;
 }
@@ -89,7 +81,7 @@
   gap: 8px;
   height: 28px;
   padding: 0 8px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm, 4px);
   color: var(--cp-text);
   cursor: pointer;
   user-select: none;
@@ -123,7 +115,7 @@
   max-width: 40%;
   overflow: hidden;
   color: var(--cp-muted);
-  font-size: var(--fs-small, 11px);
+  font-size: var(--fs-xs, 11px);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -132,11 +124,11 @@
   flex: none;
   padding: 1px 5px;
   border: 1px solid var(--cp-border);
-  border-radius: 3px;
+  border-radius: var(--radius-2xs, 2px);
   color: var(--cp-text-2);
   background: transparent;
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: var(--fs-small, 11px);
+  font-size: var(--fs-xs, 11px);
   line-height: 1.4;
 }
 
@@ -152,7 +144,7 @@
   padding: 4px 12px;
   border-top: 1px solid var(--cp-border);
   color: var(--cp-muted);
-  font-size: var(--fs-small, 11px);
+  font-size: var(--fs-xs, 11px);
 }
 
 @media (prefers-reduced-motion: no-preference) {

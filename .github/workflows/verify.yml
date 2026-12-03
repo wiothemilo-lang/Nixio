@@ -71,6 +71,9 @@ jobs:
       - name: Exercise browser autosave storage across tabs
         if: runner.os == 'Linux'
         run: npm run test:autosave
+      - name: Exercise Web image compute workers
+        if: runner.os == 'Linux'
+        run: node scripts/image-processing-browser.mjs
       - name: Evaluate agent output against golden fixtures
         run: npm run eval:agent -- --output artifacts/agent-eval.json
       - name: Upload agent evaluation report
@@ -84,6 +87,9 @@ jobs:
       - name: Exercise packaged desktop on Linux
         if: runner.os == 'Linux'
         run: xvfb-run -a npm run test:desktop -- --packaged
+      - name: Exercise lightweight update and rollback on packaged Linux
+        if: runner.os == 'Linux'
+        run: xvfb-run -a node scripts/desktop-update-smoke.mjs
       - name: Exercise packaged desktop on Windows
         if: runner.os == 'Windows'
         run: npm run test:desktop -- --packaged

@@ -1,13 +1,15 @@
 // Release notes advertise the installers a user is supposed to download, and a name no artifact
 // carries is a dead link that nobody notices until someone clicks it. This collects the artifact
-// names the notes promise and fails when the assets directory does not have them.
+// names the notes promise and fails when the assets directory does not have them. Core packages
+// (`.nxupdate`) are downloaded by the app rather than the user, but a note that names one is
+// checked the same way.
 //
 // Only names count: prose such as "run `Nixio.exe` after unzipping" and bare suffixes like
 // `.dmg` are skipped, and every artifact Nixio publishes carries its version in its name.
 import { readdir, readFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 
-const ASSET_NAME = /^[A-Za-z0-9][\w.+-]*\.(exe|zip|dmg|deb|rpm|tar\.gz)$/i
+const ASSET_NAME = /^[A-Za-z0-9][\w.+-]*\.(exe|zip|dmg|deb|rpm|tar\.gz|nxupdate)$/i
 const VERSIONED = /\d+\.\d+\.\d+/
 
 export function assetsNamedInNotes(notes) {

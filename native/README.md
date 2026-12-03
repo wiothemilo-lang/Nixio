@@ -21,6 +21,10 @@ Each RPC frame consists of the ASCII magic `KTR1`, a uint32 little-endian JSON b
 - `capabilities` returns the protocol range, the version of each operation, the supported operation categories and the installed OCR languages, so the renderer detects a feature instead of assuming it.
 - `redraw` accepts sample RGBA plus an inner rectangle and returns a transparent recovered patch.
 - `mask` accepts patch RGBA, original-image coordinates, brush strokes and a signed dilation/erosion radius. Stroke widths are normalized by the shorter original-image dimension.
+- `tone` accepts RGBA plus `mode` (`levels`, `brightness-contrast`, `threshold`, `auto-threshold`, `contrast`, `grayscale`, `invert`) and bounded parameters. It preserves alpha and invisible RGB, uses per-page histograms and parallel row transforms, and returns RGBA at the input size.
+- `wand` accepts RGBA, a pixel seed and tolerance/contiguity/anti-alias/invert options. It returns white RGBA with the selection coverage in alpha, matching the Web flood-fill and fringe rules. Canvas retains brush rasterization and compositing order.
+- `mask_adjust` accepts the rasterized mask RGBA, `expand` (-8–8) and `feather` (Gaussian sigma 0–250; UI maximum 32). It returns the same RGB with adjusted alpha. Outside-image coverage is zero for feathering and contraction. It does not multiply input alpha a second time.
+- `clean_raw` includes optional `despeckle` (rounded/capped 0–3), applied once after cleanup, even at strength 0. Reply metadata reports the applied `despeckle` radius so an older worker can fall back safely without filtering twice. Median uses the same repeated-edge disc footprint and preserves alpha.
 - `preprocess` returns contrast-normalized grayscale RGBA with optional cross-median denoising and 1–3× scaling. Scaling is reduced to 1× when it would exceed the 28-million-pixel limit.
 - `ocr` preprocesses RGBA and returns recognized lines with integer boxes in the 0–1000 coordinate space. Supported segmentation modes are automatic page, single block and sparse text.
 - `png` composites original RGBA, a transparent text/background layer and ordered cleanup patches, then encodes PNG. Font measurement and text rasterization use Canvas, shared with the preview. Editable PSD layers use ag-psd.
@@ -51,3 +55,7 @@ Cancelling a queued task removes it before execution. Cancelling an active task 
 The renderer controllers live in `src/controllers/`. Project persistence, translation, OCR review, export preflight and task status are initialized through explicit dependencies from the editor. Pure OCR grouping and coordinate conversion are in `src/ocr.js`.
 
 Project recovery now stores up to ten committed snapshots per portable project ID in `userData/projects/<id>/`. A metadata catalog records recent saved-file paths and names. Snapshot writes use the existing atomic C# transfer API, while the main process owns catalog paths and atomic metadata updates. The legacy recovery file and its backup remain readable.
+
+## Pixel equivalence and performance
+
+`REQUIRE_NATIVE=1 node --test test/native-filters.test.js` compares the native kernels byte-for-byte with the Web implementations, including invisible RGB, fractional alpha, tiny images, parallel-size images, borders and RPC error recovery. `node scripts/benchmark-filters.mjs` writes `artifacts/filters-benchmark.json` after checking equal output. Native timings include KTR1 serialization/stdio copies; they exclude Electron IPC and Canvas readback/encoding. Results are machine-specific and are not a timing gate. Small LUT transforms can be dominated by transfer overhead even while moving work off the renderer improves responsiveness.

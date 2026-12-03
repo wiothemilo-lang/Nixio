@@ -53,19 +53,18 @@ function negotiateProtocol(reply, negotiated) {
 }
 
 class NativeWorker extends TextureWorker {
-  constructor(executable, { isolated = false } = {}) {
+  constructor(executable, { isolated = false, ocrDirectory = path.join(path.dirname(executable), "ocr") } = {}) {
     super(executable)
     this.args = ["--rpc"]
     this.detached = isolated && process.platform !== "win32"
     this.isolated = isolated
     this.protocolVersion = null
     this.protocolError = null
-    const ocr = path.join(path.dirname(executable), "ocr")
-    const engine = path.join(ocr, "tesseract" + (process.platform === "win32" ? ".exe" : ""))
+    const engine = path.join(ocrDirectory, "tesseract" + (process.platform === "win32" ? ".exe" : ""))
     this.environment = { ...process.env }
     if (existsSync(engine) && !process.env.KHUNG_THOAI_TESSERACT) {
       this.environment.KHUNG_THOAI_TESSERACT = engine
-      this.environment.TESSDATA_PREFIX = path.join(ocr, "tessdata")
+      this.environment.TESSDATA_PREFIX = path.join(ocrDirectory, "tessdata")
     }
   }
 

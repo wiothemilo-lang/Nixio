@@ -5,6 +5,7 @@ import os from "node:os"
 import { createRequire } from "node:module"
 import { _electron } from "playwright"
 import JSZip from "jszip"
+import { initializeCanvas, writePsd } from "ag-psd"
 
 const require = createRequire(import.meta.url)
 const root = path.resolve(import.meta.dirname, "..")
@@ -93,6 +94,17 @@ async function reveal(selector) {
   return target
 }
 
+function trackComputeWorkers() {
+  const ComputeWorker = globalThis.Worker
+  globalThis.computeOperations = []
+  globalThis.Worker = class extends ComputeWorker {
+    postMessage(message, ...args) {
+      globalThis.computeOperations.push(message.operation)
+      return super.postMessage(message, ...args)
+    }
+  }
+}
+
 try {
   page = await app.firstWindow()
   page.setDefaultTimeout(20000)
@@ -108,6 +120,24 @@ try {
     })
   }, directory)
   await page.waitForFunction(() => document.getElementById("native-status").textContent.includes("sẵn sàng"))
+  await page.addInitScript(trackComputeWorkers)
+  await page.evaluate(trackComputeWorkers)
+  const capabilities = await page.evaluate(async () => (await window.khungThoaiDesktop.native("capabilities")).result)
+  for (const operation of ["tone", "wand", "mask_adjust"]) assert.ok(capabilities.operations.includes(operation))
+  const filters = await page.evaluate(async () => {
+    const native = window.khungThoaiDesktop.native
+    const source = Uint8Array.of(40, 40, 40, 255, 200, 200, 200, 128)
+    const tone = await native("tone", { width: 2, height: 1, mode: "auto-threshold" }, source)
+    const wand = await native("wand", { width: 2, height: 1, seedX: 0, seedY: 0, tolerance: 0, antiAlias: false }, source)
+    const mask = await native("mask_adjust", { width: 2, height: 1, feather: 1 }, source)
+    const raw = await native("clean_raw", { width: 2, height: 1, strength: 0, despeckle: 1 }, source)
+    return { tone: [...tone.data], wand: [...wand.data], mask: [...mask.data], radius: raw.result.despeckle }
+  })
+  assert.deepEqual(filters.tone, [0, 0, 0, 255, 255, 255, 255, 128])
+  assert.equal(filters.wand[3], 255)
+  assert.equal(filters.wand[7], 0)
+  assert.ok(filters.mask[3] > 0 && filters.mask[3] < 255)
+  assert.equal(filters.radius, 1)
   await (await reveal("#open-comic-page")).click()
   await page.evaluate(() => {
     const encode = HTMLCanvasElement.prototype.toBlob
@@ -136,6 +166,13 @@ try {
   const png = await readFile(path.join(root, "test/fixtures/comic/english.png"))
   await page.locator("#images").setInputFiles({ name: "01.png", mimeType: "image/png", buffer: png })
   await page.getByText("Đã thêm 1 ảnh.").waitFor()
+  await (await reveal("#open-page-tone")).click()
+  await page.locator("#page-tone-gamma").fill("1.2")
+  await page.locator("#page-tone-apply").click()
+  await page.waitForFunction(() => document.getElementById("status").textContent.includes("Đã chỉnh tông"))
+  assert.ok((await page.evaluate(() => globalThis.computeOperations)).includes("tone"))
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+z" : "Control+z")
+  assert.equal(await page.locator("#redo").isDisabled(), false)
   await (await reveal("#local-ocr-language")).selectOption("eng")
   await (await reveal("#local-ocr-layout")).selectOption("6")
   await (await reveal("#run-local-ocr")).click()
@@ -150,6 +187,22 @@ try {
   await page.getByText("Đã lưu dự án vào máy.").waitFor()
   assert.match(await page.locator("#project-dirty").textContent(), /Đã lưu/)
   assert.ok((await stat(path.join(directory, "chapter.khungthoai"))).size > 100)
+  const savedBytes = await readFile(path.join(directory, "chapter.khungthoai"))
+  const protectedCopy = await page.evaluate(async (bytes) => {
+    const desktop = window.khungThoaiDesktop
+    const [project] = await desktop.projectList()
+    const backup = await desktop.projectBegin("update-backup", project.title, project.id, bytes.length)
+    await desktop.projectWrite(backup.id, "fileAppend", {}, new Uint8Array(bytes))
+    const result = await desktop.projectWrite(backup.id, "fileCommit")
+    const [updated] = await desktop.projectList()
+    const snapshot = updated.snapshots.find(({ kind }) => kind === "update")
+    const restore = await desktop.projectOpen({ projectId: updated.id, snapshotId: snapshot.id })
+    const contents = await desktop.projectRead(restore.id)
+    return { id: result.backupId, recovery: restore.recovery, bytes: [...new Uint8Array(contents)] }
+  }, [...savedBytes])
+  assert.ok(protectedCopy.id)
+  assert.equal(protectedCopy.recovery, true)
+  assert.deepEqual(Buffer.from(protectedCopy.bytes), savedBytes)
   // Cancellation affects only the isolated image task, then the renderer can run another task.
   const cancelled = await page.evaluate(async () => {
     const id = crypto.randomUUID()
@@ -207,6 +260,13 @@ try {
   await page.getByText("Đã mở dự án với 1 trang.").waitFor()
   assert.match(await page.locator("#boxes").textContent(), /Recover this latest edit/)
   assert.match(await page.locator("#project-dirty").textContent(), /Còn thay đổi/)
+  // Exercise the built module worker under app:// and the packaged CSP, through the real import UI.
+  initializeCanvas(() => { throw new Error("No Node canvas") }, (width, height) => ({ width, height, data: new Uint8ClampedArray(width * height * 4) }))
+  const psdImage = { width: 40, height: 30, data: new Uint8ClampedArray(40 * 30 * 4).fill(255) }
+  const psd = writePsd({ width: 40, height: 30, imageData: psdImage, children: [{ name: "background", imageData: psdImage }] })
+  await page.locator("#images").setInputFiles({ name: "worker.psd", mimeType: "image/vnd.adobe.photoshop", buffer: Buffer.from(psd) })
+  await page.waitForFunction(() => document.getElementById("page-count").textContent.trim() === "2 / 50")
+  assert.ok((await page.evaluate(() => globalThis.computeOperations)).includes("psd"))
   assert.deepEqual(errors, [])
   await mkdir(path.join(root, "artifacts"), { recursive: true })
   await writeFile(path.join(root, "artifacts/desktop-smoke.json"), JSON.stringify({ platform: process.platform, packaged, passed: true }, null, 2))

@@ -4,17 +4,32 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import {
+  APP_VERSION,
   RELEASES_PAGE_URL,
   checkAppUpdate,
   compareSemver,
   dismissUpdateVersion,
   formatBytes,
+  isCoreAsset,
+  isInstallerAsset,
   normalizeReleasePayload,
   parseSemver,
+  updateOptions,
 } from "../src/updater.js"
 
 const require = createRequire(import.meta.url)
 const desktopUpdater = require("../desktop/updater.cjs")
+const corePackage = require("../desktop/core-package.cjs")
+const { version: packagedVersion } = require("../package.json")
+const release = (tag, extra = {}) => ({
+  tag_name: "v" + tag,
+  name: "Nixio " + tag,
+  html_url: `https://github.com/wiothemilo-lang/Nixio/releases/tag/v${tag}`,
+  published_at: "2026-12-01T00:00:00Z",
+  body: "Release " + tag,
+  assets: [],
+  ...extra,
+})
 
 function memoryStorage() {
   const map = new Map()
@@ -59,6 +74,60 @@ test("normalizeReleasePayload sanitizes non-GitHub URLs and detects update", () 
   assert.equal(result.release.url, RELEASES_PAGE_URL)
   assert.equal(result.release.assets[0].downloadUrl, "https://github.com/wiothemilo-lang/Nixio/releases/download/v1.3.0/app.zip")
   assert.equal(result.release.assets[1].downloadUrl, RELEASES_PAGE_URL)
+})
+
+test("the renderer and main normalise a release with one shared rule set", () => {
+  const installer = "Nixio-1.4.2-win-x64-setup.exe"
+  const core = corePackage.coreAssetName("1.4.2", { platform: "win32", arch: "x64", electron: "45.5.0" })
+  const installerOnly = "Nixio-1.4.2-massive.bin"
+  const assetFor = (name, index) => ({
+    name,
+    size: index + 1,
+    browser_download_url: `https://github.com/wiothemilo-lang/Nixio/releases/download/v1.4.2/${name}`,
+  })
+  const signed = { ...assetFor(installerOnly, 2), digest: "sha256:" + "a".repeat(64) }
+
+  // Same input, same output: no field may exist on only one side.
+  const payload = release("1.4.2", { assets: [assetFor(installer, 0), signed] })
+  const web = normalizeReleasePayload(payload, "1.4.1")
+  const desktop = desktopUpdater.normalizeReleasePayload(payload, "1.4.1")
+  assert.deepEqual({ ...web, checkedAt: null }, { ...desktop, checkedAt: null })
+  assert.equal(web.release.assets[1].digest, "sha256:" + "a".repeat(64))
+  assert.equal(web.release.assets[0].digest, undefined)
+
+  // Only main can install a core package, so the web build must not offer it as a plain download.
+  const withCore = release("1.4.2", { assets: [assetFor(installer, 0), assetFor(core, 1)] })
+  assert.deepEqual(normalizeReleasePayload(withCore, "1.4.1").release.assets.map((asset) => asset.name), [installer])
+  assert.deepEqual(desktopUpdater.normalizeReleasePayload(withCore, "1.4.1").release.assets.map((asset) => asset.name), [installer, core])
+  assert.equal(isCoreAsset(core), true)
+  assert.equal(core.endsWith(corePackage.extension), true)
+})
+
+test("the asset cap keeps every installer and core package a release can carry", () => {
+  const assets = Array.from({ length: 45 }, (_, index) => ({
+    name: `Nixio-1.4.2-part-${index}.zip`,
+    size: index + 1,
+    browser_download_url: `https://github.com/wiothemilo-lang/Nixio/releases/download/v1.4.2/Nixio-1.4.2-part-${index}.zip`,
+  }))
+  const web = normalizeReleasePayload(release("1.4.2", { assets }), "1.4.1")
+  const desktop = desktopUpdater.normalizeReleasePayload(release("1.4.2", { assets }), "1.4.1")
+  assert.equal(web.release.assets.length, 40)
+  assert.equal(desktop.release.assets.length, 40)
+  assert.equal(web.release.assets[39].name, "Nixio-1.4.2-part-39.zip")
+})
+
+test("only installable artifacts are offered as downloads", () => {
+  for (const name of ["Nixio-1.4.2-win-x64-setup.exe", "nixio_1.4.2_amd64.deb", "Nixio-1.4.2-mac-arm64.dmg", "nixio-1.4.2-1.x86_64.rpm", "nixio-1.4.2-linux-x64.tar.gz", "portable.ZIP"]) {
+    assert.equal(isInstallerAsset(name), true, name)
+  }
+  for (const name of ["Nixio-1.4.2-win-x64-core-e45.5.0.nxupdate.sig", "SHA256SUMS.txt", "release-manifest.json", "reproducibility-report.json", "Nixio-1.4.2-linux-x64-core-e45.5.0.nxupdate", undefined]) {
+    assert.equal(isInstallerAsset(name), false, name)
+  }
+})
+
+test("the packaged version is the updater's only version source", () => {
+  assert.equal(APP_VERSION, packagedVersion)
+  assert.equal(normalizeReleasePayload(release("1.4.2")).currentVersion, packagedVersion)
 })
 
 test("checkAppUpdate respects cooldown, dismissed version, force override, and offline errors", async () => {
@@ -118,6 +187,20 @@ test("checkAppUpdate respects cooldown, dismissed version, force override, and o
   assert.equal(afterCooldown.dismissed, true)
   assert.equal(calls, 2)
 
+  // Storage written while the clock was ahead must not freeze the cooldown.
+  const skewedStorage = memoryStorage()
+  skewedStorage.setItem("khung-thoai-update-state", JSON.stringify({ lastCheckedAt: 5_000_000_000_000 }))
+  const skewed = await checkAppUpdate({
+    force: false,
+    currentVersion: "1.0.0",
+    fetchImpl: mockFetch,
+    desktopBridge: null,
+    storage: skewedStorage,
+    now: 1000,
+  })
+  assert.equal(skewed.skipped, undefined)
+  assert.equal(calls, 3)
+
   const forced = await checkAppUpdate({
     force: true,
     currentVersion: "1.0.0",
@@ -127,7 +210,7 @@ test("checkAppUpdate respects cooldown, dismissed version, force override, and o
     now: 100000 + 25 * 60 * 60 * 1000,
   })
   assert.equal(forced.dismissed, false)
-  assert.equal(calls, 3)
+  assert.equal(calls, 4)
 
   const offline = await checkAppUpdate({
     force: true,
@@ -434,4 +517,46 @@ test("desktop updater uses the pinned HTTPS transport for the release API", asyn
     assert.equal(servername, host)
     assert.equal(headers.Host, host)
   }
+})
+
+test("the update dialog exposes one verified lightweight action and only this desktop's verified installers", () => {
+  const core = { name: "Nixio-2.0.0-linux-x64-core-e45.5.0.nxupdate", size: 100 }
+  const installer = { name: "nixio_2.0.0_amd64.deb" }
+  const foreign = { name: "Nixio-2.0.0-mac-arm64.dmg" }
+  const unsigned = { name: "Nixio-2.0.0-win-x64-core-e45.5.0.nxupdate" }
+  const result = {
+    ok: true, hasUpdate: true, latestVersion: "2.0.0",
+    verifiedPackages: [core.name, installer.name],
+    release: { assets: [foreign, core, installer, unsigned, { name: core.name + ".sig" }] },
+  }
+  const bridge = { stageUpdate() {}, applyUpdate() {} }
+  assert.deepEqual(updateOptions(result, bridge), { core, installers: [installer], reason: "lightweightHint" })
+  assert.equal(updateOptions({ ...result, verifiedPackages: [installer.name] }, bridge).core, null)
+  assert.equal(updateOptions({ ...result, verifiedPackages: [installer.name] }, bridge).reason, "coreUnavailable")
+  assert.equal(updateOptions({ ...result, coreUnverified: true }, bridge).reason, "coreUnverified")
+  assert.equal(updateOptions({ ...result, coreUnverified: true }, bridge).core, null)
+  assert.equal(updateOptions({ ...result, coreUpdateFailed: true }, bridge).reason, "coreUpdateFailed")
+  assert.equal(updateOptions({ ...result, coreUpdateFailed: true }, bridge).core, null)
+  assert.equal(updateOptions({ ...result, coreUpdateSupported: false }, bridge).reason, "coreUnsupported")
+  assert.equal(updateOptions(result, { stageUpdate() {} }).reason, "coreUnsupported")
+  assert.equal(updateOptions({ ok: false }, bridge).reason, "checkOffline")
+  assert.deepEqual(updateOptions({ ...result, hasUpdate: false }, bridge), { core: null, installers: [], reason: null })
+  assert.deepEqual(updateOptions(result), { core: null, installers: [foreign, installer], reason: "coreDesktopOnly" })
+})
+
+test("release ordering preserves large numeric prerelease identifiers", () => {
+  const older = "1.4.4-9007199254740992"
+  const newer = "1.4.4-9007199254740993"
+  assert.equal(compareSemver(newer, older), 1)
+  assert.equal(compareSemver(older, newer), -1)
+  assert.equal(corePackage.newerVersion(newer, older), true)
+})
+
+test("invalid SemVer identifiers cannot become release or core versions", () => {
+  for (const version of ["01.4.4", "1.04.4", "1.4.04", "1.4.4-beta..1", "1.4.4-01", "1.4.4+build..7"]) {
+    assert.equal(parseSemver(version), null, version)
+    assert.equal(corePackage.validVersion(version), false, version)
+    assert.equal(normalizeReleasePayload(release(version), "1.4.3").hasUpdate, false, version)
+  }
+  assert.notEqual(parseSemver("1.4.4-beta-1.0+build.007"), null)
 })

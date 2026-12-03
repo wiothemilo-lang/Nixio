@@ -42,6 +42,13 @@ test("release notes are checked against the artifacts that were actually built",
   assert.equal(complete.status, 0, complete.stderr)
 })
 
+test("a note that names a core package is checked like any other artifact", () => {
+  const linked = "| Cập nhật nhẹ | `release-assets/Nixio-1.2.0-win-x64-core-e45.5.0.nxupdate` |"
+  assert.deepEqual(assetsNamedInNotes(linked), ["Nixio-1.2.0-win-x64-core-e45.5.0.nxupdate"])
+  assert.deepEqual(missingReleaseAssets(linked, []), ["Nixio-1.2.0-win-x64-core-e45.5.0.nxupdate"])
+  assert.deepEqual(missingReleaseAssets(linked, ["Nixio-1.2.0-win-x64-core-e45.5.0.nxupdate"]), [])
+})
+
 test("a prerelease RPM is named after its split version, not after the tag", () => {
   const { version, release } = rpmVersionParts("1.2.0-beta.1")
   assert.equal(`nixio-${version}-${release}.x86_64.rpm`, "nixio-1.2.0-0.1.beta.1.x86_64.rpm")

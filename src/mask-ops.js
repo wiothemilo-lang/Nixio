@@ -180,3 +180,62 @@ export function featherMask(mask, width, height, radius) {
   }
   return out
 }
+
+export function applyAlphaExpand(alphaBytes, width, height, expand) {
+  if (!expand) return alphaBytes
+  const radius = Math.abs(expand)
+  const dilate = expand > 0
+  const temp = new Uint8Array(width * height)
+  const output = new Uint8Array(width * height)
+  if (radius === 1) {
+    alphaPass3(alphaBytes, temp, width, height, 1, width, dilate)
+    alphaPass3(temp, output, height, width, width, 1, dilate)
+    return output
+  }
+  const deque = new Int32Array(Math.max(width, height))
+  alphaPass(alphaBytes, temp, width, height, 1, width, radius, dilate, deque)
+  alphaPass(temp, output, height, width, width, 1, radius, dilate, deque)
+  return output
+}
+
+function alphaPass3(source, target, length, lines, stride, lineStride, dilate) {
+  for (let line = 0; line < lines; line++) {
+    const base = line * lineStride
+    for (let center = 1; center < length - 1; center++) {
+      const index = base + center * stride
+      const previous = source[index - stride]
+      const current = source[index]
+      const next = source[index + stride]
+      target[index] = dilate ? Math.max(previous, current, next) : Math.min(previous, current, next)
+    }
+    if (!dilate || !length) continue
+    const last = base + (length - 1) * stride
+    target[base] = length === 1 ? source[base] : Math.max(source[base], source[base + stride])
+    target[last] = length === 1 ? source[last] : Math.max(source[last - stride], source[last])
+  }
+}
+
+function alphaPass(source, target, length, lines, stride, lineStride, radius, dilate, deque) {
+  // The front is the strongest alpha in the current window. Each sample enters and leaves once.
+  for (let line = 0; line < lines; line++) {
+    const base = line * lineStride
+    let head = 0, tail = 0, next = 0
+    for (let center = 0; center < length; center++) {
+      const left = center - radius
+      const right = center + radius
+      while (head < tail && deque[head] < left) head++
+      while (next < length && next <= right) {
+        const value = source[base + next * stride]
+        while (head < tail) {
+          const previous = source[base + deque[tail - 1] * stride]
+          if (dilate ? previous > value : previous < value) break
+          tail--
+        }
+        deque[tail++] = next++
+      }
+      if (dilate || (left >= 0 && right < length)) {
+        target[base + center * stride] = source[base + deque[head] * stride]
+      }
+    }
+  }
+}

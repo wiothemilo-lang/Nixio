@@ -172,7 +172,7 @@ test("a pinned RPM fixes the header build time and host and touches files writte
   const install = spec.slice(spec.indexOf("%install"), spec.indexOf("%post"))
   const touch = install.indexOf("touch -h -d")
   // Every file the install section creates comes before the touch, so none keeps the build-time mtime.
-  for (const written of ["/usr/bin/nixio", ".desktop", "apps/nixio.svg", "packages/nixio.xml"]) {
+  for (const written of ["/usr/bin/nixio", ".desktop", "apps/nixio.png", "packages/nixio.xml"]) {
     assert.ok(install.lastIndexOf(written) < touch, `${written} is written before timestamps are pinned`)
   }
 })

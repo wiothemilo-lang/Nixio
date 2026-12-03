@@ -79,7 +79,7 @@ test("the primary outline wins the cascade against the group highlight (#98)", (
   assert.match(primary["box-shadow"], /inset/, "the primary gains an inner ring inside the group")
 
   const member = cascade({ classes: ["outline", "multi-selected"] })
-  assert.match(member.border, /1\.5px solid #0284c7/, "the rest of the group keeps the blue highlight")
+  assert.match(member.border, /1\.5px solid var\(--selection-multi\)/, "the rest of the group keeps the blue highlight")
 
   const single = cascade({ classes: ["outline"], attributes: ["aria-current"] })
   assert.match(single.border, /var\(--accent\)/)
