@@ -9,7 +9,7 @@ import { Readable } from "node:stream"
 import downloads from "../desktop/update-download.cjs"
 
 const require = createRequire(import.meta.url)
-const { verifiedAssets, downloadPackage, UpdateDownload } = downloads
+const { verifiedAssets, downloadPackage, UpdateDownload, detectDesktopTarget } = downloads
 const { coreAssetName } = require("../desktop/core-package.cjs")
 const signatureModule = require("../desktop/release-signature.cjs")
 
@@ -289,4 +289,129 @@ test("a build-metadata tag keeps signature verification for its lightweight pack
   const selected = await coreSelection(tagged, runtime)
   assert.deepEqual(selected.map((item) => item.name), [coreName, name])
   assert.equal(selected[0].signed, true)
+})
+
+test("detectDesktopTarget identifies Linux distro and portable vs installed modes without leaking paths", () => {
+  const ubuntuInstalled = detectDesktopTarget({
+    platform: "linux",
+    arch: "x64",
+    execPath: "/opt/nixio/Nixio",
+    isPackaged: true,
+    readFileSyncImpl: () => 'NAME="Ubuntu"\nID=ubuntu\nID_LIKE=debian\n',
+  })
+  assert.deepEqual(ubuntuInstalled, {
+    platform: "linux", arch: "x64", runningArch: "x64", packageKind: "deb", installKind: "installed", rosetta: false,
+  })
+
+  const fedoraInstalled = detectDesktopTarget({
+    platform: "linux",
+    arch: "x64",
+    execPath: "/opt/nixio/Nixio",
+    isPackaged: true,
+    readFileSyncImpl: () => 'NAME="Fedora Linux"\nID=fedora\n',
+  })
+  assert.equal(fedoraInstalled.packageKind, "rpm")
+
+  const archInstalled = detectDesktopTarget({
+    platform: "linux",
+    arch: "x64",
+    execPath: "/opt/nixio/Nixio",
+    isPackaged: true,
+    readFileSyncImpl: () => 'NAME="Arch Linux"\nID=arch\n',
+  })
+  assert.equal(archInstalled.packageKind, "tar.gz")
+
+  // A packaged Linux run outside /opt/nixio uses the portable archive regardless of distro.
+  const ubuntuPortable = detectDesktopTarget({
+    platform: "linux",
+    arch: "x64",
+    execPath: "/home/user/Apps/nixio-1.4.4-linux-x64/Nixio",
+    isPackaged: true,
+    readFileSyncImpl: () => "ID=ubuntu\nID_LIKE=debian\n",
+  })
+  assert.deepEqual(ubuntuPortable, {
+    platform: "linux", arch: "x64", runningArch: "x64", packageKind: "tar.gz", installKind: "portable", rosetta: false,
+  })
+
+  const winInstalled = detectDesktopTarget({
+    platform: "win32",
+    arch: "x64",
+    execPath: "C:\\Users\\test\\AppData\\Local\\Programs\\Nixio\\Nixio.exe",
+    isPackaged: true,
+    readdirSyncImpl: () => ["Nixio.exe", "unins000.exe"],
+  })
+  assert.deepEqual(winInstalled, {
+    platform: "win32", arch: "x64", runningArch: "x64", packageKind: "setup", installKind: "installed", rosetta: false,
+  })
+
+  const winPortable = detectDesktopTarget({
+    platform: "win32",
+    arch: "x64",
+    execPath: "D:\\Portable\\Nixio\\Nixio.exe",
+    isPackaged: true,
+    readdirSyncImpl: () => ["Nixio.exe", "resources"],
+  })
+  assert.deepEqual(winPortable, {
+    platform: "win32", arch: "x64", runningArch: "x64", packageKind: "portable-zip", installKind: "portable", rosetta: false,
+  })
+
+  const macInstalled = detectDesktopTarget({
+    platform: "darwin",
+    arch: "arm64",
+    execPath: "/Applications/Nixio.app/Contents/MacOS/Nixio",
+    isPackaged: true,
+  })
+  assert.deepEqual(macInstalled, {
+    platform: "darwin", arch: "arm64", runningArch: "arm64", packageKind: "dmg", installKind: "installed", rosetta: false,
+  })
+
+  const macRosetta = detectDesktopTarget({
+    platform: "darwin",
+    arch: "x64",
+    execPath: "/Users/test/Downloads/Nixio.app/Contents/MacOS/Nixio",
+    isPackaged: true,
+    runningUnderARM64Translation: true,
+  })
+  assert.deepEqual(macRosetta, {
+    platform: "darwin", arch: "arm64", runningArch: "x64", packageKind: "zip", installKind: "portable", rosetta: true,
+  })
+})
+
+test("verifiedAssets orders matching installers according to detected target and supports macOS portable zip", async () => {
+  const mk = (fileName) => ({
+    ...asset,
+    name: fileName,
+    url: `https://github.com/wiothemilo-lang/Nixio/releases/download/v1.4.2/${fileName}`,
+    downloadUrl: `https://github.com/wiothemilo-lang/Nixio/releases/download/v1.4.2/${fileName}`,
+  })
+  const linuxRelease = result([
+    mk("nixio_1.4.2_amd64.deb"),
+    mk("nixio-1.4.2-1.x86_64.rpm"),
+    mk("nixio-1.4.2-linux-x64.tar.gz"),
+  ])
+  assert.deepEqual(
+    (await verifiedAssets(linuxRelease, "linux", "x64", null, undefined, {
+      target: { platform: "linux", arch: "x64", packageKind: "tar.gz" },
+    })).map((item) => item.name),
+    ["nixio-1.4.2-linux-x64.tar.gz", "nixio_1.4.2_amd64.deb", "nixio-1.4.2-1.x86_64.rpm"],
+  )
+  assert.deepEqual(
+    (await verifiedAssets(linuxRelease, "linux", "x64", null, undefined, {
+      target: { platform: "linux", arch: "x64", packageKind: "rpm" },
+    })).map((item) => item.name),
+    ["nixio-1.4.2-1.x86_64.rpm", "nixio-1.4.2-linux-x64.tar.gz", "nixio_1.4.2_amd64.deb"],
+  )
+
+  const macRelease = result([
+    mk("Nixio-1.4.2-mac-x64.dmg"),
+    mk("Nixio-1.4.2-mac-x64.zip"),
+    mk("Nixio-1.4.2-mac-arm64.dmg"),
+    mk("Nixio-1.4.2-mac-arm64.zip"),
+  ])
+  assert.deepEqual(
+    (await verifiedAssets(macRelease, "darwin", "x64", null, undefined, {
+      target: { platform: "darwin", arch: "arm64", packageKind: "zip", rosetta: true },
+    })).map((item) => item.name),
+    ["Nixio-1.4.2-mac-arm64.zip", "Nixio-1.4.2-mac-arm64.dmg", "Nixio-1.4.2-mac-x64.zip", "Nixio-1.4.2-mac-x64.dmg"],
+  )
 })

@@ -1,5 +1,5 @@
 const { createHash, randomUUID } = require("node:crypto")
-const { createReadStream, createWriteStream } = require("node:fs")
+const { createReadStream, createWriteStream, readdirSync, readFileSync } = require("node:fs")
 const { mkdir, readdir, rename, stat, unlink } = require("node:fs/promises")
 const https = require("node:https")
 const path = require("node:path")
@@ -8,7 +8,7 @@ const { pipeline } = require("node:stream/promises")
 const { resolvePublicAddress } = require("./web-search.cjs")
 const { coreAssetName, extension, maxCoreSize, validVersion } = require("./core-package.cjs")
 const signature = require("./release-signature.cjs")
-const { parseSemver, rpmVersionParts } = require("./updater-core.mjs")
+const { parseLinuxOsRelease, parseSemver, rankInstallersForTarget, rpmVersionParts } = require("./updater-core.mjs")
 const { REPO_SLUG } = require("./updater.cjs")
 
 const maxPackageBytes = 512 * 1024 * 1024
@@ -20,19 +20,106 @@ const redirects = new Set([301, 302, 303, 307, 308])
 const partialDownload = /\.[a-f0-9-]+\.part$/
 const staleCore = new RegExp(extension.replace(/\./g, "\\.") + "$")
 
-function releasePackageNames(version, platform, arch) {
+function detectDesktopTarget({
+  platform = process.platform,
+  arch = process.arch,
+  execPath = process.execPath,
+  isPackaged = false,
+  runningUnderARM64Translation = false,
+  readFileSyncImpl = readFileSync,
+  readdirSyncImpl = readdirSync,
+} = {}) {
+  const safePath = typeof execPath === "string" ? execPath : ""
+  if (platform === "linux") {
+    const normalizedPath = safePath.replace(/\\/g, "/")
+    const installKind = !isPackaged
+      ? "unpackaged"
+      : (normalizedPath.startsWith("/opt/nixio/") ? "installed" : "portable")
+    let osRelease = ""
+    for (const candidate of ["/etc/os-release", "/usr/lib/os-release"]) {
+      try {
+        osRelease = String(readFileSyncImpl(candidate, "utf8") || "")
+        if (osRelease) break
+      } catch {
+        // Try the next os-release location.
+      }
+    }
+    const { packageKind: osPackageKind } = parseLinuxOsRelease(osRelease)
+    return Object.freeze({
+      platform: "linux",
+      arch,
+      runningArch: arch,
+      packageKind: installKind === "portable" ? "tar.gz" : osPackageKind,
+      installKind,
+      rosetta: false,
+    })
+  }
+  if (platform === "win32") {
+    let hasUninstaller = false
+    if (isPackaged && safePath) {
+      try {
+        const entries = readdirSyncImpl(path.win32.dirname(safePath))
+        hasUninstaller = Array.isArray(entries) && entries.some((entry) => /^unins\d+\.exe$/i.test(String(entry)))
+      } catch {
+        hasUninstaller = false
+      }
+    }
+    const installKind = !isPackaged ? "unpackaged" : (hasUninstaller ? "installed" : "portable")
+    return Object.freeze({
+      platform: "win32",
+      arch,
+      runningArch: arch,
+      packageKind: installKind === "portable" ? "portable-zip" : "setup",
+      installKind,
+      rosetta: false,
+    })
+  }
+  if (platform === "darwin") {
+    const rosetta = Boolean(arch === "x64" && runningUnderARM64Translation)
+    const preferredArch = rosetta ? "arm64" : arch
+    const normalizedPath = safePath.replace(/\\/g, "/")
+    const installKind = !isPackaged
+      ? "unpackaged"
+      : (/(?:^|\/)Applications\/[^/]+\.app\//.test(normalizedPath) ? "installed" : "portable")
+    return Object.freeze({
+      platform: "darwin",
+      arch: preferredArch,
+      runningArch: arch,
+      packageKind: installKind === "portable" ? "zip" : "dmg",
+      installKind,
+      rosetta,
+    })
+  }
+  return Object.freeze({
+    platform,
+    arch,
+    runningArch: arch,
+    packageKind: null,
+    installKind: isPackaged ? "installed" : "unpackaged",
+    rosetta: false,
+  })
+}
+
+function releasePackageNames(version, platform, arch, target = null) {
   if (!validVersion(version)) return []
   // An RPM name splits a prerelease version into version and release, and the packager names the
   // file the same way, so the rule is shared instead of guessed here.
   const { version: rpmVersion, release: rpmRelease } = rpmVersionParts(version)
-  if (platform === "win32" && arch === "x64") return [
-    `Nixio-${version}-win-x64-setup.exe`, `Nixio-${version}-win-x64-portable.zip`,
-  ]
-  if (platform === "darwin" && ["x64", "arm64"].includes(arch)) return [`Nixio-${version}-mac-${arch}.dmg`]
-  if (platform === "linux" && arch === "x64") return [
-    `nixio_${version}_amd64.deb`, `nixio-${rpmVersion}-${rpmRelease}.x86_64.rpm`, `nixio-${version}-linux-x64.tar.gz`,
-  ]
-  return []
+  let names = []
+  if (platform === "win32" && arch === "x64") {
+    names = [`Nixio-${version}-win-x64-setup.exe`, `Nixio-${version}-win-x64-portable.zip`]
+  } else if (platform === "darwin" && ["x64", "arm64"].includes(arch)) {
+    names = [`Nixio-${version}-mac-${arch}.dmg`, `Nixio-${version}-mac-${arch}.zip`]
+    if (target?.rosetta && arch === "x64") {
+      names.unshift(`Nixio-${version}-mac-arm64.dmg`, `Nixio-${version}-mac-arm64.zip`)
+    }
+  } else if (platform === "linux" && arch === "x64") {
+    names = [
+      `nixio_${version}_amd64.deb`, `nixio-${rpmVersion}-${rpmRelease}.x86_64.rpm`, `nixio-${version}-linux-x64.tar.gz`,
+    ]
+  }
+  if (!names.length || !target?.platform) return names
+  return rankInstallersForTarget(names.map((name) => ({ name })), target).matching.map((item) => item.name)
 }
 
 function releaseUrl(tagName, name) {
@@ -67,12 +154,12 @@ async function readSignature(url, { request, lookup, signal }) {
 // falls back to the installer, which the user still gets verified by digest.
 async function verifiedAssets(result, platform, arch, core, failed, {
   request = requestPackage, lookup = resolvePublicAddress, key = signature.publicKey(),
-  signal = AbortSignal.timeout(10000),
+  signal = AbortSignal.timeout(10000), target = null,
 } = {}) {
   // Prefixes and build metadata identify the release URL; package versions track SemVer precedence.
   const tag = result?.release?.tagName
   if (!result?.hasUpdate || !parseSemver(tag) || tag.replace(/^v/i, "").split("+", 1)[0] !== result.latestVersion) return []
-  const names = releasePackageNames(result.latestVersion, platform, arch)
+  const names = releasePackageNames(result.latestVersion, platform, arch, target)
   const preferred = core && failed !== result.latestVersion && coreAssetName(result.latestVersion, core)
   if (preferred) names.unshift(preferred)
   const verified = []
@@ -195,13 +282,14 @@ async function downloadPackage(asset, directory, {
 
 class UpdateDownload {
   constructor(directory, {
-    platform = process.platform, arch = process.arch, core, progress,
+    platform = process.platform, arch = process.arch, core, target = null, progress,
     download = downloadPackage, verify = verifiedAssets,
   } = {}) {
     this.directory = path.join(directory, "updates")
     this.platform = platform
     this.arch = arch
     this.core = core
+    this.target = target
     this.progress = progress
     this.download = download
     this.verify = verify
@@ -215,7 +303,8 @@ class UpdateDownload {
   async select(result, failed) {
     if (!result?.ok) return this.available.map(({ name }) => name)
     const selection = ++this.selection
-    const available = await this.verify(result, this.platform, this.arch, this.core, failed)
+    const options = this.target ? { target: this.target } : undefined
+    const available = await this.verify(result, this.platform, this.arch, this.core, failed, options)
     // A destroyed renderer can leave a signature check in flight while its replacement checks again.
     if (selection === this.selection) this.available = available
     return available.map(({ name }) => name)
@@ -276,4 +365,4 @@ class UpdateDownload {
   }
 }
 
-module.exports = { UpdateDownload, verifiedAssets, downloadPackage, fileDigest }
+module.exports = { UpdateDownload, verifiedAssets, downloadPackage, fileDigest, detectDesktopTarget }

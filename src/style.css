@@ -411,6 +411,11 @@ textarea {
   border-color: var(--action-primary-active);
 }
 
+.button.primary:not(:disabled) .muted {
+  color: inherit;
+  opacity: 0.85;
+}
+
 .button.danger {
   background: var(--surface);
   border-color: var(--danger-border);
@@ -4587,7 +4592,49 @@ dialog .form-actions:last-child {
 }
 
 /* Update Dialog */
+#update-dialog {
+  width: min(620px, calc(100vw - 24px));
+}
+
+.update-recommendation {
+  flex: 0 0 auto;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.update-recommendation .button.primary {
+  width: 100%;
+  justify-content: space-between;
+}
+
+.update-target-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: var(--fs-sm);
+}
+
+.update-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
 .update-notes {
+  flex: 0 0 auto;
+  min-height: 72px;
   margin: 0;
   padding: 10px 12px;
   border: 1px solid var(--border);
@@ -4596,21 +4643,117 @@ dialog .form-actions:last-child {
   font-family: var(--font-sans);
   font-size: var(--fs-sm);
   line-height: 1.55;
-  white-space: pre-wrap;
-  max-height: 220px;
+  max-height: 210px;
   overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.update-notes h3,
+.update-notes h4 {
+  margin: 4px 0 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.update-notes h3:first-child,
+.update-notes h4:first-child {
+  margin-top: 0;
+}
+
+.update-notes p {
+  margin: 0;
+  color: var(--ink);
+}
+
+.update-notes ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.update-notes code {
+  padding: 1px 4px;
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: var(--fs-xs);
+}
+
+.update-notes a {
+  color: var(--accent-text);
+  text-decoration: underline;
+}
+
+.update-notes table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-xs);
+}
+
+.update-notes th,
+.update-notes td {
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.update-notes th {
+  font-weight: 600;
+  background: var(--surface);
 }
 
 .update-assets {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  margin-top: 8px;
 }
 
 .update-assets .button {
   width: 100%;
   justify-content: space-between;
-  height: 32px;
+  align-items: center;
+  height: auto;
+  min-height: 36px;
+  padding: 6px 10px;
+  gap: 8px;
+  text-align: left;
+}
+
+.update-asset-info {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+
+.update-asset-name {
+  word-break: break-word;
+}
+
+.update-asset-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--fs-xs);
+}
+
+.update-other-installers {
+  margin-top: 8px;
+}
+
+.update-other-installers summary {
+  font-size: var(--fs-xs);
+  color: var(--ink-2);
+  cursor: pointer;
 }
 
 /* Recent Projects Dialog */

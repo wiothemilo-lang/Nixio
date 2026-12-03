@@ -219,7 +219,7 @@ stateDiagram-v2
 
 ### 4.4 Chuẩn bị cập nhật Desktop
 
-- Main gửi khả năng áp dụng gói nhẹ và danh sách gói đã xác minh cho renderer. Hộp thoại dùng danh sách này để hiện nút cập nhật nhẹ riêng và lọc bộ cài theo máy đang chạy.
+- Main nhận diện môi trường chạy (hệ điều hành, kiến trúc, hình thức cài đặt `installed`/`portable`/`unpackaged`, họ Linux từ `/etc/os-release` và Rosetta trên macOS) thành tập giá trị enum cố định không chứa đường dẫn, gửi kèm khả năng áp dụng gói nhẹ và danh sách gói đã xác minh (sắp ưu tiên theo môi trường) cho renderer. Hộp thoại dùng dữ liệu này để hiển thị mục đề xuất phù hợp nhất (nút cập nhật nhẹ riêng hoặc nút tải bộ cài phù hợp nhất) và lọc bộ cài theo máy đang chạy.
 - Main dùng manager của mã đang chạy cho thao tác cập nhật, giữ nguyên quyền bật/tắt, runtime và phiên bản nền từ bootstrap đã cài. Callback xác nhận khởi động vẫn thuộc bootstrap.
 - Mỗi lượt xác minh chữ ký có thứ tự riêng. Kết quả cũ trả về sau lượt mới giữ kết quả của chính nó và nhường quyền cập nhật danh sách gói cho lượt mới nhất.
 - Main xác định gói theo tên tài sản của đúng release và hệ điều hành/kiến trúc. Gói cần URL GitHub đúng repo, kích thước và digest SHA-256 do API của release công bố. Tải streaming vào tệp `.part`, dùng HTTPS đã pin DNS, kiểm tra host chuyển hướng, rồi đổi tên sau khi xác minh. Renderer nhận tên và tiến độ, không nhận đường dẫn.

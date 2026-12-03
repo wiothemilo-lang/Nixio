@@ -29,8 +29,8 @@ Nixio là dự án độc lập, lấy cảm hứng từ Lilyzono; workspace the
 | **Thư viện chương** tìm và đề xuất truyện raw từ danh mục trực tuyến được phép, xem trước, nhập ảnh theo thứ tự hoặc tải ZIP | Có | Có |
 | **Workspace IDE**: canvas trung tâm, thanh hoạt động, explorer/lớp, tab trang, panel dưới và Agent dock có thể thu gọn/đổi kích thước; bảng lệnh tìm kiếm không dấu; giao diện Tối/Sáng/Hệ thống | Có | Có |
 | **Cửa sổ Cài đặt**: 5 nhóm Chung / Biên tập / Xử lý ảnh / AI / Giới thiệu, tìm kiếm xuyên nhóm, `Ctrl/Cmd+,`; cá nhân hóa cỡ giao diện, nền bàn vẽ, cỡ cọ, zoom, engine và dò bong bóng | Có | Có |
-| **Đa ngôn ngữ & trợ năng**: giao diện `vi`/`en`/`ja` đổi ngay không tải lại (924 khoá, dự phòng tiếng Việt), ngày giờ theo locale; live region cho trạng thái, tên nút/ô nhập cho trình đọc màn hình và focus ring rõ ràng | Có | Có |
-| **Kiểm tra cập nhật & Trung tâm Thông báo** (kiểm tra GitHub Releases theo SemVer 2.0, ghi chú phát hành, bỏ qua phiên bản; toast có nút 1 chạm cho tràn chữ / nhắc lưu / hoàn tác AI / trạng thái mạng) | Có | Có (qua Electron IPC bảo mật & mở liên kết HTTPS ngoài) |
+| **Đa ngôn ngữ & trợ năng**: giao diện `vi`/`en`/`ja` đổi ngay không tải lại (940 khoá, dự phòng tiếng Việt), ngày giờ theo locale; live region cho trạng thái, tên nút/ô nhập cho trình đọc màn hình và focus ring rõ ràng | Có | Có |
+| **Kiểm tra cập nhật & Trung tâm Thông báo** (kiểm tra GitHub Releases theo SemVer 2.0, tự nhận diện hệ thống và đề xuất gói cập nhật phù hợp — gói nhẹ `.nxupdate` hoặc `.deb`/`.rpm`/`.tar.gz`/`.exe`/`.zip`/`.dmg`, ghi chú phát hành, bỏ qua phiên bản; toast có nút 1 chạm cho tràn chữ / nhắc lưu / hoàn tác AI / trạng thái mạng) | Có (lọc và ưu tiên gói khớp trình duyệt/HĐH) | Có (qua Electron IPC bảo mật, xác định bản cài đặt/portable/distro & cập nhật nhẹ có rollback) |
 | OCR cục bộ offline (Tesseract, tiền xử lý phóng lớn/giảm nhiễu/xoay 0–270°, chữ dọc Nhật `jpn_vert`, gom dòng & cửa sổ duyệt kết quả có độ tin cậy) | — | Có |
 | Tìm & thay thế toàn chương, xuất kịch bản (`TXT` / `CSV` / `JSON`), **Glossary & QA Linter 0-token** + rà trước khi xuất (**Export Preflight**) | Có | Có |
 | Lưu / mở dự án `.khungthoai` v1–v4 (v3: bộ nhớ dịch + mẫu; v4: lớp & quyết định QA) & tự lưu phục hồi | Tự lưu IndexedDB mỗi 20 giây & khi ẩn tab, mỗi tab/page instance một slot (không dọn bản của tab khác), chọn rõ bản để khôi phục | Dự án gần đây + tối đa 10 mốc tự lưu theo từng dự án, giữ bản `.bak`, tự lưu khi đóng app và bản lưu trình duyệt dự phòng khi worker C# chưa sẵn sàng |
@@ -174,7 +174,7 @@ Nixio/
 │   ├── agent-review.js, agent-replay.js, token-accounting.js  # Duyệt từng thay đổi (diff trên bản nháp), ghi/phát lại lượt chạy & sổ token/chi phí kèm hạn mức
 │   ├── web-search.js           # Client tìm kiếm web & chuẩn hóa nội dung an toàn
 │   ├── notifications.js        # NotificationStore & Trung tâm Thông báo + Toast có nút hành động
-│   ├── updater.js              # Kiểm tra cập nhật phía web (cooldown, bỏ qua phiên bản, gọi bridge khi có)
+│   ├── updater.js              # Kiểm tra cập nhật, nhận diện hệ thống phía web & xếp hạng/đề xuất gói cập nhật phù hợp
 │   ├── project.js, history.js, web-storage.js, chat-storage.js, fonts.js, io.js, library.js, ocr.js, placement.js, native.js
 │   ├── layers.js, export-presets.js  # Stack lớp mỗi trang (cleanup/retouch/text) & 5 hồ sơ xuất nền tảng với ZIP tất định
 │   ├── page-selection.js, keyboard-geometry.js, compare.js, focus.js, live-region.js  # Chọn nhiều trang, điều khiển khung bằng phím, so sánh gốc, focus & live region
@@ -186,7 +186,7 @@ Nixio/
 │   ├── credential-store.cjs, credential-ipc.cjs, provider-transport.cjs  # Kho khóa safeStorage & transport provider trong main process (không nhận URL/method/header từ renderer)
 │   ├── web-search.cjs          # DuckDuckGo + Jisho + Wikipedia (DNS IP Pinning chống SSRF/DNS Rebinding & decompression bomb)
 │   ├── updater.cjs, update-download.cjs, core-update.cjs, core-package.cjs, bootstrap.cjs  # Kiểm tra bản phát hành, tải & kiểm tra SHA-256, chọn gói nhẹ trong hồ sơ, khoá phiên bản lõi và tự quay về bản trước
-│   ├── updater-core.mjs        # ESM dùng chung với renderer: SemVer 2.0, allowlist URL GitHub, digest, trần 40 tệp
+│   ├── updater-core.mjs        # ESM dùng chung với renderer: SemVer 2.0, allowlist URL GitHub, digest, phân loại tài sản & xếp hạng gói theo nền tảng, trần 40 tệp
 │   └── assets/
 │       ├── icon.svg                        # Icon vector ứng dụng
 │       ├── entitlements.mac.plist          # Hardened Runtime entitlements cho .app macOS

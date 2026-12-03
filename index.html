@@ -1058,12 +1058,23 @@
   <dialog id="update-dialog">
     <h2 id="update-dialog-title">Cập nhật Nixio</h2>
     <p id="update-version-row" class="update-version-row muted"></p>
-    <p id="update-guidance" class="muted" role="status" hidden></p>
-    <button type="button" id="update-light" class="button primary" hidden><span data-i18n="update.downloadCore">Tải bản cập nhật nhẹ</span> <span id="update-light-size" class="muted"></span></button>
-    <pre id="update-notes" class="update-notes"></pre>
+    <div id="update-recommendation" class="update-recommendation" hidden>
+      <div id="update-target-row" class="update-target-row" hidden>
+        <span id="update-target-badge" class="update-badge" data-i18n="update.recommendedBadge">Phù hợp nhất cho máy này</span>
+        <span id="update-target-label" class="muted"></span>
+      </div>
+      <p id="update-guidance" class="muted" role="status" hidden></p>
+      <button type="button" id="update-light" class="button primary" hidden><span data-i18n="update.downloadCore">Tải bản cập nhật nhẹ</span> <span id="update-light-size" class="muted"></span></button>
+      <button type="button" id="update-recommended-installer" class="button primary" hidden><span id="update-recommended-label"></span> <span id="update-recommended-size" class="muted"></span></button>
+    </div>
+    <div id="update-notes" class="update-notes"></div>
     <details id="update-installers" hidden>
-      <summary data-i18n="update.fullInstallers">Bộ cài đặt đầy đủ</summary>
+      <summary id="update-installers-summary" data-i18n="update.fullInstallers">Bộ cài đặt đầy đủ</summary>
       <div id="update-assets" class="update-assets" hidden></div>
+      <details id="update-other-installers" class="update-other-installers" hidden>
+        <summary data-i18n="update.otherPlatforms">Gói cho hệ điều hành / kiến trúc khác</summary>
+        <div id="update-other-assets" class="update-assets"></div>
+      </details>
     </details>
     <p id="update-progress" class="muted" role="status" hidden></p>
     <div class="form-actions">
