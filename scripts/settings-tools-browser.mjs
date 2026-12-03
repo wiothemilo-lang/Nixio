@@ -97,6 +97,69 @@ try {
   await page.locator("#settings-dialog[open]").waitFor()
   assert.deepEqual(errors, [])
   console.log("Settings modal, keyboard/search, persisted personalization, provider controls and image tools passed.")
+
+  const updaterPage = await browser.newPage()
+  updaterPage.on("pageerror", error => errors.push(error.message))
+  await updaterPage.addInitScript(() => {
+    const core = "Nixio-1.4.5-linux-x64-core-e45.5.0.nxupdate"
+    const full = "nixio-1.4.5-1.x86_64.rpm"
+    window.updateTest = { calls: [], coreError: "updateCanceled" }
+    window.khungThoaiDesktop = {
+      async checkUpdate() {
+        return {
+          ok: true, hasUpdate: true, currentVersion: "1.4.4", latestVersion: "1.4.5",
+          detectedTarget: { platform: "linux", arch: "x64", packageKind: "rpm" },
+          coreUpdateSupported: true, verifiedPackages: [core, full],
+          release: { assets: [{ name: core, size: 250 }, { name: full, size: 1000 }] },
+        }
+      },
+      async stageUpdate(name) {
+        if (name === core && window.updateTest.coreError) throw new Error(window.updateTest.coreError)
+      },
+      async revealUpdate(name, backupId) { window.updateTest.calls.push(["reveal", name, backupId]) },
+      async applyUpdate() { window.updateTest.calls.push(["apply"]) },
+      async rollbackUpdate() { window.updateTest.calls.push(["rollback"]) },
+      async updateReady() { return null },
+      async updateState() { return { canRollback: true } },
+    }
+  })
+  await updaterPage.goto(base)
+  await updaterPage.locator("#open-settings").click()
+  await updaterPage.locator("#settings-tab-about").click()
+  await updaterPage.locator('#settings-dialog [data-proxy="check-update"]').click()
+  const updateDialog = updaterPage.locator("#update-dialog[open]")
+  await updateDialog.waitFor()
+  const coreButton = updateDialog.locator("#update-light")
+  const fullButton = updateDialog.locator("#update-recommended-installer")
+  const revealButton = updateDialog.locator("#update-reveal")
+  const progress = updateDialog.locator("#update-progress")
+  await coreButton.click()
+  assert.equal(await fullButton.isVisible(), false, "cancellation does not switch to the full installer")
+  await updaterPage.evaluate(() => { window.updateTest.coreError = "updateDownloadFailed" })
+  await coreButton.click()
+  await fullButton.waitFor()
+  assert.match(await coreButton.innerText(), /Thử tải lại/)
+  assert.equal(await updateDialog.locator("#update-installers").evaluate(el => el.open), true)
+  await fullButton.click()
+  await revealButton.waitFor()
+  await revealButton.click()
+  await updaterPage.waitForFunction(() => document.getElementById("update-reveal").dataset.i18n === "update.openInstallerFolder")
+  assert.match(await progress.innerText(), /Không sao lưu được dự án/)
+  await revealButton.click()
+  assert.match(await progress.innerText(), /chưa sao lưu dự án/)
+  assert.deepEqual(await updaterPage.evaluate(() => window.updateTest.calls), [["reveal", "nixio-1.4.5-1.x86_64.rpm", null]])
+
+  await updaterPage.evaluate(() => { window.updateTest.coreError = null })
+  await coreButton.click()
+  await updaterPage.waitForFunction(() => document.getElementById("update-reveal").dataset.i18n === "update.backupAndRestart")
+  await revealButton.click()
+  assert.match(await progress.innerText(), /Không xác nhận được bản sao/)
+  assert.equal(await revealButton.getAttribute("data-i18n"), "update.backupAndRestart")
+  await updateDialog.locator("#update-rollback").click()
+  assert.match(await progress.innerText(), /Không xác nhận được bản sao/)
+  assert.equal(await updaterPage.evaluate(() => window.updateTest.calls.length), 1, "core apply and rollback both require backups")
+  assert.deepEqual(errors, [])
+  console.log("Update download fallback, reveal-only warning and core backup requirements passed.")
 } finally {
   await browser?.close()
   server.kill("SIGTERM")

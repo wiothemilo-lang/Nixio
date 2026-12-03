@@ -9,7 +9,7 @@ const { checkForUpdates } = require("./updater.cjs")
 const { CheckThrottle } = require("./update-throttle.cjs")
 const { CoreUpdate, acknowledgeRecovery } = require("./core-update.cjs")
 const { UpdateDownload, detectDesktopTarget } = require("./update-download.cjs")
-const { coreAssetName, extension } = require("./core-package.cjs")
+const { coreAssetName } = require("./core-package.cjs")
 const { version } = require("../package.json")
 const { CredentialStore } = require("./credential-store.cjs")
 const { CREDENTIAL_CHANNELS, CredentialService, sanitizeCredentialError, trustedChannel } = require("./credential-ipc.cjs")
@@ -266,11 +266,9 @@ function startApplication() {
   const updateError = (error) => updateErrors.has(error?.message) ? error.message : "updateDownloadFailed"
   handle("khung-thoai:update-stage", (name) => updates.stage(name), updateError)
   handle("khung-thoai:update-cancel", () => updates.cancel(), updateError)
-  handle("khung-thoai:update-reveal", async (name, backupId) => {
-    if (typeof name !== "string" || name.endsWith(extension)) throw new Error("updateUnavailable")
-    if (!(await projects.updateBackupReady(backupId))) throw new Error("updateBackupFailed")
-    await updates.handoff(name, (file) => shell.showItemInFolder(file))
-  }, updateError)
+  handle("khung-thoai:update-reveal", (name, backupId) =>
+    updates.revealInstaller(name, backupId, (id) => projects.updateBackupReady(id),
+      (file) => shell.showItemInFolder(file)), updateError)
   let applying = false
   const restartForUpdate = async (backupId, prepare) => {
     if (!boot.manager || applying || boot.healthy) throw new Error("updateUnavailable")

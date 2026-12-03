@@ -123,6 +123,28 @@ test("the updater re-verifies a staged package before revealing it and rejects m
   await assert.rejects(updater.handoff(name, () => assert.fail("corrupt file revealed")), { message: "updateIntegrityFailed" })
 })
 
+test("revealing a full installer without a backup never reveals core or modified bytes", async (t) => {
+  const directory = await temporary(t)
+  const file = path.join(directory, name)
+  const updater = new UpdateDownload(directory, { platform: "win32", arch: "x64", download: async () => file })
+  await updater.select(result())
+  await writeFile(file, data)
+  await updater.stage(name)
+  const revealed = []
+  const show = path => revealed.push(path)
+  const ready = async id => id === "verified-backup"
+  await assert.rejects(updater.revealInstaller(name, undefined, ready, show), { message: "updateBackupFailed" })
+  await assert.rejects(updater.revealInstaller(name, "stale-backup", ready, show), { message: "updateBackupFailed" })
+  await assert.rejects(updater.revealInstaller("update.nxupdate", null, ready, show), { message: "updateUnavailable" })
+  assert.deepEqual(revealed, [])
+  await updater.revealInstaller(name, null, async () => assert.fail("a reveal-only request does not use a backup"), show)
+  await updater.revealInstaller(name, "verified-backup", ready, show)
+  assert.deepEqual(revealed, [file, file])
+  await writeFile(file, Buffer.alloc(data.length))
+  await assert.rejects(updater.revealInstaller(name, null, ready, show), { message: "updateIntegrityFailed" })
+  assert.deepEqual(revealed, [file, file])
+})
+
 test("canceling while DNS is pending releases the updater without a partial package", async (t) => {
   const directory = await temporary(t)
   let lookupStarted
