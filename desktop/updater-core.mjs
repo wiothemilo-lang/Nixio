@@ -27,6 +27,159 @@ const installerPattern = /\.(?:exe|zip|dmg|deb|rpm|tar\.gz)$/i
 
 export const isInstallerAsset = (name) => typeof name === "string" && installerPattern.test(name)
 
+const platformByAssetWord = Object.freeze({ win: "win32", mac: "darwin", linux: "linux" })
+const debianDistroIds = new Set([
+  "debian", "ubuntu", "linuxmint", "pop", "elementary", "zorin", "kali", "neon", "raspbian", "mx", "deepin", "devuan", "parrot",
+])
+const rpmDistroIds = new Set([
+  "fedora", "rhel", "centos", "rocky", "almalinux", "nobara", "ol", "opensuse", "opensuse-leap", "opensuse-tumbleweed", "sles", "suse", "mageia",
+])
+
+export function classifyReleaseAsset(name) {
+  if (typeof name !== "string" || !name) {
+    return { kind: "auxiliary", platform: null, arch: null, packageKind: null }
+  }
+  const core = /^Nixio-.+-(win|mac|linux)-(x64|arm64)-core-e(.+)\.nxupdate$/.exec(name)
+  if (core) {
+    return { kind: "core", platform: platformByAssetWord[core[1]], arch: core[2], electron: core[3], packageKind: "core" }
+  }
+  if (!isInstallerAsset(name)) {
+    return { kind: "auxiliary", platform: null, arch: null, packageKind: null }
+  }
+  const win = /^Nixio-.+-win-(x64|arm64)-(setup\.exe|portable\.zip)$/i.exec(name)
+  if (win) {
+    return {
+      kind: "installer",
+      platform: "win32",
+      arch: win[1].toLowerCase(),
+      packageKind: win[2].toLowerCase() === "setup.exe" ? "setup" : "portable-zip",
+    }
+  }
+  const mac = /^Nixio-.+-mac-(x64|arm64)\.(dmg|zip)$/i.exec(name)
+  if (mac) {
+    return {
+      kind: "installer",
+      platform: "darwin",
+      arch: mac[1].toLowerCase(),
+      packageKind: mac[2].toLowerCase(),
+    }
+  }
+  const deb = /^nixio_[^_]+_(amd64|arm64)\.deb$/i.exec(name)
+  if (deb) {
+    return {
+      kind: "installer",
+      platform: "linux",
+      arch: deb[1].toLowerCase() === "arm64" ? "arm64" : "x64",
+      packageKind: "deb",
+    }
+  }
+  const rpm = /^nixio-.+\.(x86_64|aarch64)\.rpm$/i.exec(name)
+  if (rpm) {
+    return {
+      kind: "installer",
+      platform: "linux",
+      arch: rpm[1].toLowerCase() === "aarch64" ? "arm64" : "x64",
+      packageKind: "rpm",
+    }
+  }
+  const linuxTar = /^nixio-.+-linux-(x64|arm64)\.tar\.gz$/i.exec(name)
+  if (linuxTar) {
+    return {
+      kind: "installer",
+      platform: "linux",
+      arch: linuxTar[1].toLowerCase(),
+      packageKind: "tar.gz",
+    }
+  }
+
+  let platform = null
+  if (/\.exe$/i.test(name) || /(?:^|[-_])win(?:32|64)?(?:[-_.]|$)/i.test(name)) platform = "win32"
+  else if (/\.dmg$/i.test(name) || /(?:^|[-_])(mac|darwin|osx)(?:[-_.]|$)/i.test(name)) platform = "darwin"
+  else if (/\.(?:deb|rpm|tar\.gz)$/i.test(name) || /(?:^|[-_])linux(?:[-_.]|$)/i.test(name)) platform = "linux"
+
+  let arch = null
+  if (/(?:^|[-_.])(arm64|aarch64)(?:[-_.]|$)/i.test(name)) arch = "arm64"
+  else if (/(?:^|[-_.])(x64|amd64|x86_64)(?:[-_.]|$)/i.test(name)) arch = "x64"
+
+  let packageKind = null
+  if (/\.deb$/i.test(name)) packageKind = "deb"
+  else if (/\.rpm$/i.test(name)) packageKind = "rpm"
+  else if (/\.tar\.gz$/i.test(name)) packageKind = "tar.gz"
+  else if (/\.dmg$/i.test(name)) packageKind = "dmg"
+  else if (/-setup\.exe$/i.test(name) || /\.exe$/i.test(name)) packageKind = "setup"
+  else if (/-portable\.zip$/i.test(name)) packageKind = "portable-zip"
+  else if (/\.zip$/i.test(name)) packageKind = "zip"
+
+  return { kind: "installer", platform, arch, packageKind }
+}
+
+export function parseLinuxOsRelease(text) {
+  if (typeof text !== "string" || !text.trim()) {
+    return { distroFamily: "portable", packageKind: "tar.gz" }
+  }
+  const fields = {}
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith("#")) continue
+    const eq = trimmed.indexOf("=")
+    if (eq <= 0) continue
+    const key = trimmed.slice(0, eq).trim()
+    let value = trimmed.slice(eq + 1).trim()
+    if ((value.startsWith("\"") && value.endsWith("\"")) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1)
+    }
+    fields[key] = value.toLowerCase()
+  }
+  const tokens = [
+    ...(fields.ID ? fields.ID.split(/\s+/) : []),
+    ...(fields.ID_LIKE ? fields.ID_LIKE.split(/\s+/) : []),
+  ].filter(Boolean)
+  for (const token of tokens) {
+    if (debianDistroIds.has(token)) return { distroFamily: "debian", packageKind: "deb" }
+    if (rpmDistroIds.has(token)) return { distroFamily: "rpm", packageKind: "rpm" }
+  }
+  return { distroFamily: "portable", packageKind: "tar.gz" }
+}
+
+const packagePreferenceScore = Object.freeze({
+  win32: { setup: 20, "portable-zip": 10 },
+  darwin: { dmg: 20, zip: 10 },
+  linux: { "tar.gz": 20, deb: 10, rpm: 5 },
+})
+
+export function rankInstallersForTarget(assets, target) {
+  const list = Array.isArray(assets) ? assets.filter((asset) => isInstallerAsset(asset?.name)) : []
+  if (!target?.platform) {
+    return { recommended: list[0] ?? null, matching: list, others: [] }
+  }
+  const scored = []
+  const others = []
+  for (let index = 0; index < list.length; index++) {
+    const asset = list[index]
+    const info = classifyReleaseAsset(asset.name)
+    const platformMatches = info.platform === target.platform
+    const archMatches = !target.arch || !info.arch || info.arch === target.arch ||
+      Boolean(target.rosetta && target.platform === "darwin" && info.arch === "x64")
+    if (!platformMatches || !archMatches) {
+      others.push(asset)
+      continue
+    }
+    let score = 0
+    if (target.arch && info.arch === target.arch) score += 1000
+    else if (!target.arch && target.platform === "darwin" && info.arch === "arm64") score += 50
+    if (target.packageKind && info.packageKind === target.packageKind) score += 500
+    score += packagePreferenceScore[target.platform]?.[info.packageKind] ?? 0
+    scored.push({ asset, score, index })
+  }
+  scored.sort((a, b) => (b.score - a.score) || (a.index - b.index))
+  const matching = scored.map((entry) => entry.asset)
+  return {
+    recommended: matching[0] ?? null,
+    matching,
+    others,
+  }
+}
+
 // One version shape for the whole update path: release parsing, core package names and the state
 // file that remembers what was installed all have to agree, prerelease suffix included.
 const versionPattern = /^(?:0|[1-9]\d{0,7})\.(?:0|[1-9]\d{0,7})\.(?:0|[1-9]\d{0,7})(?:-[0-9A-Za-z.-]+)?$/

@@ -254,6 +254,10 @@ export function detectAllBubbles(
     if (kept.length >= maxBubbles) break
   }
 
+  return orderBubbleRectangles(kept, direction)
+}
+
+export function orderBubbleRectangles(kept, direction = "rtl") {
   // Sort in manga reading order: top-to-bottom bands (band = 0.12), then RTL or LTR.
   const rtl = direction !== "ltr"
   kept.sort((a, b) => {

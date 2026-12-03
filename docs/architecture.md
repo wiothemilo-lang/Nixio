@@ -52,9 +52,13 @@ Các thuật toán liên quan PhotoCraft đã có còn nằm trong `src/wand.js`
 
 ### Xử lý ảnh ngoài luồng giao diện
 
-`src/image-processing.js` nối kernel mask vào C# (`wand`, `mask_adjust`), sau đó Worker nếu native thiếu/cũ/lỗi. Tone histogram/Otsu từ 4 MP chọn C# (`tone`); LUT nhẹ và trang nhỏ chọn Worker để tránh chi phí truyền RGBA qua KTR1. `src/image-worker-client.js` giữ một Worker module dùng chung cho Raw, tone, median, mask và PSD; timeout/lỗi deserialization kết thúc các request đang đợi và thay Worker, sự kiện muộn từ Worker cũ bị bỏ. Đầu vào được giữ nguyên cho history/fallback; đầu ra dùng transferable ArrayBuffer. Không hỗ trợ Worker mới chạy JS đồng bộ dự phòng.
+`src/image-processing.js` nối kernel mask vào C# (`wand`, `mask_adjust`), sau đó Worker nếu native thiếu/cũ/lỗi. Tone histogram/Otsu từ 4 MP chọn C# (`tone`); LUT nhẹ và trang nhỏ chọn Worker để tránh chi phí truyền RGBA qua KTR1. `src/image-worker-client.js` giữ một Worker module dùng chung cho Raw, tone, spatial filter, median, mask, bong bóng và PSD; timeout/lỗi deserialization kết thúc các request đang đợi và thay Worker, sự kiện muộn từ Worker cũ bị bỏ. Đầu vào được giữ nguyên cho history/fallback; đầu ra dùng transferable ArrayBuffer. Không hỗ trợ Worker mới chạy JS đồng bộ dự phòng.
 
 Median nằm trong `RawCleanup` C#, metadata `despeckle` ngăn lọc lại tại renderer. Brush vẫn rasterize và composite bằng Canvas để giữ cạnh nét; chỉ flood-fill đũa thần và expand/feather đi qua kernel native/Worker. `redrawLayout` dùng pending render khi Web cần mask bất đồng bộ, giữ cache signature, cờ superseded và đường export đợi xử lý xong. PSD được parse/ghép bằng `ag-psd` trong Worker, trả ảnh và metadata đã validate bởi cùng `readPsdPage`; main/renderer vẫn sở hữu URL và trạng thái trang. Không đổi framing KTR1, phiên bản dự án hoặc ranh giới filesystem.
+
+`spatial_filter` trong `native/SpatialFilter.cs` thực hiện Unsharp và ngưỡng thích ứng Sauvola bằng tổng cột cửa sổ trượt O(pixels), bộ nhớ phụ O(width). Xem trước dùng JS trên ảnh thu nhỏ; ảnh đầy đủ đi qua C#/Worker trong cùng controller chỉnh tông, giữ kiểm tra nguồn cũ, dừng và Undo theo lô. `bubbles` trong `native/BubbleDetection.cs` nhận ảnh dò cạnh tối đa 640 px, trả tối đa 24 vùng đã lọc theo diện tích. `src/bubble-processing.js` áp dụng cùng helper JS sắp thứ tự đọc sau native để tránh khác biệt sort giữa runtime; Worker đã trả thứ tự cuối. Cả hai thao tác giữ fallback Worker/JS, không đổi giao thức hay định dạng dự án.
+
+`src/controllers/settings.js` sở hữu cửa sổ modal với tìm kiếm và 5 tab; các controller locale, credential, model và chat tiếp tục sở hữu trường có ID cũ. `src/controllers/personalization.js` áp dụng tùy chỉnh giao diện/cọ/zoom; `src/personal-preferences.js` chuẩn hóa một allowlist nhỏ lưu trong localStorage, dùng bản phiên khi kho bị chặn. Chúng không nằm trong dữ liệu dự án, lịch sử hoặc bản xuất. Chọn engine Worker chỉ ảnh hưởng các bộ lọc qua `image-processing.js` và dò bong bóng; Raw/OCR giữ engine riêng.
 
 ### 1.2 Hợp đồng ngữ cảnh chỉ đọc và phạm vi tool
 
@@ -215,7 +219,7 @@ stateDiagram-v2
 
 ### 4.4 Chuẩn bị cập nhật Desktop
 
-- Main gửi khả năng áp dụng gói nhẹ và danh sách gói đã xác minh cho renderer. Hộp thoại dùng danh sách này để hiện nút cập nhật nhẹ riêng và lọc bộ cài theo máy đang chạy.
+- Main nhận diện môi trường chạy (hệ điều hành, kiến trúc, hình thức cài đặt `installed`/`portable`/`unpackaged`, họ Linux từ `/etc/os-release` và Rosetta trên macOS) thành tập giá trị enum cố định không chứa đường dẫn, gửi kèm khả năng áp dụng gói nhẹ và danh sách gói đã xác minh (sắp ưu tiên theo môi trường) cho renderer. Hộp thoại dùng dữ liệu này để hiển thị mục đề xuất phù hợp nhất (nút cập nhật nhẹ riêng hoặc nút tải bộ cài phù hợp nhất) và lọc bộ cài theo máy đang chạy.
 - Main dùng manager của mã đang chạy cho thao tác cập nhật, giữ nguyên quyền bật/tắt, runtime và phiên bản nền từ bootstrap đã cài. Callback xác nhận khởi động vẫn thuộc bootstrap.
 - Mỗi lượt xác minh chữ ký có thứ tự riêng. Kết quả cũ trả về sau lượt mới giữ kết quả của chính nó và nhường quyền cập nhật danh sách gói cho lượt mới nhất.
 - Main xác định gói theo tên tài sản của đúng release và hệ điều hành/kiến trúc. Gói cần URL GitHub đúng repo, kích thước và digest SHA-256 do API của release công bố. Tải streaming vào tệp `.part`, dùng HTTPS đã pin DNS, kiểm tra host chuyển hướng, rồi đổi tên sau khi xác minh. Renderer nhận tên và tiến độ, không nhận đường dẫn.
@@ -269,7 +273,7 @@ Tổng hợp từ [Extending the worker](../native/README.md#extending-the-worke
 8. **Test theo native/README**: error recovery (operation lỗi không làm mất đồng bộ stream), biên (0/512 MiB, ảnh méo), alpha compositing nếu liên quan pixel, và cancellation nếu đi qua TaskQueue — xem `test/native-framing.test.js`, `test/task-queue.test.js`, `test/recovery-catalog.test.js`.
 9. **Cập nhật tài liệu**: thêm operation vào danh sách protocol trong `native/README.md` và sơ đồ §1 của tài liệu này nếu thêm vai trò worker/kênh IPC mới.
 
-Các operation pixel `tone`, `wand`, `mask_adjust` áp dụng checklist này: kernel nằm ở `native/PageTone.cs`, `native/MaskFilters.cs` và `NativeImaging.Mask`, được đăng ký trong dispatch/operations và allowlist sau `trusted()`. Chỉ nhận option và RGBA, không có path/handle. `test/native-filters.test.js` kiểm biên, alpha, stream phục hồi và parity; native/README mô tả tham số. `clean_raw` chỉ thêm option/metadata median tương thích ngược; không bump protocol.
+Các operation pixel `tone`, `wand`, `mask_adjust` áp dụng checklist này: kernel nằm ở `native/PageTone.cs`, `native/MaskFilters.cs` và `NativeImaging.Mask`, được đăng ký trong dispatch/operations và allowlist sau `trusted()`. Chỉ nhận option và RGBA, không có path/handle. `test/native-filters.test.js` kiểm biên, alpha, stream phục hồi và parity; native/README mô tả tham số. `spatial_filter` và `bubbles` cũng theo checklist này: implementation riêng, đăng ký `NativeRpc.Operations`/dispatch, allowlist sau `trusted()`, test parity/bounds/khôi phục stream trong `test/native-tools.test.js`, và smoke UI Desktop có xác nhận native trả thành công. `clean_raw` chỉ thêm option/metadata median tương thích ngược; không bump protocol.
 
 ## 8. Walkthrough (docs-only): operation giả định `inkBounds`
 

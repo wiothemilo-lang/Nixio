@@ -1,3 +1,4 @@
+import { detectAllBubbles, detectBubbleRect } from "./bubble.js"
 import { transformPixels } from "./pixel-ops.js"
 import { readPsdPage } from "./psd-import.js"
 import { colorToAlpha } from "./color-to-alpha.js"
@@ -7,6 +8,12 @@ import { cleanRawPixels } from "./raw-cleanup.js"
 self.addEventListener("message", async (event) => {
   const { id, operation, width, height, options, rgba, mask, key } = event.data ?? {}
   try {
+    if (operation === "bubbles") {
+      const pixels = new Uint8ClampedArray(rgba)
+      const rectangles = options.mode === "single" ? [detectBubbleRect(pixels, width, height, options.clickX, options.clickY, options)].filter(Boolean) : detectAllBubbles(pixels, width, height, options)
+      self.postMessage({ id, ok: true, rectangles })
+      return
+    }
     if (operation === "psd") {
       const { readPsd, initializeCanvas } = await import("ag-psd")
       initializeCanvas((w, h) => new OffscreenCanvas(w, h), (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }))
@@ -14,7 +21,7 @@ self.addEventListener("message", async (event) => {
       self.postMessage({ id, ok: true, page, data: imageData.data.buffer }, [imageData.data.buffer])
       return
     }
-    if (["tone", "wand", "mask_adjust", "despeckle"].includes(operation)) {
+    if (["spatial_filter", "tone", "wand", "mask_adjust", "despeckle"].includes(operation)) {
       const pixels = transformPixels(operation, { ...options, width, height }, new Uint8ClampedArray(rgba))
       self.postMessage({ id, ok: true, data: pixels.buffer }, [pixels.buffer])
       return

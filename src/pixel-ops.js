@@ -1,3 +1,4 @@
+import { spatialFilter } from "./spatial-filter.js"
 import { applyPageTone } from "./page-tone.js"
 import { applyAlphaExpand, featherMask, maskFromBytes, maskToBytes } from "./mask-ops.js"
 import { magicWand } from "./wand.js"
@@ -7,6 +8,7 @@ export function transformPixels(operation, options, bytes) {
   const { width, height } = options
   if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0 ||
       width * height > 28_000_000 || bytes.length !== width * height * 4) throw new Error("Invalid pixel dimensions.")
+  if (operation === "spatial_filter") return spatialFilter(bytes, width, height, options)
   const data = new Uint8ClampedArray(bytes)
   if (operation === "tone") applyPageTone(data, options.mode, options)
   else if (operation === "wand") {

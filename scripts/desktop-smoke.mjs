@@ -120,10 +120,26 @@ try {
     })
   }, directory)
   await page.waitForFunction(() => document.getElementById("native-status").textContent.includes("sẵn sàng"))
+  await app.evaluate(({ ipcMain }) => {
+    const channel = "khung-thoai:native"
+    const invoke = ipcMain._invokeHandlers.get(channel)
+    globalThis.nativeImageCalls = []
+    ipcMain.removeHandler(channel)
+    ipcMain.handle(channel, async (event, operation, options, ...args) => {
+      const reply = await invoke(event, operation, options, ...args)
+      if (!reply.error) globalThis.nativeImageCalls.push({ operation, mode: options?.mode })
+      return reply
+    })
+  })
   await page.addInitScript(trackComputeWorkers)
   await page.evaluate(trackComputeWorkers)
+  await page.locator("#open-settings").click()
+  await page.locator("#settings-dialog[open]").waitFor()
+  await page.locator("#settings-tab-processing").click()
+  assert.equal(await page.locator("#preference-processingEngine").inputValue(), "auto")
+  await page.locator("#close-settings").click()
   const capabilities = await page.evaluate(async () => (await window.khungThoaiDesktop.native("capabilities")).result)
-  for (const operation of ["tone", "wand", "mask_adjust"]) assert.ok(capabilities.operations.includes(operation))
+  for (const operation of ["bubbles", "spatial_filter", "tone", "wand", "mask_adjust"]) assert.ok(capabilities.operations.includes(operation))
   const filters = await page.evaluate(async () => {
     const native = window.khungThoaiDesktop.native
     const source = Uint8Array.of(40, 40, 40, 255, 200, 200, 200, 128)
@@ -173,6 +189,18 @@ try {
   assert.ok((await page.evaluate(() => globalThis.computeOperations)).includes("tone"))
   await page.keyboard.press(process.platform === "darwin" ? "Meta+z" : "Control+z")
   assert.equal(await page.locator("#redo").isDisabled(), false)
+  await (await reveal("#open-page-tone")).click()
+  await page.locator("#page-tone-mode").selectOption("adaptive-threshold")
+  await page.locator("#page-tone-apply").click()
+  await page.waitForFunction(() => document.getElementById("status").textContent.includes("Đã chỉnh tông"))
+  assert.ok(await app.evaluate(() => globalThis.nativeImageCalls.some(call => call.operation === "spatial_filter" && call.mode === "adaptive-threshold")))
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+z" : "Control+z")
+  await (await reveal("#open-page-tone")).click()
+  await page.locator("#page-tone-mode").selectOption("unsharp")
+  await page.locator("#page-tone-apply").click()
+  await page.waitForFunction(() => document.getElementById("status").textContent.includes("Đã chỉnh tông"))
+  assert.ok(await app.evaluate(() => globalThis.nativeImageCalls.some(call => call.operation === "spatial_filter" && call.mode === "unsharp")))
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+z" : "Control+z")
   await (await reveal("#local-ocr-language")).selectOption("eng")
   await (await reveal("#local-ocr-layout")).selectOption("6")
   await (await reveal("#run-local-ocr")).click()
@@ -267,6 +295,22 @@ try {
   await page.locator("#images").setInputFiles({ name: "worker.psd", mimeType: "image/vnd.adobe.photoshop", buffer: Buffer.from(psd) })
   await page.waitForFunction(() => document.getElementById("page-count").textContent.trim() === "2 / 50")
   assert.ok((await page.evaluate(() => globalThis.computeOperations)).includes("psd"))
+  const bubblePng = await page.evaluate(() => {
+    const canvas = document.createElement("canvas")
+    canvas.width = canvas.height = 80
+    const context = canvas.getContext("2d")
+    context.fillStyle = "#202020"
+    context.fillRect(0, 0, 80, 80)
+    context.fillStyle = "#ffffff"
+    context.fillRect(20, 20, 20, 20)
+    return canvas.toDataURL("image/png").split(",")[1]
+  })
+  await page.locator("#images").setInputFiles({ name: "bubble.png", mimeType: "image/png", buffer: Buffer.from(bubblePng, "base64") })
+  await page.waitForFunction(() => document.getElementById("page-count").textContent.trim() === "3 / 50")
+  await (await reveal('.page-name:has-text("bubble.png")')).click()
+  await (await reveal("#detect-bubbles")).click()
+  await page.waitForFunction(() => document.getElementById("status").textContent.includes("tạo tự động 1 khung"))
+  assert.ok(await app.evaluate(() => globalThis.nativeImageCalls.some(call => call.operation === "bubbles")))
   assert.deepEqual(errors, [])
   await mkdir(path.join(root, "artifacts"), { recursive: true })
   await writeFile(path.join(root, "artifacts/desktop-smoke.json"), JSON.stringify({ platform: process.platform, packaged, passed: true }, null, 2))

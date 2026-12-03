@@ -7,15 +7,24 @@ import {
   APP_VERSION,
   RELEASES_PAGE_URL,
   checkAppUpdate,
+  classifyReleaseAsset,
   compareSemver,
+  describeReleaseAsset,
+  describeUpdateTarget,
   dismissUpdateVersion,
   formatBytes,
   isCoreAsset,
   isInstallerAsset,
   normalizeReleasePayload,
+  parseLinuxOsRelease,
+  parseReleaseNotesBlocks,
   parseSemver,
+  rankInstallersForTarget,
+  recommendUpdate,
   updateOptions,
 } from "../src/updater.js"
+import { createTranslator } from "../src/i18n.js"
+import { detectWebUpdateTarget } from "../src/updater.js"
 
 const require = createRequire(import.meta.url)
 const desktopUpdater = require("../desktop/updater.cjs")
@@ -559,4 +568,137 @@ test("invalid SemVer identifiers cannot become release or core versions", () => 
     assert.equal(normalizeReleasePayload(release(version), "1.4.3").hasUpdate, false, version)
   }
   assert.notEqual(parseSemver("1.4.4-beta-1.0+build.007"), null)
+})
+
+test("classifyReleaseAsset and parseLinuxOsRelease identify platforms, architectures, and Linux families", () => {
+  assert.deepEqual(classifyReleaseAsset("Nixio-1.4.4-linux-x64-core-e45.5.0.nxupdate"), {
+    kind: "core", platform: "linux", arch: "x64", electron: "45.5.0", packageKind: "core",
+  })
+  assert.deepEqual(classifyReleaseAsset("nixio_1.4.4_amd64.deb"), {
+    kind: "installer", platform: "linux", arch: "x64", packageKind: "deb",
+  })
+  assert.deepEqual(classifyReleaseAsset("nixio-1.4.4-0.1.beta.1.x86_64.rpm"), {
+    kind: "installer", platform: "linux", arch: "x64", packageKind: "rpm",
+  })
+  assert.deepEqual(classifyReleaseAsset("nixio-1.4.4-linux-x64.tar.gz"), {
+    kind: "installer", platform: "linux", arch: "x64", packageKind: "tar.gz",
+  })
+  assert.deepEqual(classifyReleaseAsset("Nixio-1.4.4-mac-arm64.dmg"), {
+    kind: "installer", platform: "darwin", arch: "arm64", packageKind: "dmg",
+  })
+  assert.deepEqual(classifyReleaseAsset("Nixio-1.4.4-win-x64-portable.zip"), {
+    kind: "installer", platform: "win32", arch: "x64", packageKind: "portable-zip",
+  })
+  assert.equal(classifyReleaseAsset("Nixio-1.4.4-linux-x64-core-e45.5.0.nxupdate.sig").kind, "auxiliary")
+
+  assert.deepEqual(parseLinuxOsRelease('ID="linuxmint"\nID_LIKE="ubuntu debian"\n'), { distroFamily: "debian", packageKind: "deb" })
+  assert.deepEqual(parseLinuxOsRelease("ID=rocky\nID_LIKE=\"rhel centos fedora\"\n"), { distroFamily: "rpm", packageKind: "rpm" })
+  assert.deepEqual(parseLinuxOsRelease("ID=cachyos\nID_LIKE=arch\n"), { distroFamily: "portable", packageKind: "tar.gz" })
+  assert.deepEqual(parseLinuxOsRelease(""), { distroFamily: "portable", packageKind: "tar.gz" })
+})
+
+test("detectWebUpdateTarget and recommendUpdate pick the suitable package across web and desktop", () => {
+  const winNav = { platform: "Win32", userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" }
+  assert.deepEqual(detectWebUpdateTarget(winNav), {
+    platform: "win32", arch: "x64", runningArch: "x64", packageKind: "setup", installKind: "browser", rosetta: false,
+  })
+
+  // Safari/Chrome without high-entropy architecture must not assume Intel for MacIntel.
+  const macSafariNav = { platform: "MacIntel", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" }
+  assert.equal(detectWebUpdateTarget(macSafariNav).platform, "darwin")
+  assert.equal(detectWebUpdateTarget(macSafariNav).arch, null)
+
+  const macArmEntropy = { platform: "macOS", architecture: "arm", bitness: "64" }
+  assert.equal(detectWebUpdateTarget(macSafariNav, macArmEntropy).arch, "arm64")
+
+  const linuxArchNav = { platform: "Linux x86_64", userAgent: "Mozilla/5.0 (X11; Linux x86_64; Arch)" }
+  assert.deepEqual(detectWebUpdateTarget(linuxArchNav), {
+    platform: "linux", arch: "x64", runningArch: "x64", packageKind: "tar.gz", installKind: "browser", rosetta: false,
+  })
+
+  const mobileNav = { platform: "Linux aarch64", userAgent: "Mozilla/5.0 (Linux; Android 14)" }
+  assert.equal(detectWebUpdateTarget(mobileNav).platform, null)
+
+  const allAssets = [
+    { name: "Nixio-1.4.4-win-x64-setup.exe", size: 120 },
+    { name: "Nixio-1.4.4-win-x64-portable.zip", size: 160 },
+    { name: "Nixio-1.4.4-mac-arm64.dmg", size: 145 },
+    { name: "Nixio-1.4.4-mac-x64.dmg", size: 153 },
+    { name: "nixio_1.4.4_amd64.deb", size: 108 },
+    { name: "nixio-1.4.4-1.x86_64.rpm", size: 108 },
+    { name: "nixio-1.4.4-linux-x64.tar.gz", size: 136 },
+  ]
+  const webResult = { ok: true, hasUpdate: true, latestVersion: "1.4.4", release: { assets: allAssets } }
+  const linuxWebRec = recommendUpdate(webResult, { navigator: linuxArchNav })
+  assert.equal(linuxWebRec.recommendedKind, "installer")
+  assert.equal(linuxWebRec.recommendedInstaller.name, "nixio-1.4.4-linux-x64.tar.gz")
+  assert.deepEqual(linuxWebRec.matchingInstallers.map((a) => a.name), [
+    "nixio-1.4.4-linux-x64.tar.gz", "nixio_1.4.4_amd64.deb", "nixio-1.4.4-1.x86_64.rpm",
+  ])
+  assert.equal(linuxWebRec.otherInstallers.length, 4)
+
+  // If the release has no package for the detected OS, never falsely recommend a foreign OS asset.
+  const windowsOnly = { ok: true, hasUpdate: true, latestVersion: "1.4.4", release: { assets: [allAssets[0]] } }
+  const unmatched = recommendUpdate(windowsOnly, { navigator: linuxArchNav })
+  assert.equal(unmatched.recommendedInstaller, null)
+  assert.deepEqual(unmatched.matchingInstallers, [])
+  assert.deepEqual(unmatched.otherInstallers.map((a) => a.name), ["Nixio-1.4.4-win-x64-setup.exe"])
+
+  // On Desktop with a verified core package, lightweight update stays primary while the best installer is preserved.
+  const core = { name: "Nixio-1.4.4-linux-x64-core-e45.5.0.nxupdate", size: 24 }
+  const desktopResult = {
+    ok: true,
+    hasUpdate: true,
+    latestVersion: "1.4.4",
+    detectedTarget: { platform: "linux", arch: "x64", packageKind: "tar.gz", installKind: "portable", rosetta: false },
+    verifiedPackages: [core.name, "nixio-1.4.4-linux-x64.tar.gz", "nixio_1.4.4_amd64.deb", "nixio-1.4.4-1.x86_64.rpm"],
+    release: { assets: [core, ...allAssets.slice(4)] },
+  }
+  const bridge = { stageUpdate() {}, applyUpdate() {} }
+  const desktopRec = recommendUpdate(desktopResult, { desktopBridge: bridge })
+  assert.equal(desktopRec.recommendedKind, "core")
+  assert.equal(desktopRec.recommendedAsset.name, core.name)
+  assert.equal(desktopRec.recommendedInstaller.name, "nixio-1.4.4-linux-x64.tar.gz")
+
+  const rankFallback = rankInstallersForTarget(allAssets, null)
+  assert.equal(rankFallback.matching.length, allAssets.length)
+  assert.deepEqual(rankFallback.others, [])
+})
+
+test("describeUpdateTarget, describeReleaseAsset, and parseReleaseNotesBlocks render safe localized output", () => {
+  const { t } = createTranslator("vi")
+  assert.equal(
+    describeUpdateTarget({ platform: "linux", arch: "x64", packageKind: "tar.gz" }, t),
+    "Linux x64 · Linux Portable (.tar.gz)",
+  )
+  assert.equal(
+    describeReleaseAsset({ name: "nixio_1.4.4_amd64.deb" }, t),
+    "Debian / Ubuntu (.deb)",
+  )
+  assert.equal(
+    describeReleaseAsset({ name: "Nixio-1.4.4-mac-arm64.dmg" }, t),
+    "Apple Silicon · Ảnh đĩa macOS (.dmg)",
+  )
+
+  const blocks = parseReleaseNotesBlocks([
+    "# Nixio v1.4.4",
+    "",
+    "Bản **chính thức** với `C#/.NET 10` và [tài liệu](https://github.com/wiothemilo-lang/Nixio) cùng [bỏ qua](javascript:alert(1)).",
+    "",
+    "| Hệ điều hành | Gói |",
+    "|---|---|",
+    "| Linux | `nixio-1.4.4-linux-x64.tar.gz` |",
+    "",
+    "- Mục đầu tiên",
+    "- Mục thứ hai",
+  ].join("\n"))
+  assert.equal(blocks[0].type, "heading")
+  assert.equal(blocks[1].type, "paragraph")
+  assert.equal(blocks[1].spans.some((s) => s.type === "strong" && s.text === "chính thức"), true)
+  assert.equal(blocks[1].spans.some((s) => s.type === "link" && s.href === "https://github.com/wiothemilo-lang/Nixio"), true)
+  assert.equal(blocks[1].spans.some((s) => s.type === "link" && s.href.startsWith("javascript:")), false)
+  assert.equal(blocks[2].type, "table")
+  assert.equal(blocks[2].rows[0][1][0].type, "code")
+  assert.equal(blocks[3].type, "list")
+  assert.equal(blocks[3].items.length, 2)
 })

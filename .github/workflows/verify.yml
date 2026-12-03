@@ -74,6 +74,9 @@ jobs:
       - name: Exercise Web image compute workers
         if: runner.os == 'Linux'
         run: node scripts/image-processing-browser.mjs
+      - name: Exercise settings and image tools
+        if: runner.os == 'Linux'
+        run: node scripts/settings-tools-browser.mjs
       - name: Evaluate agent output against golden fixtures
         run: npm run eval:agent -- --output artifacts/agent-eval.json
       - name: Upload agent evaluation report

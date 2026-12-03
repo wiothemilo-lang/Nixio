@@ -299,6 +299,10 @@ jobs:
           - **Windows 10/11**: Cài [UB-Mannheim Tesseract](https://github.com/UB-Mannheim/tesseract/wiki) hoặc \`winget install UB-Mannheim.TesseractOCR\`
 
           ## Điểm nổi bật trong ${TAG}
+          - **Công cụ manga tăng tốc bằng lõi native**: dò bong bóng và lọc không gian (Unsharp, Sauvola) chạy bằng kernel C#/.NET 10 dùng chung worker; chỉnh tông trang có xem trước và Undo, tự fallback về worker JS khi cần.
+          - **Cửa sổ Cài đặt đầy đủ, tìm kiếm được**: 5 nhóm Chung / Biên tập / Xử lý ảnh / AI / Giới thiệu, mở bằng \`Ctrl/Cmd+,\`; lưu tùy chỉnh cá nhân (cỡ giao diện, nền bàn vẽ, cỡ cọ, zoom, engine và dò bong bóng) qua lại sau khi khởi động lại.
+          - **Cập nhật nhẹ rõ ràng và an toàn hơn**: nút cập nhật nhẹ được tách riêng, có thử lại và fallback về gói cài đặt; tăng chặt kiểm tra toàn vẹn và lựa chọn bản phát hành.
+          - **Ổn định khi thao tác dự án**: giữ nguyên dữ liệu dự án lúc đọc và tách import thư viện bất đồng bộ để giao diện không bị chặn.
           - **Icon và logo Nixio mới**: dùng cùng hình nhận diện cho giao diện, tab trình duyệt và ứng dụng Windows/macOS/Linux.
           - **Giữ bản nháp sau cập nhật**: chỉ xóa yêu cầu phục hồi khi đã mở đúng bản sao, lỗi đọc được thông báo và lần khởi động sau có thể thử lại.
           - **Workspace kiểu IDE lấy canvas làm trung tâm**: explorer và tab trang truyện, thanh hoạt động, bảng dưới, bảng lệnh (Ctrl+Shift+P) và dock Trợ lý AI co giãn được; menu Tệp/Sửa/Xem đầy đủ, hoạt động cả khi cửa sổ hẹp.

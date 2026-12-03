@@ -35,6 +35,8 @@ try {
       ["mask_adjust", { feather: 8, expand: 0 }, "mask_adjust", { feather: 8, expand: 0 }],
       ["tone", { mode: "auto-threshold" }, "tone", { mode: "auto-threshold" }],
       ["tone", { mode: "levels", gamma: 1.8 }, "tone", { mode: "levels", gamma: 1.8 }],
+      ["spatial_filter", { mode: "unsharp", radius: 8 }, "spatial_filter", { mode: "unsharp", radius: 8 }],
+      ["spatial_filter", { mode: "adaptive-threshold", radius: 8 }, "spatial_filter", { mode: "adaptive-threshold", radius: 8 }],
     ]) {
       const options = { width, height, ...extra }
       const nativeOptions = { width, height, ...nativeExtra }

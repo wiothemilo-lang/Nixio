@@ -8,7 +8,7 @@ const { webSearch, fetchUrl, isSafePublicHttpsUrl } = require("./web-search.cjs"
 const { checkForUpdates } = require("./updater.cjs")
 const { CheckThrottle } = require("./update-throttle.cjs")
 const { CoreUpdate, acknowledgeRecovery } = require("./core-update.cjs")
-const { UpdateDownload } = require("./update-download.cjs")
+const { UpdateDownload, detectDesktopTarget } = require("./update-download.cjs")
 const { coreAssetName, extension } = require("./core-package.cjs")
 const { version } = require("../package.json")
 const { CredentialStore } = require("./credential-store.cjs")
@@ -124,8 +124,16 @@ function startApplication() {
     if (mainWindow && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.send("khung-thoai:task", update)
   })
   projects = new ProjectFiles(worker, app.getPath("userData"), () => mainWindow, dialog, (options, data) => tasks.submit(require("node:crypto").randomUUID(), "png", options, data))
+  const updateTarget = detectDesktopTarget({
+    platform: process.platform,
+    arch: process.arch,
+    execPath: process.execPath,
+    isPackaged: app.isPackaged,
+    runningUnderARM64Translation: Boolean(app.runningUnderARM64Translation),
+  })
   updates = new UpdateDownload(app.getPath("userData"), {
     core: boot.manager?.runtime,
+    target: updateTarget,
     progress: (percent) => {
       const contents = mainWindow?.webContents
       if (contents && !contents.isDestroyed()) contents.send("khung-thoai:update-progress", percent)
@@ -163,7 +171,7 @@ function startApplication() {
   provider(PROVIDER_CHANNELS.cancel, (senderKey, target) => providerTransport.cancel(senderKey, target))
   handle("khung-thoai:redraw-texture", (input) => imageWorker.available ? imageWorker.redraw(input) : undefined)
   handle("khung-thoai:native", (operation, options, data, taskId) => {
-    if (!["tone", "wand", "mask_adjust", "capabilities", "mask", "inpaint", "content_aware_cleanup", "seamless_clone", "clean_raw", "preprocess", "ocr", "png"].includes(operation)) throw new Error("Unknown renderer operation.")
+    if (!["spatial_filter", "bubbles", "tone", "wand", "mask_adjust", "capabilities", "mask", "inpaint", "content_aware_cleanup", "seamless_clone", "clean_raw", "preprocess", "ocr", "png"].includes(operation)) throw new Error("Unknown renderer operation.")
     if (["ocr", "preprocess", "png"].includes(operation) && taskId) return tasks.submit(taskId, operation, options, data)
     return imageWorker.call(operation, options, data)
   })
@@ -202,6 +210,7 @@ function startApplication() {
     platform: process.platform,
     arch: process.arch,
     isPackaged: app.isPackaged,
+    updateTarget,
   }))
   handle("khung-thoai:check-update", async (force) => {
     if (!throttle.allows(force)) {
@@ -215,6 +224,7 @@ function startApplication() {
     return {
       ...result,
       verifiedPackages,
+      detectedTarget: updateTarget,
       coreUpdateSupported: Boolean(boot.manager),
       coreUpdateFailed: Boolean(failed && failed === result.latestVersion),
       // The release carries a core package for this runtime that did not survive verification.

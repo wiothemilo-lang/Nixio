@@ -1,3 +1,4 @@
+import { spatialFilter } from "../spatial-filter.js"
 import { processImagePixels } from "../image-processing.js"
 import { applyPageTone, pageToneDefaults } from "../page-tone.js"
 
@@ -24,10 +25,17 @@ export function setupPageTone({
   const stop = byId("page-tone-stop")
   const error = byId("page-tone-error")
   const fields = Object.fromEntries(Object.keys(pageToneDefaults).map((key) => [key, byId(`page-tone-${key}`)]))
-  const groups = ["levels", "brightness-contrast", "threshold"]
+  const groups = ["levels", "brightness-contrast", "threshold", "unsharp", "adaptive-threshold"]
 
   function options() {
-    return Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, field.valueAsNumber]))
+    const active = {
+      levels: ["black", "white", "gamma"],
+      "brightness-contrast": ["brightness", "contrast"],
+      threshold: ["threshold"],
+      unsharp: ["radius", "amount", "noiseThreshold"],
+      "adaptive-threshold": ["radius", "adaptiveK"],
+    }
+    return Object.fromEntries((active[mode.value] ?? []).map(key => [key, fields[key].valueAsNumber]))
   }
 
   function draw(canvas, image, effect, values, maximumEdge = Infinity) {
@@ -38,7 +46,8 @@ export function setupPageTone({
     context.drawImage(image, 0, 0, canvas.width, canvas.height)
     if (!effect) return
     const pixels = context.getImageData(0, 0, canvas.width, canvas.height)
-    applyPageTone(pixels.data, effect, values)
+    if (["unsharp", "adaptive-threshold"].includes(effect)) pixels.data.set(spatialFilter(pixels.data, canvas.width, canvas.height, { ...values, mode: effect, radius: Math.max(1, Math.round(values.radius * scale)) }))
+    else applyPageTone(pixels.data, effect, values)
     context.putImageData(pixels, 0, 0)
   }
 
@@ -53,6 +62,8 @@ export function setupPageTone({
       const group = byId(`page-tone-${name}-fields`)
       group.hidden = group.disabled = name !== mode.value
     }
+    byId("page-tone-spatial-fields").hidden = byId("page-tone-spatial-fields").disabled = !["unsharp", "adaptive-threshold"].includes(mode.value)
+    byId("page-tone-spatial-hint").hidden = byId("page-tone-spatial-fields").hidden
     byId("page-tone-auto-hint").hidden = mode.value !== "auto-threshold"
     const valid = validate()
     apply.disabled = !valid || (scope.value === "selected" && !shared.toneTargets?.length)
@@ -146,7 +157,7 @@ export function setupPageTone({
         draw(canvas, target.image, "", values)
         const context = canvas.getContext("2d", { willReadFrequently: true })
         const pixels = context.getImageData(0, 0, canvas.width, canvas.height)
-        pixels.data.set(await processPixels("tone", { ...values, width: canvas.width, height: canvas.height, mode: effect }, pixels.data))
+        pixels.data.set(await processPixels(["unsharp", "adaptive-threshold"].includes(effect) ? "spatial_filter" : "tone", { ...values, width: canvas.width, height: canvas.height, mode: effect }, pixels.data))
         context.putImageData(pixels, 0, 0)
         if (run.cancelled || !current(target)) { stale = !run.cancelled; break }
         const file = await canvasPageFile(canvas, filenameStem(target.page.name) + ".png")

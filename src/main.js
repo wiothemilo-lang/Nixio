@@ -1,3 +1,4 @@
+import { setupPersonalization } from "./controllers/personalization.js"
 import { drawComicPage } from "./comic-page.js"
 import { setupPageTone } from "./controllers/page-tone.js"
 import { normalizeEffort } from "./reasoning-effort.js"
@@ -14,7 +15,7 @@ import {
   rememberExportProfileId,
   resolveExportProfile,
 } from "./export-presets.js"
-import { detectAllBubblesOnImage } from "./bubble.js"
+import { detectImageBubbles } from "./bubble-processing.js"
 import {
   loadGlobalPresets,
   MAX_GLOBAL_PRESETS,
@@ -58,11 +59,15 @@ import {
   APP_VERSION,
   RELEASES_PAGE_URL,
   checkAppUpdate,
+  describeReleaseAsset,
+  describeUpdateTarget,
   dismissUpdateVersion,
   formatBytes,
   isCoreAsset,
-  updateOptions,
   openExternalUrl,
+  parseReleaseNotesBlocks,
+  recommendUpdate,
+  updateOptions,
 } from "./updater.js"
 
 import { defaultLayers } from "./layers.js"
@@ -1689,45 +1694,56 @@ byId("webtoon-slice-run")?.addEventListener("click", async () => {
   }
 })
 
-byId("detect-bubbles")?.addEventListener("click", () => {
+byId("detect-bubbles")?.addEventListener("click", async () => {
   const page = selectedPage()
   if (!page || projectBusy()) return
   const direction = byId("direction").value
-  const detected = detectAllBubblesOnImage(page.image, { direction })
-  if (!detected.length) {
-    return status(msg("status.bubble.none"), true)
+  const image = page.image
+  const projectId = state.projectId
+  state.processingNative = true
+  renderPages()
+  try {
+    const detected = await detectImageBubbles(image, { direction })
+    if (selectedPage() !== page || page.image !== image || state.projectId !== projectId) return
+    if (!detected.length) {
+      return status(msg("status.bubble.none"), true)
+    }
+    const fresh = detected.filter((cand) => {
+      const coords = toCoordinates(cand)
+      return !page.boxes.some((box) => overlapScore(coords, toCoordinates(box)) > 0.4)
+    })
+    const capacity = Math.max(0, 24 - page.boxes.length)
+    const chosen = fresh.slice(0, capacity)
+    if (!chosen.length) {
+      return status(msg("status.bubble.alreadyFramed"))
+    }
+    commitLiveFormCheckpoint()
+    checkpoint(undefined, { label: `Quét bong bóng trang ${page.name} (${chosen.length} khung)`, kind: "ocr" })
+    let lastBox = null
+    for (let i = 0; i < chosen.length; i++) {
+      const queuedText = page.unplaced.length
+        ? page.unplaced.shift().text
+        : state.queue.length
+          ? state.queue.shift()
+          : `Thoại ${page.boxes.length + 1}`
+      const box = makeBox(page, chosen[i], queuedText, state.defaultFont)
+      box.fill = false
+      box.bubbleFit = true
+      page.boxes.push(box)
+      lastBox = box
+    }
+    if (lastBox) {
+      state.boxId = lastBox.id
+      state.selectedBoxIds.clear()
+      state.selectedBoxIds.add(lastBox.id)
+    }
+    render()
+    status(msg("status.bubble.created", { count: chosen.length }))
+  } catch { status(msg("status.bubble.failed"), true) }
+  finally {
+    state.processingNative = false
+    render()
   }
-  const fresh = detected.filter((cand) => {
-    const coords = toCoordinates(cand)
-    return !page.boxes.some((box) => overlapScore(coords, toCoordinates(box)) > 0.4)
-  })
-  const capacity = Math.max(0, 24 - page.boxes.length)
-  const chosen = fresh.slice(0, capacity)
-  if (!chosen.length) {
-    return status(msg("status.bubble.alreadyFramed"))
-  }
-  commitLiveFormCheckpoint()
-  checkpoint(undefined, { label: `Quét bong bóng trang ${page.name} (${chosen.length} khung)`, kind: "ocr" })
-  let lastBox = null
-  for (let i = 0; i < chosen.length; i++) {
-    const queuedText = page.unplaced.length
-      ? page.unplaced.shift().text
-      : state.queue.length
-        ? state.queue.shift()
-        : `Thoại ${page.boxes.length + 1}`
-    const box = makeBox(page, chosen[i], queuedText, state.defaultFont)
-    box.fill = false
-    box.bubbleFit = true
-    page.boxes.push(box)
-    lastBox = box
-  }
-  if (lastBox) {
-    state.boxId = lastBox.id
-    state.selectedBoxIds.clear()
-    state.selectedBoxIds.add(lastBox.id)
-  }
-  render()
-  status(msg("status.bubble.created", { count: chosen.length }))
 })
 
 byId("cleanup-tool").onchange = () => {
@@ -2558,6 +2574,7 @@ const updateReveal = byId("update-reveal")
 const updateCancel = byId("update-cancel-download")
 const updateRollback = byId("update-rollback")
 const updateLight = byId("update-light")
+const updateRecommendedInstaller = byId("update-recommended-installer")
 const updateRecheck = byId("update-recheck")
 const isCoreUpdate = isCoreAsset
 let coreUpdateState = null
@@ -2571,12 +2588,140 @@ function showUpdateProgress(key, params) {
   updateProgress.textContent = t("update." + key, params)
 }
 
+function appendInlineSpans(parent, spans) {
+  for (const span of spans) {
+    if (span.type === "strong") {
+      const el = document.createElement("strong")
+      el.textContent = span.text
+      parent.append(el)
+    } else if (span.type === "code") {
+      const el = document.createElement("code")
+      el.textContent = span.text
+      parent.append(el)
+    } else if (span.type === "link") {
+      const el = document.createElement("a")
+      el.href = span.href
+      el.textContent = span.text
+      el.onclick = (event) => {
+        event.preventDefault()
+        openExternalUrl(span.href).catch(() => {})
+      }
+      parent.append(el)
+    } else {
+      parent.append(document.createTextNode(span.text))
+    }
+  }
+}
+
+function renderUpdateNotes(container, notes, fallback) {
+  const clean = String(notes || "").trim()
+  if (!clean) {
+    if (!fallback) {
+      container.hidden = true
+      container.replaceChildren()
+      return
+    }
+    container.hidden = false
+    const p = document.createElement("p")
+    p.textContent = fallback
+    container.replaceChildren(p)
+    return
+  }
+  container.hidden = false
+  const blocks = parseReleaseNotesBlocks(clean)
+  const nodes = []
+  for (const block of blocks) {
+    if (block.type === "heading") {
+      const el = document.createElement(block.level <= 1 ? "h3" : "h4")
+      appendInlineSpans(el, block.spans)
+      nodes.push(el)
+    } else if (block.type === "list") {
+      const ul = document.createElement("ul")
+      for (const item of block.items) {
+        const li = document.createElement("li")
+        appendInlineSpans(li, item)
+        ul.append(li)
+      }
+      nodes.push(ul)
+    } else if (block.type === "table") {
+      const table = document.createElement("table")
+      const thead = document.createElement("thead")
+      const headRow = document.createElement("tr")
+      for (const cell of block.headers) {
+        const th = document.createElement("th")
+        appendInlineSpans(th, cell)
+        headRow.append(th)
+      }
+      thead.append(headRow)
+      table.append(thead)
+      if (block.rows.length) {
+        const tbody = document.createElement("tbody")
+        for (const row of block.rows) {
+          const tr = document.createElement("tr")
+          for (const cell of row) {
+            const td = document.createElement("td")
+            appendInlineSpans(td, cell)
+            tr.append(td)
+          }
+          tbody.append(tr)
+        }
+        table.append(tbody)
+      }
+      nodes.push(table)
+    } else {
+      const p = document.createElement("p")
+      appendInlineSpans(p, block.spans)
+      nodes.push(p)
+    }
+  }
+  container.replaceChildren(...nodes)
+}
+
+function renderInstallerButton(asset, { verified, recommendedName }) {
+  const btn = document.createElement("button")
+  btn.type = "button"
+  btn.className = "button"
+  const info = document.createElement("span")
+  info.className = "update-asset-info"
+  const nameSpan = document.createElement("span")
+  nameSpan.className = "update-asset-name"
+  const canVerify = updateDesktop?.stageUpdate && verified.has(asset.name)
+  nameSpan.textContent = canVerify ? t("update.downloadVerified", { name: asset.name }) : "↓ " + asset.name
+  const metaRow = document.createElement("span")
+  metaRow.className = "update-asset-meta muted"
+  const kindLabel = describeReleaseAsset(asset, t)
+  if (kindLabel) {
+    const kindSpan = document.createElement("span")
+    kindSpan.textContent = kindLabel
+    metaRow.append(kindSpan)
+  }
+  if (recommendedName && asset.name === recommendedName) {
+    const badge = document.createElement("span")
+    badge.className = "update-badge"
+    badge.textContent = t("update.bestMatch")
+    metaRow.append(badge)
+  }
+  info.append(nameSpan, ...(metaRow.childNodes.length ? [metaRow] : []))
+  const sizeSpan = document.createElement("span")
+  sizeSpan.className = "muted"
+  sizeSpan.textContent = formatBytes(asset.size)
+  btn.append(info, sizeSpan)
+  btn.onclick = () => {
+    if (canVerify) return stageUpdatePackage(asset.name)
+    openExternalUrl(asset.downloadUrl).catch(() => {})
+  }
+  return btn
+}
+
 function syncUpdateDialog() {
   const busy = updatePhase !== null
   for (const button of byId("update-assets").querySelectorAll("button")) button.disabled = busy
-  const options = updateOptions(activeUpdateResult, updateDesktop)
+  for (const button of byId("update-other-assets").querySelectorAll("button")) button.disabled = busy
+  const rec = recommendUpdate(activeUpdateResult, { desktopBridge: updateDesktop })
   updateLight.hidden = !activeUpdateResult?.hasUpdate || !updateDesktop || isCoreUpdate(stagedUpdate)
-  updateLight.disabled = busy || !options.core
+  updateLight.disabled = busy || !rec.core
+  updateRecommendedInstaller.hidden = !activeUpdateResult?.hasUpdate || Boolean(stagedUpdate) || Boolean(rec.core) || !rec.recommendedInstaller
+  updateRecommendedInstaller.disabled = busy
   updateRecheck.disabled = busy
   updateReveal.hidden = !stagedUpdate
   updateReveal.disabled = busy
@@ -2587,6 +2732,13 @@ function syncUpdateDialog() {
   updateRollback.disabled = busy
   updateCancel.hidden = updatePhase !== "download"
   for (const id of ["update-close", "update-dismiss-version", "update-open-release"]) byId(id).disabled = busy
+  const recCard = byId("update-recommendation")
+  if (recCard) {
+    recCard.hidden = byId("update-target-row").hidden &&
+      byId("update-guidance").hidden &&
+      updateLight.hidden &&
+      updateRecommendedInstaller.hidden
+  }
 }
 
 function showUpdateError(error) {
@@ -2617,6 +2769,14 @@ updateDesktop?.onUpdateProgress?.((percent) => {
 updateLight.onclick = () => {
   const { core } = updateOptions(activeUpdateResult, updateDesktop)
   if (core) return stageUpdatePackage(core.name)
+}
+updateRecommendedInstaller.onclick = () => {
+  const rec = recommendUpdate(activeUpdateResult, { desktopBridge: updateDesktop })
+  const asset = rec.recommendedInstaller
+  if (!asset) return
+  const verified = new Set(activeUpdateResult?.verifiedPackages ?? [])
+  if (updateDesktop?.stageUpdate && verified.has(asset.name)) return stageUpdatePackage(asset.name)
+  openExternalUrl(asset.downloadUrl).catch(() => {})
 }
 updateRecheck.onclick = () => runUpdateCheck({ force: true })
 updateCancel.onclick = () => updateDesktop?.cancelUpdate?.().catch(showUpdateError)
@@ -2665,43 +2825,78 @@ function showUpdateDialog(result) {
   byId("update-version-row").textContent = result.hasUpdate
     ? t("update.dialog.versions", { current: result.currentVersion, latest: result.latestVersion, released: dateText })
     : t(result.ok ? "update.dialog.current" : "update.dialog.currentOnly", { current: result.currentVersion, released: dateText })
-  byId("update-notes").textContent = release.notes
-    || (result.hasUpdate
-      ? t("update.dialog.notesHint")
-      : result.ok ? t("update.dialog.notesLatest") : "")
+  const notesFallback = result.hasUpdate
+    ? t("update.dialog.notesHint")
+    : result.ok ? t("update.dialog.notesLatest") : ""
+  renderUpdateNotes(byId("update-notes"), release.notes, notesFallback)
 
-  const options = updateOptions(result, updateDesktop)
+  const rec = recommendUpdate(result, { desktopBridge: updateDesktop })
+  const targetRow = byId("update-target-row")
+  const targetBadge = byId("update-target-badge")
+  const targetLabel = byId("update-target-label")
+  const targetText = describeUpdateTarget(rec.target, t)
+  targetRow.hidden = !result.hasUpdate || !targetText
+  if (!targetRow.hidden) {
+    const badgeKey = rec.recommendedKind ? "update.recommendedBadge" : "update.detectedBadge"
+    targetBadge.dataset.i18n = badgeKey
+    targetBadge.textContent = t(badgeKey)
+    targetLabel.textContent = targetText
+  }
+
   const guidance = byId("update-guidance")
-  guidance.hidden = !options.reason
-  guidance.textContent = options.reason ? t("update." + options.reason, { version: result.latestVersion }) : ""
-  byId("update-light-size").textContent = options.core ? formatBytes(options.core.size) : ""
-  const assetsEl = byId("update-assets")
+  const guidanceParts = []
+  if (rec.reason) guidanceParts.push(t("update." + rec.reason, { version: result.latestVersion }))
+  if (result.hasUpdate && rec.target?.rosetta) guidanceParts.push(t("update.rosettaHint"))
+  if (result.hasUpdate && !rec.core && !rec.matchingInstallers.length && rec.otherInstallers.length) {
+    guidanceParts.push(t("update.noMatchingInstaller"))
+  }
+  guidance.hidden = guidanceParts.length === 0
+  guidance.textContent = guidanceParts.join(" ")
+
+  byId("update-light-size").textContent = rec.core ? formatBytes(rec.core.size) : ""
   const verified = new Set(result.verifiedPackages ?? [])
-  const assets = options.installers
-  assetsEl.hidden = !result.hasUpdate || !assets.length
+  if (rec.recommendedInstaller) {
+    const canVerifyRec = updateDesktop?.stageUpdate && verified.has(rec.recommendedInstaller.name)
+    byId("update-recommended-label").textContent = t(
+      canVerifyRec ? "update.downloadRecommended" : "update.downloadDirect",
+      { name: rec.recommendedInstaller.name },
+    )
+    byId("update-recommended-size").textContent = formatBytes(rec.recommendedInstaller.size)
+  } else {
+    byId("update-recommended-label").textContent = ""
+    byId("update-recommended-size").textContent = ""
+  }
+
+  const assetsEl = byId("update-assets")
+  const otherInstallersEl = byId("update-other-installers")
+  const otherAssetsEl = byId("update-other-assets")
+  const recommendedName = rec.recommendedInstaller?.name || ""
+  assetsEl.hidden = !result.hasUpdate || !rec.matchingInstallers.length
+  otherInstallersEl.hidden = !result.hasUpdate || !rec.otherInstallers.length
+  otherInstallersEl.open = !rec.matchingInstallers.length && !otherInstallersEl.hidden
   const installers = byId("update-installers")
-  installers.hidden = assetsEl.hidden
-  installers.open = !options.core && !installers.hidden
+  installers.hidden = !result.hasUpdate || (assetsEl.hidden && otherInstallersEl.hidden)
+  installers.open = !rec.core && !installers.hidden
+  const summaryEl = byId("update-installers-summary")
+  const summaryKey = rec.matchingInstallers.length && rec.otherInstallers.length
+    ? "update.matchingInstallers"
+    : "update.fullInstallers"
+  summaryEl.dataset.i18n = summaryKey
+  summaryEl.textContent = t(summaryKey)
+
   if (!assetsEl.hidden) {
     assetsEl.replaceChildren(
-      ...assets.map((asset) => {
-        const btn = document.createElement("button")
-        btn.type = "button"
-        btn.className = "button"
-        const nameSpan = document.createElement("span")
-        const canVerify = updateDesktop?.stageUpdate && verified.has(asset.name)
-        nameSpan.textContent = canVerify ? t("update.downloadVerified", { name: asset.name }) : "↓ " + asset.name
-        const sizeSpan = document.createElement("span")
-        sizeSpan.className = "muted"
-        sizeSpan.textContent = formatBytes(asset.size)
-        btn.append(nameSpan, sizeSpan)
-        btn.onclick = () => {
-          if (canVerify) return stageUpdatePackage(asset.name)
-          openExternalUrl(asset.downloadUrl).catch(() => {})
-        }
-        return btn
-      }),
+      ...rec.matchingInstallers.map((asset) => renderInstallerButton(asset, { verified, recommendedName })),
     )
+  } else {
+    assetsEl.replaceChildren()
+  }
+  if (!otherInstallersEl.hidden) {
+    otherAssetsEl.replaceChildren(
+      ...rec.otherInstallers.map((asset) => renderInstallerButton(asset, { verified, recommendedName: "" })),
+    )
+  } else {
+    otherAssetsEl.replaceChildren()
   }
   byId("update-dismiss-version").hidden = !result.hasUpdate
   if (stagedUpdate) showUpdateProgress(isCoreUpdate(stagedUpdate) ? "verifiedCore" : "verified")
@@ -2840,6 +3035,7 @@ const shared = {
 }
 const gestures = setupGestures({
   ...shared, stage, overlays, pageCanvas, viewport, editorSnapshot,
+  readPreferences: () => personalization.read(),
   commitLiveForm: commitLiveFormCheckpoint, selectBox, toggleSelectBox,
   addBox, freezeCleanup, rectStyle, paintPreview, renderCleanupOverlay, changePage,
 })
@@ -2964,6 +3160,7 @@ settingsModels = setupSettingsModels({
 // Settings view shell: category tabs, live filter and the About version line. The controls inside
 // stay owned by their own controllers (locale, theme, credentials, model catalogue).
 settingsView = setupSettings({ byId })
+const personalization = setupPersonalization({ byId, t })
 
 // The bulk bar's five actions reuse the single-page/chapter paths: translation goes through the
 // same processPages job as "Dịch cả lượt", export through the ZIP dialog's page list, and the
@@ -2992,6 +3189,7 @@ workbench = setupWorkbench({
   revealProblem: exportUi.revealProblem,
   openAgent: () => chat?.open(),
   importFiles: (files) => importPages(files),
+  openSettings: () => settingsView.open(),
 })
 if (byId("empty-add-images")) byId("empty-add-images").onclick = () => byId("images").click()
 if (byId("empty-open-project")) byId("empty-open-project").onclick = () => byId("open-project").click()
