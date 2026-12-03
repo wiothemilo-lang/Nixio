@@ -1,5 +1,5 @@
 import { drawComicPage } from "./comic-page.js"
-import { applyPageTone } from "./page-tone.js"
+import { setupPageTone } from "./controllers/page-tone.js"
 import { normalizeEffort } from "./reasoning-effort.js"
 import { autoFitBox, clamp, drawPage, makeBox, scanSourceImage, textOverflows } from "./canvas.js"
 import { filenameStem, groupDialogue, isImageFile, readDialogueFile, saveFile } from "./io.js"
@@ -2071,54 +2071,11 @@ comicPageForm.onsubmit = async (event) => {
   }
 }
 
-const pageToneDialog = byId("page-tone-dialog")
-const pageToneMode = byId("page-tone-mode")
-let toneSource = null
-function drawToneImage(canvas, image, maximumEdge = Infinity) {
-  const scale = Math.min(1, maximumEdge / Math.max(image.naturalWidth, image.naturalHeight))
-  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale))
-  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale))
-  const context = canvas.getContext("2d", { willReadFrequently: true })
-  context.drawImage(image, 0, 0, canvas.width, canvas.height)
-  const pixels = context.getImageData(0, 0, canvas.width, canvas.height)
-  applyPageTone(pixels.data, pageToneMode.value)
-  context.putImageData(pixels, 0, 0)
-}
-function previewPageTone() {
-  if (toneSource) drawToneImage(byId("page-tone-preview"), toneSource.image, 480)
-}
-byId("open-page-tone").onclick = () => {
-  const page = selectedPage()
-  if (!page || projectBusy()) return
-  toneSource = page
-  previewPageTone()
-  pageToneDialog.showModal()
-}
-byId("close-page-tone").onclick = () => pageToneDialog.close()
-pageToneDialog.onclose = () => { if (!pageToneDialog.open) toneSource = null }
-pageToneMode.onchange = previewPageTone
-byId("page-tone-form").onsubmit = async (event) => {
-  event.preventDefault()
-  const page = toneSource
-  if (!page || projectBusy() || selectedPage() !== page) return
-  pageToneDialog.close()
-  commitLiveFormCheckpoint()
-  state.processingNative = true
-  renderPages()
-  try {
-    const canvas = document.createElement("canvas")
-    drawToneImage(canvas, page.image)
-    const decoded = await openImage(await canvasPageFile(canvas, filenameStem(page.name) + ".png"))
-    checkpoint(undefined, { label: t("tone.title"), kind: "raw-cleanup" })
-    replaceScan(page, decoded)
-    status(msg("tone.done", { name: page.name }))
-  } catch {
-    status(msg("tone.failed"), true)
-  } finally {
-    state.processingNative = false
-    render()
-  }
-}
+setupPageTone({
+  byId, state, selectedPage, projectBusy, commitLiveFormCheckpoint,
+  checkpoint, replaceScan, renderPages, render, status, msg, t,
+  canvasPageFile, openImage, filenameStem,
+})
 
 byId("images").onchange = (event) => importPages([...event.target.files])
 const dropzone = byId("dropzone")

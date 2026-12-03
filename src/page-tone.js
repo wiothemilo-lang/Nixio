@@ -20,7 +20,57 @@ function contrastRange(rgba) {
   return [low, high]
 }
 
-export function applyPageTone(rgba, mode) {
+export const pageToneDefaults = Object.freeze({
+  black: 0,
+  white: 255,
+  gamma: 1,
+  brightness: 0,
+  contrast: 0,
+  threshold: 128,
+})
+
+function parameter(options, key, minimum, maximum) {
+  const value = options[key] ?? pageToneDefaults[key]
+  if (!Number.isFinite(value) || value < minimum || value > maximum) {
+    throw new RangeError("Invalid tone parameter")
+  }
+  return value
+}
+
+export function applyPageTone(rgba, mode, options = {}) {
+  let lookup = null
+  if (mode === "levels") {
+    const black = parameter(options, "black", 0, 254)
+    const white = parameter(options, "white", 1, 255)
+    const gamma = parameter(options, "gamma", 0.1, 10)
+    if (black >= white) throw new RangeError("Invalid tone range")
+    lookup = Uint8ClampedArray.from({ length: 256 }, (_, value) => {
+      const normalized = Math.max(0, Math.min(1, (value - black) / (white - black)))
+      return 255 * normalized ** (1 / gamma)
+    })
+  } else if (mode === "brightness-contrast") {
+    const brightness = parameter(options, "brightness", -100, 100) * 255 / 100
+    const contrast = parameter(options, "contrast", -100, 100)
+    const factor = 259 * (contrast + 255) / (255 * (259 - contrast))
+    lookup = Uint8ClampedArray.from({ length: 256 }, (_, value) => factor * (value - 127.5) + 127.5 + brightness)
+  } else if (mode === "threshold") {
+    const threshold = parameter(options, "threshold", 0, 255)
+    for (let i = 0; i < rgba.length; i += 4) {
+      if (!rgba[i + 3]) continue
+      const value = luminance(rgba[i], rgba[i + 1], rgba[i + 2]) >= threshold ? 255 : 0
+      rgba[i] = rgba[i + 1] = rgba[i + 2] = value
+    }
+    return
+  }
+  if (lookup) {
+    for (let i = 0; i < rgba.length; i += 4) {
+      if (!rgba[i + 3]) continue
+      rgba[i] = lookup[rgba[i]]
+      rgba[i + 1] = lookup[rgba[i + 1]]
+      rgba[i + 2] = lookup[rgba[i + 2]]
+    }
+    return
+  }
   if (mode === "contrast") {
     const [low, high] = contrastRange(rgba)
     if (high <= low || (low === 0 && high === 255)) return

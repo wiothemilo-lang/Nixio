@@ -4656,3 +4656,27 @@ dialog .form-actions:last-child {
   height: 100%;
   object-fit: contain;
 }
+
+#page-tone-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.tone-fields {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3);
+  min-width: 0;
+}
+
+.tone-fields:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: var(--space-3);
+}
+
+.tone-fields legend {
+  color: var(--muted);
+  padding-inline: var(--space-1);
+}

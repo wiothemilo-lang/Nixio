@@ -1305,14 +1305,57 @@
       <label class="field" for="page-tone-mode">
         <span data-i18n="tone.mode">Hiệu ứng</span>
         <select id="page-tone-mode">
+          <option value="levels" data-i18n="tone.levels">Mức đen / trắng và Gamma</option>
+          <option value="brightness-contrast" data-i18n="tone.brightnessContrast">Độ sáng / tương phản</option>
+          <option value="threshold" data-i18n="tone.threshold">Ngưỡng đen trắng</option>
           <option value="contrast" data-i18n="tone.contrast">Tương phản tự động</option>
           <option value="grayscale" data-i18n="tone.grayscale">Thang xám</option>
           <option value="invert" data-i18n="tone.invert">Đảo màu</option>
         </select>
       </label>
-      <canvas id="page-tone-preview" class="raw-preview-canvas" aria-hidden="true"></canvas>
+      <fieldset id="page-tone-levels-fields" class="tone-fields" hidden disabled>
+        <legend data-i18n="tone.levels">Mức đen / trắng và Gamma</legend>
+        <label class="field" for="page-tone-black">
+          <span data-i18n="tone.black">Điểm đen (0–254)</span>
+          <input id="page-tone-black" type="number" min="0" max="254" step="1" value="0" required>
+        </label>
+        <label class="field" for="page-tone-white">
+          <span data-i18n="tone.white">Điểm trắng (1–255)</span>
+          <input id="page-tone-white" type="number" min="1" max="255" step="1" value="255" required>
+        </label>
+        <label class="field" for="page-tone-gamma">
+          <span data-i18n="tone.gamma">Gamma (0,1–10)</span>
+          <input id="page-tone-gamma" type="number" min="0.1" max="10" step="0.1" value="1" required>
+        </label>
+      </fieldset>
+      <fieldset id="page-tone-brightness-contrast-fields" class="tone-fields" hidden disabled>
+        <legend data-i18n="tone.brightnessContrast">Độ sáng / tương phản</legend>
+        <label class="field" for="page-tone-brightness">
+          <span data-i18n="tone.brightness">Độ sáng (−100–100)</span>
+          <input id="page-tone-brightness" type="number" min="-100" max="100" step="1" value="0" required>
+        </label>
+        <label class="field" for="page-tone-contrast">
+          <span data-i18n="tone.manualContrast">Tương phản (−100–100)</span>
+          <input id="page-tone-contrast" type="number" min="-100" max="100" step="1" value="0" required>
+        </label>
+      </fieldset>
+      <fieldset id="page-tone-threshold-fields" class="tone-fields" hidden disabled>
+        <legend data-i18n="tone.threshold">Ngưỡng đen trắng</legend>
+        <label class="field" for="page-tone-threshold">
+          <span data-i18n="tone.thresholdValue">Ngưỡng (0–255)</span>
+          <input id="page-tone-threshold" type="number" min="0" max="255" step="1" value="128" required>
+        </label>
+      </fieldset>
+      <p id="page-tone-error" class="field-error" role="status" aria-live="polite"></p>
+      <canvas id="page-tone-preview" class="raw-preview-canvas" role="img" aria-label="Xem trước tông ảnh" data-i18n-aria-label="tone.preview"></canvas>
+      <label class="choice" for="page-tone-original">
+        <input id="page-tone-original" type="checkbox">
+        <span data-i18n="tone.original">Xem ảnh trước chỉnh</span>
+      </label>
+      <p class="muted" data-i18n="tone.hint">Chỉ chỉnh ảnh nền trang, không chỉnh lớp chữ hay nét cọ. Áp dụng tạo một mốc hoàn tác. Hãy giữ tệp scan gốc; dự án chỉ lưu ảnh sau chỉnh.</p>
       <div class="form-actions">
-        <button type="submit" class="button primary" data-i18n="tone.apply">Áp dụng cho trang</button>
+        <button type="button" class="button" id="page-tone-reset" data-i18n="tone.reset">Đặt lại thông số</button>
+        <button type="submit" id="page-tone-apply" class="button primary" data-i18n="tone.apply">Áp dụng cho trang</button>
         <button type="button" class="button" id="close-page-tone" data-i18n="dialog.close">Đóng</button>
       </div>
     </form>
