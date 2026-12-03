@@ -2570,11 +2570,14 @@ const updateDialog = byId("update-dialog")
 let activeUpdateResult = null
 let updatePhase = null
 let stagedUpdate = null
+let coreDownloadFailed = false
+let installerBackupFailed = false
 const updateProgress = byId("update-progress")
 const updateReveal = byId("update-reveal")
 const updateCancel = byId("update-cancel-download")
 const updateRollback = byId("update-rollback")
 const updateLight = byId("update-light")
+const updateLightLabel = byId("update-light-label")
 const updateRecommendedInstaller = byId("update-recommended-installer")
 const updateRecheck = byId("update-recheck")
 const updateInstallCommandBox = byId("update-install-command-box")
@@ -2726,12 +2729,17 @@ function syncUpdateDialog() {
   const rec = recommendUpdate(activeUpdateResult, { desktopBridge: updateDesktop })
   updateLight.hidden = !activeUpdateResult?.hasUpdate || !updateDesktop || isCoreUpdate(stagedUpdate)
   updateLight.disabled = busy || !rec.core
-  updateRecommendedInstaller.hidden = !activeUpdateResult?.hasUpdate || Boolean(stagedUpdate) || Boolean(rec.core) || !rec.recommendedInstaller
+  const lightKey = coreDownloadFailed ? "update.retryCore" : "update.downloadCore"
+  updateLightLabel.dataset.i18n = lightKey
+  updateLightLabel.textContent = t(lightKey)
+  updateRecommendedInstaller.hidden = !activeUpdateResult?.hasUpdate || Boolean(stagedUpdate) ||
+    (Boolean(rec.core) && !coreDownloadFailed) || !rec.recommendedInstaller
   updateRecommendedInstaller.disabled = busy
   updateRecheck.disabled = busy
   updateReveal.hidden = !stagedUpdate
   updateReveal.disabled = busy
-  const handoffKey = isCoreUpdate(stagedUpdate) ? "update.backupAndRestart" : "update.backupAndOpen"
+  const handoffKey = isCoreUpdate(stagedUpdate) ? "update.backupAndRestart" :
+    installerBackupFailed ? "update.openInstallerFolder" : "update.backupAndOpen"
   updateReveal.dataset.i18n = handoffKey
   updateReveal.textContent = t(handoffKey)
   updateRollback.hidden = !coreUpdateState?.canRollback
@@ -2766,14 +2774,21 @@ function showUpdateError(error) {
 async function stageUpdatePackage(name) {
   if (updatePhase) return
   stagedUpdate = null
+  installerBackupFailed = false
   updatePhase = "download"
   syncUpdateDialog()
   showUpdateProgress("downloadProgress", { percent: 0 })
   try {
     await updateDesktop.stageUpdate(name)
     stagedUpdate = name
+    if (isCoreUpdate(name)) coreDownloadFailed = false
     showUpdateProgress(isCoreUpdate(stagedUpdate) ? "verifiedCore" : "verified")
   } catch (error) {
+    if (isCoreUpdate(name) && error?.message !== "updateCanceled") {
+      coreDownloadFailed = true
+      const installers = byId("update-installers")
+      if (!installers.hidden) installers.open = true
+    }
     showUpdateError(error)
   } finally {
     updatePhase = null
@@ -2818,22 +2833,34 @@ if (updateCopyCommand) {
 updateDialog.addEventListener("cancel", (event) => { if (updatePhase) event.preventDefault() })
 async function finishUpdate(action) {
   if (updatePhase) return
+  const revealsInstaller = action === "reveal"
+  const revealOnly = revealsInstaller && installerBackupFailed
+  let backupId
   updatePhase = "backup"
   syncUpdateDialog()
-  showUpdateProgress("backingUp")
+  if (!revealOnly) showUpdateProgress("backingUp")
   try {
-    const backupId = await projects.createUpdateBackup()
-    if (action === "reveal") {
+    backupId = revealOnly ? null : await projects.createUpdateBackup()
+    if (revealsInstaller) {
       await updateDesktop.revealUpdate(stagedUpdate, backupId)
-      showUpdateProgress("folderOpened")
+      showUpdateProgress(revealOnly ? "folderOpenedWithoutBackup" : "folderOpened")
     } else {
       showUpdateProgress("restarting")
       if (action === "apply") await updateDesktop.applyUpdate(stagedUpdate, backupId)
       else await updateDesktop.rollbackUpdate(backupId)
     }
   } catch (error) {
-    if (["updateUnavailable", "updateIntegrityFailed"].includes(error?.message)) stagedUpdate = null
-    showUpdateError(error)
+    if (["updateUnavailable", "updateIntegrityFailed"].includes(error?.message)) {
+      stagedUpdate = null
+      installerBackupFailed = false
+      showUpdateError(error)
+    } else if (revealsInstaller && !revealOnly && error?.message !== "updateBusy" &&
+      (!backupId || error?.message === "updateBackupFailed")) {
+      installerBackupFailed = true
+      showUpdateProgress("installerBackupUnavailable")
+    } else {
+      showUpdateError(error)
+    }
   } finally {
     updatePhase = null
     syncUpdateDialog()
@@ -2847,7 +2874,11 @@ updateRollback.onclick = () => finishUpdate("rollback")
 
 function showUpdateDialog(result) {
   if (!updateDialog || !result || updatePhase) return
-  if (activeUpdateResult?.latestVersion !== result.latestVersion) stagedUpdate = null
+  if (activeUpdateResult?.latestVersion !== result.latestVersion) {
+    stagedUpdate = null
+    coreDownloadFailed = false
+    installerBackupFailed = false
+  }
   updateProgress.hidden = true
   activeUpdateResult = result
   const release = result.release ?? {}
@@ -2911,7 +2942,7 @@ function showUpdateDialog(result) {
   otherInstallersEl.open = !rec.matchingInstallers.length && !otherInstallersEl.hidden
   const installers = byId("update-installers")
   installers.hidden = !result.hasUpdate || (assetsEl.hidden && otherInstallersEl.hidden)
-  installers.open = !rec.core && !installers.hidden
+  installers.open = (!rec.core || coreDownloadFailed) && !installers.hidden
   const summaryEl = byId("update-installers-summary")
   const summaryKey = rec.matchingInstallers.length && rec.otherInstallers.length
     ? "update.matchingInstallers"
@@ -2934,7 +2965,8 @@ function showUpdateDialog(result) {
     otherAssetsEl.replaceChildren()
   }
   byId("update-dismiss-version").hidden = !result.hasUpdate
-  if (stagedUpdate) showUpdateProgress(isCoreUpdate(stagedUpdate) ? "verifiedCore" : "verified")
+  if (stagedUpdate) showUpdateProgress(isCoreUpdate(stagedUpdate) ? "verifiedCore" :
+    installerBackupFailed ? "installerBackupUnavailable" : "verified")
   syncUpdateDialog()
   if (!updateDialog.open) updateDialog.showModal()
 }
