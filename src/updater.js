@@ -93,7 +93,14 @@ export function detectWebUpdateTarget(nav = globalThis.navigator, highEntropy = 
     return { platform: "darwin", arch, runningArch: arch, packageKind: "dmg", installKind: "browser", rosetta: false }
   }
   if (/^linux/i.test(uaPlatform) || /\b(linux|x11)\b/i.test(combinedPlatform)) {
-    const arch = /arm64|aarch64/i.test(`${uaArch} ${navPlatform} ${ua}`) ? "arm64" : "x64"
+    const bitness = String(highEntropy?.bitness ?? "")
+    const legacyPlatform = `${navPlatform} ${ua}`
+    // Chromium reports ARM and bitness separately; the legacy UA may still say x86_64.
+    const arm64 = /^(?:arm64|aarch64)$/i.test(uaArch) ||
+      (/^arm$/i.test(uaArch) && bitness === "64") ||
+      /\b(?:arm64|aarch64)\b/i.test(legacyPlatform)
+    const uncertainArm = /^arm$/i.test(uaArch) || /\barm(?:v[5-8]l?|hf|el)?\b/i.test(legacyPlatform)
+    const arch = bitness === "32" ? null : arm64 ? "arm64" : uncertainArm ? null : "x64"
     return {
       platform: "linux",
       arch,

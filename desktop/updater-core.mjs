@@ -173,8 +173,8 @@ export function rankInstallersForTarget(assets, target) {
   scored.sort((a, b) => (b.score - a.score) || (a.index - b.index))
   const matching = scored.map((entry) => entry.asset)
   return {
-    // A Mac browser without an architecture hint cannot distinguish Intel from Apple Silicon.
-    recommended: target.platform === "darwin" && !target.arch ? null : (matching[0] ?? null),
+    // Keep manual options when the CPU architecture is unknown; do not endorse a potentially wrong package.
+    recommended: !target.arch && ["darwin", "linux"].includes(target.platform) ? null : (matching[0] ?? null),
     matching,
     others,
   }

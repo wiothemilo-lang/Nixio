@@ -676,6 +676,31 @@ test("detectWebUpdateTarget and recommendUpdate pick the suitable package across
   assert.deepEqual(rankFallback.others, [])
 })
 
+test("Linux updater honors ARM client hints over a generic x86_64 user agent", () => {
+  const nav = { platform: "Linux x86_64", userAgent: "Mozilla/5.0 (X11; Linux x86_64)" }
+  const arm = { platform: "Linux", architecture: "arm", bitness: "64" }
+  const arm64Target = detectWebUpdateTarget(nav, arm)
+  const x64 = { name: "nixio-1.4.5-linux-x64.tar.gz" }
+  const arm64 = { name: "nixio-1.4.5-linux-arm64.tar.gz" }
+  const release = assets => ({ ok: true, hasUpdate: true, release: { assets } })
+
+  assert.equal(arm64Target.arch, "arm64")
+  assert.equal(recommendUpdate(release([x64, arm64]), { target: arm64Target }).recommendedInstaller, arm64)
+  const x64Only = recommendUpdate(release([x64]), { target: arm64Target })
+  assert.equal(x64Only.recommendedInstaller, null)
+  assert.deepEqual(x64Only.otherInstallers, [x64])
+
+  for (const hints of [{ ...arm, bitness: "32" }, { ...arm, bitness: "" }]) {
+    const unconfirmed = detectWebUpdateTarget(nav, hints)
+    assert.equal(unconfirmed.arch, null)
+    const manual = recommendUpdate(release([x64, arm64]), { target: unconfirmed })
+    assert.equal(manual.recommendedInstaller, null)
+    assert.deepEqual(manual.matchingInstallers, [x64, arm64])
+  }
+  assert.equal(detectWebUpdateTarget({ platform: "Linux aarch64", userAgent: "Linux" }).arch, "arm64")
+  assert.equal(detectWebUpdateTarget(nav, { ...arm, architecture: "x86" }).arch, "x64")
+})
+
 test("describeUpdateTarget, describeReleaseAsset, and parseReleaseNotesBlocks render safe localized output", () => {
   const { t } = createTranslator("vi")
   assert.equal(
