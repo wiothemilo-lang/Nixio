@@ -1,3 +1,4 @@
+import { setupPersonalization } from "./controllers/personalization.js"
 import { drawComicPage } from "./comic-page.js"
 import { setupPageTone } from "./controllers/page-tone.js"
 import { normalizeEffort } from "./reasoning-effort.js"
@@ -14,7 +15,7 @@ import {
   rememberExportProfileId,
   resolveExportProfile,
 } from "./export-presets.js"
-import { detectAllBubblesOnImage } from "./bubble.js"
+import { detectImageBubbles } from "./bubble-processing.js"
 import {
   loadGlobalPresets,
   MAX_GLOBAL_PRESETS,
@@ -1689,45 +1690,56 @@ byId("webtoon-slice-run")?.addEventListener("click", async () => {
   }
 })
 
-byId("detect-bubbles")?.addEventListener("click", () => {
+byId("detect-bubbles")?.addEventListener("click", async () => {
   const page = selectedPage()
   if (!page || projectBusy()) return
   const direction = byId("direction").value
-  const detected = detectAllBubblesOnImage(page.image, { direction })
-  if (!detected.length) {
-    return status(msg("status.bubble.none"), true)
+  const image = page.image
+  const projectId = state.projectId
+  state.processingNative = true
+  renderPages()
+  try {
+    const detected = await detectImageBubbles(image, { direction })
+    if (selectedPage() !== page || page.image !== image || state.projectId !== projectId) return
+    if (!detected.length) {
+      return status(msg("status.bubble.none"), true)
+    }
+    const fresh = detected.filter((cand) => {
+      const coords = toCoordinates(cand)
+      return !page.boxes.some((box) => overlapScore(coords, toCoordinates(box)) > 0.4)
+    })
+    const capacity = Math.max(0, 24 - page.boxes.length)
+    const chosen = fresh.slice(0, capacity)
+    if (!chosen.length) {
+      return status(msg("status.bubble.alreadyFramed"))
+    }
+    commitLiveFormCheckpoint()
+    checkpoint(undefined, { label: `Quét bong bóng trang ${page.name} (${chosen.length} khung)`, kind: "ocr" })
+    let lastBox = null
+    for (let i = 0; i < chosen.length; i++) {
+      const queuedText = page.unplaced.length
+        ? page.unplaced.shift().text
+        : state.queue.length
+          ? state.queue.shift()
+          : `Thoại ${page.boxes.length + 1}`
+      const box = makeBox(page, chosen[i], queuedText, state.defaultFont)
+      box.fill = false
+      box.bubbleFit = true
+      page.boxes.push(box)
+      lastBox = box
+    }
+    if (lastBox) {
+      state.boxId = lastBox.id
+      state.selectedBoxIds.clear()
+      state.selectedBoxIds.add(lastBox.id)
+    }
+    render()
+    status(msg("status.bubble.created", { count: chosen.length }))
+  } catch { status(msg("status.bubble.failed"), true) }
+  finally {
+    state.processingNative = false
+    render()
   }
-  const fresh = detected.filter((cand) => {
-    const coords = toCoordinates(cand)
-    return !page.boxes.some((box) => overlapScore(coords, toCoordinates(box)) > 0.4)
-  })
-  const capacity = Math.max(0, 24 - page.boxes.length)
-  const chosen = fresh.slice(0, capacity)
-  if (!chosen.length) {
-    return status(msg("status.bubble.alreadyFramed"))
-  }
-  commitLiveFormCheckpoint()
-  checkpoint(undefined, { label: `Quét bong bóng trang ${page.name} (${chosen.length} khung)`, kind: "ocr" })
-  let lastBox = null
-  for (let i = 0; i < chosen.length; i++) {
-    const queuedText = page.unplaced.length
-      ? page.unplaced.shift().text
-      : state.queue.length
-        ? state.queue.shift()
-        : `Thoại ${page.boxes.length + 1}`
-    const box = makeBox(page, chosen[i], queuedText, state.defaultFont)
-    box.fill = false
-    box.bubbleFit = true
-    page.boxes.push(box)
-    lastBox = box
-  }
-  if (lastBox) {
-    state.boxId = lastBox.id
-    state.selectedBoxIds.clear()
-    state.selectedBoxIds.add(lastBox.id)
-  }
-  render()
-  status(msg("status.bubble.created", { count: chosen.length }))
 })
 
 byId("cleanup-tool").onchange = () => {
@@ -2840,6 +2852,7 @@ const shared = {
 }
 const gestures = setupGestures({
   ...shared, stage, overlays, pageCanvas, viewport, editorSnapshot,
+  readPreferences: () => personalization.read(),
   commitLiveForm: commitLiveFormCheckpoint, selectBox, toggleSelectBox,
   addBox, freezeCleanup, rectStyle, paintPreview, renderCleanupOverlay, changePage,
 })
@@ -2965,6 +2978,7 @@ settingsModels = setupSettingsModels({
 // Settings view shell: category tabs, live filter and the About version line. The controls inside
 // stay owned by their own controllers (locale, theme, credentials, model catalogue).
 settingsView = setupSettings({ byId })
+const personalization = setupPersonalization({ byId, t })
 
 // The bulk bar's five actions reuse the single-page/chapter paths: translation goes through the
 // same processPages job as "Dịch cả lượt", export through the ZIP dialog's page list, and the
@@ -2993,6 +3007,7 @@ workbench = setupWorkbench({
   revealProblem: exportUi.revealProblem,
   openAgent: () => chat?.open(),
   importFiles: (files) => importPages(files),
+  openSettings: () => settingsView.open(),
 })
 if (byId("empty-add-images")) byId("empty-add-images").onclick = () => byId("images").click()
 if (byId("empty-open-project")) byId("empty-open-project").onclick = () => byId("open-project").click()

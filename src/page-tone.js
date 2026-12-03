@@ -57,6 +57,10 @@ export const pageToneDefaults = Object.freeze({
   brightness: 0,
   contrast: 0,
   threshold: 128,
+  radius: 8,
+  amount: 100,
+  noiseThreshold: 5,
+  adaptiveK: 0.2,
 })
 
 function parameter(options, key, minimum, maximum) {

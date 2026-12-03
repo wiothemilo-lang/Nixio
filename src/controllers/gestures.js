@@ -1,6 +1,6 @@
 import { clamp } from "../canvas.js"
 import { cleanupRectangle } from "../cleanup.js"
-import { detectBubbleOnImage } from "../bubble.js"
+import { detectImageBubbles } from "../bubble-processing.js"
 import { addStroke, canPaint } from "../layers.js"
 import { prepareNativeClone, prepareNativeInpaint, samplePixelColor } from "../retouch.js"
 import { resizeBox, rotateBox, snapBox } from "../tools.js"
@@ -37,6 +37,7 @@ export function setupGestures({
   render,
   projectBusy,
   changePage,
+  readPreferences = () => ({}),
 }) {
   let gesture
   let pendingPaint
@@ -102,7 +103,7 @@ export function setupGestures({
     const step = direction > 0
       ? zoomSteps.find((value) => value > cur + .02)
       : [...zoomSteps].reverse().find((value) => value < cur - .02)
-    return clamp(step ?? cur * (direction > 0 ? ZOOM_FACTOR : 1 / ZOOM_FACTOR), MIN_ZOOM, MAX_ZOOM)
+    return clamp(step ?? cur * (direction > 0 ? (readPreferences().wheelZoomFactor ?? ZOOM_FACTOR) : 1 / (readPreferences().wheelZoomFactor ?? ZOOM_FACTOR)), MIN_ZOOM, MAX_ZOOM)
   }
 
   function viewportCenter() {
@@ -137,7 +138,7 @@ export function setupGestures({
   viewport.addEventListener("wheel", (event) => {
     if (!(event.ctrlKey || event.metaKey) || !selectedPage()) return
     event.preventDefault()
-    const factor = event.deltaY < 0 ? ZOOM_FACTOR : 1 / ZOOM_FACTOR
+    const factor = event.deltaY < 0 ? (readPreferences().wheelZoomFactor ?? ZOOM_FACTOR) : 1 / (readPreferences().wheelZoomFactor ?? ZOOM_FACTOR)
     setZoom(currentScale() * factor, event)
   }, { passive: false })
 
@@ -169,7 +170,7 @@ export function setupGestures({
     })
   }
 
-  stage.addEventListener("pointerdown", (event) => {
+  stage.addEventListener("pointerdown", async (event) => {
     if (projectBusy()) return
     const page = selectedPage()
     if (!page) return
@@ -219,13 +220,24 @@ export function setupGestures({
     // Magic Bubble Click tool.
     if (tool === "bubble") {
       event.preventDefault()
-      const rect = detectBubbleOnImage(page.image, origin.x, origin.y)
-      if (!rect) {
-        status("Không nhận diện được bong bóng thoại sáng tại vị trí vừa bấm.", true)
-        return
+      const image = page.image
+      const projectId = state.projectId
+      state.processingNative = true
+      try {
+        const [rect] = await detectImageBubbles(image, { mode: "single", clickX: origin.x, clickY: origin.y })
+        if (selectedPage() !== page || page.image !== image || state.projectId !== projectId) return
+        if (!rect) {
+          status(t("status.bubble.none"), true)
+          return
+        }
+        state.processingNative = false
+        addBox(rect)
+        status(t("status.bubble.singleCreated"))
+      } catch { status(t("status.bubble.failed"), true) }
+      finally {
+        state.processingNative = false
+        render()
       }
-      addBox(rect)
-      status("Đã tạo khung khớp bong bóng thoại.")
       return
     }
 

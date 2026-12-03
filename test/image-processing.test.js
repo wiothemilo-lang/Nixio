@@ -91,6 +91,16 @@ test("native pixel results bypass the worker, while absent, malformed and failed
   let calls = 0
   const worker = async () => { calls++; return { ok: true, data: expected.buffer } }
   assert.deepEqual(await processImagePixels("mask_adjust", options, input, { native: async () => ({ data: expected }), worker }), expected)
+  let nativeCalls = 0
+  assert.deepEqual(await processImagePixels("mask_adjust", options, input, {
+    preferences: { processingEngine: "worker" },
+    native: async () => {
+      nativeCalls++
+      return { data: expected }
+    },
+    worker: async () => ({ ok: true, data: expected.buffer }),
+  }), expected)
+  assert.equal(nativeCalls, 0)
   assert.equal(calls, 0)
   for (const native of [null, async () => { throw new Error("Missing engine") }, async () => ({ data: new Uint8Array(0) })]) {
     assert.deepEqual(await processImagePixels("mask_adjust", options, input, { native, worker }), expected)
@@ -157,4 +167,18 @@ test("tone routing uses Worker for LUTs and small pages, and native for large hi
   await processImagePixels("tone", { width: 1, height: 1, mode: "auto-threshold" }, small, { ...engines, worker: async () => { workerCalls++; return { ok: true, data: small.buffer } } })
   assert.equal(nativeCalls, 2)
   assert.equal(workerCalls, 6)
+})
+
+test("real compute worker also runs adaptive threshold and adjustable unsharp", async t => {
+  const client = realClient(t)
+  const width = 20, height = 15
+  const input = Uint8Array.from({ length: width * height * 4 }, (_, i) => i % 4 === 3 ? 255 : i % 256)
+  for (const mode of ["unsharp", "adaptive-threshold"]) {
+    const options = { width, height, mode, radius: 3 }
+    const actual = await processImagePixels("spatial_filter", options, input, { native: null, worker: client.run })
+    assert.deepEqual(actual, transformPixels("spatial_filter", options, input))
+  }
+  const bubble = await client.run("bubbles", { width, height, mode: "single", clickX: .5, clickY: .5 }, input)
+  assert.equal(bubble.ok, true)
+  assert.ok(Array.isArray(bubble.rectangles))
 })

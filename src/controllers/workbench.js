@@ -94,6 +94,7 @@ export function setupWorkbench({
   revealProblem = () => {},
   openAgent = () => byId("open-chat")?.click(),
   importFiles = null,
+  openSettings = null,
 } = {}) {
   const root = doc.documentElement
   const editor = byId("editor")
@@ -101,6 +102,7 @@ export function setupWorkbench({
   const bottomPanel = byId("bottom-panel")
   const chatPanel = byId("chat-panel")
   let prefs = readWorkspacePrefs(storage)
+  if (openSettings && prefs.sidebarView === "settings") prefs = writeWorkspacePrefs({ ...prefs, sidebarView: "explorer" }, storage)
   const viewportHeight = () => win?.innerHeight ?? 900
   const viewportWidth = () => win?.innerWidth ?? 1440
   // A short window starts with the bottom panel folded even if it was open last time; the stored
@@ -198,6 +200,7 @@ export function setupWorkbench({
     // Coming back from the library always reveals the view; only a click on the view already on
     // screen in the editor collapses it. Zen hides every panel, so asking for a view leaves it:
     // otherwise the settings screen would open behind a hidden sidebar and look disabled.
+    if (view === "settings" && openSettings) return openSettings()
     const fromLibrary = inLibrary()
     if (fromLibrary) win.location.hash = "editor"
     const next = toggle && !fromLibrary

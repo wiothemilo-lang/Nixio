@@ -1,3 +1,4 @@
+import { loadPersonalPreferences } from "./personal-preferences.js"
 import { runImageWorker } from "./image-worker-client.js"
 import { transformPixels } from "./pixel-ops.js"
 import { psdHeader, readPsdPage, PsdImportError } from "./psd-import.js"
@@ -5,11 +6,12 @@ import { psdHeader, readPsdPage, PsdImportError } from "./psd-import.js"
 export async function processImagePixels(operation, options, bytes, {
   native = globalThis.khungThoaiDesktop?.native,
   worker = runImageWorker,
+  preferences = loadPersonalPreferences(),
 } = {}) {
   // Measured KTR1 copies dominate cheap LUT passes. Keep those on the transferable Worker;
   // native histogram passes pay off on large pages, while spatial filters benefit at patch sizes.
   const nativeTone = ["auto-threshold", "contrast"].includes(options.mode) && options.width * options.height >= 4_000_000
-  if (native && operation !== "despeckle" && (operation !== "tone" || nativeTone)) {
+  if (preferences.processingEngine !== "worker" && native && operation !== "despeckle" && (operation !== "tone" || nativeTone)) {
     try {
       const response = await native(operation, options, bytes)
       if (response?.data?.byteLength === bytes.byteLength) return new Uint8ClampedArray(response.data)

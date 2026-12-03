@@ -163,7 +163,7 @@ function buildSettings() {
   const tablist = el("div", { attrs: { class: "settings-tabs", role: "tablist" }, kids: tabs })
   const emptyNote = el("p", { attrs: { id: "settings-search-empty" }, hidden: true })
   const search = el("input", { attrs: { id: "settings-search", type: "search" } })
-  const pages = el("div", { attrs: { class: "view-body settings-pages" }, kids: [generalPage, aiPage, aboutPage] })
+  const pages = el("div", { attrs: { class: "view-body settings-pages" }, kids: [generalPage, aiPage, aboutPage, ...["editor", "processing"].map(name => el("section", { attrs: { "data-settings-page": name }, hidden: true }))] })
   const root = el("section", { attrs: { "data-sidebar-view": "settings" }, kids: [search, tablist, emptyNote, pages] })
 
   const doc = {
@@ -220,17 +220,18 @@ test("an unknown stored tab falls back to general", () => {
   assert.equal(settings.activeTab, "general")
 })
 
-test("arrow keys move between tabs like a tablist", () => {
+test("arrow keys move through every settings category in DOM order", () => {
   const { doc, byId } = buildSettings()
-  setupSettings({ byId, doc, storage: memoryStorage() })
-  tab(doc, "general").dispatch("keydown", { key: "ArrowRight" })
-  assert.equal(page(doc, "ai").hidden, false)
-  tab(doc, "ai").dispatch("keydown", { key: "ArrowRight" })
-  assert.equal(page(doc, "about").hidden, false)
-  tab(doc, "about").dispatch("keydown", { key: "ArrowLeft" })
-  assert.equal(page(doc, "ai").hidden, false)
-  tab(doc, "ai").dispatch("keydown", { key: "End" })
-  assert.equal(page(doc, "about").hidden, false)
+  const settings = setupSettings({ byId, doc, storage: memoryStorage() })
+  for (let index = 0; index < SETTINGS_TABS.length - 1; index++) {
+    tab(doc, SETTINGS_TABS[index]).dispatch("keydown", { key: "ArrowDown" })
+    assert.equal(page(doc, SETTINGS_TABS[index + 1]).hidden, false)
+    assert.equal(settings.activeTab, SETTINGS_TABS[index + 1])
+  }
+  tab(doc, "about").dispatch("keydown", { key: "Home" })
+  assert.equal(settings.activeTab, "general")
+  tab(doc, "general").dispatch("keydown", { key: "End" })
+  assert.equal(settings.activeTab, "about")
 })
 
 test("search filters items across every page and hides pages without matches", () => {
@@ -259,6 +260,18 @@ test("select options count as searchable text", () => {
   const provider = items.find((node) => descendants(node).some((n) => n.nodeValue === "Translation source "))
   assert.equal(provider.hidden, false)
   assert.equal(page(doc, "ai").hidden, false)
+})
+
+test("changing a nonempty query reopens matching groups after the previous filter hid them", () => {
+  const { doc, byId, search } = buildSettings()
+  setupSettings({ byId, doc, storage: memoryStorage() })
+  for (const query of ["missing-query", "language", "reasoning", "language"]) {
+    search.value = query
+    search.dispatch("input")
+    assert.equal(byId("settings-search-empty").hidden, query !== "missing-query")
+    assert.equal(page(doc, "general").hidden, query !== "language")
+    assert.equal(page(doc, "ai").hidden, query !== "reasoning")
+  }
 })
 
 test("items inside a provider-hidden subgroup never keep a page alive", () => {
@@ -292,4 +305,23 @@ test("the about page shows the running version", () => {
   const { doc, byId } = buildSettings()
   setupSettings({ byId, doc, storage: memoryStorage(), version: "9.9.9" })
   assert.equal(byId("settings-version").textContent, "9.9.9")
+})
+
+test("the settings window opens modally, focuses search and restores its trigger on close", () => {
+  const { doc, byId, root, ids, search } = buildSettings()
+  const trigger = { focus() { this.focused = true } }
+  doc.activeElement = trigger
+  ids.set("settings-dialog", root)
+  const close = element("button")
+  ids.set("close-settings", close)
+  root.open = false
+  root.showModal = () => { root.open = true }
+  root.close = () => { root.open = false; root.dispatch("close") }
+  const settings = setupSettings({ byId, doc, storage: memoryStorage() })
+  settings.open()
+  assert.equal(root.open, true)
+  assert.equal(search.focused, true)
+  close.dispatch("click")
+  assert.equal(root.open, false)
+  assert.equal(trigger.focused, true)
 })

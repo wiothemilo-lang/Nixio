@@ -1,5 +1,4 @@
-// The Settings sidebar view: tabbed categories plus a live filter, the same shape a desktop
-// settings page uses. Tabs persist per device; the filter is session state and never writes.
+// Settings categories persist per device; the live filter is session state and never writes.
 //
 // Filtering works on `[data-settings-item]` blocks: a block matches when its label, hint or
 // control text contains the query (select options count, datalists do not). Matching blocks stay
@@ -8,7 +7,7 @@
 // their ancestor's hidden state, so a search can never reveal a field the provider switch owns.
 import { APP_VERSION } from "../updater.js"
 
-export const SETTINGS_TABS = Object.freeze(["general", "ai", "about"])
+export const SETTINGS_TABS = Object.freeze(["general", "editor", "processing", "ai", "about"])
 export const SETTINGS_TAB_STORAGE_KEY = "khung-thoai-settings-tab"
 
 // Option lists inside a datalist are model catalogues, not visible labels; everything else —
@@ -37,7 +36,7 @@ export function setupSettings({
   storage = globalThis.localStorage,
   version = APP_VERSION,
 } = {}) {
-  const root = doc.querySelector?.('[data-sidebar-view="settings"]') ?? null
+  const root = byId("settings-dialog") ?? doc.querySelector?.('[data-sidebar-view="settings"]') ?? null
   const scope = root ?? doc
   const searchInput = byId("settings-search")
   const tablist = scope.querySelector?.(".settings-tabs") ?? null
@@ -113,6 +112,7 @@ export function setupSettings({
     if (tablist) tablist.hidden = true
     // Pages open up first so ancestor checks below see the search layout, not the tab layout.
     for (const page of pages) page.hidden = false
+    for (const group of groups) group.hidden = false
     let anyMatch = false
     for (const item of items) {
       const match = searchableText(item).includes(query)
@@ -130,8 +130,8 @@ export function setupSettings({
       const order = SETTINGS_TABS
       const at = order.indexOf(activeTab)
       let next = -1
-      if (event.key === "ArrowRight") next = (at + 1) % order.length
-      else if (event.key === "ArrowLeft") next = (at - 1 + order.length) % order.length
+      if (event.key === "ArrowDown" || event.key === "ArrowRight") next = (at + 1) % order.length
+      else if (event.key === "ArrowUp" || event.key === "ArrowLeft") next = (at - 1 + order.length) % order.length
       else if (event.key === "Home") next = 0
       else if (event.key === "End") next = order.length - 1
       if (next < 0) return
@@ -145,7 +145,27 @@ export function setupSettings({
   selectTab(activeTab, { persist: false })
   applyFilter()
 
+  let returnFocus = null
+  function open() {
+    if (!root?.showModal) return
+    if (!root.open) {
+      returnFocus = doc.activeElement
+      root.showModal()
+    }
+    applyFilter()
+    searchInput?.focus?.()
+  }
+  byId("close-settings")?.addEventListener("click", () => root?.close())
+  root?.addEventListener?.("close", () => { returnFocus?.focus?.() })
+  // Ctrl/Cmd+, opens settings from both editor and library; other dialogs retain their keys.
+  doc.addEventListener?.("keydown", event => {
+    if ((event.ctrlKey || event.metaKey) && event.key === "," && !doc.querySelector("dialog[open]")) {
+      event.preventDefault()
+      open()
+    }
+  })
   return {
+    open,
     selectTab,
     applyFilter,
     get activeTab() {

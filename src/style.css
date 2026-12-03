@@ -4801,3 +4801,64 @@ dialog .form-actions:last-child {
   color: var(--muted);
   padding-inline: var(--space-1);
 }
+
+/* Settings is a full application surface with one scroll owner for each column. */
+#settings-dialog {
+  width: min(1080px, calc(100vw - 32px));
+  height: min(760px, calc(100dvh - 32px));
+  max-width: none;
+  padding: 0;
+  overflow: hidden;
+}
+#settings-dialog .view-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-5);
+}
+#settings-dialog .settings-toolbar { padding: 0 var(--space-5) var(--space-4); }
+.settings-dialog-layout {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  border-top: 1px solid var(--border);
+}
+#settings-dialog .settings-tabs {
+  flex-direction: column;
+  align-items: stretch;
+  border-right: 1px solid var(--border);
+  border-bottom: 0;
+  padding: var(--space-4);
+  overflow: auto;
+}
+#settings-dialog .settings-tab { flex: 0 0 auto; text-align: left; height: 36px; padding-inline: var(--space-4); }
+#settings-dialog .settings-pages { overflow: auto; min-height: 0; padding: var(--space-5); }
+#settings-dialog .settings-group { max-width: 720px; }
+#settings-dialog .settings-item-control { max-width: 480px; }
+#settings-dialog .field > input, #settings-dialog .field > select { min-height: 32px; }
+.settings-dialog-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-4);
+  align-items: center;
+  padding: var(--space-4) var(--space-5);
+  border-top: 1px solid var(--border);
+}
+:root[data-interface-size="large"] {
+  --fs-xs: 12px;
+  --fs-sm: 14px;
+  --fs-md: 15px;
+  --fs-agent: 15px;
+  --fs-title: 17px;
+  --control-h: 30px;
+}
+:root[data-canvas-pattern="plain"] .viewport { background-image: none; }
+@media (max-width: 640px) {
+  .settings-dialog-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  #settings-dialog .settings-tabs { flex-direction: row; border-right: 0; border-bottom: 1px solid var(--border); padding: var(--space-2); }
+  #settings-dialog .settings-tab { white-space: nowrap; }
+  .settings-dialog-footer { flex-wrap: wrap; }
+}
+.settings-dialog-layout:has(> .settings-tabs[hidden]) { grid-template-columns: minmax(0, 1fr); }
+#settings-dialog .view-title { font-size: var(--fs-heading); text-transform: none; letter-spacing: normal; }
