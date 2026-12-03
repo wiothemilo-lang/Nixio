@@ -4639,7 +4639,8 @@ dialog .form-actions:last-child {
 }
 
 #comic-page-form,
-#page-tone-form {
+#page-tone-form:not([hidden]),
+#page-tone-progress:not([hidden]) {
   display: grid;
   gap: 12px;
 }
@@ -4657,7 +4658,8 @@ dialog .form-actions:last-child {
   object-fit: contain;
 }
 
-#page-tone-form {
+#page-tone-form:not([hidden]),
+#page-tone-progress:not([hidden]) {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);

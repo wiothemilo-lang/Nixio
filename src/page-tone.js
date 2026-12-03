@@ -3,13 +3,7 @@ const luminance = (r, g, b) => Math.round((54 * r + 183 * g + 19 * b) / 256)
 // PhotoCraft's Auto Contrast clips tiny histogram tails before stretching the shared range.
 // Ignore invisible RGB so a transparent border cannot bias the endpoints.
 function contrastRange(rgba) {
-  const histogram = new Uint32Array(256)
-  let samples = 0
-  for (let i = 0; i < rgba.length; i += 4) {
-    if (!rgba[i + 3]) continue
-    histogram[luminance(rgba[i], rgba[i + 1], rgba[i + 2])]++
-    samples++
-  }
+  const { histogram, samples } = toneHistogram(rgba)
   const tail = Math.floor(samples / 100)
   let low = 0
   let high = 255
@@ -18,6 +12,42 @@ function contrastRange(rgba) {
   while (low < high && below + histogram[low] <= tail) below += histogram[low++]
   while (high > low && above + histogram[high] <= tail) above += histogram[high--]
   return [low, high]
+}
+
+function toneHistogram(rgba) {
+  const histogram = new Uint32Array(256)
+  let samples = 0
+  for (let i = 0; i < rgba.length; i += 4) {
+    if (!rgba[i + 3]) continue
+    histogram[luminance(rgba[i], rgba[i + 1], rgba[i + 2])]++
+    samples++
+  }
+  return { histogram, samples }
+}
+
+// Otsu separates ink and paper by maximizing between-class variance. The split is inclusive
+// on the dark side, whereas applyPageTone uses >= for white, hence the +1 at the boundary.
+export function automaticToneThreshold(rgba) {
+  const { histogram, samples } = toneHistogram(rgba)
+  let sum = 0
+  for (let value = 0; value < 256; value++) sum += value * histogram[value]
+  let darkCount = 0
+  let darkSum = 0
+  let bestVariance = -1
+  let threshold = pageToneDefaults.threshold
+  for (let value = 0; value < 255; value++) {
+    darkCount += histogram[value]
+    darkSum += value * histogram[value]
+    const lightCount = samples - darkCount
+    if (!darkCount || !lightCount) continue
+    const difference = darkSum / darkCount - (sum - darkSum) / lightCount
+    const variance = darkCount * lightCount * difference * difference
+    if (variance > bestVariance) {
+      bestVariance = variance
+      threshold = value + 1
+    }
+  }
+  return threshold
 }
 
 export const pageToneDefaults = Object.freeze({
@@ -53,8 +83,8 @@ export function applyPageTone(rgba, mode, options = {}) {
     const contrast = parameter(options, "contrast", -100, 100)
     const factor = 259 * (contrast + 255) / (255 * (259 - contrast))
     lookup = Uint8ClampedArray.from({ length: 256 }, (_, value) => factor * (value - 127.5) + 127.5 + brightness)
-  } else if (mode === "threshold") {
-    const threshold = parameter(options, "threshold", 0, 255)
+  } else if (mode === "threshold" || mode === "auto-threshold") {
+    const threshold = mode === "auto-threshold" ? automaticToneThreshold(rgba) : parameter(options, "threshold", 0, 255)
     for (let i = 0; i < rgba.length; i += 4) {
       if (!rgba[i + 3]) continue
       const value = luminance(rgba[i], rgba[i + 1], rgba[i + 2]) >= threshold ? 255 : 0

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { applyPageTone } from "../src/page-tone.js"
+import { applyPageTone, automaticToneThreshold } from "../src/page-tone.js"
 
 test("tonal presets preserve alpha and leave invisible pixels unchanged", () => {
   const original = [255, 0, 0, 128, 10, 20, 30, 0]
@@ -81,4 +81,44 @@ test("invalid adjustments fail before modifying any pixels", () => {
     assert.throws(() => applyPageTone(pixels, mode, options), RangeError)
     assert.deepEqual([...pixels], [10, 50, 200, 255])
   }
+})
+
+test("Otsu separates low-contrast ink from paper even when both are below the manual default", () => {
+  const pixels = Uint8ClampedArray.of(20, 20, 20, 255, 90, 90, 90, 255)
+  assert.equal(automaticToneThreshold(pixels), 21)
+  applyPageTone(pixels, "auto-threshold")
+  assert.deepEqual([...pixels], [0, 0, 0, 255, 255, 255, 255, 255])
+})
+
+test("automatic threshold ignores invisible RGB and preserves all alpha values", () => {
+  const visible = [160, 160, 160, 128, 230, 230, 230, 255]
+  const padded = Uint8ClampedArray.from([...visible, ...Array(30).fill([0, 0, 0, 0]).flat()])
+  assert.equal(automaticToneThreshold(padded), automaticToneThreshold(Uint8ClampedArray.from(visible)))
+  applyPageTone(padded, "auto-threshold", { threshold: NaN })
+  assert.deepEqual([...padded.slice(0, 8)], [0, 0, 0, 128, 255, 255, 255, 255])
+  assert.deepEqual([...padded.slice(8)], Array(120).fill(0))
+})
+
+test("empty and single-tone images have a deterministic automatic threshold", () => {
+  for (const pixels of [new Uint8ClampedArray(), Uint8ClampedArray.of(20, 30, 40, 0), Uint8ClampedArray.of(255, 255, 255, 255)]) {
+    assert.equal(automaticToneThreshold(pixels), 128)
+  }
+  const white = Uint8ClampedArray.of(255, 255, 255, 128)
+  applyPageTone(white, "auto-threshold")
+  assert.deepEqual([...white], [255, 255, 255, 128])
+})
+
+test("Otsu chooses a split that maximizes between-class variance on a non-bimodal histogram", () => {
+  const levels = [3, 4, 5, 6, 70, 80, 80, 140, 160, 180, 220, 240, 250]
+  const data = Uint8ClampedArray.from(levels.flatMap(value => [value, value, value, 255]))
+  const score = (threshold) => {
+    const dark = levels.filter(value => value < threshold)
+    const light = levels.filter(value => value >= threshold)
+    if (!dark.length || !light.length) return 0
+    const mean = values => values.reduce((sum, value) => sum + value, 0) / values.length
+    return dark.length * light.length * (mean(dark) - mean(light)) ** 2
+  }
+  const actual = score(automaticToneThreshold(data))
+  const optimal = Math.max(...Array.from({ length: 255 }, (_, i) => score(i + 1)))
+  assert.ok(Math.abs(actual - optimal) < 0.000001)
 })

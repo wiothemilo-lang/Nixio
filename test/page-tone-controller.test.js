@@ -3,8 +3,9 @@ import test from "node:test"
 import { setupPageTone } from "../src/controllers/page-tone.js"
 import { pageToneDefaults } from "../src/page-tone.js"
 import { EditHistory } from "../src/history.js"
+import { selectedPages } from "../src/page-selection.js"
 
-function fixture({ encode, decode } = {}) {
+function fixture({ encode, decode, pages = 1, selectedIds = [] } = {}) {
   const elements = new Map()
   const byId = (id) => {
     if (!elements.has(id)) elements.set(id, {
@@ -41,10 +42,14 @@ function fixture({ encode, decode } = {}) {
   dialog.close = () => { dialog.open = false; dialog.onclose() }
   byId("page-tone-mode").value = "levels"
   const image = { naturalWidth: 1000, naturalHeight: 800, pixels: Uint8ClampedArray.of(64, 128, 192, 255) }
-  const page = { name: "scan.jpg", image, file: { name: "scan.jpg" }, url: "original", boxes: [{ text: "Hello" }], retouchStrokes: [] }
-  const state = { projectId: "project", pages: [page], processingNative: false }
+  const page = { id: "1", name: "scan.jpg", image, file: { name: "scan.jpg" }, url: "original", boxes: [{ text: "Hello" }], retouchStrokes: [] }
+  const allPages = [page, ...Array.from({ length: pages - 1 }, (_, i) => ({
+    ...page, id: String(i + 2), name: `scan-${i + 2}.jpg`,
+    image: { ...image, pixels: image.pixels.slice() }, file: { name: `scan-${i + 2}.jpg` }, url: `original-${i + 2}`,
+  }))]
+  const state = { projectId: "project", pages: allPages, selectedPageIds: new Set(selectedIds), processingNative: false }
   const history = new EditHistory()
-  const calls = { render: 0, statuses: [], released: [], encoded: [] }
+  const calls = { render: 0, statuses: [], messages: [], released: [], encoded: [] }
   const shared = {}
   let busy = false
   let selected = page
@@ -52,6 +57,7 @@ function fixture({ encode, decode } = {}) {
     byId, state, shared,
     document: { createElement: canvas },
     selectedPage: () => selected,
+    selectedPagesInOrder: () => selectedPages(state.pages, state.selectedPageIds),
     projectBusy: () => busy || state.processingNative,
     commitLiveFormCheckpoint() {},
     checkpoint: (_, meta) => history.record({ pages: state.pages }, meta),
@@ -62,12 +68,12 @@ function fixture({ encode, decode } = {}) {
     renderPages() {},
     render() { calls.render++ },
     status: (...args) => calls.statuses.push(args),
-    msg: (key) => key,
+    msg: (key, params) => { calls.messages.push({ key, params }); return key },
     t: (key) => key,
     filenameStem: (name) => name.replace(/\.[^.]+$/, ""),
     async canvasPageFile(value, name) {
       calls.encoded.push({ pixels: [...value.pixels], name, width: value.width, height: value.height })
-      return encode ? encode(value) : { name }
+      return encode ? encode(value, name) : { name }
     },
     openImage: decode ?? (async (file) => ({ file, image: { ...image, pixels: Uint8ClampedArray.of(0, 0, 0, 255) }, url: "adjusted" })),
     releaseImage: (decoded) => calls.released.push(decoded),
@@ -200,4 +206,141 @@ test("a decoded tone result is discarded if its project, page or source changed 
     assert.deepEqual(f.calls.released, [{ url: "unused" }])
     assert.equal(f.state.processingNative, false)
   }
+})
+
+test("selected-page tone processing follows chapter order, preserves unselected pages and undoes as one batch", async () => {
+  const f = fixture({ pages: 3, selectedIds: ["3", "1"] })
+  const sources = f.state.pages.map(page => page.image)
+  f.open()
+  f.byId("page-tone-scope").value = "selected"
+  await f.submit()
+  assert.deepEqual(f.calls.encoded.map(file => file.name), ["scan.png", "scan-3.png"])
+  assert.equal(f.state.pages[1].image, sources[1])
+  assert.equal(f.state.pages[0].originalImage, sources[0])
+  assert.equal(f.state.pages[2].originalImage, sources[2])
+  assert.equal(f.history.size, 1)
+  const restored = f.history.undo({ pages: f.state.pages })
+  assert.deepEqual(restored.pages.map(page => page.image), sources)
+  const redone = f.history.redo(restored)
+  assert.equal(redone.pages[2].file.name, "scan-3.png")
+  assert.deepEqual(f.calls.statuses, [["tone.batchDone"]])
+  assert.deepEqual(f.calls.messages.at(-1).params, { count: 2, total: 2 })
+  assert.equal(f.dialog.open, false)
+  assert.equal(f.shared.toneRun, null)
+})
+
+test("selected scope is disabled for empty selection and opening defaults to current page", async () => {
+  const f = fixture()
+  f.open()
+  assert.equal(f.byId("page-tone-selected-option").disabled, true)
+  assert.equal(f.byId("page-tone-scope").value, "current")
+  f.byId("page-tone-scope").value = "selected"
+  f.byId("page-tone-scope").onchange()
+  assert.equal(f.byId("page-tone-apply").disabled, true)
+  await f.submit()
+  assert.equal(f.calls.encoded.length, 0)
+})
+
+test("a batch freezes its selected targets when opening, rather than following later selection changes", async () => {
+  const f = fixture({ pages: 3, selectedIds: ["2"] })
+  f.open()
+  f.state.selectedPageIds = new Set(["3"])
+  f.byId("page-tone-scope").value = "selected"
+  await f.submit()
+  assert.deepEqual(f.calls.encoded.map(file => file.name), ["scan-2.png"])
+  assert.deepEqual(f.calls.messages.at(-1), { key: "tone.done", params: { name: "scan-2.jpg" } })
+})
+
+test("stopping a batch discards its pending decoded image and keeps completed pages in one undo step", async () => {
+  let finishSecond
+  let decodes = 0
+  const f = fixture({ pages: 3, selectedIds: ["1", "2", "3"], decode: async file => {
+    if (++decodes === 2) return new Promise(resolve => { finishSecond = resolve })
+    return { file, image: {}, url: "first" }
+  } })
+  f.open()
+  f.byId("page-tone-scope").value = "selected"
+  const pending = f.submit()
+  // Let the first page commit and the second page reach its decode boundary.
+  for (let i = 0; i < 10 && !finishSecond; i++) await Promise.resolve()
+  assert.ok(finishSecond)
+  assert.equal(f.dialog.open, true)
+  assert.equal(f.byId("page-tone-form").hidden, true)
+  assert.equal(f.byId("page-tone-progress").hidden, false)
+  assert.equal(f.byId("page-tone-progress-bar").value, 1)
+  f.byId("page-tone-stop").onclick()
+  assert.equal(f.byId("page-tone-stop").disabled, true)
+  finishSecond({ url: "pending" })
+  await pending
+  assert.equal(f.calls.encoded.length, 2)
+  assert.deepEqual(f.calls.released, [{ url: "pending" }])
+  assert.equal(f.state.pages[0].url, "first")
+  assert.equal(f.state.pages[1].url, "original-2")
+  assert.equal(f.history.size, 1)
+  assert.equal(f.history.undo({ pages: f.state.pages }).pages[0].url, "original")
+  assert.deepEqual(f.calls.statuses, [["tone.stopped"]])
+  assert.deepEqual(f.calls.messages.at(-1).params, { count: 1, total: 3 })
+})
+
+test("Escape requests a stop without closing the processing dialog or adding an empty undo step", async () => {
+  let resolve
+  const f = fixture({ decode: () => new Promise(done => { resolve = done }) })
+  f.open()
+  const pending = f.submit()
+  for (let i = 0; i < 10 && !resolve; i++) await Promise.resolve()
+  let prevented = false
+  f.dialog.oncancel({ preventDefault() { prevented = true } })
+  assert.equal(prevented, true)
+  assert.equal(f.dialog.open, true)
+  resolve({ url: "discarded" })
+  await pending
+  assert.equal(f.history.size, 0)
+  assert.equal(f.page.image, f.image)
+  assert.equal(f.dialog.open, false)
+  assert.equal(f.state.processingNative, false)
+})
+
+test("a later page encoding failure keeps only completed edits and never leaks the error text", async () => {
+  let encoded = 0
+  const f = fixture({ pages: 3, selectedIds: ["1", "2", "3"], encode: (_, name) => {
+    if (++encoded === 2) throw new Error("private path")
+    return { name }
+  } })
+  f.open()
+  f.byId("page-tone-scope").value = "selected"
+  await f.submit()
+  assert.equal(f.history.size, 1)
+  assert.equal(f.calls.encoded.length, 2)
+  assert.equal(f.state.pages[1].url, "original-2")
+  assert.equal(f.state.pages[2].url, "original-3")
+  assert.deepEqual(f.calls.statuses, [["tone.batchFailed", true]])
+  assert.deepEqual(f.calls.messages.at(-1).params, { count: 1, total: 3 })
+  assert.equal(f.state.processingNative, false)
+})
+
+test("removing a queued page stops the batch before its encoding", async () => {
+  let resolve
+  const f = fixture({ pages: 2, selectedIds: ["1", "2"], decode: () => new Promise(done => { resolve = done }) })
+  f.open()
+  f.byId("page-tone-scope").value = "selected"
+  const pending = f.submit()
+  for (let i = 0; i < 10 && !resolve; i++) await Promise.resolve()
+  f.state.pages.pop()
+  resolve({ image: {}, file: {}, url: "first" })
+  await pending
+  assert.equal(f.calls.encoded.length, 1)
+  assert.deepEqual(f.calls.statuses, [["tone.stale", true]])
+  assert.equal(f.history.size, 1)
+})
+
+test("automatic threshold has a preview and full-resolution output without requiring manual threshold values", async () => {
+  const f = fixture()
+  f.open()
+  f.input("threshold", "")
+  f.changeMode("auto-threshold")
+  assert.equal(f.byId("page-tone-auto-hint").hidden, false)
+  assert.equal(f.byId("page-tone-threshold-fields").disabled, true)
+  assert.equal(f.byId("page-tone-apply").disabled, false)
+  await f.submit()
+  assert.deepEqual(f.calls.encoded[0].pixels, [0, 0, 0, 255])
 })

@@ -1307,6 +1307,7 @@
         <select id="page-tone-mode">
           <option value="levels" data-i18n="tone.levels">Mức đen / trắng và Gamma</option>
           <option value="brightness-contrast" data-i18n="tone.brightnessContrast">Độ sáng / tương phản</option>
+          <option value="auto-threshold" data-i18n="tone.autoThreshold">Ngưỡng tự động (Otsu)</option>
           <option value="threshold" data-i18n="tone.threshold">Ngưỡng đen trắng</option>
           <option value="contrast" data-i18n="tone.contrast">Tương phản tự động</option>
           <option value="grayscale" data-i18n="tone.grayscale">Thang xám</option>
@@ -1346,6 +1347,16 @@
           <input id="page-tone-threshold" type="number" min="0" max="255" step="1" value="128" required>
         </label>
       </fieldset>
+      <p id="page-tone-auto-hint" class="muted" data-i18n="tone.autoThresholdHint" hidden>Tự chọn ngưỡng tách mực và giấy cho từng trang. Xem trước thu nhỏ chỉ mang tính tham khảo; ngưỡng khi áp dụng được tính trên ảnh đầy đủ.</p>
+      <label class="field" for="page-tone-scope">
+        <span data-i18n="tone.scope">Phạm vi áp dụng</span>
+        <select id="page-tone-scope">
+          <option value="current" data-i18n="tone.currentPage">Trang đang mở</option>
+          <option value="selected" id="page-tone-selected-option" data-i18n="tone.selectedPages">Các trang đã chọn trong danh sách</option>
+        </select>
+      </label>
+      <p id="page-tone-selection-count" class="muted"></p>
+      <p class="muted" data-i18n="tone.batchHint">Với nhiều trang, xử lý lần lượt và gom vào một mốc hoàn tác. Dừng hoặc gặp lỗi sẽ giữ các trang đã xử lý; trang đang xử lý chưa được áp dụng sẽ được bỏ.</p>
       <p id="page-tone-error" class="field-error" role="status" aria-live="polite"></p>
       <canvas id="page-tone-preview" class="raw-preview-canvas" role="img" aria-label="Xem trước tông ảnh" data-i18n-aria-label="tone.preview"></canvas>
       <label class="choice" for="page-tone-original">
@@ -1355,10 +1366,17 @@
       <p class="muted" data-i18n="tone.hint">Chỉ chỉnh ảnh nền trang, không chỉnh lớp chữ hay nét cọ. Áp dụng tạo một mốc hoàn tác. Hãy giữ tệp scan gốc; dự án chỉ lưu ảnh sau chỉnh.</p>
       <div class="form-actions">
         <button type="button" class="button" id="page-tone-reset" data-i18n="tone.reset">Đặt lại thông số</button>
-        <button type="submit" id="page-tone-apply" class="button primary" data-i18n="tone.apply">Áp dụng cho trang</button>
+        <button type="submit" id="page-tone-apply" class="button primary" data-i18n="tone.applyScope">Áp dụng</button>
         <button type="button" class="button" id="close-page-tone" data-i18n="dialog.close">Đóng</button>
       </div>
     </form>
+    <div id="page-tone-progress" hidden>
+      <label for="page-tone-progress-bar" id="page-tone-progress-text" role="status" aria-live="polite"></label>
+      <progress id="page-tone-progress-bar" max="1" value="0"></progress>
+      <div class="form-actions">
+        <button type="button" class="button" id="page-tone-stop" data-i18n="tone.stop">Dừng xử lý</button>
+      </div>
+    </div>
   </dialog>
 
   <dialog id="raw-cleanup-dialog">

@@ -2074,7 +2074,7 @@ comicPageForm.onsubmit = async (event) => {
 setupPageTone({
   byId, state, selectedPage, projectBusy, commitLiveFormCheckpoint,
   checkpoint, replaceScan, renderPages, render, status, msg, t,
-  canvasPageFile, openImage, filenameStem,
+  canvasPageFile, openImage, filenameStem, selectedPagesInOrder,
 })
 
 byId("images").onchange = (event) => importPages([...event.target.files])

@@ -4,6 +4,7 @@ export function setupPageTone({
   byId, state, selectedPage, projectBusy, commitLiveFormCheckpoint,
   checkpoint, replaceScan, renderPages, render, status, msg, t,
   canvasPageFile, openImage, filenameStem,
+  selectedPagesInOrder = () => [],
   document: doc = globalThis.document,
   shared = {},
   releaseImage = (decoded) => URL.revokeObjectURL(decoded.url),
@@ -14,6 +15,11 @@ export function setupPageTone({
   const preview = byId("page-tone-preview")
   const original = byId("page-tone-original")
   const apply = byId("page-tone-apply")
+  const scope = byId("page-tone-scope")
+  const progress = byId("page-tone-progress")
+  const progressBar = byId("page-tone-progress-bar")
+  const progressText = byId("page-tone-progress-text")
+  const stop = byId("page-tone-stop")
   const error = byId("page-tone-error")
   const fields = Object.fromEntries(Object.keys(pageToneDefaults).map((key) => [key, byId(`page-tone-${key}`)]))
   const groups = ["levels", "brightness-contrast", "threshold"]
@@ -45,8 +51,9 @@ export function setupPageTone({
       const group = byId(`page-tone-${name}-fields`)
       group.hidden = group.disabled = name !== mode.value
     }
+    byId("page-tone-auto-hint").hidden = mode.value !== "auto-threshold"
     const valid = validate()
-    apply.disabled = !valid
+    apply.disabled = !valid || (scope.value === "selected" && !shared.toneTargets?.length)
     error.textContent = valid ? "" : t("tone.invalid")
     if (!shared.toneSource) return
     try {
@@ -65,7 +72,13 @@ export function setupPageTone({
 
   byId("open-page-tone").onclick = () => {
     const page = selectedPage()
-    if (!page || projectBusy()) return
+    if (!page || projectBusy() || shared.toneRun) return
+    shared.toneTargets = [...selectedPagesInOrder()]
+    scope.value = "current"
+    byId("page-tone-selected-option").disabled = !shared.toneTargets.length
+    byId("page-tone-selection-count").textContent = t("tone.selectionCount", { count: shared.toneTargets.length })
+    form.hidden = false
+    progress.hidden = true
     shared.toneSource = page
     reset()
     dialog.showModal()
@@ -75,8 +88,23 @@ export function setupPageTone({
     // A queued close event must not clear a newly reopened preview.
     if (dialog.open) return
     shared.toneSource = null
+    shared.toneTargets = null
+    if (shared.toneRun) shared.toneRun.cancelled = true
     preview.width = preview.height = 1
   }
+  dialog.oncancel = (event) => {
+    if (!shared.toneRun) return
+    event.preventDefault()
+    cancel()
+  }
+  function cancel() {
+    if (!shared.toneRun) return
+    shared.toneRun.cancelled = true
+    stop.disabled = true
+    progressText.textContent = t("tone.stopping")
+  }
+  stop.onclick = cancel
+  scope.onchange = update
   mode.onchange = update
   for (const field of Object.values(fields)) field.oninput = update
   original.onchange = update
@@ -85,31 +113,61 @@ export function setupPageTone({
     event.preventDefault()
     const page = shared.toneSource
     if (!page || projectBusy() || selectedPage() !== page || !validate()) return
-    // Capture the effect before closing; showing the source only affects the preview.
+    // Capture the effect before processing; showing the source only affects the preview.
     const effect = mode.value
     const values = options()
-    const image = page.image
+    const targets = (scope.value === "selected" ? shared.toneTargets ?? [] : [page])
+      .map((target) => ({ page: target, image: target.image, file: target.file }))
+    if (!targets.length) return
     const projectId = state.projectId
-    dialog.close()
+    const run = { cancelled: false, completed: 0 }
+    shared.toneRun = run
     commitLiveFormCheckpoint()
     state.processingNative = true
+    form.hidden = true
+    progress.hidden = false
+    stop.disabled = false
+    stop.focus?.()
     renderPages()
+    let stale = false
+    let failed = false
+    const current = (target) => state.projectId === projectId && state.pages.includes(target.page) &&
+      target.page.image === target.image && target.page.file === target.file
     try {
-      const canvas = doc.createElement("canvas")
-      draw(canvas, image, effect, values)
-      const decoded = await openImage(await canvasPageFile(canvas, filenameStem(page.name) + ".png"))
-      if (state.projectId !== projectId || !state.pages.includes(page) || page.image !== image) {
-        releaseImage(decoded)
-        return
+      for (const target of targets) {
+        if (run.cancelled) break
+        if (!current(target)) { stale = true; break }
+        progressBar.max = targets.length
+        progressBar.value = run.completed
+        progressText.textContent = t("tone.progress", { count: run.completed, total: targets.length })
+        const canvas = doc.createElement("canvas")
+        draw(canvas, target.image, effect, values)
+        const file = await canvasPageFile(canvas, filenameStem(target.page.name) + ".png")
+        // Release the full-resolution pixel buffer before decoding the replacement image.
+        canvas.width = canvas.height = 1
+        const decoded = await openImage(file)
+        if (run.cancelled || !current(target)) {
+          releaseImage(decoded)
+          stale = !run.cancelled
+          break
+        }
+        // Record the entire batch once, immediately before its first successful replacement.
+        if (!run.completed) checkpoint(undefined, { label: t("tone.title"), kind: "raw-cleanup" })
+        replaceScan(target.page, decoded)
+        run.completed++
       }
-      checkpoint(undefined, { label: t("tone.title"), kind: "raw-cleanup" })
-      replaceScan(page, decoded)
-      status(msg("tone.done", { name: page.name }))
     } catch {
-      status(msg("tone.failed"), true)
+      failed = true
     } finally {
+      shared.toneRun = null
       state.processingNative = false
+      dialog.close()
       render()
     }
+    const counts = { count: run.completed, total: targets.length }
+    if (failed) status(msg(targets.length === 1 ? "tone.failed" : "tone.batchFailed", counts), true)
+    else if (stale) status(msg("tone.stale", counts), true)
+    else if (run.cancelled) status(msg("tone.stopped", counts))
+    else status(targets.length === 1 ? msg("tone.done", { name: targets[0].page.name }) : msg("tone.batchDone", counts))
   }
 }
