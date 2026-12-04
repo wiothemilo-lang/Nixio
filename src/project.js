@@ -1,3 +1,4 @@
+import { normalizeComicLayout } from "./comic-page.js"
 import { imageMimeType, imageTypes } from "./io.js"
 import { serializeLayers, validateLayers } from "./layers.js"
 import { qaReviewEntryLimit, qaReviewVersion, validateQaReviewEntry } from "./qa-review.js"
@@ -198,7 +199,7 @@ function strokeForLayer(stroke, stack) {
 }
 
 function projectPage(page) {
-  const { name, type, size, boxes, unplaced, retouchStrokes, layers, translationContext, translationJob } = page ?? {}
+  const { name, type, size, boxes, unplaced, retouchStrokes, layers, translationContext, translationJob, comicLayout } = page ?? {}
   if (!isText(name) || !name || !imageTypes.has(type) || !Number.isSafeInteger(size) || size <= 0 ||
       !Array.isArray(boxes) || !Array.isArray(unplaced) ||
       (retouchStrokes !== undefined && !Array.isArray(retouchStrokes))) {
@@ -217,8 +218,17 @@ function projectPage(page) {
       return strokeForLayer(valid, stack)
     })
     : undefined
+  let layout
+  if (comicLayout !== undefined) {
+    try {
+      layout = normalizeComicLayout(comicLayout)
+    } catch {
+      throw invalidProject()
+    }
+  }
   return {
     name, type, size,
+    ...(layout && { comicLayout: layout }),
     boxes: boxes.map(projectBox),
     unplaced: unplaced.map(projectLine),
     ...(cleanedRetouch && { retouchStrokes: cleanedRetouch }),
@@ -264,11 +274,18 @@ function projectData({ pages, queue, settings, currentPage, fit, presets = [], p
 }
 
 export function writeProject(project) {
-  const pages = project.pages.map(({ file, name, boxes, unplaced, retouchStrokes, layers, translationContext, translationJob }) => ({
+  const pages = project.pages.map(({ file, name, boxes, unplaced, retouchStrokes, layers, translationContext, translationJob, comicLayout }) => ({
     name, type: imageMimeType(name, file.type), size: file.size, boxes, unplaced,
     ...(retouchStrokes?.length && { retouchStrokes }),
     ...(layers?.length && { layers }),
     translationContext, translationJob,
+    ...(comicLayout && { comicLayout: {
+      ...comicLayout,
+      panels: comicLayout.panels.map(({ artwork, ...panel }) => {
+        if (artwork && !(artwork instanceof Blob)) throw invalidProject()
+        return artwork ? { ...panel, artwork: { name: artwork.name, type: artwork.type, size: artwork.size } } : panel
+      }),
+    } }),
   }))
   const data = projectData({ ...project, pages })
   // Only what differs from the default stack is written, so a page that never touched a layer name,
@@ -280,7 +297,8 @@ export function writeProject(project) {
   // A file only claims the version it needs: triage decisions and layer stacks share version 4,
   // remembered pairs claim 3, and a project that used neither stays readable by builds predating both.
   const manifest = encoder.encode(JSON.stringify({
-    version: data.qaReview?.entries.length || written.some((page) => page.layers?.length) ? 4
+    version: written.some(page => page.comicLayout) ? 5
+      : data.qaReview?.entries.length || written.some((page) => page.layers?.length) ? 4
       : data.translationMemory?.entries.length || data.templateId ? 3 : 2,
     ...data,
     pages: written,
@@ -289,7 +307,10 @@ export function writeProject(project) {
   const header = new Uint8Array(headerSize)
   header.set(magic)
   new DataView(header.buffer).setUint32(magic.length, manifest.length, true)
-  return new Blob([header, manifest, ...project.pages.map(({ file }) => file)], { type: "application/octet-stream" })
+  const images = project.pages.flatMap(({ file, comicLayout }) => [
+    file, ...(comicLayout?.panels.flatMap(({ artwork }) => artwork ? [artwork] : []) ?? []),
+  ])
+  return new Blob([header, manifest, ...images], { type: "application/octet-stream" })
 }
 
 // Reads only the header and manifest so recovery snapshots can be identified
@@ -328,15 +349,25 @@ export async function readProject(file) {
     throw invalidProject()
   }
   if (!Number.isInteger(manifest?.version) || manifest.version < 1) throw invalidProject()
-  if (![1, 2, 3, 4].includes(manifest.version)) throw new Error("Phiên bản tệp dự án này chưa được hỗ trợ.")
+  if (![1, 2, 3, 4, 5].includes(manifest.version)) throw new Error("Phiên bản tệp dự án này chưa được hỗ trợ.")
   const project = projectData(manifest)
-  if (project.pages.reduce((total, page) => total + page.size, offset) !== file.size) throw invalidProject()
-  const pages = project.pages.map(({ name, type, size, ...page }) => {
+  if (manifest.version < 5 && project.pages.some(page => page.comicLayout)) throw invalidProject()
+  const expectedSize = project.pages.reduce((total, page) => total + page.size +
+    (page.comicLayout?.panels.reduce((sum, panel) => sum + (panel.artwork?.size ?? 0), 0) ?? 0), offset)
+  if (expectedSize !== file.size) throw invalidProject()
+  function readImage({ name, type, size }) {
     const bytes = file.slice(offset, offset + size)
     offset += size
-    // `name` stays on the page: every page the editor builds carries one, and leaving it out made
-    // an opened project unsavable (`writeProject` needs it) and page lookups compare undefined.
-    return { ...page, name, file: new File([bytes], name, { type }) }
+    return new File([bytes], name, { type })
+  }
+  const pages = project.pages.map(({ name, type, size, comicLayout, ...page }) => {
+    const image = readImage({ name, type, size })
+    if (comicLayout) {
+      comicLayout.panels = comicLayout.panels.map(({ artwork, ...panel }) =>
+        artwork ? { ...panel, artwork: readImage(artwork) } : panel,
+      )
+    }
+    return { ...page, name, file: image, ...(comicLayout && { comicLayout }) }
   })
   return { ...project, pages }
 }

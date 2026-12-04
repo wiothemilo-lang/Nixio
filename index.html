@@ -28,6 +28,7 @@
           <div class="menu-sep" role="separator"></div>
           <button type="button" class="menu-item" role="menuitem" data-proxy="images"><span class="menu-label" data-i18n="ide.file.importImages">Nhập ảnh trang…</span></button>
           <button type="button" class="menu-item" role="menuitem" data-proxy="script-file"><span class="menu-label" data-i18n="ide.file.importScript">Nhập kịch bản…</span></button>
+          <button type="button" class="menu-item" role="menuitem" id="edit-comic-panels" disabled><span class="menu-label" data-i18n="comic.editLayout">Sửa khung truyện…</span></button>
           <button type="button" class="menu-item" role="menuitem" id="open-comic-page"><span class="menu-label" data-i18n="comic.title">Tự làm truyện</span></button>
           <button type="button" class="menu-item" role="menuitem" id="open-templates"><span class="menu-label" data-i18n="ide.file.templates">Mẫu dự án…</span></button>
           <button type="button" class="menu-item" role="menuitem" data-proxy="recent-projects-button" data-proxy-requires="desktop-recovery"><span class="menu-label" data-i18n="ide.file.recent">Dự án gần đây và phục hồi…</span></button>
@@ -77,6 +78,7 @@
           <button type="button" class="menu-item" role="menuitem" data-proxy="add-box"><span class="menu-label" data-i18n="ide.image.addBox">Thêm khung chữ</span></button>
           <button type="button" class="menu-item" role="menuitem" data-proxy="detect-bubbles"><span class="menu-label" data-i18n="ide.image.detectBubbles">Quét bong bóng thoại</span></button>
           <div class="menu-sep" role="separator"></div>
+          <button type="button" class="menu-item" role="menuitem" id="open-scan-geometry"><span class="menu-label" data-i18n="scanGeometry.title">Cắt và nắn trang…</span></button>
           <button type="button" class="menu-item" role="menuitem" data-proxy="open-page-tone"><span class="menu-label" data-i18n="tone.title">Chỉnh tông ảnh</span></button>
           <button type="button" class="menu-item" role="menuitem" data-proxy="clean-raw"><span class="menu-label" data-i18n="ide.image.cleanRaw">Làm sạch raw…</span></button>
           <button type="button" class="menu-item" role="menuitem" data-proxy="clean-raw-all"><span class="menu-label" data-i18n="ide.image.cleanChapter">Làm sạch cả chương</span></button>
@@ -1123,9 +1125,60 @@
     </div>
   </dialog>
 
-  <dialog id="comic-page-dialog" aria-labelledby="comic-page-title">
+  <dialog id="scan-geometry-dialog" class="page-edit-dialog" aria-labelledby="scan-geometry-title">
+    <h2 id="scan-geometry-title" data-i18n="scanGeometry.title">Cắt và nắn trang…</h2>
+    <form id="scan-geometry-form" class="page-edit-form">
+      <fieldset id="scan-geometry-fields" class="page-edit-fields">
+        <div class="page-edit-controls">
+          <label class="field">
+            <span data-i18n="scanGeometry.mode">Kiểu cắt</span>
+            <select id="scan-geometry-mode">
+              <option value="crop" data-i18n="scanGeometry.crop">Chữ nhật</option>
+              <option value="perspective" data-i18n="scanGeometry.perspective">Phối cảnh bốn góc</option>
+            </select>
+          </label>
+          <label class="field">
+            <span data-i18n="scanGeometry.angle">Góc cân thẳng (°)</span>
+            <input id="scan-geometry-angle" type="number" min="-45" max="45" step="0.1" value="0" required>
+          </label>
+        </div>
+        <div class="form-actions">
+          <button type="button" id="scan-geometry-rotate" class="button" data-i18n="scanGeometry.rotate">Xoay phải 90°</button>
+          <button type="button" id="scan-geometry-line" class="button" aria-pressed="false" data-i18n="scanGeometry.line">Cân theo đường kẻ</button>
+          <button type="button" id="scan-geometry-reset" class="button" data-i18n="tone.reset">Đặt lại thông số</button>
+        </div>
+        <div class="scan-geometry-views">
+          <figure>
+            <figcaption data-i18n="scanGeometry.source">Vùng lấy từ ảnh</figcaption>
+            <div id="scan-geometry-stage" class="page-edit-stage">
+              <canvas id="scan-geometry-source" aria-hidden="true"></canvas>
+              <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                <polygon id="scan-geometry-outline" vector-effect="non-scaling-stroke"/>
+                <line id="scan-geometry-reference" vector-effect="non-scaling-stroke" visibility="hidden"/>
+              </svg>
+              <button type="button" class="page-edit-handle" data-corner="0" aria-label="Góc trên trái" data-i18n-aria-label="scanGeometry.topLeft"></button>
+              <button type="button" class="page-edit-handle" data-corner="1" aria-label="Góc trên phải" data-i18n-aria-label="scanGeometry.topRight"></button>
+              <button type="button" class="page-edit-handle" data-corner="2" aria-label="Góc dưới phải" data-i18n-aria-label="scanGeometry.bottomRight"></button>
+              <button type="button" class="page-edit-handle" data-corner="3" aria-label="Góc dưới trái" data-i18n-aria-label="scanGeometry.bottomLeft"></button>
+            </div>
+          </figure>
+          <figure>
+            <figcaption data-i18n="scanGeometry.result">Kết quả xem trước</figcaption>
+            <canvas id="scan-geometry-preview" class="raw-preview-canvas" role="img" aria-label="Kết quả xem trước" data-i18n-aria-label="scanGeometry.result"></canvas>
+          </figure>
+        </div>
+      </fieldset>
+      <p id="scan-geometry-status" class="muted page-edit-status" role="status"></p>
+      <div class="form-actions">
+        <button type="submit" id="scan-geometry-apply" class="button primary" data-i18n="tone.apply">Áp dụng cho trang</button>
+        <button type="button" id="close-scan-geometry" class="button" data-i18n="dialog.close">Đóng</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="comic-page-dialog" class="page-edit-dialog" aria-labelledby="comic-page-title">
     <h2 id="comic-page-title" data-i18n="comic.title">Tự làm truyện</h2>
-    <form id="comic-page-form">
+    <form id="comic-page-form" class="page-edit-form">
       <label class="field" for="comic-page-layout">
         <span data-i18n="comic.layout">Bố cục trang</span>
         <select id="comic-page-layout">
@@ -1135,8 +1188,47 @@
           <option value="webtoon" data-i18n="comic.webtoon">Webtoon ba khung</option>
         </select>
       </label>
-      <canvas id="comic-page-preview" class="raw-preview-canvas" aria-hidden="true"></canvas>
-      <label class="field" for="comic-page-name">
+      <div class="comic-editor">
+        <div id="comic-panel-stage" class="page-edit-stage">
+          <canvas id="comic-page-preview" role="img" aria-label="Xem bố cục trang" data-i18n-aria-label="comic.preview"></canvas>
+          <div id="comic-panel-bounds" hidden>
+            <span id="comic-panel-resize" aria-hidden="true"></span>
+          </div>
+        </div>
+        <div class="comic-editor-controls">
+          <label class="field">
+            <span data-i18n="comic.panel">Khung đang chọn</span>
+            <select id="comic-panel-select"></select>
+          </label>
+          <button type="button" id="comic-panel-add" class="button" data-i18n="comic.addPanel">Thêm khung</button>
+          <fieldset id="comic-panel-properties" class="page-edit-fields">
+            <div class="comic-panel-numbers">
+              <label class="field">X<input type="number" id="comic-panel-x" min="0" max="2400"></label>
+              <label class="field">Y<input type="number" id="comic-panel-y" min="0" max="2400"></label>
+              <label class="field"><span data-i18n="comic.panelWidth">Rộng</span><input type="number" id="comic-panel-width" min="20" max="2400"></label>
+              <label class="field"><span data-i18n="comic.panelHeight">Cao</span><input type="number" id="comic-panel-height" min="20" max="2400"></label>
+            </div>
+            <label class="field">
+              <span data-i18n="comic.artwork">Ảnh trong khung</span>
+              <input type="file" id="comic-panel-artwork" accept="image/png,image/jpeg,image/webp">
+            </label>
+            <label class="choice"><input type="checkbox" id="comic-panel-pan-mode"><span data-i18n="comic.panArtwork">Kéo ảnh bên trong khung</span></label>
+            <div class="comic-panel-numbers">
+              <label class="field"><span data-i18n="comic.artZoom">Zoom ảnh</span><input type="number" id="comic-panel-zoom" min="1" max="4" step="any"></label>
+              <label class="field"><span data-i18n="comic.artHorizontal">Vị trí ảnh ngang</span><input type="number" id="comic-panel-panX" min="0" max="1" step="any"></label>
+              <label class="field"><span data-i18n="comic.artVertical">Vị trí ảnh dọc</span><input type="number" id="comic-panel-panY" min="0" max="1" step="any"></label>
+            </div>
+            <div class="form-actions">
+              <button type="button" id="comic-panel-remove-art" class="button" data-i18n="comic.removeArtwork">Gỡ ảnh</button>
+              <button type="button" id="comic-panel-remove" class="button" data-i18n="comic.removePanel">Xóa khung</button>
+            </div>
+          </fieldset>
+        </div>
+      </div>
+      <p class="muted" data-i18n="comic.dragHint">Kéo để di chuyển khung, kéo góc dưới phải để đổi cỡ. Có thể thả ảnh vào khung.</p>
+      <p id="comic-page-edit-hint" class="muted" data-i18n="comic.editHint" hidden>Lưu bố cục sẽ dựng lại nền từ ảnh trong các khung. Khung thoại và nét cọ giữ nguyên vị trí.</p>
+      <p id="comic-panel-status" class="muted page-edit-status" role="status"></p>
+      <label class="field" for="comic-page-name" id="comic-page-name-field">
         <span data-i18n="comic.name">Tên trang (không bắt buộc)</span>
         <input id="comic-page-name" type="text" maxlength="80" autocomplete="off">
       </label>
@@ -1249,7 +1341,7 @@
               <h3 class="settings-group-title" data-i18n="settings.tab.processing">Xử lý ảnh</h3>
               <label class="settings-item field" data-settings-item for="preference-processingEngine">
                 <span class="settings-item-label" data-i18n="settings.personal.processingEngine">Engine bộ lọc và dò vùng</span>
-                <span class="muted" data-i18n="settings.personal.processingEngineHint">Áp dụng cho chỉnh tông, feather, đũa thần và dò bong bóng. Raw và OCR giữ engine đang có.</span>
+                <span class="muted" data-i18n="settings.personal.processingEngineHint">Áp dụng cho chỉnh tông, nắn trang, feather, đũa thần và dò bong bóng. Raw và OCR giữ engine đang có.</span>
                 <select id="preference-processingEngine">
                   <option value="auto" data-i18n="settings.personal.option.auto">Tự động</option>
                   <option value="worker" data-i18n="settings.personal.option.worker">Web Worker</option>

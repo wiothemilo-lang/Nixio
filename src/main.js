@@ -1,5 +1,6 @@
 import { setupPersonalization } from "./controllers/personalization.js"
-import { drawComicPage } from "./comic-page.js"
+import { setupComicPage } from "./controllers/comic-page.js"
+import { setupScanGeometry } from "./controllers/scan-geometry.js"
 import { setupPageTone } from "./controllers/page-tone.js"
 import { normalizeEffort } from "./reasoning-effort.js"
 import { autoFitBox, clamp, drawPage, makeBox, scanSourceImage, textOverflows } from "./canvas.js"
@@ -923,6 +924,8 @@ function syncToolControls() {
   if (byId("cleanup-sep-brush")) byId("cleanup-sep-brush").hidden = !hasVisibleBrushControls
   byId("clean-raw").disabled = projectBusy() || !page
   byId("open-page-tone").disabled = byId("clean-raw").disabled
+  byId("open-scan-geometry").disabled = byId("clean-raw").disabled
+  byId("edit-comic-panels").disabled = projectBusy() || !page?.comicLayout
   const cleanAllBtn = byId("clean-raw-all")
   if (cleanAllBtn) {
     // Write the label span, not the button: the icon stays and the label can collapse to icon-only.
@@ -1984,7 +1987,7 @@ async function openPsdPage(file) {
   return { page, textBaked }
 }
 
-async function importPages(files, { signal, requireAll = false } = {}) {
+async function importPages(files, { signal, requireAll = false, comicLayout } = {}) {
   if (projectBusy() || signal?.aborted) return []
   commitLiveFormCheckpoint()
   state.importing = true
@@ -2007,7 +2010,9 @@ async function importPages(files, { signal, requireAll = false } = {}) {
           psd.boxes += page.boxes.length
           psd.flattened ||= textBaked && page.boxes.length > 0
         } else {
-          loaded.push(await openImage(file))
+          const page = await openImage(file)
+          if (comicLayout) page.comicLayout = comicLayout
+          loaded.push(page)
         }
       } catch {
         rejected.push(file.name)
@@ -2042,54 +2047,19 @@ async function canvasPageFile(canvas, name) {
   return new File([blob], name, { type: blob.type })
 }
 
-const comicPageDialog = byId("comic-page-dialog")
-const comicPageLayoutSelect = byId("comic-page-layout")
-const comicPageForm = byId("comic-page-form")
-const comicPageAdd = byId("add-comic-page")
-const comicPageName = byId("comic-page-name")
-let comicPageRequest
-function previewComicPage() {
-  drawComicPage(byId("comic-page-preview"), comicPageLayoutSelect.value, 320)
+function releasePageImage({ url }) {
+  URL.revokeObjectURL(url)
+  ownedUrls.delete(url)
 }
-function openComicPageDialog() {
-  if (projectBusy() || state.pages.length >= pageLimit || comicPageDialog.open) return
-  previewComicPage()
-  comicPageDialog.showModal()
-  comicPageRequest?.abort()
-  comicPageRequest = new AbortController()
-  comicPageAdd.disabled = false
-}
-byId("open-comic-page").onclick = openComicPageDialog
-byId("empty-create-comic").onclick = openComicPageDialog
-byId("close-comic-page").onclick = () => {
-  comicPageRequest?.abort()
-  comicPageDialog.close()
-}
-comicPageDialog.addEventListener("cancel", () => comicPageRequest?.abort())
-comicPageLayoutSelect.onchange = previewComicPage
-comicPageForm.onsubmit = async (event) => {
-  event.preventDefault()
-  const request = comicPageRequest
-  if (!request || !comicPageDialog.open || projectBusy() || state.pages.length >= pageLimit || comicPageAdd.disabled) return
-  comicPageAdd.disabled = true
-  const chapterPages = state.pages
-  try {
-    const name = filenameStem(comicPageName.value.trim() || t("comic.defaultName", { index: state.pages.length + 1 }))
-    const canvas = document.createElement("canvas")
-    drawComicPage(canvas, comicPageLayoutSelect.value)
-    const file = await canvasPageFile(canvas, name + ".png")
-    if (request.signal.aborted || !comicPageDialog.open || state.pages !== chapterPages) return
-    const [page] = await importPages([file], { signal: request.signal })
-    if (!page) return
-    comicPageName.value = ""
-    comicPageDialog.close()
-    if (selectedPage() !== page) selectPage(page)
-  } catch {
-    if (!request.signal.aborted) status(msg("comic.failed"), true)
-  } finally {
-    if (request === comicPageRequest) comicPageAdd.disabled = false
-  }
-}
+
+setupComicPage({
+  byId, state, selectedPage, selectPage, projectBusy, pageLimit, t, msg, status, checkpoint, render,
+  canvasPageFile, filenameStem, importPages, openImage, releaseImage: releasePageImage,
+})
+setupScanGeometry({
+  byId, t, msg, status, state, selectedPage, projectBusy, render, renderPages, checkpoint, canvasPageFile,
+  openImage, releaseImage: releasePageImage, filenameStem,
+})
 
 setupPageTone({
   byId, state, selectedPage, projectBusy, commitLiveFormCheckpoint,

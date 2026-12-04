@@ -12,7 +12,7 @@ internal static class NativeRpc
     internal const int ProtocolVersion = 1;
     internal const int ProtocolMinimum = 1;
     internal static readonly string[] Operations =
-        ["spatial_filter", "bubbles", "tone", "wand", "mask_adjust", "redraw", "mask", "inpaint", "content_aware_cleanup", "seamless_clone", "clean_raw", "preprocess", "ocr", "png", "zip", "project"];
+        ["scan_geometry", "spatial_filter", "bubbles", "tone", "wand", "mask_adjust", "redraw", "mask", "inpaint", "content_aware_cleanup", "seamless_clone", "clean_raw", "preprocess", "ocr", "png", "zip", "project"];
 
     internal static JsonObject OperationVersions()
     {
@@ -66,6 +66,7 @@ internal static class NativeRpc
                 {
                     "capabilities" => (await LocalOcr.Capabilities(), []),
                     "redraw" => Redraw(options, data),
+                    "scan_geometry" => ScanGeometry.Execute(options, data),
                     "spatial_filter" => SpatialFilter.Execute(options, data),
                     "bubbles" => BubbleDetection.Execute(options, data),
                     "tone" => PageTone.Execute(options, data),

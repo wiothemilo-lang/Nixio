@@ -60,6 +60,10 @@ Median nằm trong `RawCleanup` C#, metadata `despeckle` ngăn lọc lại tại
 
 `src/controllers/settings.js` sở hữu cửa sổ modal với tìm kiếm và 5 tab; các controller locale, credential, model và chat tiếp tục sở hữu trường có ID cũ. `src/controllers/personalization.js` áp dụng tùy chỉnh giao diện/cọ/zoom; `src/personal-preferences.js` chuẩn hóa một allowlist nhỏ lưu trong localStorage, dùng bản phiên khi kho bị chặn. Chúng không nằm trong dữ liệu dự án, lịch sử hoặc bản xuất. Chọn engine Worker chỉ ảnh hưởng các bộ lọc qua `image-processing.js` và dò bong bóng; Raw/OCR giữ engine riêng.
 
+Chỉnh hình học trang scan lấy tứ giác có hướng và kích thước đầu ra từ phần xem trước. Kernel `scan_geometry` nhận RGBA, trả RGBA đổi kích thước bằng ánh xạ ngược và nội suy alpha tiền nhân. Desktop chạy C# theo hàng song song, Web dùng cùng phép tính trong Worker. Mỗi trang được xử lý toàn ảnh một lượt, commit một bước Undo khi ảnh nguồn vẫn là ảnh đã chọn. Công cụ chặn trang đã có bố cục khung, thoại, nét retouch hoặc công việc dịch vì chúng mang tọa độ theo ảnh cũ.
+
+Khung truyện được dựng bằng Canvas ra ảnh nền PNG dùng chung cho xem, OCR và xuất. Phiên chỉnh bố cục giữ bản sao hình học trong dialog, mỗi ảnh nguồn là File riêng. Manifest v5 chứa hình học và metadata ảnh nguồn, sau mỗi ảnh nền là bytes của các ảnh khung tương ứng theo thứ tự khung. Chỉ file có bố cục mới ghi v5. History chia sẻ File bất biến và sao chép hình học. Lưu lại bố cục dựng một ảnh nền mới cùng kích thước trang.
+
 ### 1.2 Hợp đồng ngữ cảnh chỉ đọc và phạm vi tool
 
 Catalogue [src/agent-tools.js](../src/agent-tools.js) là nguồn xác định tool Agent thực sự gọi được. `get_project_state`, `list_chapter_pages`, `list_boxes`, `search_chapter_text`, `query_terminology`, `read_script_excerpt` cung cấp bối cảnh dự án/chương, thoại, dịch và glossary. Tool `inspect_page_image` chụp trang/crop quanh khung qua cơ chế capture đang có để gửi ảnh cho model hỗ trợ; nó không chạy OCR.
@@ -252,7 +256,7 @@ Mô tả theo hướng phòng thủ: mỗi hàng là một điểm mà dữ li�
 
 | Loại | Nơi sở hữu | Định dạng / vòng đời |
 |---|---|---|
-| Dữ liệu dự án persist | File `.khungthoai` do `ProjectStorage` ghi atomic; nội dung do renderer dựng | Blob `KHUNGTHOAI\n` + uint32 độ dài manifest + JSON manifest ≤16 MiB (`version: 2`, thêm `version: 3` khi có bộ nhớ dịch, `version: 4` khi trang có layer stack riêng hoặc có quyết định QA, đọc được `version: 1`–`4`) + bytes ảnh từng trang; validate từng field ở `src/project.js`, sai cấu trúc → `invalidProject()`. Stack mặc định không được ghi xuống, nên dự án chưa đụng tới lớp vẫn mở được ở bản cũ. |
+| Dữ liệu dự án persist | File `.khungthoai` do `ProjectStorage` ghi atomic; nội dung do renderer dựng | Blob `KHUNGTHOAI\n` + uint32 độ dài manifest + JSON manifest ≤16 MiB (`version: 2`, thêm `version: 3` khi có bộ nhớ dịch, `version: 4` khi trang có layer stack riêng hoặc có quyết định QA, thêm `version: 5` khi có bố cục khung truyện, đọc được `version: 1`–`5`) + bytes ảnh từng trang; validate từng field ở `src/project.js`, sai cấu trúc → `invalidProject()`. Stack mặc định không được ghi xuống, nên dự án chưa đụng tới lớp vẫn mở được ở bản cũ. |
 | Catalog & snapshot phục hồi | `RecoveryCatalog` trong main process sở hữu `userData/projects/<id>/` và `metadata.json` | Tối đa 10 snapshot `.khungthoai` mỗi `projectId` + bản legacy `recovery.khungthoai[.bak]`; path không bao giờ do renderer tự chọn. |
 | Trạng thái phiên renderer | `EditHistory` (Undo/Redo ≤40) và DOM/canvas | Lịch sử chỉ sống trong bộ nhớ renderer; mỗi checkpoint có id, tên hành động, thời điểm và nhóm, nên panel lịch sử nhảy tới đúng mốc trước một hành động mà vẫn giữ được thứ tự redo (`Ctrl+Shift+H`). Tệp dự án lưu trạng thái chỉnh sửa hiện tại và `translationJob`; job đang chạy được lưu ở trạng thái chờ. Ảnh/File dùng chung tham chiếu, chỉ dữ liệu editable bị clone ([src/history.js](../src/history.js)). |
 | Khóa API | `CredentialStore` trong main process, thư mục `userData/credentials/` | Ciphertext của `safeStorage` theo handle; plaintext chỉ sống trong biến cục bộ của main đúng lúc gọi provider, không cache lại. Cấu hình AI cũ được migrate một lần qua `migrateLegacyCredentials`: khóa chỉ bị xóa khỏi localStorage sau khi đã nằm trong kho, và giữ nguyên khi kho chưa mở (`MIGRATION_DEFERRED`) ([src/credential-settings.js](../src/credential-settings.js)). |
@@ -274,6 +278,8 @@ Tổng hợp từ [Extending the worker](../native/README.md#extending-the-worke
 9. **Cập nhật tài liệu**: thêm operation vào danh sách protocol trong `native/README.md` và sơ đồ §1 của tài liệu này nếu thêm vai trò worker/kênh IPC mới.
 
 Các operation pixel `tone`, `wand`, `mask_adjust` áp dụng checklist này: kernel nằm ở `native/PageTone.cs`, `native/MaskFilters.cs` và `NativeImaging.Mask`, được đăng ký trong dispatch/operations và allowlist sau `trusted()`. Chỉ nhận option và RGBA, không có path/handle. `test/native-filters.test.js` kiểm biên, alpha, stream phục hồi và parity; native/README mô tả tham số. `spatial_filter` và `bubbles` cũng theo checklist này: implementation riêng, đăng ký `NativeRpc.Operations`/dispatch, allowlist sau `trusted()`, test parity/bounds/khôi phục stream trong `test/native-tools.test.js`, và smoke UI Desktop có xác nhận native trả thành công. `clean_raw` chỉ thêm option/metadata median tương thích ngược; không bump protocol.
+
+Operation `scan_geometry` đã được nối vào capability và allowlist IPC ảnh. Đầu vào chỉ là RGBA và tùy chọn tọa độ/kích thước đã giới hạn, đầu ra là RGBA. Bộ test xác minh kernel JavaScript/C# cho cùng kết quả, từ chối góc giao nhau/kích thước lỗi và thao tác Desktop thực sự gọi worker. KTR1 giữ nguyên framing và version.
 
 ## 8. Walkthrough (docs-only): operation giả định `inkBounds`
 

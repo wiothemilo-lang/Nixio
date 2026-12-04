@@ -242,6 +242,12 @@ export function setupProjects({
         page.layers = saved.layers ?? defaultLayers()
         page.translationContext = saved.translationContext
         page.translationJob = saved.translationJob
+        if (saved.comicLayout) {
+          if (page.image.naturalWidth !== saved.comicLayout.width || page.image.naturalHeight !== saved.comicLayout.height) {
+            throw new Error(t("comic.invalidPageSize"))
+          }
+          page.comicLayout = saved.comicLayout
+        }
         loaded.push(page)
       }
       for (const preset of project.presets) registerFontName?.(preset.style.font)

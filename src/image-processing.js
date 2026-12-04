@@ -8,17 +8,18 @@ export async function processImagePixels(operation, options, bytes, {
   worker = runImageWorker,
   preferences = loadPersonalPreferences(),
 } = {}) {
+  const outputBytes = operation === "scan_geometry" ? options.outputWidth * options.outputHeight * 4 : bytes.byteLength
   // Measured KTR1 copies dominate cheap LUT passes. Keep those on the transferable Worker;
   // native histogram passes pay off on large pages, while spatial filters benefit at patch sizes.
   const nativeTone = ["auto-threshold", "contrast"].includes(options.mode) && options.width * options.height >= 4_000_000
   if (preferences.processingEngine !== "worker" && native && operation !== "despeckle" && (operation !== "tone" || nativeTone)) {
     try {
       const response = await native(operation, options, bytes)
-      if (response?.data?.byteLength === bytes.byteLength) return new Uint8ClampedArray(response.data)
+      if (response?.data?.byteLength === outputBytes) return new Uint8ClampedArray(response.data)
     } catch { /* Optional native engine; retain the Web path for missing/older workers. */ }
   }
   const response = await worker(operation, options, bytes)
-  if (response?.ok && response.data?.byteLength === bytes.byteLength) return new Uint8ClampedArray(response.data)
+  if (response?.ok && response.data?.byteLength === outputBytes) return new Uint8ClampedArray(response.data)
   return transformPixels(operation, options, bytes)
 }
 
