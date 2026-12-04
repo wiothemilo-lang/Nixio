@@ -826,7 +826,7 @@ export function electronVersion(sourceDir, rootDir = root) {
   throw new Error("Could not determine the packaged Electron version.")
 }
 
-export async function packageRelease({ rid, version, outDir = path.join(root, "release-dist") } = {}) {
+export async function packageRelease({ rid, version, outDir = path.join(root, "release-dist"), packagedApp = null } = {}) {
   const resolvedVersion = normalizeVersion(version || process.env.RELEASE_VERSION || pkg.version)
   const defaultFamily = { win32: "win", darwin: "osx", linux: "linux" }[process.platform] ?? "linux"
   const resolvedRid = rid || `${defaultFamily}-${process.arch}`
@@ -835,7 +835,9 @@ export async function packageRelease({ rid, version, outDir = path.join(root, "r
     throw new Error("Usage: node scripts/package-release.mjs <linux-x64|win-x64|osx-x64|osx-arm64> [version]")
   }
   const { family, arch, platformName } = target
-  const sourceDir = path.join(root, "desktop-dist", `${APP_BINARY}-${platformName}-${arch}`)
+  // Tests point this at an empty directory: a previous `npm run desktop:package` leaves a
+  // gitignored desktop-dist behind, and the guard must not depend on that local build.
+  const sourceDir = packagedApp ?? path.join(root, "desktop-dist", `${APP_BINARY}-${platformName}-${arch}`)
   if (!existsSync(sourceDir)) {
     throw new Error(`Packaged desktop app not found at ${sourceDir}. Run \`npm run desktop:package -- ${resolvedRid}\` first.`)
   }

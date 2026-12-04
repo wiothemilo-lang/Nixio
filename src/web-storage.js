@@ -468,6 +468,9 @@ export async function saveCustomFont(family, buffer) {
       tx.objectStore(fontStoreName).put({ family, buffer, savedAt: Date.now() }, family)
       tx.oncomplete = () => resolve(true)
       tx.onerror = () => resolve(false)
+      // A commit can abort without a request error (quota, for instance); without this the
+      // caller waits forever and the font never appears to the user.
+      tx.onabort = () => resolve(false)
     } catch {
       resolve(false)
     }
@@ -486,6 +489,7 @@ export async function listCustomFonts() {
         resolve(items.filter((item) => item?.family && item.buffer))
       }
       req.onerror = () => resolve([])
+      tx.onabort = () => resolve([])
     } catch {
       resolve([])
     }
@@ -501,6 +505,7 @@ export async function deleteCustomFont(family) {
       tx.objectStore(fontStoreName).delete(family)
       tx.oncomplete = () => resolve(true)
       tx.onerror = () => resolve(false)
+      tx.onabort = () => resolve(false)
     } catch {
       resolve(false)
     }
