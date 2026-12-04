@@ -369,11 +369,11 @@ export function setupProjects({
   }
 
   async function showLibrary() {
-    if (projectBusy()) return status("Hãy chờ tác vụ hiện tại hoàn tất.", true)
+    if (projectBusy()) return status(t("projectLibrary.waitForTask"), true)
     try {
       const projects = await desktop.projectList()
       const busy = projectBusy()
-      const busyReason = "Đang có tác vụ chạy; hãy chờ hoàn tất trước khi mở hoặc khôi phục."
+      const busyReason = t("projectLibrary.busy")
       const busyNote = byId("project-library-busy")
       busyNote.textContent = busy ? busyReason : ""
       busyNote.hidden = !busy
@@ -387,7 +387,7 @@ export function setupProjects({
         if (project.saved) {
           const open = document.createElement("button")
           open.className = "button"
-          open.textContent = "Mở tệp đã lưu"
+          open.textContent = t("projectLibrary.openSaved")
           open.disabled = busy
           if (busy) open.title = busyReason
           open.onclick = () => {
@@ -416,7 +416,7 @@ export function setupProjects({
           const date = new Date(snapshot.updatedAt).toLocaleString(dateLocale(locale()))
           restore.textContent = snapshot.kind === "update"
             ? t("update.restoreBackup", { date })
-            : "Khôi phục " + date
+            : t("projectLibrary.restoreSnapshot", { date })
           // The label is a locale time, which is ambiguous within a second; the id names the exact
           // revision the button opens, for the recovery smoke test and for assistive tooling.
           restore.dataset.snapshotId = snapshot.id

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { createHarness } from "../scripts/lib/autosave-harness.mjs"
+import { createTranslator } from "../src/i18n.js"
 
 // Desktop shell with a working C# worker: native autosave owns recovery and the
 // close flush must reuse it instead of the browser snapshot.
@@ -8,9 +9,9 @@ const harness = createHarness({ capabilities: {} })
 const { setupProjects } = await import("../src/controllers/project.js")
 const storage = await import("../src/web-storage.js")
 
-async function boot() {
+async function boot(overrides = {}) {
   harness.reset()
-  const api = harness.start(setupProjects)
+  const api = harness.start(setupProjects, overrides)
   await harness.drive(() => api.ready === true)
   return api
 }
@@ -122,7 +123,7 @@ test("cancelling the native save dialog reports that nothing was saved", async (
 })
 
 test("the recent projects dialog explains busy tasks and refuses to open", async () => {
-  const api = await boot()
+  const api = await boot({ t: createTranslator("vi").t })
   harness.state.pages = harness.pages(1)
   api.changed()
   harness.flags.busy = true
@@ -297,4 +298,24 @@ test("project library lets the user create a verified backup snapshot on demand"
   const updateSnapshotBtn = section.children.find((child) => child.dataset?.snapshotId === "snap-update-1")
   assert.ok(updateSnapshotBtn)
   assert.equal(updateSnapshotBtn.className, "button backup-snapshot-update")
+})
+
+test("the recovery library translates saved-project and snapshot actions", async (t) => {
+  harness.reset()
+  const i18n = createTranslator("en")
+  const api = harness.start(setupProjects, { t: i18n.t, locale: () => i18n.locale })
+  await harness.drive(() => api.ready === true)
+  const originalList = harness.desktop.projectList
+  t.after(() => { harness.desktop.projectList = originalList })
+  harness.desktop.projectList = async () => [{
+    id: harness.state.projectId,
+    title: "Project",
+    saved: true,
+    snapshots: [{ id: "autosave-1", updatedAt: 1700000000000 }],
+  }]
+
+  await harness.resolve(harness.byId("recent-projects-button").onclick())
+  const section = harness.byId("recent-projects").children[0]
+  assert.equal(section.children[1].textContent, "Open saved file")
+  assert.match(section.children[2].textContent, /^Restore /)
 })
