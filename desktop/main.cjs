@@ -188,6 +188,9 @@ function startApplication() {
     if (mode === "update-backup") {
       return projects.begin(mode, name, projectId, expectedSize).catch(() => { throw new Error("updateBackupFailed") })
     }
+    if (mode === "profile-zip") {
+      return projects.begin(mode, name).catch(() => { throw new Error("PROFILE_ZIP_FAILED") })
+    }
     if (!["autosave", "project", "zip"].includes(mode)) throw new Error("Invalid save mode.")
     return projects.begin(mode, name, projectId)
   })

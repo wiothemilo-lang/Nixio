@@ -255,9 +255,10 @@ export async function smartSlicePageImage(page, { targetHeight, profile } = {}) 
 /**
  * Renders one planned export profile: every slice comes out at the profile's canvas width, scaled
  * from the source image, padded by the profile's safe margins and encoded with the profile's
- * format and quality. `onSlice` reports each produced file, in slice order.
+ * format and quality. An optional sink is awaited before another slice is encoded. In sink mode
+ * the returned array is empty, so the exporter never retains all the image blobs.
  */
-export async function renderExportSlices(image, plan, { background = "#ffffff", onSlice } = {}) {
+export async function renderExportSlices(image, plan, { background = "#ffffff", onSlice, writeSlice } = {}) {
   const profile = plan?.profile
   if (!profile?.format || !Array.isArray(plan?.slices) || !plan.slices.length) {
     throw new Error("Kế hoạch xuất theo hồ sơ không hợp lệ.")
@@ -300,15 +301,20 @@ export async function renderExportSlices(image, plan, { background = "#ffffff", 
     )
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, mime, quality))
     if (!blob) throw new Error(`Không thể mã hóa mảnh ${slice.fileName}.`)
-    files.push(new File([blob], slice.fileName, { type: mime }))
-    onSlice?.({
+    const file = new File([blob], slice.fileName, { type: mime })
+    const report = {
       index: slice.index,
       total: plan.slices.length,
       order: slice.order,
       fileName: slice.fileName,
       width: canvas.width,
       height: canvas.height,
-    })
+    }
+    if (writeSlice) {
+      canvas.width = canvas.height = 1
+      await writeSlice(file)
+    } else files.push(file)
+    onSlice?.(report)
   }
   return files
 }

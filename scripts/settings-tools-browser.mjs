@@ -4,6 +4,7 @@ import { once } from "node:events"
 import { fileURLToPath } from "node:url"
 import { readFile, mkdir } from "node:fs/promises"
 import { chromium } from "playwright"
+import JSZip from "jszip"
 
 const root = fileURLToPath(new URL("..", import.meta.url))
 const base = "http://127.0.0.1:4181"
@@ -219,6 +220,18 @@ try {
   const png = await readFile(await (await exported).path())
   assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a")
   assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1200, 1800])
+  const archiveDownload = reopened.waitForEvent("download")
+  await reopened.locator("#menu-file-trigger").click()
+  await reopened.locator("#export-all").click()
+  await reopened.locator("#zip-format").selectOption("profile")
+  await reopened.locator("#export-profile").selectOption("naver")
+  await reopened.locator("#zip-dialog button[value=export]").click()
+  if (await preflight.isVisible()) await preflight.click()
+  const profileZip = await JSZip.loadAsync(await readFile(await (await archiveDownload).path()), { checkCRC32: true })
+  const profileManifest = JSON.parse(await profileZip.file("manifest.json").async("string"))
+  assert.equal(profileManifest.profile.id, "naver")
+  assert.deepEqual(Object.keys(profileZip.files), [...profileManifest.slices.map(slice => slice.file), "manifest.json"])
+  assert.equal(profileManifest.slices.find(slice => slice.page === "Panel test.png")?.width, 800)
   assert.deepEqual(errors, [])
   console.log("Scan geometry, panel dragging, panel artwork and editable project round-trip passed.")
 

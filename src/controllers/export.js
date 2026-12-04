@@ -28,12 +28,13 @@ import {
   writeArchiveEntry,
 } from "../export-presets.js"
 import { renderExportSlices } from "../webtoon.js"
-import { desktop } from "../native.js"
+import { desktop, nativeCapabilities, saveDesktopProfileZip } from "../native.js"
 
 export function setupExports({
   state,
   byId,
   status,
+  t = key => key,
   renderPages,
   selectedPage,
   selectPage,
@@ -79,9 +80,7 @@ export function setupExports({
     return createImageBitmap(blob)
   }
 
-  async function exportProfileZip(pages, profile) {
-    const { default: JSZip } = await import("jszip")
-    const zip = new JSZip()
+  async function writeProfileEntries(pages, profile, writeEntry) {
     const plans = []
     let order = 1
     for (const [index, page] of pages.entries()) {
@@ -94,21 +93,32 @@ export function setupExports({
           order,
           pageName: page.name,
         })
-        const files = await renderExportSlices(bitmap, plan, {
+        await renderExportSlices(bitmap, plan, {
+          writeSlice: file => writeEntry(file.name, file),
           onSlice: ({ index: sliceIndex, total, fileName, width, height }) => {
             status(`Trang ${index + 1}/${pages.length} · mảnh ${sliceIndex}/${total}: ${fileName} (${width}×${height} px).`)
           },
         })
-        for (const file of files) writeArchiveEntry(zip, file.name, file)
         plans.push({ pageName: page.name, plan })
-        order += files.length
+        order += plan.slices.length
       } finally {
         bitmap.close?.()
       }
     }
-    writeArchiveEntry(zip, exportManifestFileName, serializeExportManifest(exportManifest({ profile, plans })))
-    saveFile(await zip.generateAsync({ type: "blob" }), `nixio-${profile.id}.zip`)
-    return plans.reduce((total, { plan }) => total + plan.slices.length, 0)
+    await writeEntry(exportManifestFileName, serializeExportManifest(exportManifest({ profile, plans })))
+    return order - 1
+  }
+
+  async function exportProfileZip(pages, profile) {
+    const name = `nixio-${profile.id}.zip`
+    const capabilities = isNativeReady?.() ? await nativeCapabilities() : null
+    const write = append => writeProfileEntries(pages, profile, append)
+    if (capabilities?.operations?.includes("zipProfileEntry")) return saveDesktopProfileZip(name, write)
+    const { default: JSZip } = await import("jszip")
+    const zip = new JSZip()
+    const count = await write((entry, content) => writeArchiveEntry(zip, entry, content))
+    saveFile(await zip.generateAsync({ type: "blob" }), name)
+    return count
   }
 
   async function performExport(action, summaryLabel) {
@@ -129,7 +139,8 @@ export function setupExports({
         })
       }
     } catch (error) {
-      status("Xuất thất bại. " + error.message, true)
+      const detail = error.message === "PROFILE_ZIP_FAILED" ? t("export.profileWriteFailed") : error.message
+      status("Xuất thất bại. " + detail, true)
       notify?.({
         kind: "error",
         title: "Xuất tệp thất bại",
@@ -503,7 +514,9 @@ export function setupExports({
         async () => {
           const snapshot = copyEditor({ pages }).pages
           if (format === "profile") {
-            sliceCount = await exportProfileZip(snapshot, profile)
+            const result = await exportProfileZip(snapshot, profile)
+            if (result === false) return false
+            sliceCount = result
             return
           }
           // The native path composites one fixed order, so a stack with a reordered or translucent

@@ -4,12 +4,18 @@ using System.Text.Json.Nodes;
 internal sealed class ProjectStorage : IDisposable
 {
     private const int MaximumPages = 50;
+    private const int MaximumProfileSlices = 65_534;
+    private const int MaximumManifestBytes = 16 * 1024 * 1024;
+    private const string ManifestName = "manifest.json";
+    private static readonly DateTimeOffset ArchiveDate = new(1980, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly byte[] PngSignature = [137, 80, 78, 71, 13, 10, 26, 10];
 
     private sealed record Transfer(string Path, string Temporary, FileStream Stream, bool Backup, ZipArchive? Zip)
     {
         internal int Pages { get; set; }
         internal string? Damage { get; set; }
+        internal Dictionary<string, int>? ProfileSlices { get; init; }
+        internal bool ManifestWritten { get; set; }
     }
 
     private readonly Dictionary<string, Transfer> transfers = [];
@@ -21,6 +27,7 @@ internal sealed class ProjectStorage : IDisposable
         {
             case "fileBegin":
             case "zipBegin":
+            case "zipProfileBegin":
             {
                 var path = Path.GetFullPath((string)options["path"]!);
                 if (Path.GetDirectoryName(path) is { Length: > 0 } directory)
@@ -28,8 +35,11 @@ internal sealed class ProjectStorage : IDisposable
                 var temporary = path + "." + Guid.NewGuid() + ".tmp";
                 var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write);
                 var id = Guid.NewGuid().ToString();
-                var zip = operation == "zipBegin" ? new ZipArchive(stream, ZipArchiveMode.Create, true) : null;
-                transfers.Add(id, new Transfer(path, temporary, stream, (bool?)options["backup"] ?? false, zip));
+                var zip = operation != "fileBegin" ? new ZipArchive(stream, ZipArchiveMode.Create, true) : null;
+                transfers.Add(id, new Transfer(path, temporary, stream, (bool?)options["backup"] ?? false, zip)
+                {
+                    ProfileSlices = operation == "zipProfileBegin" ? new(StringComparer.Ordinal) : null
+                });
                 return (new JsonObject { ["id"] = id }, []);
             }
             case "fileOpen":
@@ -78,7 +88,7 @@ internal sealed class ProjectStorage : IDisposable
             case "zipPage":
             {
                 var item = Get(options);
-                if (item.Zip == null) throw new InvalidDataException("Expected a ZIP transfer.");
+                if (item.Zip == null || item.ProfileSlices != null) throw new InvalidDataException("Expected a PNG ZIP transfer.");
                 if (item.Damage is { } damage) throw new InvalidDataException(damage);
                 var name = (string)options["name"]!;
                 if (name != Path.GetFileName(name) || name.Contains('\\') || !name.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
@@ -89,17 +99,35 @@ internal sealed class ProjectStorage : IDisposable
                 var png = operation == "zipPage" ? NativeImaging.CompositePng(options, data) : data;
                 if (png.Length < PngSignature.Length || !png.AsSpan(0, PngSignature.Length).SequenceEqual(PngSignature))
                     throw new InvalidDataException("Invalid PNG page.");
-                try
-                {
-                    using var entry = item.Zip.CreateEntry(name, CompressionLevel.NoCompression).Open();
-                    entry.Write(png);
-                }
-                catch (Exception error)
-                {
-                    item.Damage = "The temporary archive is incomplete.";
-                    throw new InvalidDataException("Could not write the ZIP page.", error);
-                }
+                WriteArchiveEntry(item, name, png);
                 item.Pages++;
+                return (new JsonObject(), []);
+            }
+            case "zipProfileEntry":
+            {
+                var item = Get(options);
+                var slices = item.ProfileSlices ?? throw new InvalidDataException("Expected a profile ZIP transfer.");
+                if (item.Damage is { } damage) throw new InvalidDataException(damage);
+                if (item.ManifestWritten) throw new InvalidDataException("The profile manifest must be the last entry.");
+                var name = (string?)options["name"] ?? "";
+                if (name == ManifestName)
+                {
+                    VerifyProfileManifest(slices, data);
+                    WriteArchiveEntry(item, name, data);
+                    item.ManifestWritten = true;
+                    return (new JsonObject(), []);
+                }
+
+                if (name.Length is < 1 or > 150 || name.Any(char.IsControl) ||
+                    name.IndexOfAny(['<', '>', ':', '"', '/', '\\', '|', '?', '*']) >= 0 ||
+                    slices.Count >= MaximumProfileSlices || slices.ContainsKey(name))
+                    throw new InvalidDataException("Invalid profile slice name or count.");
+                var validImage = name.EndsWith(".png", StringComparison.Ordinal) ? data.AsSpan().StartsWith(PngSignature)
+                    : name.EndsWith(".jpg", StringComparison.Ordinal) && data.Length >= 5 &&
+                      data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff && data[^2] == 0xff && data[^1] == 0xd9;
+                if (!validImage) throw new InvalidDataException("Invalid profile slice image.");
+                WriteArchiveEntry(item, name, data);
+                slices.Add(name, slices.Count + 1);
                 return (new JsonObject(), []);
             }
             case "fileCommit":
@@ -118,6 +146,46 @@ internal sealed class ProjectStorage : IDisposable
         }
     }
 
+    private static void WriteArchiveEntry(Transfer item, string name, byte[] data)
+    {
+        try
+        {
+            var entry = item.Zip!.CreateEntry(name, CompressionLevel.NoCompression);
+            entry.LastWriteTime = ArchiveDate;
+            using var stream = entry.Open();
+            stream.Write(data);
+        }
+        catch (Exception error)
+        {
+            item.Damage = "The temporary archive is incomplete.";
+            throw new InvalidDataException(item.ProfileSlices != null ? "Could not write the ZIP entry." : "Could not write the ZIP page.", error);
+        }
+    }
+
+    private static void VerifyProfileManifest(Dictionary<string, int> entries, byte[] data)
+    {
+        if (data.Length is 0 or > MaximumManifestBytes)
+            throw new InvalidDataException("Invalid profile manifest size.");
+        try
+        {
+            var manifest = JsonNode.Parse(data);
+            if ((int?)manifest?["version"] != 1 || (string?)manifest?["app"] != "nixio" ||
+                (int?)manifest?["sliceCount"] != entries.Count ||
+                manifest?["slices"] is not JsonArray slices || slices.Count != entries.Count)
+                throw new InvalidDataException("The profile manifest does not match the archive.");
+            for (var i = 0; i < slices.Count; i++)
+            {
+                var name = (string?)slices[i]?["file"] ?? "";
+                if (!entries.TryGetValue(name, out var order) || order != i + 1 || (int?)slices[i]?["order"] != order)
+                    throw new InvalidDataException("The profile manifest does not match the archive.");
+            }
+        }
+        catch (Exception error) when (error is System.Text.Json.JsonException or InvalidOperationException or FormatException)
+        {
+            throw new InvalidDataException("Invalid profile manifest.", error);
+        }
+    }
+
     // The primary is published only after the temporary file is complete and a ZIP transfer
     // reads back. The backup copy of the current primary is staged beside the temporary file,
     // then published after the primary. A failure before the primary publish leaves the
@@ -128,6 +196,7 @@ internal sealed class ProjectStorage : IDisposable
         try
         {
             if (item.Damage is { } damage) throw new InvalidDataException(damage);
+            if (item.ProfileSlices != null && !item.ManifestWritten) throw new InvalidDataException("Missing profile manifest.");
             Seal(item);
             if (item.Zip != null) VerifyArchive(item);
             var backup = false;
@@ -193,7 +262,7 @@ internal sealed class ProjectStorage : IDisposable
         {
             throw new InvalidDataException("The temporary archive is incomplete.", error);
         }
-        if (entries != item.Pages) throw new InvalidDataException("The temporary archive is incomplete.");
+        if (entries != (item.ProfileSlices is { } slices ? slices.Count + 1 : item.Pages)) throw new InvalidDataException("The temporary archive is incomplete.");
     }
 
     private static void ReplaceCommittedFile(string source, string destination)

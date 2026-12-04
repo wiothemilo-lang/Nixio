@@ -111,7 +111,8 @@ try {
   await app.evaluate(({ dialog, session }, directory) => {
     globalThis.downloads = []
     dialog.showSaveDialog = async (_window, options) => ({
-      canceled: false, filePath: directory + "/" + (options.filters[0].extensions[0] === "zip" ? "chapter.zip" : "chapter.khungthoai"),
+      canceled: false,
+      filePath: directory + "/" + (options.filters[0].extensions[0] === "zip" ? options.defaultPath : "chapter.khungthoai"),
     })
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory + "/chapter.khungthoai"] })
     session.defaultSession.on("will-download", (_event, item) => {
@@ -258,17 +259,28 @@ try {
   await page.getByText("Đã tạo tệp xuất.").waitFor()
   const output = await waitForArtifact(() => app.evaluate(() => globalThis.downloads[0]), "PNG download completion")
   assert.equal((await readFile(output)).subarray(0, 8).toString("hex"), "89504e470d0a1a0a")
-  await (await reveal("#export-all")).click()
-  await page.locator("#zip-dialog button[value=export]").click()
-  if (await page.locator("#preflight-dialog").isVisible()) await page.locator("#continue-export").click()
-  await page.getByText("Đã tạo tệp xuất.").waitFor()
-  const zipPath = await waitForArtifact(
-    () => app.evaluate(() => globalThis.downloads[1] ?? null),
-    "profile ZIP download",
-  )
-  assert.match(zipPath, /nixio-goc\.zip$/)
-  const zip = await JSZip.loadAsync(await readFile(zipPath))
-  assert.deepEqual(Object.keys(zip.files), ["01-01.png", "manifest.json"])
+  for (const [profile, name, signature] of [
+    ["goc", "01-01.png", "89504e470d0a1a0a"],
+    ["naver", "01-01.jpg", "ffd8ff"],
+  ]) {
+    await (await reveal("#export-all")).click()
+    await page.locator("#export-profile").selectOption(profile)
+    await page.locator("#zip-format").selectOption("profile")
+    await page.locator("#zip-dialog button[value=export]").click()
+    if (await page.locator("#preflight-dialog").isVisible()) await page.locator("#continue-export").click()
+    const zipPath = path.join(directory, `nixio-${profile}.zip`)
+    await waitForArtifact(() => stat(zipPath).catch(() => null), "native profile ZIP commit")
+    await page.getByText("Đã tạo tệp xuất.").waitFor()
+    const zip = await JSZip.loadAsync(await readFile(zipPath), { checkCRC32: true })
+    assert.deepEqual(Object.keys(zip.files), [name, "manifest.json"])
+    const bytes = await zip.file(name).async("nodebuffer")
+    assert.equal(bytes.subarray(0, signature.length / 2).toString("hex"), signature)
+    const manifest = JSON.parse(await zip.file("manifest.json").async("string"))
+    assert.equal(manifest.profile.id, profile)
+    assert.equal(manifest.sliceCount, 1)
+    assert.equal(manifest.slices[0].file, name)
+  }
+  assert.equal(await app.evaluate(() => globalThis.downloads.length), 1, "profile ZIPs must write through the save dialog")
   // The status line still names the previous heartbeat's save, so its text is only meaningful
   // together with a snapshot id that is newer than the one captured just before this edit.
   const beforeAutosave = await page.evaluate(async () => {

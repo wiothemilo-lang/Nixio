@@ -12,7 +12,7 @@ internal static class NativeRpc
     internal const int ProtocolVersion = 1;
     internal const int ProtocolMinimum = 1;
     internal static readonly string[] Operations =
-        ["scan_geometry", "spatial_filter", "bubbles", "tone", "wand", "mask_adjust", "redraw", "mask", "inpaint", "content_aware_cleanup", "seamless_clone", "clean_raw", "preprocess", "ocr", "png", "zip", "project"];
+        ["scan_geometry", "spatial_filter", "bubbles", "tone", "wand", "mask_adjust", "redraw", "mask", "inpaint", "content_aware_cleanup", "seamless_clone", "clean_raw", "preprocess", "ocr", "png", "zip", "zipProfileEntry", "project"];
 
     internal static JsonObject OperationVersions()
     {

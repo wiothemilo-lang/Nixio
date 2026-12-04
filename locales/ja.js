@@ -6,6 +6,7 @@ export const meta = {
 }
 
 export const messages = {
+  "export.profileWriteFailed": "プロファイルのZIPを書き込めませんでした。空き容量と保存先の書き込み権限を確認してください。",
   "library.discovery.open": "AIで原作コミックを探す",
   "library.discovery.query": "作品名・ジャンル・言語",
   "library.discovery.source": "許可された提供元のJSONカタログURL",

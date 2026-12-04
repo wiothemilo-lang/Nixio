@@ -6,6 +6,7 @@ export const meta = {
 }
 
 export const messages = {
+  "export.profileWriteFailed": "Không thể ghi gói ZIP theo hồ sơ. Kiểm tra dung lượng ổ đĩa và quyền ghi tại nơi lưu.",
   "library.discovery.open": "AI tìm truyện raw",
   "library.discovery.query": "Tên truyện, thể loại hoặc ngôn ngữ",
   "library.discovery.source": "URL danh mục JSON từ nguồn được phép",

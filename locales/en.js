@@ -6,6 +6,7 @@ export const meta = {
 }
 
 export const messages = {
+  "export.profileWriteFailed": "Could not write the profile ZIP. Check disk space and write access at the destination.",
   "library.discovery.open": "Find raw comics with AI",
   "library.discovery.query": "Title, genre, or language",
   "library.discovery.source": "JSON catalogue URL from an authorized source",

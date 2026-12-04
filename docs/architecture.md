@@ -179,7 +179,7 @@ API truyền file không trả về đường dẫn hay handle native. Renderer 
 
 ```mermaid
 stateDiagram-v2
-    [*] --> wb: projectBegin → fileBegin/zipBegin (path từ dialog hoặc catalog.prepare)
+    [*] --> wb: projectBegin → fileBegin/zipBegin/zipProfileBegin (path từ dialog hoặc catalog.prepare)
     wb --> wa: projectWrite fileAppend / zipPage (zipPage qua encodePng → zipAppend)
     wa --> wc: fileCommit → flush, đóng tệp tạm, thay thế tệp đích rồi cập nhật bản sao lưu
     wa --> wx: fileCancel / lỗi → xóa temp
@@ -200,6 +200,8 @@ stateDiagram-v2
 - `projectWrite` chỉ chấp nhận operation trong allowlist theo mode: zip → `zipPage|fileCommit|fileCancel`, còn lại → `fileAppend|fileCommit|fileCancel`; `fileCommit`/`fileCancel` đóng phiên và dọn map ([desktop/project-files.cjs:78-97](../desktop/project-files.cjs)).
 - `fileBegin`/`zipBegin` ghi vào `path.<guid>.tmp` cùng thư mục đích; `fileCommit` flush và đóng tệp tạm, kiểm tra ZIP nếu có, chuẩn bị bản sao của tệp dự án cũ, rồi thay thế tệp đích bằng `File.Move` hoặc `File.Replace`. Bản sao `.bak` được công bố sau khi tệp chính đã thay thế thành công. Nếu cập nhật bản sao thất bại, worker giữ bản sao trước đó ([native/ProjectStorage.cs:81-99](../native/ProjectStorage.cs)).
 - ZIP giới hạn 50 trang, tên phải là `*.png` an toàn; `zipPage` được main chuyển thành `zipAppend` sau khi `encodePng` (tác vụ `png` qua TaskQueue) ([native/ProjectStorage.cs:65-80](../native/ProjectStorage.cs), [desktop/project-files.cjs:83-87](../desktop/project-files.cjs)).
+
+Xuất ZIP theo hồ sơ trên Desktop dùng phiên `profile-zip`. Canvas vẫn dựng và mã hóa từng mảnh, chờ `zipProfileEntry` ghi xong rồi mới tạo mảnh sau. Main mở hộp thoại lưu, giữ đường dẫn và handle native, giới hạn thao tác theo loại phiên và gửi mã lỗi cố định. Worker chỉ nhận tên mục phẳng PNG/JPEG và manifest cuối cùng khớp danh sách tên/thứ tự, dùng ngày ZIP 1980-01-01 và công bố tệp khi commit. Hủy hoặc lỗi dọn phiên tạm. Web và worker chưa khai báo capability `zipProfileEntry` đi qua JSZip.
 
 ### 4.3 Vòng đời snapshot phục hồi
 
@@ -280,6 +282,8 @@ Tổng hợp từ [Extending the worker](../native/README.md#extending-the-worke
 Các operation pixel `tone`, `wand`, `mask_adjust` áp dụng checklist này: kernel nằm ở `native/PageTone.cs`, `native/MaskFilters.cs` và `NativeImaging.Mask`, được đăng ký trong dispatch/operations và allowlist sau `trusted()`. Chỉ nhận option và RGBA, không có path/handle. `test/native-filters.test.js` kiểm biên, alpha, stream phục hồi và parity; native/README mô tả tham số. `spatial_filter` và `bubbles` cũng theo checklist này: implementation riêng, đăng ký `NativeRpc.Operations`/dispatch, allowlist sau `trusted()`, test parity/bounds/khôi phục stream trong `test/native-tools.test.js`, và smoke UI Desktop có xác nhận native trả thành công. `clean_raw` chỉ thêm option/metadata median tương thích ngược; không bump protocol.
 
 Operation `scan_geometry` đã được nối vào capability và allowlist IPC ảnh. Đầu vào chỉ là RGBA và tùy chọn tọa độ/kích thước đã giới hạn, đầu ra là RGBA. Bộ test xác minh kernel JavaScript/C# cho cùng kết quả, từ chối góc giao nhau/kích thước lỗi và thao tác Desktop thực sự gọi worker. KTR1 giữ nguyên framing và version.
+
+Capability `zipProfileEntry` nhận diện nhóm thao tác file `zipProfileBegin` / `zipProfileEntry`. Dispatch nằm ở `ProjectStorage`, sau `project-*` tin cậy và allowlist `profile-zip` trong main, giữ nguyên KTR1. Kiểm thử đối chiếu bytes ZIP sau giải nén, thứ tự, ngày cố định và việc bảo toàn tệp đích khi manifest sai hoặc ghi lỗi.
 
 ## 8. Walkthrough (docs-only): operation giả định `inkBounds`
 

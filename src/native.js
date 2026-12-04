@@ -104,6 +104,25 @@ export async function saveDesktopProject(blob, mode, name, projectId) {
   }
 }
 
+// The entry producer awaits append before rendering the next slice. main owns the path and
+// the worker owns the temporary archive, so no complete ZIP ever enters the renderer.
+export async function saveDesktopProfileZip(name, writeEntries, bridge = desktop) {
+  const transfer = await bridge.projectBegin("profile-zip", name)
+  if (!transfer) return false
+  try {
+    const count = await writeEntries(async (entry, content) => {
+      const bytes = typeof content === "string"
+        ? new TextEncoder().encode(content) : new Uint8Array(await content.arrayBuffer())
+      await bridge.projectWrite(transfer.id, "zipProfileEntry", { name: entry }, bytes)
+    })
+    await bridge.projectWrite(transfer.id, "fileCommit")
+    return count
+  } catch (error) {
+    await bridge.projectWrite(transfer.id, "fileCancel").catch(() => {})
+    throw error
+  }
+}
+
 export async function openDesktopProject(mode) {
   const transfer = await desktop.projectOpen(mode)
   if (!transfer) return null

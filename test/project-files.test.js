@@ -111,3 +111,30 @@ test("opening a sibling project backup creates a recovery session", async (t) =>
   assert.equal(reopened.name, "chapter.khungthoai.bak")
   assert.equal(reopened.title, "Chapter")
 })
+
+test("closing a profile export cancels its native handle even with a slice in flight", async () => {
+  let finishSlice
+  const pending = new Promise(resolve => { finishSlice = resolve })
+  const requests = []
+  const files = new ProjectFiles({
+    async call(operation, options) {
+      requests.push([operation, options])
+      if (operation === "zipProfileEntry") await pending
+      return { result: { id: "internal" } }
+    },
+  }, os.tmpdir(), () => null, { showSaveDialog: async () => ({ filePath: "/chosen.zip" }) })
+  const { id } = await files.begin("profile-zip", "chapter.zip")
+  assert.notEqual(id, "internal")
+  const write = files.write(id, "zipProfileEntry", { name: "01.png", path: "/ignored" }, new Uint8Array(8))
+  try {
+    await files.cancelAll()
+    assert.deepEqual(requests.slice(1), [
+      ["zipProfileEntry", { id: "internal", name: "01.png" }],
+      ["fileCancel", { id: "internal" }],
+    ])
+    await assert.rejects(files.write(id, "fileCommit"), /Phiên ghi/)
+  } finally {
+    finishSlice()
+    await write
+  }
+})
