@@ -1,3 +1,4 @@
+import { detectImageBubbles } from "./bubble-processing.js"
 import { TOOL_APPROVAL_REJECTED, TOOL_APPROVAL_UNAVAILABLE } from "./agent-pipeline.js"
 import { autoFitBox as defaultAutoFitBox, clamp, makeBox as defaultMakeBox, textOverflows as defaultTextOverflows } from "./canvas.js"
 import { changeKey, changeWithinScope, clonePagesForDraft, describeChange, diffGlossaryChange, diffPages, isRejectedChange } from "./agent-review.js"
@@ -200,6 +201,7 @@ export function createAgentTools({
   autoFitBoxFn = defaultAutoFitBox,
   textOverflowsFn = defaultTextOverflows,
   capturePageImageFn = defaultCapturePageImage,
+  detectBubblesFn = detectImageBubbles,
   // Extra descriptors (a project catalogue, a future desktop-bridged tool) join the built-in ones
   // before registration, so they are validated and dispatched on the same terms.
   extraTools = [],
@@ -507,6 +509,81 @@ export function createAgentTools({
         return {
           summary: `Lịch sử: ${rows.length} thao tác gần nhất (${applied} đã áp dụng, ${rows.length - applied} có thể Làm lại)`,
           data: { entries: rows },
+        }
+      },
+    },
+    {
+      name: "detect_bubbles",
+      category: "read",
+      sandbox: { dom: true },
+      timeoutMs: 30000,
+      description: "Detect speech balloon regions on a page without changing it. Uses the editor's C# detector on Desktop and its Web fallback. Returns normalized coordinates and overlapping box IDs in reading order. Inspect the image to confirm candidates, then propose create_box/update_box through review; detection does not recognize text.",
+      parameters: {
+        type: "object",
+        properties: {
+          pageIndex: { type: "integer", minimum: 1 },
+          direction: { type: "string", enum: ["rtl", "ltr"] },
+        },
+        additionalProperties: false,
+      },
+      async run(args) {
+        const { page, index } = resolvePage(state, selectedPage, args?.pageIndex)
+        if (!page?.image) throw new Error("No page available for bubble detection.")
+        if (args?.direction !== undefined && !["ltr", "rtl"].includes(args.direction)) throw new Error("direction must be ltr or rtl.")
+        const projectId = state.projectId
+        const image = page.image
+        const direction = args?.direction ?? (readTranslationSettings?.().direction === "ltr" ? "ltr" : "rtl")
+        let rectangles
+        try {
+          rectangles = await detectBubblesFn(image, { direction })
+        } catch {
+          throw new Error("Bubble detection failed.")
+        }
+        if (state.projectId !== projectId || state.pages[index] !== page || page.image !== image) {
+          throw new Error("Page changed during bubble detection; run the tool again.")
+        }
+        const regions = rectangles.slice(0, 24).map(({ x, y, w, h }) => ({
+          region: { x, y, w, h },
+          overlapsBoxIds: page.boxes.filter((box) => overlapScore(toCoordinates(box), toCoordinates({ x, y, w, h })) > .5)
+            .slice(0, 20).map((box) => box.id),
+        }))
+        return {
+          summary: `Page ${index + 1}: ${regions.length} bubble candidates`,
+          data: { pageIndex: index + 1, direction, regions },
+        }
+      },
+    },
+    {
+      name: "inspect_text_layout",
+      category: "read",
+      sandbox: { dom: true },
+      description: "Inspect dialogue layout without changing font sizes. Reports empty text, overflow and suggested fitting sizes for overflowing boxes using the same Canvas engine as preview/export. Use update_box or autofit_page to propose reviewed edits. Returns at most 60 boxes per call; offset continues the page.",
+      parameters: {
+        type: "object",
+        properties: {
+          pageIndex: { type: "integer", minimum: 1 },
+          offset: { type: "integer", minimum: 0 },
+        },
+        additionalProperties: false,
+      },
+      async run(args) {
+        const { page, index } = resolvePage(state, selectedPage, args?.pageIndex)
+        if (!page?.image) throw new Error("No page available for layout inspection.")
+        const offset = args?.offset ?? 0
+        if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("offset must be a non-negative safe integer.")
+        const boxes = page.boxes.slice(offset, offset + 60).map((box) => {
+          const empty = !String(box.text ?? "").trim()
+          const overflow = !empty && textOverflowsFn(page, box)
+          const suggestedSize = overflow ? autoFitBoxFn(page, box) : box.size
+          return {
+            id: box.id, size: box.size, empty, overflow, suggestedSize,
+            fitsAtSuggestedSize: !empty && (!overflow || !textOverflowsFn(page, { ...box, size: suggestedSize })),
+          }
+        })
+        const nextOffset = offset + boxes.length < page.boxes.length ? offset + boxes.length : null
+        return {
+          summary: `Page ${index + 1}: inspected ${boxes.length} dialogue boxes`,
+          data: { pageIndex: index + 1, total: page.boxes.length, offset, nextOffset, boxes },
         }
       },
     },
