@@ -12,7 +12,7 @@ internal static class NativeRpc
     internal const int ProtocolVersion = 1;
     internal const int ProtocolMinimum = 1;
     internal static readonly string[] Operations =
-        ["scan_geometry", "spatial_filter", "bubbles", "tone", "wand", "mask_adjust", "redraw", "mask", "inpaint", "content_aware_cleanup", "seamless_clone", "clean_raw", "preprocess", "ocr", "png", "zip", "zipProfileEntry", "project"];
+        ["scan_geometry", "spatial_filter", "bubbles", "tone", "wand", "mask_adjust", "redraw", "mask", "inpaint", "content_aware_cleanup", "seamless_clone", "clean_raw", "preprocess", "ocr", "png", "webtoon", "zip", "zipProfileEntry", "project"];
 
     internal static JsonObject OperationVersions()
     {
@@ -26,6 +26,7 @@ internal static class NativeRpc
         using var input = Console.OpenStandardInput();
         using var output = Console.OpenStandardOutput();
         using var storage = new ProjectStorage();
+        using var webtoon = new WebtoonImaging();
         var header = new byte[12];
         while (input.ReadByte() is var first && first != -1)
         {
@@ -80,6 +81,7 @@ internal static class NativeRpc
                     "preprocess" => NativeImaging.Preprocess(options, data),
                     "ocr" => (await LocalOcr.Recognize(options, data), []),
                     "png" => (new JsonObject(), NativeImaging.CompositePng(options, data)),
+                    "webtoon" => webtoon.Execute(options, data),
                     _ => storage.Execute(operation, options, data),
                 };
                 reply["ok"] = true;

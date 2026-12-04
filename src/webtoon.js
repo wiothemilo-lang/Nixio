@@ -1,4 +1,5 @@
 import { filenameStem } from "./io.js"
+import { loadPersonalPreferences } from "./personal-preferences.js"
 
 // Single source of truth for every canvas this module allocates: browsers reject
 // canvases wider/taller than 16384px, and Nixio's single-page budget is 25 MP.
@@ -9,6 +10,9 @@ export const CANVAS_LIMITS = Object.freeze({
 // Splitting beyond this many strips means the pages are pathologically tall or differ
 // wildly in width; stop before encoding hundreds of canvases.
 const MAX_STITCH_CHUNKS = 32
+// Band cap for native C# streaming (~8 MiB RGBA per band) so neither JS nor C# holds a full strip.
+const NATIVE_BAND_PIXELS = 2_000_000
+const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10]
 // Gutter detection runs on a probe that is bounded in both dimensions so very
 // tall/narrow pages never allocate an image-sized canvas.
 const PROBE_MAX_WIDTH = 512
@@ -47,6 +51,149 @@ function boundedBands(totalHeight, bandHeight) {
     ])
   }
   return bands
+}
+
+function parseHexRgb(color) {
+  if (typeof color !== "string") return null
+  const hex = color.trim()
+  if (/^#[0-9a-f]{6}$/i.test(hex)) {
+    return [
+      parseInt(hex.slice(1, 3), 16),
+      parseInt(hex.slice(3, 5), 16),
+      parseInt(hex.slice(5, 7), 16),
+    ]
+  }
+  if (/^#[0-9a-f]{3}$/i.test(hex)) {
+    return [
+      parseInt(hex[1] + hex[1], 16),
+      parseInt(hex[2] + hex[2], 16),
+      parseInt(hex[3] + hex[3], 16),
+    ]
+  }
+  return null
+}
+
+function isPngBytes(bytes) {
+  if (!bytes || bytes.byteLength < PNG_SIGNATURE.length) return false
+  for (let i = 0; i < PNG_SIGNATURE.length; i++) {
+    if (bytes[i] !== PNG_SIGNATURE[i]) return false
+  }
+  return true
+}
+
+function resolveNativeWebtoon(native, preferences) {
+  const engine = native === undefined ? globalThis.khungThoaiDesktop?.native : native
+  if (!engine) return null
+  const prefs = preferences ?? loadPersonalPreferences()
+  return prefs?.processingEngine === "worker" ? null : engine
+}
+
+export function computeSourceBandRange(destRowStart, destRowCount, fullSourceHeight, fullDestHeight) {
+  if (fullSourceHeight === fullDestHeight) {
+    return { sourceRowStart: destRowStart, sourceHeight: destRowCount }
+  }
+  const scaleY = fullSourceHeight / fullDestHeight
+  const first = scaleY > 1
+    ? Math.max(0, Math.floor(destRowStart * scaleY))
+    : Math.max(0, Math.floor(Math.max(0, (destRowStart + 0.5) * scaleY - 0.5)))
+  const last = scaleY > 1
+    ? Math.min(fullSourceHeight - 1, Math.ceil((destRowStart + destRowCount) * scaleY) - 1)
+    : Math.min(fullSourceHeight - 1, Math.ceil(Math.min(fullSourceHeight - 1, (destRowStart + destRowCount - 0.5) * scaleY - 0.5)))
+  return { sourceRowStart: first, sourceHeight: Math.max(1, last - first + 1) }
+}
+
+function readSourceBandRgba(bandCanvas, image, sourceY, sourceWidth, sourceHeight) {
+  bandCanvas.width = sourceWidth
+  bandCanvas.height = sourceHeight
+  const ctx = bandCanvas.getContext("2d", { willReadFrequently: true })
+  ctx.clearRect?.(0, 0, sourceWidth, sourceHeight)
+  ctx.drawImage(image, 0, sourceY, sourceWidth, sourceHeight, 0, 0, sourceWidth, sourceHeight)
+  return ctx.getImageData(0, 0, sourceWidth, sourceHeight).data
+}
+
+async function stitchChunkNative(chunk, width, bgRgb, native) {
+  const begin = await native("webtoon", {
+    action: "stream_begin",
+    width,
+    height: chunk.height,
+    background: bgRgb,
+  })
+  const sessionId = begin?.result?.sessionId
+  if (!sessionId) throw new Error("Native webtoon stream_begin failed.")
+  const bandCanvas = document.createElement("canvas")
+  try {
+    for (const item of chunk.items) {
+      const scaleY = item.sourceHeight / item.height
+      const maxRowsByDest = Math.floor(NATIVE_BAND_PIXELS / Math.max(width, item.sourceWidth))
+      const maxRowsBySource = scaleY > 1 ? Math.floor(NATIVE_BAND_PIXELS / (item.sourceWidth * scaleY)) : maxRowsByDest
+      const maxDestRows = Math.max(1, Math.min(maxRowsByDest, maxRowsBySource))
+      for (let dy = 0; dy < item.height; dy += maxDestRows) {
+        const destRowCount = Math.min(maxDestRows, item.height - dy)
+        const { sourceRowStart, sourceHeight } = computeSourceBandRange(dy, destRowCount, item.sourceHeight, item.height)
+        const bandPixels = readSourceBandRgba(bandCanvas, item.page.image, item.sourceY + sourceRowStart, item.sourceWidth, sourceHeight)
+        await native("webtoon", {
+          action: "stream_band",
+          sessionId,
+          sourceWidth: item.sourceWidth,
+          sourceHeight,
+          fullSourceHeight: item.sourceHeight,
+          sourceRowStart,
+          fullDestHeight: item.height,
+          destRowStart: dy,
+          destRowCount,
+        }, bandPixels)
+      }
+    }
+    const finish = await native("webtoon", { action: "stream_finish", sessionId })
+    if (!isPngBytes(finish?.data)) throw new Error("Invalid PNG returned by native webtoon stitch.")
+    return finish.data
+  } catch (error) {
+    await native("webtoon", { action: "stream_cancel", sessionId }).catch(() => {})
+    throw error
+  } finally {
+    bandCanvas.width = bandCanvas.height = 1
+  }
+}
+
+async function sliceBandNative(image, width, top, sliceH, native) {
+  const bandCanvas = document.createElement("canvas")
+  try {
+    if (width * sliceH <= NATIVE_BAND_PIXELS) {
+      const pixels = readSourceBandRgba(bandCanvas, image, top, width, sliceH)
+      const reply = await native("webtoon", { action: "encode_png", width, height: sliceH }, pixels)
+      if (!isPngBytes(reply?.data)) throw new Error("Invalid PNG returned by native webtoon slice.")
+      return reply.data
+    }
+    const begin = await native("webtoon", { action: "stream_begin", width, height: sliceH })
+    const sessionId = begin?.result?.sessionId
+    if (!sessionId) throw new Error("Native webtoon stream_begin failed.")
+    try {
+      const bandRows = Math.max(1, Math.floor(NATIVE_BAND_PIXELS / width))
+      for (let dy = 0; dy < sliceH; dy += bandRows) {
+        const rows = Math.min(bandRows, sliceH - dy)
+        const pixels = readSourceBandRgba(bandCanvas, image, top + dy, width, rows)
+        await native("webtoon", {
+          action: "stream_band",
+          sessionId,
+          sourceWidth: width,
+          sourceHeight: rows,
+          fullSourceHeight: rows,
+          sourceRowStart: 0,
+          fullDestHeight: rows,
+          destRowStart: 0,
+          destRowCount: rows,
+        }, pixels)
+      }
+      const finish = await native("webtoon", { action: "stream_finish", sessionId })
+      if (!isPngBytes(finish?.data)) throw new Error("Invalid PNG returned by native webtoon slice.")
+      return finish.data
+    } catch (error) {
+      await native("webtoon", { action: "stream_cancel", sessionId }).catch(() => {})
+      throw error
+    }
+  } finally {
+    bandCanvas.width = bandCanvas.height = 1
+  }
 }
 
 /**
@@ -160,7 +307,7 @@ export function findSmartSliceCuts(
  * target height falls back to the active export profile, so a platform's slice height drives
  * the dialog instead of a hard-coded number.
  */
-export async function smartSlicePageImage(page, { targetHeight, profile } = {}) {
+export async function smartSlicePageImage(page, { targetHeight, profile, native, preferences } = {}) {
   const img = page?.image
   const width = Math.floor(Number(img?.naturalWidth))
   const height = Math.floor(Number(img?.naturalHeight))
@@ -228,6 +375,7 @@ export async function smartSlicePageImage(page, { targetHeight, profile } = {}) 
 
   const stem = filenameStem(page.name || "webtoon")
   const files = []
+  let nativeRunner = resolveNativeWebtoon(native, preferences)
   let top = 0
   for (const bottom of boundedCuts) {
     const sliceH = bottom - top
@@ -237,6 +385,18 @@ export async function smartSlicePageImage(page, { targetHeight, profile } = {}) 
         `Mảnh cắt ${width}×${sliceH} vượt giới hạn canvas ${CANVAS_LIMITS.maxEdge} px / ${CANVAS_LIMITS.maxPixels} điểm ảnh.`,
       )
     }
+    const num = String(files.length + 1).padStart(2, "0")
+    if (nativeRunner) {
+      try {
+        const png = await sliceBandNative(img, width, top, sliceH, nativeRunner)
+        files.push(new File([png], `${stem}-${num}.png`, { type: "image/png" }))
+        top = bottom
+        continue
+      } catch {
+        // Older or unavailable native workers fall back cleanly to Canvas slicing.
+        nativeRunner = null
+      }
+    }
 
     const canvas = document.createElement("canvas")
     canvas.width = width
@@ -245,7 +405,6 @@ export async function smartSlicePageImage(page, { targetHeight, profile } = {}) 
     ctx.drawImage(img, 0, top, width, sliceH, 0, 0, width, sliceH)
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"))
     if (!blob) throw new Error("Không thể mã hóa mảnh ảnh đã cắt.")
-    const num = String(files.length + 1).padStart(2, "0")
     files.push(new File([blob], `${stem}-${num}.png`, { type: "image/png" }))
     top = bottom
   }
@@ -404,7 +563,7 @@ function tooManyStitchChunks(count) {
  */
 export async function stitchPagesVertically(
   pages,
-  { maxPixels = CANVAS_LIMITS.maxPixels, background = "#ffffff", maxPages } = {},
+  { maxPixels = CANVAS_LIMITS.maxPixels, background = "#ffffff", maxPages, native, preferences } = {},
 ) {
   const { width, chunks } = planVerticalStitch(pages, { maxPixels })
   if (maxPages !== undefined) {
@@ -419,9 +578,22 @@ export async function stitchPagesVertically(
     }
   }
   const baseStem = filenameStem(pages[0].name || "webtoon")
+  const bgRgb = parseHexRgb(background)
+  let nativeRunner = bgRgb ? resolveNativeWebtoon(native, preferences) : null
   const files = []
   for (let c = 0; c < chunks.length; c++) {
     const chunk = chunks[c]
+    const suffix = chunks.length > 1 ? `-ghep-${String(c + 1).padStart(2, "0")}` : "-ghep"
+    if (nativeRunner) {
+      try {
+        const png = await stitchChunkNative(chunk, width, bgRgb, nativeRunner)
+        files.push(new File([png], `${baseStem}${suffix}.png`, { type: "image/png" }))
+        continue
+      } catch {
+        // Older or unavailable native workers fall back cleanly to Canvas stitching.
+        nativeRunner = null
+      }
+    }
     const canvas = document.createElement("canvas")
     canvas.width = width
     canvas.height = chunk.height
@@ -443,7 +615,6 @@ export async function stitchPagesVertically(
     }
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"))
     if (!blob) throw new Error("Không thể tạo ảnh sau khi ghép dọc.")
-    const suffix = chunks.length > 1 ? `-ghep-${String(c + 1).padStart(2, "0")}` : "-ghep"
     files.push(new File([blob], `${baseStem}${suffix}.png`, { type: "image/png" }))
   }
   return files

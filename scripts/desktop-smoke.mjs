@@ -128,7 +128,7 @@ try {
     ipcMain.removeHandler(channel)
     ipcMain.handle(channel, async (event, operation, options, ...args) => {
       const reply = await invoke(event, operation, options, ...args)
-      if (!reply.error) globalThis.nativeImageCalls.push({ operation, mode: options?.mode })
+      if (!reply.error) globalThis.nativeImageCalls.push({ operation, mode: options?.mode, action: options?.action })
       return reply
     })
   })
@@ -140,7 +140,7 @@ try {
   assert.equal(await page.locator("#preference-processingEngine").inputValue(), "auto")
   await page.locator("#close-settings").click()
   const capabilities = await page.evaluate(async () => (await window.khungThoaiDesktop.native("capabilities")).result)
-  for (const operation of ["bubbles", "spatial_filter", "scan_geometry", "tone", "wand", "mask_adjust"]) assert.ok(capabilities.operations.includes(operation))
+  for (const operation of ["bubbles", "spatial_filter", "scan_geometry", "tone", "wand", "mask_adjust", "webtoon"]) assert.ok(capabilities.operations.includes(operation))
   const filters = await page.evaluate(async () => {
     const native = window.khungThoaiDesktop.native
     const source = Uint8Array.of(40, 40, 40, 255, 200, 200, 200, 128)
@@ -333,6 +333,37 @@ try {
   await (await reveal("#detect-bubbles")).click()
   await page.waitForFunction(() => document.getElementById("status").textContent.includes("tạo tự động 1 khung"))
   assert.ok(await app.evaluate(() => globalThis.nativeImageCalls.some(call => call.operation === "bubbles")))
+  // Exercise native C# Webtoon vertical stitch and smart slice through the real dialog UI.
+  await (await reveal("#open-webtoon")).click()
+  await page.locator("#webtoon-dialog[open]").waitFor()
+  await page.locator("#webtoon-stitch-from").fill("2")
+  await page.locator("#webtoon-stitch-to").fill("3")
+  await page.locator("#webtoon-stitch-run").click()
+  await page.waitForFunction(() => document.getElementById("page-count").textContent.trim() === "2 / 50")
+  assert.ok(await app.evaluate(() => globalThis.nativeImageCalls.some(call => call.operation === "webtoon" && call.action === "stream_finish")))
+  const tallStripPng = await page.evaluate(() => {
+    const canvas = document.createElement("canvas")
+    canvas.width = 120
+    canvas.height = 1500
+    const context = canvas.getContext("2d")
+    context.fillStyle = "#ffffff"
+    context.fillRect(0, 0, 120, 1500)
+    for (let y = 0; y < 1500; y += 8) {
+      if (y >= 680 && y < 780) continue
+      context.fillStyle = y % 16 === 0 ? "#202020" : "#b0b0b0"
+      context.fillRect(8, y, 104, 4)
+    }
+    return canvas.toDataURL("image/png").split(",")[1]
+  })
+  await page.locator("#images").setInputFiles({ name: "tall-webtoon.png", mimeType: "image/png", buffer: Buffer.from(tallStripPng, "base64") })
+  await page.waitForFunction(() => document.getElementById("page-count").textContent.trim() === "3 / 50")
+  await (await reveal('.page-name:has-text("tall-webtoon.png")')).click()
+  await (await reveal("#open-webtoon")).click()
+  await page.locator("#webtoon-dialog[open]").waitFor()
+  await page.locator("#webtoon-slice-height").fill("720")
+  await page.locator("#webtoon-slice-run").click()
+  await page.waitForFunction(() => document.getElementById("page-count").textContent.trim() === "4 / 50")
+  assert.ok(await app.evaluate(() => globalThis.nativeImageCalls.some(call => call.operation === "webtoon" && call.action === "encode_png")))
   assert.deepEqual(errors, [])
   await mkdir(path.join(root, "artifacts"), { recursive: true })
   await writeFile(path.join(root, "artifacts/desktop-smoke.json"), JSON.stringify({ platform: process.platform, packaged, passed: true }, null, 2))
