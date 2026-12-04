@@ -13,7 +13,7 @@ internal static class PageTone
     {
         var (width, height) = NativeImaging.Dimensions(options, data.Length);
         var mode = (string?)options["mode"];
-        if (mode is not ("levels" or "brightness-contrast" or "threshold" or "auto-threshold" or "contrast" or "grayscale" or "invert"))
+        if (mode is not ("levels" or "brightness-contrast" or "threshold" or "auto-threshold" or "contrast" or "grayscale" or "invert" or "curves" or "posterize"))
             throw new InvalidDataException("Invalid tone mode.");
         var histogram = new int[256];
         var samples = 0;
@@ -41,6 +41,24 @@ internal static class PageTone
             var contrast = Parameter(options, "contrast", 0, -100, 100);
             var factor = 259 * (contrast + 255) / (255 * (259 - contrast));
             for (var i = 0; i < 256; i++) lookup[i] = ClampByte(factor * (i - 127.5) + 127.5 + brightness);
+        }
+        else if (mode == "curves")
+        {
+            double[] points = [0, Parameter(options, "curveShadows", 64, 0, 255),
+                Parameter(options, "curveMidtones", 128, 0, 255), Parameter(options, "curveHighlights", 192, 0, 255), 255];
+            for (var i = 0; i < 256; i++)
+            {
+                var segment = i / 64;
+                var step = segment == 3 ? 63 : 64;
+                lookup[i] = ClampByte(points[segment] + (points[segment + 1] - points[segment]) * (i - segment * 64) / step);
+            }
+        }
+        else if (mode == "posterize")
+        {
+            var levels = Parameter(options, "posterizeLevels", 4, 2, 255);
+            if (levels % 1 != 0) throw new InvalidDataException("Invalid posterize level count.");
+            var intervals = levels - 1;
+            for (var i = 0; i < 256; i++) lookup[i] = ClampByte(Math.Round(i * intervals / 255) * 255 / intervals);
         }
         else if (mode == "contrast")
         {

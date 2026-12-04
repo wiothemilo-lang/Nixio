@@ -1473,6 +1473,8 @@
           <option value="unsharp" data-i18n="tone.unsharp">Làm nét có ngưỡng</option>
           <option value="adaptive-threshold" data-i18n="tone.adaptive">Ngưỡng thích ứng (Sauvola)</option>
           <option value="levels" data-i18n="tone.levels" selected>Mức đen / trắng và Gamma</option>
+          <option value="curves" data-i18n="tone.curves">Đường cong (Curves)</option>
+          <option value="posterize" data-i18n="tone.posterize">Posterize (giảm bậc màu)</option>
           <option value="brightness-contrast" data-i18n="tone.brightnessContrast">Độ sáng / tương phản</option>
           <option value="auto-threshold" data-i18n="tone.autoThreshold">Ngưỡng tự động (Otsu)</option>
           <option value="threshold" data-i18n="tone.threshold">Ngưỡng đen trắng</option>
@@ -1494,6 +1496,28 @@
         <label class="field" for="page-tone-gamma">
           <span data-i18n="tone.gamma">Gamma (0,1–10)</span>
           <input id="page-tone-gamma" type="number" min="0.1" max="10" step="0.1" value="1" required>
+        </label>
+      </fieldset>
+      <fieldset id="page-tone-curves-fields" class="tone-fields" hidden disabled>
+        <legend data-i18n="tone.curves">Đường cong (Curves)</legend>
+        <label class="field" for="page-tone-curveShadows">
+          <span data-i18n="tone.curveShadows">Vùng tối · đầu vào 64 (0–255)</span>
+          <input id="page-tone-curveShadows" type="number" min="0" max="255" step="1" value="64" required>
+        </label>
+        <label class="field" for="page-tone-curveMidtones">
+          <span data-i18n="tone.curveMidtones">Vùng trung gian · đầu vào 128 (0–255)</span>
+          <input id="page-tone-curveMidtones" type="number" min="0" max="255" step="1" value="128" required>
+        </label>
+        <label class="field" for="page-tone-curveHighlights">
+          <span data-i18n="tone.curveHighlights">Vùng sáng · đầu vào 192 (0–255)</span>
+          <input id="page-tone-curveHighlights" type="number" min="0" max="255" step="1" value="192" required>
+        </label>
+      </fieldset>
+      <fieldset id="page-tone-posterize-fields" class="tone-fields" hidden disabled>
+        <legend data-i18n="tone.posterize">Posterize (giảm bậc màu)</legend>
+        <label class="field" for="page-tone-posterizeLevels">
+          <span data-i18n="tone.posterizeLevels">Số bậc trên mỗi kênh (2–255)</span>
+          <input id="page-tone-posterizeLevels" type="number" min="2" max="255" step="1" value="4" required>
         </label>
       </fieldset>
       <fieldset id="page-tone-brightness-contrast-fields" class="tone-fields" hidden disabled>

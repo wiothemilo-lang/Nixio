@@ -506,3 +506,30 @@ test("renaming a staged new layer updates the name its review row shows", async 
   assert.equal(row.after.name, "Renamed")
   assert.match(describeChange(row), /Thêm lớp "Renamed"/)
 })
+
+
+test("harness image inspection previews a tone effect without editing the source or review", async (t) => {
+  const previous = globalThis.document
+  t.after(() => { globalThis.document = previous })
+  const original = Uint8ClampedArray.of(64, 128, 192, 255)
+  let encodedPixels
+  globalThis.document = { createElement: () => ({
+    getContext: () => ({
+      drawImage() { encodedPixels = original.slice() },
+      getImageData() { return { data: encodedPixels.slice() } },
+      putImageData({ data }) { encodedPixels = data },
+    }),
+    toDataURL: () => `data:image/jpeg;base64,${Buffer.from(encodedPixels).toString("base64")}`,
+  }) }
+  const { state, tools, session } = setup()
+  const source = state.pages[0].image
+  const preview = await tools.execute("inspect_page_image", { toneMode: "posterize", posterizeLevels: 2 })
+  assert.equal(preview.ok, true)
+  assert.deepEqual([...Buffer.from(preview.attachment.base64, "base64")], [0, 255, 255, 255])
+  assert.deepEqual(preview.data.tone, { mode: "posterize", posterizeLevels: 2 })
+  assert.equal((await tools.execute("inspect_page_image", { toneMode: "posterize", posterizeLevels: 1 })).ok, false)
+  const plain = await tools.execute("inspect_page_image", {})
+  assert.deepEqual([...Buffer.from(plain.attachment.base64, "base64")], [...original])
+  assert.equal(state.pages[0].image, source)
+  assert.equal(session.changes.length, 0)
+})

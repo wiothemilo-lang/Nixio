@@ -21,9 +21,9 @@ test("auto contrast stretches the visible range and leaves a flat image alone", 
   assert.deepEqual([...flat], [5, 5, 5, 255])
 })
 
-test("default levels and brightness settings leave every channel unchanged", () => {
+test("default levels, curves and brightness settings leave every channel unchanged", () => {
   const ramp = Uint8ClampedArray.from({ length: 1024 }, (_, i) => i % 4 === 3 ? 128 : Math.floor(i / 4))
-  for (const mode of ["levels", "brightness-contrast"]) {
+  for (const mode of ["levels", "curves", "brightness-contrast"]) {
     const pixels = ramp.slice()
     applyPageTone(pixels, mode)
     assert.deepEqual(pixels, ramp)
@@ -76,6 +76,9 @@ test("invalid adjustments fail before modifying any pixels", () => {
     ["brightness-contrast", { contrast: 101 }],
     ["threshold", { threshold: -1 }],
     ["threshold", { threshold: "128" }],
+    ["curves", { curveMidtones: 256 }],
+    ["posterize", { posterizeLevels: 1 }],
+    ["posterize", { posterizeLevels: 3.5 }],
   ]) {
     const pixels = Uint8ClampedArray.of(10, 50, 200, 255)
     assert.throws(() => applyPageTone(pixels, mode, options), RangeError)
@@ -121,4 +124,17 @@ test("Otsu chooses a split that maximizes between-class variance on a non-bimoda
   const actual = score(automaticToneThreshold(data))
   const optimal = Math.max(...Array.from({ length: 255 }, (_, i) => score(i + 1)))
   assert.ok(Math.abs(actual - optimal) < 0.000001)
+})
+
+
+test("Curves interpolates the selected output values between fixed black and white endpoints", () => {
+  const data = Uint8ClampedArray.of(0, 32, 64, 255, 96, 128, 192, 128, 224, 255, 192, 255, 19, 32, 64, 0)
+  applyPageTone(data, "curves", { curveShadows: 32, curveMidtones: 96, curveHighlights: 223 })
+  assert.deepEqual([...data], [0, 16, 32, 255, 64, 96, 223, 128, 239, 255, 223, 255, 19, 32, 64, 0])
+})
+
+test("Posterize quantizes RGB channels independently while retaining alpha and hidden RGB", () => {
+  const data = Uint8ClampedArray.of(5, 105, 245, 255, 127, 128, 180, 128, 32, 96, 221, 0)
+  applyPageTone(data, "posterize", { posterizeLevels: 3 })
+  assert.deepEqual([...data], [0, 128, 255, 255, 128, 128, 128, 128, 32, 96, 221, 0])
 })

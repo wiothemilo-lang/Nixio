@@ -57,6 +57,10 @@ export const pageToneDefaults = Object.freeze({
   brightness: 0,
   contrast: 0,
   threshold: 128,
+  curveShadows: 64,
+  curveMidtones: 128,
+  curveHighlights: 192,
+  posterizeLevels: 4,
   radius: 8,
   amount: 100,
   noiseThreshold: 5,
@@ -87,6 +91,19 @@ export function applyPageTone(rgba, mode, options = {}) {
     const contrast = parameter(options, "contrast", -100, 100)
     const factor = 259 * (contrast + 255) / (255 * (259 - contrast))
     lookup = Uint8ClampedArray.from({ length: 256 }, (_, value) => factor * (value - 127.5) + 127.5 + brightness)
+  } else if (mode === "curves") {
+    const points = [0, parameter(options, "curveShadows", 0, 255), parameter(options, "curveMidtones", 0, 255),
+      parameter(options, "curveHighlights", 0, 255), 255]
+    lookup = Uint8ClampedArray.from({ length: 256 }, (_, value) => {
+      const segment = Math.floor(value / 64)
+      const step = segment === 3 ? 63 : 64
+      return points[segment] + (points[segment + 1] - points[segment]) * (value - segment * 64) / step
+    })
+  } else if (mode === "posterize") {
+    const levels = parameter(options, "posterizeLevels", 2, 255)
+    if (!Number.isInteger(levels)) throw new RangeError("Invalid posterize level count")
+    const intervals = levels - 1
+    lookup = Uint8ClampedArray.from({ length: 256 }, (_, value) => Math.round(value * intervals / 255) * 255 / intervals)
   } else if (mode === "threshold" || mode === "auto-threshold") {
     const threshold = mode === "auto-threshold" ? automaticToneThreshold(rgba) : parameter(options, "threshold", 0, 255)
     for (let i = 0; i < rgba.length; i += 4) {

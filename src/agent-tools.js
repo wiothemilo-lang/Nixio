@@ -5,6 +5,7 @@ import { changeKey, changeWithinScope, clonePagesForDraft, describeChange, diffG
 import { lintChapter } from "./linter.js"
 import { cleanupRectangle } from "./cleanup.js"
 import { addLayer, addStroke, cleanLayerName, layerLimit, layerOpacity, layerVisible, pageLayers, removeLayer, strokeLayer, strokeVisible, ensurePageLayers, layerNameLimit } from "./layers.js"
+import { applyPageTone } from "./page-tone.js"
 import { overlapScore, toCoordinates, toRectangle } from "./placement.js"
 import { validateRetouchStroke } from "./retouch.js"
 import { cleanupExpandLimit, cleanupFeatherLimit } from "./project.js"
@@ -129,7 +130,7 @@ function resolveBoxIds(page, rawIds) {
   return ids
 }
 
-function defaultCapturePageImage(page, { box = null, maxDim = 768 } = {}) {
+function defaultCapturePageImage(page, { box = null, maxDim = 768, tone } = {}) {
   const img = page?.image
   const natW = img?.naturalWidth ?? 0
   const natH = img?.naturalHeight ?? 0
@@ -162,6 +163,11 @@ function defaultCapturePageImage(page, { box = null, maxDim = 768 } = {}) {
   canvas.height = height
   const ctx = canvas.getContext("2d")
   ctx.drawImage(img, sx, sy, sw, sh, 0, 0, width, height)
+  if (tone) {
+    const pixels = ctx.getImageData(0, 0, width, height)
+    applyPageTone(pixels.data, tone.mode, tone)
+    ctx.putImageData(pixels, 0, 0)
+  }
   const dataUrl = canvas.toDataURL("image/jpeg", 0.82)
   const comma = dataUrl.indexOf(",")
   if (comma < 0) throw new Error("Không thể mã hóa ảnh trang để AI xem.")
@@ -1478,13 +1484,18 @@ export function createAgentTools({
       isConcurrencySafe: true,
       timeoutMs: 12000,
       description:
-        "Xem trực tiếp hình ảnh trang truyện hiện tại (hoặc ảnh cắt phóng to xung quanh một khung thoại cụ thể) để quan sát biểu cảm nhân vật, bối cảnh, đại từ xưng hô hoặc kiểm tra chữ có đè lên nét vẽ không.",
+        "Xem trực tiếp hình ảnh trang truyện hiện tại (hoặc ảnh cắt phóng to xung quanh một khung thoại cụ thể) để quan sát biểu cảm nhân vật, bối cảnh, đại từ xưng hô hoặc kiểm tra chữ có đè lên nét vẽ không. Dùng toneMode để thử Curves hoặc Posterize trên ảnh đính kèm mà không thay đổi trang. So sánh với một lượt không có toneMode trước khi gợi ý thông số.",
       parameters: {
         type: "object",
         properties: {
           pageIndex: { type: "integer", description: "Số trang (1-based). Mặc định trang đang mở." },
           boxId: { type: "string", description: "Mã khung thoại (tùy chọn) để cắt phóng to xung quanh bong bóng thoại và nhân vật đang nói." },
           maxDim: { type: "integer", description: "Cạnh lớn nhất (px, 384–1280, mặc định 768)." },
+          toneMode: { type: "string", enum: ["curves", "posterize"], description: "Hiệu ứng chỉ áp dụng trên ảnh xem trước." },
+          curveShadows: { type: "number", minimum: 0, maximum: 255, description: "Curves: đầu ra của mức 64, mặc định 64." },
+          curveMidtones: { type: "number", minimum: 0, maximum: 255, description: "Curves: đầu ra của mức 128, mặc định 128." },
+          curveHighlights: { type: "number", minimum: 0, maximum: 255, description: "Curves: đầu ra của mức 192, mặc định 192." },
+          posterizeLevels: { type: "integer", minimum: 2, maximum: 255, description: "Posterize: số bậc mỗi kênh, mặc định 4." },
         },
       },
       async run(args) {
@@ -1492,7 +1503,11 @@ export function createAgentTools({
         if (!page) throw new Error("Không tìm thấy trang để xem ảnh.")
         const box = args?.boxId ? page.boxes.find((b) => b.id === args.boxId) : null
         if (args?.boxId && !box) throw new Error(`Không tìm thấy khung "${args.boxId}" trên trang ${index + 1}.`)
-        const captured = await capturePageImageFn(page, { box, maxDim: args?.maxDim })
+        const { toneMode, curveShadows, curveMidtones, curveHighlights, posterizeLevels } = args ?? {}
+        const tone = toneMode === "curves" ? { mode: toneMode, curveShadows, curveMidtones, curveHighlights }
+          : toneMode === "posterize" ? { mode: toneMode, posterizeLevels } : null
+        if (toneMode != null && !tone) throw new Error("Invalid preview tone mode")
+        const captured = await capturePageImageFn(page, { box, maxDim: args?.maxDim, ...(tone && { tone }) })
         return {
           summary: box
             ? `Đã đính kèm ảnh cắt quanh khung "${box.id}" (trang ${index + 1}, ${captured.width}×${captured.height})`
@@ -1502,6 +1517,7 @@ export function createAgentTools({
             pageName: page.name,
             boxId: box?.id ?? null,
             cropped: Boolean(captured.cropped),
+            ...(tone && { tone }),
             width: captured.width,
             height: captured.height,
           },
