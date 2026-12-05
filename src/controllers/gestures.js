@@ -1,9 +1,9 @@
 import { clamp } from "../canvas.js"
 import { cleanupRectangle } from "../cleanup.js"
 import { detectImageBubbles } from "../bubble-processing.js"
-import { addStroke, canPaint } from "../layers.js"
+import { addStroke, canPaint, paintTarget } from "../layers.js"
 import { prepareNativeClone, prepareNativeInpaint, samplePixelColor } from "../retouch.js"
-import { resizeBox, rotateBox, snapBox } from "../tools.js"
+import { pageShiftLimits, resizeBox, rotateBox, snapBox } from "../tools.js"
 import { resizeGroup } from "../selection.js"
 
 const zoomSteps = [.25, .5, .75, 1, 1.25, 1.5, 2, 3, 4]
@@ -37,6 +37,13 @@ export function setupGestures({
   render,
   projectBusy,
   changePage,
+  // Leaving fit re-labels the toolbar toggle. The owner of that button redraws its label span,
+  // because replacing the button's text here would drop the span (and its icon) that every later
+  // fit/undo redraw expects.
+  syncFitLabel = () => {},
+  // Puts a snapshot's box group back after a cancelled gesture; the owner of the selection set
+  // rebuilds it from the ids the snapshot recorded.
+  restoreSelection = () => {},
   readPreferences = () => ({}),
 }) {
   let gesture
@@ -67,7 +74,10 @@ export function setupGestures({
     clearGuides()
     for (const guide of guides) {
       const line = document.createElement("div")
-      line.className = "snap-guide " + guide.axis
+      // The stylesheet sizes a guide by its axis attribute, so the attribute and the class travel
+      // together or the line is painted as a 0x0 box.
+      line.className = "snap-guide"
+      line.dataset.axis = guide.axis
       if (guide.axis === "x") line.style.left = guide.pos * 100 + "%"
       else line.style.top = guide.pos * 100 + "%"
       overlays.append(line)
@@ -128,7 +138,7 @@ export function setupGestures({
     const focus = point(anchor)
     state.zoom = next
     state.fit = false
-    byId("fit-page").textContent = "Kích thước gốc"
+    syncFitLabel()
     renderCanvas()
     restoreAnchor(focus, anchor)
   }
@@ -172,6 +182,9 @@ export function setupGestures({
 
   stage.addEventListener("pointerdown", async (event) => {
     if (projectBusy()) return
+    // One pointer owns the canvas at a time: a second finger or button starting over the active
+    // gesture would orphan it, leaving its edit in the model with no history entry.
+    if (gesture) return
     const page = selectedPage()
     if (!page) return
     const tool = byId("cleanup-tool").value
@@ -286,8 +299,11 @@ export function setupGestures({
         status("Giữ Alt + bấm vào vùng nền mẫu trước khi dùng cọ sao chép.", true)
         return
       }
+      const painting = paintTarget(page, state.layerId)
       if (!canPaint(page, state.layerId)) {
-        status(t("status.retouch.noLayer"), true)
+        // A locked layer and a full stack look the same to the gesture; the reason tells the user
+        // which fix applies (open the lock, or free a layer).
+        status(t(painting.reason === "locked" ? "status.retouch.layerLocked" : "status.retouch.noLayer"), true)
         return
       }
       stage.setPointerCapture(event.pointerId)
@@ -355,7 +371,7 @@ export function setupGestures({
         handle: handleEl.dataset.handle,
         origin,
         start: { x: box.x, y: box.y, w: box.w, h: box.h },
-        starts: new Map(group.map((item) => [item.id, { x: item.x, y: item.y, w: item.w, h: item.h }])),
+        starts: new Map(group.map((item) => [item.id, { x: item.x, y: item.y, w: item.w, h: item.h, rotation: item.rotation ?? 0 }])),
         boxes: new Map(group.map((item) => [item.id, item])),
         before,
       }
@@ -421,7 +437,9 @@ export function setupGestures({
     }
 
     const draft = document.createElement("div")
-    draft.className = "outline draft"
+    // The stylesheet draws the rubber band through .draft-rect (dashed accent with a wash); the
+    // box outline class would turn it into a plain solid frame with a move cursor.
+    draft.className = "draft-rect"
     overlays.append(draft)
     gesture = { kind: "draft", pointer: event.pointerId, origin, draft, cleanupBox: tool === "region" ? box : null, before }
   })
@@ -467,7 +485,7 @@ export function setupGestures({
         { x: cursor.x - gesture.origin.x, y: cursor.y - gesture.origin.y },
         { rotation: gesture.box.rotation ?? 0, aspect },
       )
-      for (const [id, rect] of resizeGroup(gesture.starts, gesture.box.id, next)) {
+      for (const [id, rect] of resizeGroup(gesture.starts, gesture.box.id, next, { aspect })) {
         const item = gesture.boxes.get(id)
         Object.assign(item, rect)
         const outline = overlays.querySelector(`[data-box="${id}"]`)
@@ -481,14 +499,17 @@ export function setupGestures({
       if (!page) return
       let dx = cursor.x - gesture.origin.x
       let dy = cursor.y - gesture.origin.y
-      // Clamp dx/dy so all moving boxes stay within [0, 1].
+      // Clamp dx/dy so every moving box stays on the page. The limit comes from the box the user
+      // sees, so a turned box may follow the pointer as far as its visible edge allows.
+      const aspect = pageCanvas.width / Math.max(1, pageCanvas.height)
       let minDx = -Infinity, maxDx = Infinity, minDy = -Infinity, maxDy = Infinity
       for (const item of gesture.moveBoxes) {
         const st = gesture.starts.get(item.id)
-        minDx = Math.max(minDx, -st.x)
-        maxDx = Math.min(maxDx, 1 - item.w - st.x)
-        minDy = Math.max(minDy, -st.y)
-        maxDy = Math.min(maxDy, 1 - item.h - st.y)
+        const limits = pageShiftLimits({ x: st.x, y: st.y, w: item.w, h: item.h }, { rotation: item.rotation, aspect })
+        minDx = Math.max(minDx, limits.minDx)
+        maxDx = Math.min(maxDx, limits.maxDx)
+        minDy = Math.max(minDy, limits.minDy)
+        maxDy = Math.min(maxDy, limits.maxDy)
       }
       dx = clamp(dx, minDx, maxDx)
       dy = clamp(dy, minDy, maxDy)
@@ -512,6 +533,8 @@ export function setupGestures({
       if (Math.abs(dx) > 1e-6 || Math.abs(dy) > 1e-6) gesture.moved = true
       for (const item of gesture.moveBoxes) {
         const st = gesture.starts.get(item.id)
+        // The frame clamp also clears rounding dust at the page edge, which the project validator
+        // would otherwise read as a negative position.
         item.x = clamp(st.x + dx, 0, Math.max(0, 1 - item.w))
         item.y = clamp(st.y + dy, 0, Math.max(0, 1 - item.h))
         const outline = overlays.querySelector(`[data-box="${item.id}"]`)
@@ -617,21 +640,35 @@ export function setupGestures({
     }
   })
 
-  stage.addEventListener("pointercancel", (event) => {
-    if (gesture?.pointer !== event.pointerId) return
+  // A gesture that cannot finish normally is rolled back to the state it started from, so no
+  // half-dragged box is left behind without a history entry. The same rollback serves a pointer
+  // cancel, a lost pointer capture and the window losing focus mid-drag.
+  function cancelGesture(event) {
+    if (!gesture) return false
+    // A pointer event only cancels the gesture its own pointer owns; the window blur has no
+    // pointer and cancels whatever is in progress.
+    if (event !== undefined && gesture.pointer !== event.pointerId) return false
     const cancelled = gesture
     gesture = undefined
     clearGuides()
     if (cancelled.kind === "pan") {
       stage.classList.remove("dragging-pan")
-      return
+      return true
     }
     if (cancelled.before) {
-      const { settings, ...editor } = cancelled.before
+      const { settings, selectedBoxIds, ...editor } = cancelled.before
       Object.assign(state, editor)
+      restoreSelection?.(selectedBoxIds)
     }
     render()
-  })
+    return true
+  }
+
+  stage.addEventListener("pointercancel", cancelGesture)
+  // Without this a pointerup lost to a window switch, a dialog or a removed element left the
+  // gesture open forever, and undo, redo, autosave and close kept refusing "while dragging".
+  stage.addEventListener("lostpointercapture", cancelGesture)
+  globalThis.window?.addEventListener?.("blur", () => { cancelGesture() })
 
   stage.addEventListener("keydown", (event) => {
     if (event.target !== stage) return
@@ -643,6 +680,10 @@ export function setupGestures({
       state.placing = false
       renderCanvas()
     } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      // The canvas walks pages with the horizontal arrows only while nothing is selected: a
+      // selected box keeps them for nudging (the document shortcut), the way the up and down
+      // arrows already do, instead of leaving the page and dropping the selection.
+      if (selectedBox()) return
       const rtl = byId("direction").value === "rtl"
       changePage((event.key === "ArrowLeft") === rtl ? 1 : -1)
       event.preventDefault()
@@ -700,6 +741,8 @@ export function setupGestures({
         pendingPaint = undefined
       }
     },
+    // Escape during a mouse or pen drag: the box returns to where the drag started.
+    cancelGesture,
     abortGesture() {
       if (!gesture) return null
       const before = gesture.before ?? null

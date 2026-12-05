@@ -37,7 +37,7 @@ class ProjectFiles {
       const selection = await this.dialog.showOpenDialog(this.window(), {
         filters: [{ name: "Nixio", extensions: ["khungthoai"] }], properties: ["openFile"],
       })
-      if (selection.canceled) return null
+      if (selection.canceled || !selection.filePaths?.[0]) return null
       file = selection.filePaths[0]
     }
     const { result: info } = await this.worker.call("fileOpen", { path: file })
@@ -68,6 +68,7 @@ class ProjectFiles {
   async begin(mode, name, projectId = this.activeId, expectedSize) {
     if (!validId(projectId)) throw new Error("Mã dự án không hợp lệ.")
     const update = mode === "update-backup"
+    const archive = mode === "zip" || mode === "profile-zip"
     if (update && (projectId !== this.activeId || !Number.isSafeInteger(expectedSize) || expectedSize < 16 ||
         [...this.writers.values()].some((item) => item.mode === mode))) throw new Error("updateBackupFailed")
     const title = String(name || "Nixio").replace(/\.khungthoai$/i, "")
@@ -75,13 +76,14 @@ class ProjectFiles {
     if (!file) {
       const selection = await this.dialog.showSaveDialog(this.window(), {
         defaultPath: mode === "project" && this.projectPath ? this.projectPath : path.basename(String(name || "nixio.khungthoai")),
-        filters: [{ name: mode === "zip" ? "ZIP PNG" : "Nixio", extensions: [mode === "zip" ? "zip" : "khungthoai"] }],
+        filters: [{ name: mode === "zip" ? "ZIP PNG" : archive ? "ZIP" : "Nixio", extensions: [archive ? "zip" : "khungthoai"] }],
       })
-      if (selection.canceled) return null
+      if (selection.canceled || !selection.filePath) return null
       file = selection.filePath
     }
     const target = update ? file + ".pending" : file
-    const { result } = await this.worker.call(mode === "zip" ? "zipBegin" : "fileBegin", { path: target, backup: mode === "project" })
+    const operation = mode === "profile-zip" ? "zipProfileBegin" : archive ? "zipBegin" : "fileBegin"
+    const { result } = await this.worker.call(operation, { path: target, backup: mode === "project" })
     const id = randomUUID()
     this.writers.set(id, {
       nativeId: result.id, file, mode, projectId, title,
@@ -93,6 +95,7 @@ class ProjectFiles {
   async write(id, operation, options, data) {
     const item = this.writers.get(id)
     if (!item) throw new Error("Phiên ghi tệp đã kết thúc.")
+    if (item.mode === "profile-zip") return this.writeProfileZip(id, item, operation, options, data)
     const allowed = item.mode === "zip" ? ["zipPage", "fileCommit", "fileCancel"] : ["fileAppend", "fileCommit", "fileCancel"]
     if (!allowed.includes(operation)) throw new Error("Thao tác ghi tệp không hợp lệ.")
     if (item.mode === "update-backup") return this.writeUpdateBackup(id, item, operation, data)
@@ -101,15 +104,39 @@ class ProjectFiles {
       data = response.data
       operation = "zipAppend"
     }
-    const response = await this.worker.call(operation, { ...options, id: item.nativeId }, data)
-    if (operation === "fileCommit" || operation === "fileCancel") {
-      this.writers.delete(id)
-      if (operation === "fileCommit" && item.mode === "project") this.projectPath = item.file
-      if (operation === "fileCommit" && item.mode !== "zip") {
+    const closing = operation === "fileCommit" || operation === "fileCancel"
+    let response
+    try {
+      response = await this.worker.call(operation, { ...options, id: item.nativeId }, data)
+    } finally {
+      // The worker drops the native transfer before Commit finishes, so a failed commit must not
+      // leave a dead handle behind in the writer map.
+      if (closing) this.writers.delete(id)
+    }
+    if (operation === "fileCommit") {
+      if (item.mode === "project") this.projectPath = item.file
+      if (item.mode !== "zip") {
         await this.catalog.committed(item.projectId, item.title, item.mode === "project" ? item.file : null)
       }
     }
     return response.result
+  }
+
+  async writeProfileZip(id, item, operation, options, data) {
+    if (item.writing || !["zipProfileEntry", "fileCommit", "fileCancel"].includes(operation)) throw new Error("PROFILE_ZIP_FAILED")
+    item.writing = true
+    try {
+      const entry = operation === "zipProfileEntry"
+      const { result } = await this.worker.call(
+        operation, { id: item.nativeId, ...(entry && { name: options?.name }) }, entry ? data : undefined,
+      )
+      return result
+    } catch {
+      throw new Error("PROFILE_ZIP_FAILED")
+    } finally {
+      item.writing = false
+      if (operation !== "zipProfileEntry") this.writers.delete(id)
+    }
   }
 
   async writeUpdateBackup(id, item, operation, data) {
@@ -168,15 +195,24 @@ class ProjectFiles {
     if (!validId(id)) throw new Error("Mã dự án không hợp lệ.")
     this.activeId = id
     this.updateBackup = null
-    const metadata = await this.catalog.metadata(id)
-    this.projectPath = this.candidates.get(candidate) ?? metadata.path
+    const candidatePath = this.candidates.get(candidate)
     this.candidates.delete(candidate)
+    const metadata = await this.catalog.metadata(id)
+    // A second activation can overtake the catalog read; only the latest active project may update projectPath.
+    if (this.activeId !== id) return
+    this.projectPath = candidatePath ?? metadata.path
   }
 
   async cancelAll() {
-    for (const id of [...this.writers.keys()]) {
-      await this.write(id, "fileCancel").catch(() => {})
-      this.writers.delete(id)
+    for (const [id, item] of [...this.writers]) {
+      if (item.mode === "profile-zip") {
+        // The worker serializes this behind any pending entry while the renderer loses its handle.
+        this.writers.delete(id)
+        await this.worker.call("fileCancel", { id: item.nativeId }).catch(() => {})
+      } else {
+        await this.write(id, "fileCancel").catch(() => {})
+        this.writers.delete(id)
+      }
     }
     for (const id of [...this.readers.keys()]) await this.cancelRead(id).catch(() => {})
     this.candidates.clear()

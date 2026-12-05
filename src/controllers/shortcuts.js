@@ -32,6 +32,7 @@ export function setupShortcuts({
   recordNudge,
   recordResize,
   recordRotate,
+  restoreSelection,
   pageSelection,
 }) {
   let pending = null
@@ -65,8 +66,9 @@ export function setupShortcuts({
     const { before, timer } = pending
     clearTimeout(timer)
     pending = null
-    const { settings, ...editor } = before
+    const { settings, selectedBoxIds, ...editor } = before
     Object.assign(state, editor)
+    restoreSelection?.(selectedBoxIds)
     renderCanvas()
     syncGeometry?.()
     announce("Đã huỷ thao tác khung bằng phím.")
@@ -149,6 +151,11 @@ export function setupShortcuts({
       event.preventDefault()
       return
     }
+    // The same key abandons a mouse or pen drag that is still in progress.
+    if (event.key === "Escape" && gestures.cancelGesture?.()) {
+      event.preventDefault()
+      return
+    }
     // Escape drops the additive page selection wherever focus sits; dialogs and text fields keep
     // their own Escape behaviour through the guards above.
     if (event.key === "Escape" && pageSelection?.count() > 0) {
@@ -217,7 +224,10 @@ export function setupShortcuts({
       syncGeometry?.()
       return
     }
-    if (arrowKeys.includes(event.key) && event.target !== stage) {
+    // The arrows nudge the selection wherever focus sits. On the canvas itself they only change
+    // pages while nothing is selected (the stage's own handler), so a box that was just drawn or
+    // clicked keeps its keyboard geometry.
+    if (arrowKeys.includes(event.key)) {
       const context = geometryContext()
       if (!context || projectBusy()) return
       event.preventDefault()
@@ -228,6 +238,7 @@ export function setupShortcuts({
         dx: delta.x,
         dy: delta.y,
         snap: !event.altKey,
+        aspect: pageCanvas.width / Math.max(1, pageCanvas.height),
       }))
       renderCanvas()
       syncGeometry?.()

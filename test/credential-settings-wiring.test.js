@@ -550,7 +550,12 @@ test("a glossary edit re-sends only the boxes that cite the term", async (t) => 
   harness.byId("translation-glossary").value = "先生 = thầy"
   await harness.byId("translate-boxes").onclick()
   assert.equal(harness.requests.length, 2, "a new term reaches the line that mentions it")
-  assert.deepEqual(sentTexts(harness.requests[1]), ["Dịch おはよう、先生"])
+  // The box shows its first translation ("Dịch …"), but the line sent again is the Japanese one
+  // it was translated from. Sending the translation on screen asked for a translation of the
+  // translation.
+  assert.equal(harness.page.boxes[0].text, "Dịch おはよう、先生")
+  assert.deepEqual(sentTexts(harness.requests[1]), ["おはよう、先生"])
+  assert.equal(harness.page.boxes[0].translationStamp.source, "おはよう、先生")
 
   await harness.byId("translate-boxes").onclick()
   assert.equal(harness.requests.length, 2, "the citing box converges with the new glossary")

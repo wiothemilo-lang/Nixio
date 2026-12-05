@@ -9,6 +9,7 @@ import {
   boxStyleSignature,
   createTranslationMemoryStore,
   normalizeSourceText,
+  sourceTextOf,
   translationMemoryEntryLimit,
   translationMemoryScope,
 } from "../translation-memory.js"
@@ -26,8 +27,11 @@ import { groupDialogue } from "../io.js"
 import { createCredentialSettings } from "../credential-settings.js"
 import { PROVIDER_BRIDGE_CODES, providerCredentialsInMain } from "../provider-bridge.js"
 import { translate } from "../i18n.js"
+import { setupAiProviders } from "./ai-providers.js"
 
 const llmStorageKey = "khung-thoai-llm-config"
+const providerIds = ["gemini", "openai", "anthropic", "chatgpt"]
+const providerFieldIds = { gemini: "gemini-fields", openai: "openai-fields", anthropic: "anthropic-fields", chatgpt: "chatgpt-fields" }
 const llmPresets = {
   ollama: { baseUrl: "http://localhost:11434/v1", model: "qwen2.5:7b" },
   lmstudio: { baseUrl: "http://localhost:1234/v1", model: "" },
@@ -65,11 +69,24 @@ export function setupTranslation({
     try {
       const saved = JSON.parse(localStorage.getItem(llmStorageKey) || "null")
       if (!saved || typeof saved !== "object") return
-      if (saved.provider === "openai" || saved.provider === "gemini") {
+      if (providerIds.includes(saved.provider)) {
         byId("translation-provider").value = saved.provider
       }
       if (typeof saved.baseUrl === "string" && saved.baseUrl) byId("llm-base-url").value = saved.baseUrl
       if (typeof saved.llmModel === "string") byId("llm-model").value = saved.llmModel
+      if (typeof saved.anthropicModel === "string" && saved.anthropicModel) byId("anthropic-model").value = saved.anthropicModel
+      // The ChatGPT list is per account and arrives later; keep the saved choice until it does.
+      if (typeof saved.chatgptModel === "string" && saved.chatgptModel) {
+        const select = byId("chatgpt-model")
+        select.dataset.saved = saved.chatgptModel
+        if (![...select.options].some((option) => option.value === saved.chatgptModel)) {
+          const option = document.createElement("option")
+          option.value = saved.chatgptModel
+          option.textContent = saved.chatgptModel
+          select.append(option)
+        }
+        select.value = saved.chatgptModel
+      }
     } catch {
       // Ignore storage access errors in private browsing.
     }
@@ -100,13 +117,20 @@ export function setupTranslation({
       provider: byId("translation-provider").value,
       baseUrl: byId("llm-base-url").value.trim(),
       llmModel: byId("llm-model").value.trim(),
+      // Only written once chosen, so a record from an older version round-trips unchanged.
+      ...(byId("anthropic-model").value && { anthropicModel: byId("anthropic-model").value }),
+      ...(byId("chatgpt-model").value && { chatgptModel: byId("chatgpt-model").value }),
     })
   }
 
+  function selectedProvider() {
+    const value = byId("translation-provider").value
+    return providerIds.includes(value) ? value : "gemini"
+  }
+
   function syncProviderFields() {
-    const isOpenAi = byId("translation-provider").value === "openai"
-    byId("gemini-fields").hidden = isOpenAi
-    byId("openai-fields").hidden = !isOpenAi
+    const provider = selectedProvider()
+    for (const [id, fields] of Object.entries(providerFieldIds)) byId(fields).hidden = id !== provider
   }
 
   // --- Credential vault (Nixio #60) ------------------------------------------------------------
@@ -118,13 +142,15 @@ export function setupTranslation({
   const credentials = createCredentialSettings()
   // The vault controls need the three credential channels, which only the desktop preload exposes.
   const vaultOwnsKeys = credentials.available
-  const credentialInputIds = { gemini: "gemini-key", openai: "llm-key" }
-  const credentialStatusIds = { gemini: "gemini-key-status", openai: "llm-key-status" }
-  const credentialRemoveIds = { gemini: "gemini-key-remove", openai: "llm-key-remove" }
+  const credentialInputIds = { gemini: "gemini-key", openai: "llm-key", anthropic: "anthropic-key" }
+  const credentialStatusIds = { gemini: "gemini-key-status", openai: "llm-key-status", anthropic: "anthropic-key-status" }
+  const credentialRemoveIds = { gemini: "gemini-key-remove", openai: "llm-key-remove", anthropic: "anthropic-key-remove" }
   let boundScopeKey = null
 
+  // ChatGPT has no key to bind: its sign-in lives in main, so it has no credential scope here.
   function credentialProvider() {
-    return byId("translation-provider").value === "openai" ? "openai" : "gemini"
+    const provider = selectedProvider()
+    return Object.hasOwn(credentialInputIds, provider) ? provider : null
   }
 
   // Gemini has one fixed destination, so its key is bound to the provider alone; an OpenAI-compatible
@@ -145,9 +171,10 @@ export function setupTranslation({
   }
 
   function renderCredentialStatus(outcome) {
-    const provider = outcome?.provider === "openai" || outcome?.provider === "gemini"
+    const provider = Object.hasOwn(credentialStatusIds, outcome?.provider ?? "")
       ? outcome.provider
       : credentialProvider()
+    if (!provider) return
     const element = byId(credentialStatusIds[provider])
     element.textContent = outcome?.message || ""
     element.dataset.error = outcome?.ok === false ? "true" : "false"
@@ -177,6 +204,11 @@ export function setupTranslation({
   }
 
   function bindCredentialScope(provider = credentialProvider(), { refresh = true } = {}) {
+    if (!provider) {
+      clearCredentialInputs()
+      boundScopeKey = null
+      return { ok: false }
+    }
     const applied = credentials.setScope(provider, scopeEndpoint(provider))
     const scopeKey = applied.ok ? applied.scopeKey : null
     if (scopeKey !== boundScopeKey) {
@@ -210,20 +242,30 @@ export function setupTranslation({
   }
 
   function syncCredentialControls() {
-    for (const id of ["gemini-key-actions", "llm-key-actions"]) byId(id).hidden = !vaultOwnsKeys
+    for (const id of ["gemini-key-actions", "llm-key-actions", "anthropic-key-actions"]) byId(id).hidden = !vaultOwnsKeys
     for (const id of Object.values(credentialRemoveIds)) byId(id).disabled = true
   }
 
+  const aiProviders = setupAiProviders({ byId, t, onChange: () => onSettingsChange?.() })
+
   loadStoredLlmConfig()
   syncProviderFields()
+  if (selectedProvider() === "chatgpt") void aiProviders.refreshChatGpt()
   syncCredentialControls()
   bindCredentialScope()
 
   byId("translation-provider").onchange = () => {
     syncProviderFields()
+    if (selectedProvider() === "chatgpt") void aiProviders.refreshChatGpt()
     bindCredentialScope()
     saveStoredLlmConfig()
     onSettingsChange?.()
+  }
+  for (const id of ["anthropic-model", "chatgpt-model"]) {
+    byId(id).onchange = () => {
+      saveStoredLlmConfig()
+      onSettingsChange?.()
+    }
   }
   byId("llm-preset").onchange = () => {
     const preset = llmPresets[byId("llm-preset").value]
@@ -255,6 +297,8 @@ export function setupTranslation({
       model: byId("gemini-model").value,
       baseUrl: byId("llm-base-url").value.trim(),
       llmModel: byId("llm-model").value.trim(),
+      anthropicModel: byId("anthropic-model").value,
+      chatgptModel: byId("chatgpt-model").value,
       source: byId("source-language").value,
       target: byId("target-language").value,
       notes: byId("translation-notes").value.trim(),
@@ -321,6 +365,12 @@ export function setupTranslation({
     checkpoint(undefined, { label: `Dùng bộ nhớ dịch cho trang ${page.name}`, kind: "translate" })
     const accepted = memory.accept(plan.suggestions, { scope: memoryScope(), page: page.name })
     const applied = memory.apply(plan.suggestions)
+    // A box that took a remembered translation is stamped like one the provider answered: the
+    // next run then knows which line this text came from instead of treating it as a new source.
+    const settings = readTranslationSettings()
+    for (const suggestion of plan.suggestions) {
+      if (suggestion.box) recordBoxTranslation(suggestion.box, { source: suggestion.source, settings, page })
+    }
     status(`Đã dùng ${applied} bản từ bộ nhớ dịch cho trang ${page.name} và duyệt ${accepted.length} cặp.`)
     render()
   }
@@ -418,7 +468,9 @@ export function setupTranslation({
         translationController.signal.throwIfAborted()
         if (lines.length) {
           // A whole-page pass rewrites every box it places, so each one is stamped with the input it
-          // came from and a later box job knows it does not have to send it again.
+          // came from and a later box job knows it does not have to send it again. Lines this pass
+          // could not place join the ones other features left on the page (OCR overlaps, an earlier
+          // script alignment) instead of replacing them.
           placed += applyTranslation(page, lines, (box, line) =>
             recordBoxTranslation(box, { source: line.source, settings, page }))
           skipped += page.unplaced.length
@@ -437,9 +489,9 @@ export function setupTranslation({
                 text: text.slice(0, 240),
               })),
           ].slice(-8)
-        } else {
-          page.unplaced = []
         }
+        // A pass that read no lines says nothing about lines another feature left unplaced, so
+        // those stay on the page.
         page.translationContext = { signature, lines: context }
         page.translationJob = { kind, signature, state: "done" }
         completed++
@@ -509,7 +561,9 @@ export function setupTranslation({
     // are read before anything writes to a box. An approved pair is applied without a provider call
     // and only the boxes the memory cannot answer are sent.
     const scope = translationMemoryScope(settings)
-    const sources = new Map(boxes.map((box) => [box.id, normalizeSourceText(box.text)]))
+    // A box that already shows a translation is re-translated from the line its stamp records,
+    // not from the translation on screen.
+    const sources = new Map(boxes.map((box) => [box.id, normalizeSourceText(sourceTextOf(box))]))
     const plan = memory.plan(boxes, { scope, page: page.name })
     const reused = memory.apply(plan.hits)
     for (const hit of plan.hits) {
@@ -523,7 +577,8 @@ export function setupTranslation({
       return { updated: 0, kept: Math.max(0, page.boxes.length - reused), reused }
     }
     const report = (message) => status(page.name + " · " + message)
-    const translated = await translateBoxesForProvider(settings.provider, page, plan.pending, {
+    const requestBoxes = plan.pending.map((box) => ({ id: box.id, text: sources.get(box.id) ?? "" }))
+    const translated = await translateBoxesForProvider(settings.provider, page, requestBoxes, {
       ...settings,
       notes: translationNotes(settings),
       context,

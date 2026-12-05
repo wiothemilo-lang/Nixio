@@ -111,7 +111,8 @@ try {
   await app.evaluate(({ dialog, session }, directory) => {
     globalThis.downloads = []
     dialog.showSaveDialog = async (_window, options) => ({
-      canceled: false, filePath: directory + "/" + (options.filters[0].extensions[0] === "zip" ? "chapter.zip" : "chapter.khungthoai"),
+      canceled: false,
+      filePath: directory + "/" + (options.filters[0].extensions[0] === "zip" ? options.defaultPath : "chapter.khungthoai"),
     })
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory + "/chapter.khungthoai"] })
     session.defaultSession.on("will-download", (_event, item) => {
@@ -127,7 +128,7 @@ try {
     ipcMain.removeHandler(channel)
     ipcMain.handle(channel, async (event, operation, options, ...args) => {
       const reply = await invoke(event, operation, options, ...args)
-      if (!reply.error) globalThis.nativeImageCalls.push({ operation, mode: options?.mode })
+      if (!reply.error) globalThis.nativeImageCalls.push({ operation, mode: options?.mode, action: options?.action })
       return reply
     })
   })
@@ -139,7 +140,7 @@ try {
   assert.equal(await page.locator("#preference-processingEngine").inputValue(), "auto")
   await page.locator("#close-settings").click()
   const capabilities = await page.evaluate(async () => (await window.khungThoaiDesktop.native("capabilities")).result)
-  for (const operation of ["bubbles", "spatial_filter", "tone", "wand", "mask_adjust"]) assert.ok(capabilities.operations.includes(operation))
+  for (const operation of ["bubbles", "spatial_filter", "scan_geometry", "tone", "wand", "mask_adjust", "webtoon"]) assert.ok(capabilities.operations.includes(operation))
   const filters = await page.evaluate(async () => {
     const native = window.khungThoaiDesktop.native
     const source = Uint8Array.of(40, 40, 40, 255, 200, 200, 200, 128)
@@ -182,6 +183,16 @@ try {
   const png = await readFile(path.join(root, "test/fixtures/comic/english.png"))
   await page.locator("#images").setInputFiles({ name: "01.png", mimeType: "image/png", buffer: png })
   await page.getByText("Đã thêm 1 ảnh.").waitFor()
+  const scanSize = () => page.locator("#page-canvas").evaluate(el => [el.width, el.height])
+  const beforeRotation = await scanSize()
+  await (await reveal("#open-scan-geometry")).click()
+  await page.locator("#scan-geometry-rotate").click()
+  await page.locator("#scan-geometry-apply").click()
+  await page.waitForFunction(() => document.getElementById("status").textContent.includes("Đã cập nhật hình học"))
+  assert.deepEqual(await scanSize(), [...beforeRotation].reverse())
+  assert.ok(await app.evaluate(() => globalThis.nativeImageCalls.some(call => call.operation === "scan_geometry")))
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+z" : "Control+z")
+  assert.deepEqual(await scanSize(), beforeRotation)
   await (await reveal("#open-page-tone")).click()
   await page.locator("#page-tone-gamma").fill("1.2")
   await page.locator("#page-tone-apply").click()
@@ -248,17 +259,28 @@ try {
   await page.getByText("Đã tạo tệp xuất.").waitFor()
   const output = await waitForArtifact(() => app.evaluate(() => globalThis.downloads[0]), "PNG download completion")
   assert.equal((await readFile(output)).subarray(0, 8).toString("hex"), "89504e470d0a1a0a")
-  await (await reveal("#export-all")).click()
-  await page.locator("#zip-dialog button[value=export]").click()
-  if (await page.locator("#preflight-dialog").isVisible()) await page.locator("#continue-export").click()
-  await page.getByText("Đã tạo tệp xuất.").waitFor()
-  const zipPath = await waitForArtifact(
-    () => app.evaluate(() => globalThis.downloads[1] ?? null),
-    "profile ZIP download",
-  )
-  assert.match(zipPath, /nixio-goc\.zip$/)
-  const zip = await JSZip.loadAsync(await readFile(zipPath))
-  assert.deepEqual(Object.keys(zip.files), ["01-01.png", "manifest.json"])
+  for (const [profile, name, signature] of [
+    ["goc", "01-01.png", "89504e470d0a1a0a"],
+    ["naver", "01-01.jpg", "ffd8ff"],
+  ]) {
+    await (await reveal("#export-all")).click()
+    await page.locator("#export-profile").selectOption(profile)
+    await page.locator("#zip-format").selectOption("profile")
+    await page.locator("#zip-dialog button[value=export]").click()
+    if (await page.locator("#preflight-dialog").isVisible()) await page.locator("#continue-export").click()
+    const zipPath = path.join(directory, `nixio-${profile}.zip`)
+    await waitForArtifact(() => stat(zipPath).catch(() => null), "native profile ZIP commit")
+    await page.getByText("Đã tạo tệp xuất.").waitFor()
+    const zip = await JSZip.loadAsync(await readFile(zipPath), { checkCRC32: true })
+    assert.deepEqual(Object.keys(zip.files), [name, "manifest.json"])
+    const bytes = await zip.file(name).async("nodebuffer")
+    assert.equal(bytes.subarray(0, signature.length / 2).toString("hex"), signature)
+    const manifest = JSON.parse(await zip.file("manifest.json").async("string"))
+    assert.equal(manifest.profile.id, profile)
+    assert.equal(manifest.sliceCount, 1)
+    assert.equal(manifest.slices[0].file, name)
+  }
+  assert.equal(await app.evaluate(() => globalThis.downloads.length), 1, "profile ZIPs must write through the save dialog")
   // The status line still names the previous heartbeat's save, so its text is only meaningful
   // together with a snapshot id that is newer than the one captured just before this edit.
   const beforeAutosave = await page.evaluate(async () => {
@@ -311,6 +333,37 @@ try {
   await (await reveal("#detect-bubbles")).click()
   await page.waitForFunction(() => document.getElementById("status").textContent.includes("tạo tự động 1 khung"))
   assert.ok(await app.evaluate(() => globalThis.nativeImageCalls.some(call => call.operation === "bubbles")))
+  // Exercise native C# Webtoon vertical stitch and smart slice through the real dialog UI.
+  await (await reveal("#open-webtoon")).click()
+  await page.locator("#webtoon-dialog[open]").waitFor()
+  await page.locator("#webtoon-stitch-from").fill("2")
+  await page.locator("#webtoon-stitch-to").fill("3")
+  await page.locator("#webtoon-stitch-run").click()
+  await page.waitForFunction(() => document.getElementById("page-count").textContent.trim() === "2 / 50")
+  assert.ok(await app.evaluate(() => globalThis.nativeImageCalls.some(call => call.operation === "webtoon" && call.action === "stream_finish")))
+  const tallStripPng = await page.evaluate(() => {
+    const canvas = document.createElement("canvas")
+    canvas.width = 120
+    canvas.height = 1500
+    const context = canvas.getContext("2d")
+    context.fillStyle = "#ffffff"
+    context.fillRect(0, 0, 120, 1500)
+    for (let y = 0; y < 1500; y += 8) {
+      if (y >= 680 && y < 780) continue
+      context.fillStyle = y % 16 === 0 ? "#202020" : "#b0b0b0"
+      context.fillRect(8, y, 104, 4)
+    }
+    return canvas.toDataURL("image/png").split(",")[1]
+  })
+  await page.locator("#images").setInputFiles({ name: "tall-webtoon.png", mimeType: "image/png", buffer: Buffer.from(tallStripPng, "base64") })
+  await page.waitForFunction(() => document.getElementById("page-count").textContent.trim() === "3 / 50")
+  await (await reveal('.page-name:has-text("tall-webtoon.png")')).click()
+  await (await reveal("#open-webtoon")).click()
+  await page.locator("#webtoon-dialog[open]").waitFor()
+  await page.locator("#webtoon-slice-height").fill("720")
+  await page.locator("#webtoon-slice-run").click()
+  await page.waitForFunction(() => document.getElementById("page-count").textContent.trim() === "4 / 50")
+  assert.ok(await app.evaluate(() => globalThis.nativeImageCalls.some(call => call.operation === "webtoon" && call.action === "encode_png")))
   assert.deepEqual(errors, [])
   await mkdir(path.join(root, "artifacts"), { recursive: true })
   await writeFile(path.join(root, "artifacts/desktop-smoke.json"), JSON.stringify({ platform: process.platform, packaged, passed: true }, null, 2))

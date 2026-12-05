@@ -28,3 +28,11 @@ test("preview and output draw the same panel geometry at different scales", () =
   assert.deepEqual(operations.slice(1), preview.slice(1))
   assert.equal(operations.filter(([name]) => name === "stroke").length, 3)
 })
+
+test("frame artwork covers the panel, and moving its focus never uncovers an edge", async () => {
+  const { comicArtworkRect, normalizeComicLayout } = await import("../src/comic-page.js")
+  const panel = { x: 20, y: 30, width: 100, height: 100, panX: 1, panY: 0, zoom: 2 }
+  const [x, y, width, height] = comicArtworkRect(panel, { width: 200, height: 100 })
+  assert.deepEqual([x, y, width, height], [-280, 30, 400, 200])
+  assert.throws(() => normalizeComicLayout({ width: 1200, height: 1800, panels: [{ ...panel, zoom: 0 }] }), /Invalid/)
+})

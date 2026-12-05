@@ -2,8 +2,8 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { readProject, writeProject } from "../src/project.js"
 import {
-  addLayer, addStroke, defaultLayers, moveLayer, pageLayers, renameLayer, setLayerHidden,
-  setLayerOpacity,
+  addLayer, addStroke, defaultLayers, layerLocked, moveLayer, pageLayers, renameLayer, setLayerHidden,
+  setLayerLocked, setLayerOpacity,
 } from "../src/layers.js"
 
 const headerSize = 15
@@ -104,6 +104,9 @@ test("a stroke that names a layer the file does not carry falls back to the impl
 test("a malformed layer stack cannot be saved and an unknown version is refused", async () => {
   for (const layers of [
     [{ id: "layer-cleanup", kind: "paint" }],
+    // An id names the kind it draws, so the two cannot disagree.
+    [{ id: "layer-cleanup", kind: "retouch" }],
+    [{ id: "layer-retouch", kind: "retouch", locked: "yes" }],
     [{ id: "layer-cleanup", kind: "cleanup" }, { id: "layer-cleanup", kind: "cleanup" }],
     [{ id: "layer-cleanup", kind: "cleanup", opacity: 1.5 }],
     [{ id: "layer-cleanup", kind: "cleanup", visible: "no" }],
@@ -135,4 +138,20 @@ test("hidden strokes survive a reload without dropping the stack", async () => {
   const opened = await readProject(writeProject(sampleProject(page)))
   assert.deepEqual(opened.pages[0].retouchStrokes[0].hidden, true)
   assert.deepEqual(pageLayers(opened.pages[0]).map(({ kind }) => kind), ["cleanup", "retouch", "text"])
+})
+
+test("a lock is written as an optional version 4 field and survives a reload", async () => {
+  const page = { retouchStrokes: [], layers: defaultLayers() }
+  setLayerLocked(page.layers[1], true)
+  const file = writeProject(sampleProject({ layers: page.layers, retouchStrokes: [] }))
+  const manifest = await manifestOf(file)
+  assert.equal(manifest.version, 4)
+  assert.deepEqual(manifest.pages[0].layers, [
+    { id: "layer-cleanup", kind: "cleanup" },
+    { id: "layer-retouch", kind: "retouch", locked: true },
+    { id: "layer-text", kind: "text" },
+  ])
+  const opened = await readProject(file)
+  assert.equal(layerLocked(pageLayers(opened.pages[0])[1]), true)
+  assert.equal(layerLocked(pageLayers(opened.pages[0])[0]), false)
 })

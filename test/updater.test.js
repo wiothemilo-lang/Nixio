@@ -13,6 +13,7 @@ import {
   describeUpdateTarget,
   dismissUpdateVersion,
   formatBytes,
+  installCommandForAsset,
   isCoreAsset,
   isInstallerAsset,
   normalizeReleasePayload,
@@ -629,6 +630,17 @@ test("detectWebUpdateTarget and recommendUpdate pick the suitable package across
     { name: "nixio-1.4.4-linux-x64.tar.gz", size: 136 },
   ]
   const webResult = { ok: true, hasUpdate: true, latestVersion: "1.4.4", release: { assets: allAssets } }
+  const mobileRec = recommendUpdate(webResult, { navigator: mobileNav })
+  assert.equal(mobileRec.recommendedKind, null)
+  assert.equal(mobileRec.recommendedInstaller, null)
+  assert.deepEqual(mobileRec.matchingInstallers, allAssets)
+  const unknownMac = recommendUpdate(webResult, { navigator: macSafariNav })
+  assert.equal(unknownMac.recommendedInstaller, null)
+  assert.deepEqual(unknownMac.matchingInstallers, allAssets.slice(2, 4))
+  const armMac = recommendUpdate(webResult, { target: detectWebUpdateTarget(macSafariNav, macArmEntropy) })
+  assert.equal(armMac.recommendedInstaller.name, "Nixio-1.4.4-mac-arm64.dmg")
+  const intelMac = recommendUpdate(webResult, { target: detectWebUpdateTarget(macSafariNav, { architecture: "x86" }) })
+  assert.equal(intelMac.recommendedInstaller.name, "Nixio-1.4.4-mac-x64.dmg")
   const linuxWebRec = recommendUpdate(webResult, { navigator: linuxArchNav })
   assert.equal(linuxWebRec.recommendedKind, "installer")
   assert.equal(linuxWebRec.recommendedInstaller.name, "nixio-1.4.4-linux-x64.tar.gz")
@@ -663,6 +675,31 @@ test("detectWebUpdateTarget and recommendUpdate pick the suitable package across
   const rankFallback = rankInstallersForTarget(allAssets, null)
   assert.equal(rankFallback.matching.length, allAssets.length)
   assert.deepEqual(rankFallback.others, [])
+})
+
+test("Linux updater honors ARM client hints over a generic x86_64 user agent", () => {
+  const nav = { platform: "Linux x86_64", userAgent: "Mozilla/5.0 (X11; Linux x86_64)" }
+  const arm = { platform: "Linux", architecture: "arm", bitness: "64" }
+  const arm64Target = detectWebUpdateTarget(nav, arm)
+  const x64 = { name: "nixio-1.4.5-linux-x64.tar.gz" }
+  const arm64 = { name: "nixio-1.4.5-linux-arm64.tar.gz" }
+  const release = assets => ({ ok: true, hasUpdate: true, release: { assets } })
+
+  assert.equal(arm64Target.arch, "arm64")
+  assert.equal(recommendUpdate(release([x64, arm64]), { target: arm64Target }).recommendedInstaller, arm64)
+  const x64Only = recommendUpdate(release([x64]), { target: arm64Target })
+  assert.equal(x64Only.recommendedInstaller, null)
+  assert.deepEqual(x64Only.otherInstallers, [x64])
+
+  for (const hints of [{ ...arm, bitness: "32" }, { ...arm, bitness: "" }]) {
+    const unconfirmed = detectWebUpdateTarget(nav, hints)
+    assert.equal(unconfirmed.arch, null)
+    const manual = recommendUpdate(release([x64, arm64]), { target: unconfirmed })
+    assert.equal(manual.recommendedInstaller, null)
+    assert.deepEqual(manual.matchingInstallers, [x64, arm64])
+  }
+  assert.equal(detectWebUpdateTarget({ platform: "Linux aarch64", userAgent: "Linux" }).arch, "arm64")
+  assert.equal(detectWebUpdateTarget(nav, { ...arm, architecture: "x86" }).arch, "x64")
 })
 
 test("describeUpdateTarget, describeReleaseAsset, and parseReleaseNotesBlocks render safe localized output", () => {
@@ -701,4 +738,25 @@ test("describeUpdateTarget, describeReleaseAsset, and parseReleaseNotesBlocks re
   assert.equal(blocks[2].rows[0][1][0].type, "code")
   assert.equal(blocks[3].type, "list")
   assert.equal(blocks[3].items.length, 2)
+})
+
+test("installCommandForAsset returns safe Linux install commands and rejects unsafe or non-Linux names", () => {
+  assert.equal(
+    installCommandForAsset("nixio-1.4.4-1.x86_64.rpm"),
+    "sudo dnf upgrade ./nixio-1.4.4-1.x86_64.rpm",
+  )
+  assert.equal(
+    installCommandForAsset("nixio_1.4.4_amd64.deb"),
+    "sudo apt install ./nixio_1.4.4_amd64.deb",
+  )
+  assert.equal(
+    installCommandForAsset("nixio-1.4.4-linux-x64.tar.gz"),
+    "tar -xzf nixio-1.4.4-linux-x64.tar.gz",
+  )
+  assert.equal(installCommandForAsset("Nixio-1.4.4-win-x64-Setup.exe"), "")
+  assert.equal(installCommandForAsset("Nixio-1.4.4-mac-arm64.dmg"), "")
+  assert.equal(installCommandForAsset("Nixio-1.4.4-linux-x64-core-e45.5.0.nxupdate"), "")
+  assert.equal(installCommandForAsset("nixio-1.4.4.rpm; rm -rf /"), "")
+  assert.equal(installCommandForAsset("../nixio-1.4.4-1.x86_64.rpm"), "")
+  assert.equal(installCommandForAsset(""), "")
 })

@@ -9,12 +9,13 @@ const { checkForUpdates } = require("./updater.cjs")
 const { CheckThrottle } = require("./update-throttle.cjs")
 const { CoreUpdate, acknowledgeRecovery } = require("./core-update.cjs")
 const { UpdateDownload, detectDesktopTarget } = require("./update-download.cjs")
-const { coreAssetName, extension } = require("./core-package.cjs")
+const { coreAssetName } = require("./core-package.cjs")
 const { version } = require("../package.json")
 const { CredentialStore } = require("./credential-store.cjs")
 const { CREDENTIAL_CHANNELS, CredentialService, sanitizeCredentialError, trustedChannel } = require("./credential-ipc.cjs")
 const { PROVIDER_CHANNELS, ProviderTransport, providerChannel, sanitizeProviderError } = require("./provider-transport.cjs")
 const { MODEL_CONFIG_CHANNELS, ModelConfigStore, sanitizeModelConfigError } = require("./model-config.cjs")
+const { CHATGPT_CHANNELS, ChatGptAuth, sanitizeChatGptError } = require("./chatgpt-auth.cjs")
 
 const origin = "app://khung-thoai"
 const entry = origin + "/index.html"
@@ -147,10 +148,23 @@ function startApplication() {
   // accept a newly typed key and return status plus opaque handles.
   const credentialStore = new CredentialStore({ userData: app.getPath("userData"), safeStorage, platform: process.platform })
   const credentials = new CredentialService({ store: credentialStore })
+  // ChatGPT sign-in tokens use their own OS-protected directory, so the API-key channels can never
+  // name, list or remove them; the browser opener only ever receives the fixed authorize URL.
+  const chatgpt = new ChatGptAuth({
+    store: new CredentialStore({
+      userData: app.getPath("userData"),
+      safeStorage,
+      platform: process.platform,
+      directoryName: "oauth-sessions",
+      maxSecretLength: 32 * 1024,
+    }),
+    openExternal: (url) => shell.openExternal(url),
+  })
   // Provider traffic is built in main from a provider name and an operation, so a selected-provider
   // call is never a generic privileged fetch. Frames reach only the window that opened the stream.
   providerTransport = new ProviderTransport({
     credentials: credentialStore,
+    chatgpt,
     emit: (senderKey, payload) => {
       const id = Number(senderKey.slice(1))
       const contents = Number.isInteger(id) ? webContents.fromId(id) : null
@@ -164,6 +178,15 @@ function startApplication() {
   handle(CREDENTIAL_CHANNELS.status, (provider, endpoint) => credentials.status(provider, endpoint), sanitizeCredentialError)
   handle(CREDENTIAL_CHANNELS.save, (provider, endpoint, secret) => credentials.save(provider, endpoint, secret), sanitizeCredentialError)
   handle(CREDENTIAL_CHANNELS.remove, (provider, endpoint) => credentials.remove(provider, endpoint), sanitizeCredentialError)
+  handle(CHATGPT_CHANNELS.status, () => chatgpt.status(), sanitizeChatGptError)
+  handle(CHATGPT_CHANNELS.signIn, () => chatgpt.signIn(), sanitizeChatGptError)
+  handle(CHATGPT_CHANNELS.cancel, () => chatgpt.cancel(), sanitizeChatGptError)
+  handle(CHATGPT_CHANNELS.signOut, () => {
+    const result = chatgpt.signOut()
+    providerTransport.cancelProvider("chatgpt")
+    return result
+  }, sanitizeChatGptError)
+  handle(CHATGPT_CHANNELS.models, () => chatgpt.models(), sanitizeChatGptError)
   const provider = (channel, action) => ipcMain.handle(channel, providerChannel(trusted, action, sanitizeProviderError))
   provider(PROVIDER_CHANNELS.request, (senderKey, request) => providerTransport.execute(senderKey, request))
   provider(PROVIDER_CHANNELS.stream, (senderKey, request) => providerTransport.stream(senderKey, request))
@@ -171,7 +194,7 @@ function startApplication() {
   provider(PROVIDER_CHANNELS.cancel, (senderKey, target) => providerTransport.cancel(senderKey, target))
   handle("khung-thoai:redraw-texture", (input) => imageWorker.available ? imageWorker.redraw(input) : undefined)
   handle("khung-thoai:native", (operation, options, data, taskId) => {
-    if (!["spatial_filter", "bubbles", "tone", "wand", "mask_adjust", "capabilities", "mask", "inpaint", "content_aware_cleanup", "seamless_clone", "clean_raw", "preprocess", "ocr", "png"].includes(operation)) throw new Error("Unknown renderer operation.")
+    if (!["scan_geometry", "spatial_filter", "bubbles", "tone", "wand", "mask_adjust", "capabilities", "mask", "inpaint", "content_aware_cleanup", "seamless_clone", "clean_raw", "preprocess", "ocr", "png", "webtoon"].includes(operation)) throw new Error("Unknown renderer operation.")
     if (["ocr", "preprocess", "png"].includes(operation) && taskId) return tasks.submit(taskId, operation, options, data)
     return imageWorker.call(operation, options, data)
   })
@@ -187,6 +210,9 @@ function startApplication() {
   handle("khung-thoai:project-begin", (mode, name, projectId, expectedSize) => {
     if (mode === "update-backup") {
       return projects.begin(mode, name, projectId, expectedSize).catch(() => { throw new Error("updateBackupFailed") })
+    }
+    if (mode === "profile-zip") {
+      return projects.begin(mode, name).catch(() => { throw new Error("PROFILE_ZIP_FAILED") })
     }
     if (!["autosave", "project", "zip"].includes(mode)) throw new Error("Invalid save mode.")
     return projects.begin(mode, name, projectId)
@@ -266,11 +292,9 @@ function startApplication() {
   const updateError = (error) => updateErrors.has(error?.message) ? error.message : "updateDownloadFailed"
   handle("khung-thoai:update-stage", (name) => updates.stage(name), updateError)
   handle("khung-thoai:update-cancel", () => updates.cancel(), updateError)
-  handle("khung-thoai:update-reveal", async (name, backupId) => {
-    if (typeof name !== "string" || name.endsWith(extension)) throw new Error("updateUnavailable")
-    if (!(await projects.updateBackupReady(backupId))) throw new Error("updateBackupFailed")
-    await updates.handoff(name, (file) => shell.showItemInFolder(file))
-  }, updateError)
+  handle("khung-thoai:update-reveal", (name, backupId) =>
+    updates.revealInstaller(name, backupId, (id) => projects.updateBackupReady(id),
+      (file) => shell.showItemInFolder(file)), updateError)
   let applying = false
   const restartForUpdate = async (backupId, prepare) => {
     if (!boot.manager || applying || boot.healthy) throw new Error("updateUnavailable")

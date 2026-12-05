@@ -335,3 +335,28 @@ test("a malformed QA decision cannot be saved", () => {
     /không hợp lệ/,
   )
 })
+
+test("editable comic panels keep bounded geometry and artwork bytes alongside normal page images", async () => {
+  const project = sampleProject()
+  const art = new File([Uint8Array.of(6, 7, 8)], "panel.png", { type: "image/png" })
+  project.pages[0].comicLayout = {
+    width: 1200, height: 1800,
+    panels: [{ x: 50, y: 100, width: 120, height: 140, panX: .25, panY: 1, zoom: 2, artwork: art }],
+  }
+  const file = writeProject(project)
+  const opened = await readProject(file)
+  const panel = opened.pages[0].comicLayout.panels[0]
+  assert.equal(panel.artwork.name, art.name)
+  assert.deepEqual(await panel.artwork.bytes(), await art.bytes())
+  assert.equal(panel.panX, .25)
+  assert.equal(panel.zoom, 2)
+  assert.deepEqual(await opened.pages[1].file.bytes(), await project.pages[1].file.bytes())
+  assert.deepEqual(await writeProject(opened).bytes(), await file.bytes())
+  await assert.rejects(readProject(await patchManifest(file, metadata => { metadata.version = 4 })), /không hợp lệ/)
+  await assert.rejects(readProject(await patchManifest(file, metadata => {
+    metadata.pages[0].comicLayout.panels[0].artwork.size = 9
+  })), /không hợp lệ/)
+  await assert.rejects(readProject(await patchManifest(file, metadata => {
+    metadata.pages[0].comicLayout.panels[0].x = 1199
+  })), /không hợp lệ/)
+})

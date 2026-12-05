@@ -1,5 +1,6 @@
 import { setupPersonalization } from "./controllers/personalization.js"
-import { drawComicPage } from "./comic-page.js"
+import { setupComicPage } from "./controllers/comic-page.js"
+import { setupScanGeometry } from "./controllers/scan-geometry.js"
 import { setupPageTone } from "./controllers/page-tone.js"
 import { normalizeEffort } from "./reasoning-effort.js"
 import { autoFitBox, clamp, drawPage, makeBox, scanSourceImage, textOverflows } from "./canvas.js"
@@ -63,6 +64,7 @@ import {
   describeUpdateTarget,
   dismissUpdateVersion,
   formatBytes,
+  installCommandForAsset,
   isCoreAsset,
   openExternalUrl,
   parseReleaseNotesBlocks,
@@ -232,6 +234,9 @@ function editorSnapshot() {
   return copyEditor({
     pages: state.pages, queue: state.queue, presets: state.presets,
     pageId: state.pageId, boxId: state.boxId,
+    // The group travels with the playhead, so undoing an action made inside a multi-selection
+    // restores that selection instead of collapsing it to its primary box.
+    selectedBoxIds: [...state.selectedBoxIds],
     styleGuide: state.styleGuide, fit: state.fit,
     defaultFont: state.defaultFont, templateId: state.templateId,
     // A triage decision is project data an action can change, so undoing "Áp gợi ý QA" has to put
@@ -288,11 +293,18 @@ function checkpoint(snapshot, meta) {
   return token
 }
 
-function syncSelectionAfterRestore() {
+function syncSelectionAfterRestore(selection = []) {
   const page = selectedPage()
   state.selectedBoxIds.clear()
   if (page && state.boxId && page.boxes.some((box) => box.id === state.boxId)) {
     state.selectedBoxIds.add(state.boxId)
+    // Only members that still exist on the page come back: an undone delete restores its boxes,
+    // while a selection recorded on another page leaves nothing to restore here.
+    if (selection.includes(state.boxId)) {
+      for (const box of page.boxes) {
+        if (selection.includes(box.id)) state.selectedBoxIds.add(box.id)
+      }
+    }
   } else {
     state.boxId = null
   }
@@ -310,12 +322,12 @@ function restoreHistory(direction) {
 // Undo, redo and a timeline jump all apply a snapshot through one path so selection, project
 // settings and asset release stay identical no matter how the playhead moved.
 function applyHistorySnapshot(snapshot) {
-  const { settings, qaReview: review, ...editor } = snapshot
+  const { settings, qaReview: review, selectedBoxIds, ...editor } = snapshot
   projects.changed()
   if (review) qaReview.replace(review)
   Object.assign(state, editor, { placing: false })
   updateFitLabel()
-  syncSelectionAfterRestore()
+  syncSelectionAfterRestore(selectedBoxIds)
   projectSettings.forEach((field) => { field.value = settings[field.id] })
   render()
   releaseUnusedImages()
@@ -686,8 +698,9 @@ function selectPage(page, { preserveSelection = false } = {}) {
   commitLiveFormCheckpoint()
   const aborted = gestures.abortGesture()
   if (aborted) {
-    const { settings, ...editor } = aborted
+    const { settings, selectedBoxIds, ...editor } = aborted
     Object.assign(state, editor)
+    syncSelectionAfterRestore(selectedBoxIds)
     updateFitLabel()
     page = state.pages.find((item) => item.id === page?.id)
   }
@@ -766,6 +779,7 @@ function movePage(index, delta) {
   if (projectBusy()) return
   const target = index + delta
   if (target < 0 || target >= state.pages.length) return
+  commitLiveFormCheckpoint()
   checkpoint(undefined, { label: `Đổi thứ tự trang ${state.pages[index].name}`, kind: "page" })
   const [page] = state.pages.splice(index, 1)
   state.pages.splice(target, 0, page)
@@ -777,11 +791,19 @@ function movePage(index, delta) {
 
 function removePage(index) {
   if (projectBusy()) return
+  commitLiveFormCheckpoint()
   checkpoint(undefined, { label: `Bỏ trang ${state.pages[index]?.name ?? ""}`, kind: "page" })
   const [page] = state.pages.splice(index, 1)
   if (!page) return
   if (page.id === state.pageId) selectPage(state.pages[Math.min(index, state.pages.length - 1)])
   else renderPages()
+  // The removed row took its buttons with it: the caret stays in the page list, on the page that
+  // took the removed one's place.
+  if (document.activeElement === document.body) {
+    const names = byId("pages").querySelectorAll(".page-name")
+    const target = names[Math.min(index, names.length - 1)] ?? byId("open-comic-page")
+    target?.focus?.()
+  }
   status(msg("status.page.removed", { name: page.name }))
 }
 
@@ -922,6 +944,8 @@ function syncToolControls() {
   if (byId("cleanup-sep-brush")) byId("cleanup-sep-brush").hidden = !hasVisibleBrushControls
   byId("clean-raw").disabled = projectBusy() || !page
   byId("open-page-tone").disabled = byId("clean-raw").disabled
+  byId("open-scan-geometry").disabled = byId("clean-raw").disabled
+  byId("edit-comic-panels").disabled = projectBusy() || !page?.comicLayout
   const cleanAllBtn = byId("clean-raw-all")
   if (cleanAllBtn) {
     // Write the label span, not the button: the icon stays and the label can collapse to icon-only.
@@ -950,7 +974,7 @@ function renderPages() {
   const current = selectedIndex()
   const count = state.pages.length
   const settings = translation.settings()
-  if (!state.importing && !state.openingProject) releaseUnusedImages()
+  if (!state.importing && !state.openingProject && !state.processingNative) releaseUnusedImages()
   byId("page-count").textContent = count + " / " + pageLimit
   byId("page-indicator").textContent = current === -1 ? "Chưa có trang" : `Trang ${current + 1} / ${count}`
   byId("prev-page").disabled = current <= 0
@@ -1348,8 +1372,12 @@ byId("apply-preset").onclick = () => {
 
 byId("delete-preset").onclick = () => {
   if (projectBusy() || !state.presets.length) return
-  checkpoint(undefined, { label: `Xóa mẫu dàn chữ "${state.presets[Number(byId("style-preset").value)]?.name ?? ""}"`, kind: "preset" })
-  state.presets.splice(Number(byId("style-preset").value), 1)
+  const raw = byId("style-preset").value
+  const index = raw === "" ? -1 : Number(raw)
+  if (!Number.isInteger(index) || index < 0 || index >= state.presets.length) return
+  commitLiveFormCheckpoint()
+  checkpoint(undefined, { label: `Xóa mẫu dàn chữ "${state.presets[index]?.name ?? ""}"`, kind: "preset" })
+  state.presets.splice(index, 1)
   saveGlobalPresets(state.presets)
   renderPresets()
 }
@@ -1421,21 +1449,16 @@ byId("cleanup-mode")?.addEventListener("change", () => {
 byId("undo-retouch").onclick = () => {
   const page = selectedPage()
   if (!page?.retouchStrokes?.length || projectBusy()) return
-  commitLiveFormCheckpoint()
-  checkpoint(undefined, { label: "Hoàn tác nét cọ gần nhất", kind: "retouch" })
-  page.retouchStrokes.pop()
-  render()
-  status(msg("status.retouch.undo"))
+  // A locked layer keeps its strokes, so "the last stroke" is the last one that may be removed.
+  if (layers.undoLastStroke(page)) status(msg("status.retouch.undo"))
+  else status(t("status.retouch.allLocked"), true)
 }
 
 byId("clear-retouch").onclick = () => {
   const page = selectedPage()
   if (!page?.retouchStrokes?.length || projectBusy()) return
-  commitLiveFormCheckpoint()
-  checkpoint(undefined, { label: `Xóa toàn bộ nét vẽ tay trang ${page.name}`, kind: "retouch" })
-  page.retouchStrokes = []
-  render()
-  status(msg("status.retouch.cleared"))
+  if (layers.clearStrokes(page)) status(msg("status.retouch.cleared"))
+  else status(t("status.retouch.allLocked"), true)
 }
 
 // The scan the page arrived with is kept before a cleaned copy replaces it, so the original is one
@@ -1468,15 +1491,24 @@ function restoreOriginalScan() {
 
 async function runCleanRawSingle(page, options = { strength: 0.7, denoise: true, sharpen: true }) {
   if (!page || projectBusy()) return
+  const projectId = state.projectId
+  const sourceImage = page.image
   commitLiveFormCheckpoint()
   state.processingNative = true
   renderPages()
   status(msg("status.raw.running"))
+  let decoded = null
   try {
     const { file, engine } = await cleanRawPageImage(page, options)
-    const decoded = await openImage(file)
+    if (state.projectId !== projectId || !state.pages.includes(page) || page.image !== sourceImage) return
+    decoded = await openImage(file)
+    if (state.projectId !== projectId || !state.pages.includes(page) || page.image !== sourceImage) {
+      releasePageImage(decoded)
+      return
+    }
     const token = checkpoint(undefined, { label: `Làm sạch raw trang ${page.name}`, kind: "raw-cleanup" })
     replaceScan(page, decoded)
+    decoded = null
     render()
     status(msg("status.raw.done", { engine: engine === "native-cs" ? "C#" : engine === "js-worker" ? "Web Worker" : "JS" }))
     notify({
@@ -1487,6 +1519,7 @@ async function runCleanRawSingle(page, options = { strength: 0.7, denoise: true,
       actions: [{ label: t("notify.action.undo"), onClick: () => undoCleanupAction(token) }],
     })
   } catch (error) {
+    if (decoded) releasePageImage(decoded)
     status(msg("status.raw.failed", { error: error.message }), true)
   } finally {
     state.processingNative = false
@@ -1500,23 +1533,33 @@ async function runCleanRawChapter(options = { strength: 0.7, denoise: true, shar
     return
   }
   if (!state.pages.length || projectBusy()) return
+  const projectId = state.projectId
+  const targets = [...state.pages]
   commitLiveFormCheckpoint()
   cleanRawController = new AbortController()
   state.processingNative = true
   renderPages()
-  const total = state.pages.length
+  const total = targets.length
   let cleaned = 0
   let engineLabel = "JS"
   let token = null
   let recorded = false
   try {
-    for (let i = 0; i < state.pages.length; i++) {
-      if (cleanRawController.signal.aborted) break
-      const page = state.pages[i]
+    for (let i = 0; i < targets.length; i++) {
+      if (cleanRawController.signal.aborted || state.projectId !== projectId) break
+      const page = targets[i]
+      if (!state.pages.includes(page)) continue
+      const sourceImage = page.image
       status(msg("status.raw.chapterRunning", { index: i + 1, total: total, name: page.name }))
       const { file, engine } = await cleanRawPageImage(page, options)
-      if (cleanRawController.signal.aborted) break
+      if (cleanRawController.signal.aborted || state.projectId !== projectId) break
+      if (!state.pages.includes(page) || page.image !== sourceImage) continue
       const decoded = await openImage(file)
+      if (cleanRawController.signal.aborted || state.projectId !== projectId || !state.pages.includes(page) || page.image !== sourceImage) {
+        releasePageImage(decoded)
+        if (cleanRawController.signal.aborted || state.projectId !== projectId) break
+        continue
+      }
       if (!recorded) {
         token = checkpoint(undefined, { label: `Làm sạch raw cả chương (${total} trang)`, kind: "raw-cleanup" })
         recorded = true
@@ -1633,22 +1676,38 @@ byId("webtoon-stitch-run")?.addEventListener("click", async () => {
   const startIdx = Math.min(from, to) - 1
   const endIdx = Math.max(from, to) - 1
   if (endIdx <= startIdx) return status(msg("status.webtoon.needPages"), true)
+  const projectId = state.projectId
+  const subset = state.pages.slice(startIdx, endIdx + 1)
   webtoonDialog?.close()
   commitLiveFormCheckpoint()
   state.processingNative = true
   renderPages()
   status(msg("status.webtoon.stitching", { from: startIdx + 1, to: endIdx + 1 }))
+  const decoded = []
   try {
     const { stitchPagesVertically } = await import("./webtoon.js")
-    const subset = state.pages.slice(startIdx, endIdx + 1)
     const files = await stitchPagesVertically(subset, { maxPages: pageLimit - (state.pages.length - subset.length) })
-    const decoded = []
+    const isCurrentRange = () => {
+      if (state.projectId !== projectId) return -1
+      const currentStart = state.pages.indexOf(subset[0])
+      if (currentStart < 0) return -1
+      return subset.every((item, offset) => state.pages[currentStart + offset] === item) ? currentStart : -1
+    }
+    if (isCurrentRange() < 0) return
     for (const file of files) decoded.push(await openImage(file))
+    const currentStart = isCurrentRange()
+    if (currentStart < 0 || state.pages.length - subset.length + decoded.length > pageLimit) {
+      decoded.splice(0).forEach(releasePageImage)
+      return
+    }
     checkpoint(undefined, { label: `Ghép dọc ${subset.length} trang`, kind: "page" })
-    state.pages.splice(startIdx, subset.length, ...decoded)
-    selectPage(decoded[0])
-    status(msg("status.webtoon.stitched", { pages: subset.length, strips: decoded.length }))
+    state.pages.splice(currentStart, subset.length, ...decoded)
+    const first = decoded[0]
+    decoded.length = 0
+    selectPage(first)
+    status(msg("status.webtoon.stitched", { pages: subset.length, strips: files.length }))
   } catch (error) {
+    decoded.splice(0).forEach(releasePageImage)
     status(msg("status.webtoon.stitchFailed", { error: error.message }), true)
   } finally {
     state.processingNative = false
@@ -1658,6 +1717,8 @@ byId("webtoon-stitch-run")?.addEventListener("click", async () => {
 byId("webtoon-slice-run")?.addEventListener("click", async () => {
   const page = selectedPage()
   if (!page || projectBusy()) return
+  const projectId = state.projectId
+  const sourceImage = page.image
   const profile = activeExportProfile()
   const targetHeight = clamp(
     Math.round(Number(byId("webtoon-slice-height")?.value) || profile.maxSliceHeight),
@@ -1669,24 +1730,32 @@ byId("webtoon-slice-run")?.addEventListener("click", async () => {
   state.processingNative = true
   renderPages()
   status(msg("status.webtoon.slicing", { name: page.name }))
+  const decoded = []
   try {
     const { smartSlicePageImage } = await import("./webtoon.js")
     const files = await smartSlicePageImage(page, { targetHeight, profile })
+    if (state.projectId !== projectId || page.image !== sourceImage || state.pages.indexOf(page) < 0) return
     if (!files.length) {
       status(msg("status.webtoon.sliceUnneeded"))
       return
     }
-    const idx = state.pages.indexOf(page)
     if (state.pages.length - 1 + files.length > pageLimit) {
       throw new Error(`Số mảnh cắt (${files.length}) sẽ vượt giới hạn ${pageLimit} trang. Hãy tăng chiều cao mục tiêu.`)
     }
-    const decoded = []
     for (const file of files) decoded.push(await openImage(file))
+    const idx = state.projectId === projectId && page.image === sourceImage ? state.pages.indexOf(page) : -1
+    if (idx < 0 || state.pages.length - 1 + decoded.length > pageLimit) {
+      decoded.splice(0).forEach(releasePageImage)
+      return
+    }
     checkpoint(undefined, { label: `Cắt thông minh trang ${page.name} thành ${decoded.length} trang`, kind: "page" })
     state.pages.splice(idx, 1, ...decoded)
-    selectPage(decoded[0])
-    status(msg("status.webtoon.sliced", { pages: decoded.length }))
+    const first = decoded[0]
+    decoded.length = 0
+    selectPage(first)
+    status(msg("status.webtoon.sliced", { pages: files.length }))
   } catch (error) {
+    decoded.splice(0).forEach(releasePageImage)
     status(msg("status.webtoon.sliceFailed", { error: error.message }), true)
   } finally {
     state.processingNative = false
@@ -1983,7 +2052,7 @@ async function openPsdPage(file) {
   return { page, textBaked }
 }
 
-async function importPages(files, { signal, requireAll = false } = {}) {
+async function importPages(files, { signal, requireAll = false, comicLayout } = {}) {
   if (projectBusy() || signal?.aborted) return []
   commitLiveFormCheckpoint()
   state.importing = true
@@ -2006,7 +2075,9 @@ async function importPages(files, { signal, requireAll = false } = {}) {
           psd.boxes += page.boxes.length
           psd.flattened ||= textBaked && page.boxes.length > 0
         } else {
-          loaded.push(await openImage(file))
+          const page = await openImage(file)
+          if (comicLayout) page.comicLayout = comicLayout
+          loaded.push(page)
         }
       } catch {
         rejected.push(file.name)
@@ -2041,54 +2112,19 @@ async function canvasPageFile(canvas, name) {
   return new File([blob], name, { type: blob.type })
 }
 
-const comicPageDialog = byId("comic-page-dialog")
-const comicPageLayoutSelect = byId("comic-page-layout")
-const comicPageForm = byId("comic-page-form")
-const comicPageAdd = byId("add-comic-page")
-const comicPageName = byId("comic-page-name")
-let comicPageRequest
-function previewComicPage() {
-  drawComicPage(byId("comic-page-preview"), comicPageLayoutSelect.value, 320)
+function releasePageImage({ url }) {
+  URL.revokeObjectURL(url)
+  ownedUrls.delete(url)
 }
-function openComicPageDialog() {
-  if (projectBusy() || state.pages.length >= pageLimit || comicPageDialog.open) return
-  previewComicPage()
-  comicPageDialog.showModal()
-  comicPageRequest?.abort()
-  comicPageRequest = new AbortController()
-  comicPageAdd.disabled = false
-}
-byId("open-comic-page").onclick = openComicPageDialog
-byId("empty-create-comic").onclick = openComicPageDialog
-byId("close-comic-page").onclick = () => {
-  comicPageRequest?.abort()
-  comicPageDialog.close()
-}
-comicPageDialog.addEventListener("cancel", () => comicPageRequest?.abort())
-comicPageLayoutSelect.onchange = previewComicPage
-comicPageForm.onsubmit = async (event) => {
-  event.preventDefault()
-  const request = comicPageRequest
-  if (!request || !comicPageDialog.open || projectBusy() || state.pages.length >= pageLimit || comicPageAdd.disabled) return
-  comicPageAdd.disabled = true
-  const chapterPages = state.pages
-  try {
-    const name = filenameStem(comicPageName.value.trim() || t("comic.defaultName", { index: state.pages.length + 1 }))
-    const canvas = document.createElement("canvas")
-    drawComicPage(canvas, comicPageLayoutSelect.value)
-    const file = await canvasPageFile(canvas, name + ".png")
-    if (request.signal.aborted || !comicPageDialog.open || state.pages !== chapterPages) return
-    const [page] = await importPages([file], { signal: request.signal })
-    if (!page) return
-    comicPageName.value = ""
-    comicPageDialog.close()
-    if (selectedPage() !== page) selectPage(page)
-  } catch {
-    if (!request.signal.aborted) status(msg("comic.failed"), true)
-  } finally {
-    if (request === comicPageRequest) comicPageAdd.disabled = false
-  }
-}
+
+setupComicPage({
+  byId, state, selectedPage, selectPage, projectBusy, pageLimit, t, msg, status, checkpoint, render,
+  canvasPageFile, filenameStem, importPages, openImage, releaseImage: releasePageImage,
+})
+setupScanGeometry({
+  byId, t, msg, status, state, selectedPage, projectBusy, render, renderPages, checkpoint, canvasPageFile,
+  openImage, releaseImage: releasePageImage, filenameStem,
+})
 
 setupPageTone({
   byId, state, selectedPage, projectBusy, commitLiveFormCheckpoint,
@@ -2176,6 +2212,7 @@ byId("script-file").onchange = async (event) => {
   syncProjectActions()
   try {
     const script = await readDialogueFile(file)
+    commitLiveFormCheckpoint()
     checkpoint(undefined, { label: `Nhập kịch bản ${file.name}`, kind: "script" })
     byId("script-text").value = script
     status(msg("status.script.read", { name: file.name }))
@@ -2372,11 +2409,19 @@ function deleteSelectedBoxes() {
   commitLiveFormCheckpoint()
   checkpoint(undefined, { label: ids.size > 1 ? `Xóa ${ids.size} khung thoại` : "Xóa khung thoại", kind: "box" })
   const removed = page.boxes.filter((box) => ids.has(box.id)).length
+  const firstIndex = page.boxes.findIndex((box) => ids.has(box.id))
   page.boxes = page.boxes.filter((box) => !ids.has(box.id))
   state.boxId = null
   state.selectedBoxIds.clear()
   renderCanvas()
   renderInspector()
+  // The deleted box took its outline and handles with it. When one of them held the caret, it
+  // moves on to the next box on the page instead of falling back to the top of the document.
+  if (document.activeElement === document.body) {
+    const next = page.boxes[Math.min(Math.max(firstIndex, 0), page.boxes.length - 1)]
+    const target = (next && overlays.querySelector(`[data-box="${next.id}"]`)) || stage
+    target.focus?.()
+  }
   status(removed > 1 ? msg("status.box.removedMany", { count: removed }) : msg("status.box.removed"))
 }
 
@@ -2449,14 +2494,19 @@ function duplicateSelectedBox() {
   const box = selectedBox()
   if (!page || !box || projectBusy()) return
   commitLiveFormCheckpoint()
-  checkpoint(undefined, { label: "Nhân bản khung thoại", kind: "box" })
-  const copy = duplicateBox(box)
-  page.boxes.push(copy)
-  state.boxId = copy.id
-  state.selectedBoxIds.clear()
-  state.selectedBoxIds.add(copy.id)
+  // A multi-selection is duplicated as a group, the same way it moves, resizes and deletes, so
+  // "duplicate" never silently drops the members the user had picked.
+  const group = state.selectedBoxIds.size > 1
+    ? page.boxes.filter((item) => state.selectedBoxIds.has(item.id))
+    : [box]
+  checkpoint(undefined, { label: group.length > 1 ? `Nhân bản ${group.length} khung thoại` : "Nhân bản khung thoại", kind: "box" })
+  const copies = group.map((item) => duplicateBox(item))
+  page.boxes.push(...copies)
+  const primary = copies[group.indexOf(box)]
+  state.boxId = primary.id
+  state.selectedBoxIds = new Set(copies.map((item) => item.id))
   render()
-  status(msg("status.box.duplicated"))
+  status(group.length > 1 ? msg("status.box.duplicatedMany", { count: copies.length }) : msg("status.box.duplicated"))
 }
 byId("duplicate-box").onclick = duplicateSelectedBox
 
@@ -2480,6 +2530,10 @@ function applyTranslation(page, lines, onPlaced) {
   const regions = page.boxes.length ? page.boxes.map((box) => ({ box: toCoordinates(box.originalBox ?? box), existing: box }))
     : lines.filter((line) => line.box).map((line) => ({ box: line.box }))
   const { placed, unplaced } = matchDialogue(lines, regions)
+  // Lines other features left unplaced (OCR overlaps, an earlier alignment) survive this pass:
+  // only the lines this pass itself looked at are replaced by its own result.
+  const seen = new Set(lines.map((line) => line.text))
+  const kept = (page.unplaced ?? []).filter((line) => !seen.has(line.text))
   for (const { line, region } of placed) {
     const box = region.existing ?? makeBox(page, toRectangle(region.box), line.text, state.defaultFont)
     box.text = line.text
@@ -2491,7 +2545,7 @@ function applyTranslation(page, lines, onPlaced) {
     }
     onPlaced?.(box, line)
   }
-  page.unplaced = unplaced
+  page.unplaced = [...kept, ...unplaced]
   return placed.length
 }
 
@@ -2569,13 +2623,21 @@ const updateDialog = byId("update-dialog")
 let activeUpdateResult = null
 let updatePhase = null
 let stagedUpdate = null
+let coreDownloadFailed = false
+let installerBackupFailed = false
 const updateProgress = byId("update-progress")
 const updateReveal = byId("update-reveal")
 const updateCancel = byId("update-cancel-download")
 const updateRollback = byId("update-rollback")
 const updateLight = byId("update-light")
+const updateLightLabel = byId("update-light-label")
 const updateRecommendedInstaller = byId("update-recommended-installer")
 const updateRecheck = byId("update-recheck")
+const updateInstallCommandBox = byId("update-install-command-box")
+const updateInstallCommand = byId("update-install-command")
+const updateCopyCommand = byId("update-copy-command")
+let copyCommandTimer = null
+let lastInstallCommand = ""
 const isCoreUpdate = isCoreAsset
 let coreUpdateState = null
 const updateDesktop = globalThis.window?.khungThoaiDesktop
@@ -2720,17 +2782,34 @@ function syncUpdateDialog() {
   const rec = recommendUpdate(activeUpdateResult, { desktopBridge: updateDesktop })
   updateLight.hidden = !activeUpdateResult?.hasUpdate || !updateDesktop || isCoreUpdate(stagedUpdate)
   updateLight.disabled = busy || !rec.core
-  updateRecommendedInstaller.hidden = !activeUpdateResult?.hasUpdate || Boolean(stagedUpdate) || Boolean(rec.core) || !rec.recommendedInstaller
+  const lightKey = coreDownloadFailed ? "update.retryCore" : "update.downloadCore"
+  updateLightLabel.dataset.i18n = lightKey
+  updateLightLabel.textContent = t(lightKey)
+  updateRecommendedInstaller.hidden = !activeUpdateResult?.hasUpdate || Boolean(stagedUpdate) ||
+    (Boolean(rec.core) && !coreDownloadFailed) || !rec.recommendedInstaller
   updateRecommendedInstaller.disabled = busy
   updateRecheck.disabled = busy
   updateReveal.hidden = !stagedUpdate
   updateReveal.disabled = busy
-  const handoffKey = isCoreUpdate(stagedUpdate) ? "update.backupAndRestart" : "update.backupAndOpen"
+  const handoffKey = isCoreUpdate(stagedUpdate) ? "update.backupAndRestart" :
+    installerBackupFailed ? "update.openInstallerFolder" : "update.backupAndOpen"
   updateReveal.dataset.i18n = handoffKey
   updateReveal.textContent = t(handoffKey)
   updateRollback.hidden = !coreUpdateState?.canRollback
   updateRollback.disabled = busy
   updateCancel.hidden = updatePhase !== "download"
+  const installCmd = stagedUpdate && !isCoreUpdate(stagedUpdate) ? installCommandForAsset(stagedUpdate) : ""
+  if (updateInstallCommandBox && updateInstallCommand && updateCopyCommand) {
+    updateInstallCommandBox.hidden = !installCmd
+    updateInstallCommand.textContent = installCmd
+    updateCopyCommand.disabled = busy || !installCmd
+    if (installCmd !== lastInstallCommand) {
+      lastInstallCommand = installCmd
+      if (copyCommandTimer) { clearTimeout(copyCommandTimer); copyCommandTimer = null }
+      updateCopyCommand.dataset.i18n = "update.copyCommand"
+      updateCopyCommand.textContent = t("update.copyCommand")
+    }
+  }
   for (const id of ["update-close", "update-dismiss-version", "update-open-release"]) byId(id).disabled = busy
   const recCard = byId("update-recommendation")
   if (recCard) {
@@ -2748,14 +2827,21 @@ function showUpdateError(error) {
 async function stageUpdatePackage(name) {
   if (updatePhase) return
   stagedUpdate = null
+  installerBackupFailed = false
   updatePhase = "download"
   syncUpdateDialog()
   showUpdateProgress("downloadProgress", { percent: 0 })
   try {
     await updateDesktop.stageUpdate(name)
     stagedUpdate = name
+    if (isCoreUpdate(name)) coreDownloadFailed = false
     showUpdateProgress(isCoreUpdate(stagedUpdate) ? "verifiedCore" : "verified")
   } catch (error) {
+    if (isCoreUpdate(name) && error?.message !== "updateCanceled") {
+      coreDownloadFailed = true
+      const installers = byId("update-installers")
+      if (!installers.hidden) installers.open = true
+    }
     showUpdateError(error)
   } finally {
     updatePhase = null
@@ -2780,25 +2866,54 @@ updateRecommendedInstaller.onclick = () => {
 }
 updateRecheck.onclick = () => runUpdateCheck({ force: true })
 updateCancel.onclick = () => updateDesktop?.cancelUpdate?.().catch(showUpdateError)
+if (updateCopyCommand) {
+  updateCopyCommand.onclick = async () => {
+    const cmd = updateInstallCommand?.textContent || ""
+    if (!cmd || !navigator.clipboard?.writeText) return
+    try {
+      await navigator.clipboard.writeText(cmd)
+      updateCopyCommand.dataset.i18n = "update.commandCopied"
+      updateCopyCommand.textContent = t("update.commandCopied")
+      if (copyCommandTimer) clearTimeout(copyCommandTimer)
+      copyCommandTimer = setTimeout(() => {
+        copyCommandTimer = null
+        updateCopyCommand.dataset.i18n = "update.copyCommand"
+        updateCopyCommand.textContent = t("update.copyCommand")
+      }, 2000)
+    } catch {}
+  }
+}
 updateDialog.addEventListener("cancel", (event) => { if (updatePhase) event.preventDefault() })
 async function finishUpdate(action) {
   if (updatePhase) return
+  const revealsInstaller = action === "reveal"
+  const revealOnly = revealsInstaller && installerBackupFailed
+  let backupId
   updatePhase = "backup"
   syncUpdateDialog()
-  showUpdateProgress("backingUp")
+  if (!revealOnly) showUpdateProgress("backingUp")
   try {
-    const backupId = await projects.createUpdateBackup()
-    if (action === "reveal") {
+    backupId = revealOnly ? null : await projects.createUpdateBackup()
+    if (revealsInstaller) {
       await updateDesktop.revealUpdate(stagedUpdate, backupId)
-      showUpdateProgress("folderOpened")
+      showUpdateProgress(revealOnly ? "folderOpenedWithoutBackup" : "folderOpened")
     } else {
       showUpdateProgress("restarting")
       if (action === "apply") await updateDesktop.applyUpdate(stagedUpdate, backupId)
       else await updateDesktop.rollbackUpdate(backupId)
     }
   } catch (error) {
-    if (["updateUnavailable", "updateIntegrityFailed"].includes(error?.message)) stagedUpdate = null
-    showUpdateError(error)
+    if (["updateUnavailable", "updateIntegrityFailed"].includes(error?.message)) {
+      stagedUpdate = null
+      installerBackupFailed = false
+      showUpdateError(error)
+    } else if (revealsInstaller && !revealOnly && error?.message !== "updateBusy" &&
+      (!backupId || error?.message === "updateBackupFailed")) {
+      installerBackupFailed = true
+      showUpdateProgress("installerBackupUnavailable")
+    } else {
+      showUpdateError(error)
+    }
   } finally {
     updatePhase = null
     syncUpdateDialog()
@@ -2812,7 +2927,11 @@ updateRollback.onclick = () => finishUpdate("rollback")
 
 function showUpdateDialog(result) {
   if (!updateDialog || !result || updatePhase) return
-  if (activeUpdateResult?.latestVersion !== result.latestVersion) stagedUpdate = null
+  if (activeUpdateResult?.latestVersion !== result.latestVersion) {
+    stagedUpdate = null
+    coreDownloadFailed = false
+    installerBackupFailed = false
+  }
   updateProgress.hidden = true
   activeUpdateResult = result
   const release = result.release ?? {}
@@ -2876,7 +2995,7 @@ function showUpdateDialog(result) {
   otherInstallersEl.open = !rec.matchingInstallers.length && !otherInstallersEl.hidden
   const installers = byId("update-installers")
   installers.hidden = !result.hasUpdate || (assetsEl.hidden && otherInstallersEl.hidden)
-  installers.open = !rec.core && !installers.hidden
+  installers.open = (!rec.core || coreDownloadFailed) && !installers.hidden
   const summaryEl = byId("update-installers-summary")
   const summaryKey = rec.matchingInstallers.length && rec.otherInstallers.length
     ? "update.matchingInstallers"
@@ -2899,7 +3018,8 @@ function showUpdateDialog(result) {
     otherAssetsEl.replaceChildren()
   }
   byId("update-dismiss-version").hidden = !result.hasUpdate
-  if (stagedUpdate) showUpdateProgress(isCoreUpdate(stagedUpdate) ? "verifiedCore" : "verified")
+  if (stagedUpdate) showUpdateProgress(isCoreUpdate(stagedUpdate) ? "verifiedCore" :
+    installerBackupFailed ? "installerBackupUnavailable" : "verified")
   syncUpdateDialog()
   if (!updateDialog.open) updateDialog.showModal()
 }
@@ -3036,6 +3156,8 @@ const shared = {
 const gestures = setupGestures({
   ...shared, stage, overlays, pageCanvas, viewport, editorSnapshot,
   readPreferences: () => personalization.read(),
+  syncFitLabel: updateFitLabel,
+  restoreSelection: syncSelectionAfterRestore,
   commitLiveForm: commitLiveFormCheckpoint, selectBox, toggleSelectBox,
   addBox, freezeCleanup, rectStyle, paintPreview, renderCleanupOverlay, changePage,
 })
@@ -3085,6 +3207,7 @@ shortcuts = setupShortcuts({
   restoreHistory, duplicateSelectedBox, deleteSelectedBoxes,
   toggleHistoryPanel,
   recordNudge, recordResize, recordRotate,
+  restoreSelection: syncSelectionAfterRestore,
   pageSelection: {
     count: () => state.selectedPageIds.size,
     clear: clearPageSelection,
@@ -3107,6 +3230,7 @@ const exportUi = setupExports({
   isNativeReady: () => projects.ready,
   commitLiveForm: commitLiveFormCheckpoint,
   changed: () => projects.changed(),
+  revision: () => projects.revision,
 })
 syncExportProfileSummary = exportUi.syncProfileSummary
 modelBar = setupModelBar({ byId, t, onSettingsChange: refreshModelUi })
@@ -3187,6 +3311,7 @@ workbench = setupWorkbench({
   setHistoryOpen: (open) => toggleHistoryPanel(open, { focus: false }),
   collectProblems: exportUi.collectProblems,
   revealProblem: exportUi.revealProblem,
+  openIssues: exportUi.openIssues,
   openAgent: () => chat?.open(),
   importFiles: (files) => importPages(files),
   openSettings: () => settingsView.open(),

@@ -46,3 +46,17 @@ test("the summary counts every state and names errors and warnings for the statu
   assert.equal(summary.counts.empty, 1)
   for (const status of PAGE_STATUSES) assert.ok(PAGE_STATUS_SEVERITY[status], `${status} has a severity`)
 })
+
+test("the summary counts a page with open QA findings as needing review", () => {
+  const job = { state: "done", signature: "s" }
+  const clean = { boxes: [box({ cleanup: true })], translationJob: job }
+  const flagged = { boxes: [box({ cleanup: true })], translationJob: job }
+  const settled = summarizePageStatuses([clean, flagged], { signature: "s" })
+  assert.equal(settled.done, 2)
+  assert.equal(settled.warnings, 0)
+
+  const summary = summarizePageStatuses([clean, flagged], { signature: "s", openIssuesFor: (page) => (page === flagged ? 3 : 0) })
+  assert.equal(summary.counts.review, 1)
+  assert.equal(summary.counts.done, 1)
+  assert.equal(summary.warnings, 1, "the status bar warns about the page that still has findings")
+})

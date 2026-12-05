@@ -199,6 +199,60 @@ test("runAgentTurn executes OpenAI-compatible tool_calls and parses <tool_call>/
   assert.match(result.answer, /tràn chữ/)
 })
 
+test("a tool call the output limit cut short is refused instead of being repaired into a half call", async (t) => {
+  const originalFetch = globalThis.fetch
+  const { state, tools, getCheckpoints } = makeHarnessContext()
+  let step = 0
+  globalThis.fetch = async () => {
+    step++
+    if (step === 1) {
+      // The provider stopped on its token limit in the middle of the first call's arguments. The
+      // second call is complete, so the cut landed after it in the output.
+      return {
+        ok: true,
+        json: async () => ({
+          choices: [{
+            finish_reason: "length",
+            message: {
+              role: "assistant",
+              content: null,
+              tool_calls: [
+                { id: "call_1", type: "function", function: { name: "update_box", arguments: '{"boxId":"b1","text":"Yamamoto-kun tôi sẽ bảo vệ' } },
+                { id: "call_2", type: "function", function: { name: "list_boxes", arguments: "{}" } },
+              ],
+            },
+          }],
+        }),
+      }
+    }
+    return {
+      ok: true,
+      json: async () => ({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "Đã hiểu." } }] }),
+    }
+  }
+  t.after(() => { globalThis.fetch = originalFetch })
+
+  const result = await runAgentTurn({
+    userMessage: "Sửa lời thoại cho khung b1",
+    settings: {
+      provider: "openai",
+      baseUrl: "http://localhost:11434/v1",
+      llmModel: "qwen2.5:7b",
+      apiKey: "",
+      source: "Japanese",
+      target: "Vietnamese",
+    },
+    tools,
+  })
+  // Closing the cut string used to hand the tool "Yamamoto-kun tôi sẽ bảo vệ" as the new text.
+  assert.equal(state.pages[0].boxes[0].text, "こんにちは", "the half-written replacement never reached the box")
+  assert.equal(getCheckpoints(), 0, "and no history entry was spent on it")
+  const refused = result.toolTrace.find((entry) => entry.name === "update_box")
+  assert.equal(refused.ok, false)
+  assert.match(refused.error, /cut off by the output-token limit/)
+  assert.equal(result.toolTrace.find((entry) => entry.name === "list_boxes").ok, true, "a complete call in the same answer still runs")
+})
+
 test("executeToolBatch runs concurrency-safe tools in parallel, enforces exclusive barriers, and preserves order", async () => {
   const timeline = []
   const fakeTools = {

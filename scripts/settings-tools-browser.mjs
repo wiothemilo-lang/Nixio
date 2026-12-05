@@ -4,6 +4,7 @@ import { once } from "node:events"
 import { fileURLToPath } from "node:url"
 import { readFile, mkdir } from "node:fs/promises"
 import { chromium } from "playwright"
+import JSZip from "jszip"
 
 const root = fileURLToPath(new URL("..", import.meta.url))
 const base = "http://127.0.0.1:4181"
@@ -36,6 +37,11 @@ try {
       assert.ok(await page.locator(".settings-pages").evaluate(el => el.scrollWidth <= el.clientWidth), `${tab} content overflow at ${width}`)
     }
   }
+  for (const query of ["cap nhat", "cập nhật"]) {
+    await page.locator("#settings-search").fill(query)
+    assert.equal(await page.locator('#settings-dialog [data-proxy="check-update"]').isVisible(), true)
+  }
+  await page.locator("#settings-search").fill("")
   await page.locator("#settings-tab-editor").click()
   await page.locator("#preference-brushSize").fill("47")
   await page.locator("#preference-brushSize").blur()
@@ -46,6 +52,8 @@ try {
   assert.equal(await page.locator("#preference-bubbleTolerance").isVisible(), true)
   await page.locator("#settings-search").fill("")
   await page.locator("#settings-tab-processing").click()
+  await page.locator("#preference-bubbleClickTolerance").fill("52")
+  await page.locator("#preference-bubbleClickTolerance").blur()
   await page.locator("#preference-processingEngine").selectOption("worker")
   await mkdir(new URL("../artifacts", import.meta.url), { recursive: true })
   await page.screenshot({ path: new URL("../artifacts/settings-window.png", import.meta.url).pathname })
@@ -56,6 +64,9 @@ try {
   await page.locator("#settings-tab-editor").click()
   assert.equal(await page.locator("#preference-brushSize").inputValue(), "47")
   assert.equal(await page.locator("#brush-size").inputValue(), "47")
+  await page.locator("#settings-tab-processing").click()
+  assert.equal(await page.locator("#preference-bubbleClickTolerance").inputValue(), "52")
+  assert.equal(await page.locator("#preference-bubbleTolerance").inputValue(), "40")
   await page.locator("#settings-tab-ai").click()
   assert.equal(await page.locator("#translation-provider").isVisible(), true)
   await page.locator("#settings-search").fill("không tồn tại 123")
@@ -83,10 +94,209 @@ try {
   await page.locator("#page-tone-apply").click()
   await page.waitForFunction(() => document.getElementById("status").textContent.includes("Đã chỉnh tông"))
   await page.keyboard.press("Control+z")
+  for (const [mode, id, value] of [["curves", "curveMidtones", "224"], ["posterize", "posterizeLevels", "2"]]) {
+    await page.locator("#open-page-tone").evaluate(el => el.click())
+    await page.locator("#page-tone-mode").selectOption(mode)
+    const field = page.locator(`#page-tone-${id}`)
+    await field.fill("")
+    assert.equal(await page.locator("#page-tone-apply").isEnabled(), false)
+    await field.fill(value)
+    const preview = page.locator("#page-tone-preview")
+    const adjusted = await preview.evaluate(el => el.toDataURL())
+    await page.locator("#page-tone-original").check()
+    assert.notEqual(await preview.evaluate(el => el.toDataURL()), adjusted, `${mode} changes the preview`)
+    await page.locator("#page-tone-apply").click()
+    await page.locator("#page-tone-dialog").waitFor({ state: "hidden" })
+    await page.waitForFunction(() => document.getElementById("status").textContent.includes("Đã chỉnh tông"))
+    await page.keyboard.press("Control+z")
+    assert.equal(await page.locator("#redo").isDisabled(), false)
+  }
   await page.keyboard.press("Control+,")
   await page.locator("#settings-dialog[open]").waitFor()
   assert.deepEqual(errors, [])
   console.log("Settings modal, keyboard/search, persisted personalization, provider controls and image tools passed.")
+
+  const toolsPage = await browser.newPage({ viewport: { width: 1200, height: 920 } })
+  toolsPage.on("pageerror", error => errors.push(error.message))
+  await toolsPage.goto(base)
+  const menuAction = async (menu, id) => {
+    await toolsPage.locator(`#menu-${menu}-trigger`).click()
+    await toolsPage.locator(id).click()
+  }
+  const statusContains = async value => {
+    try {
+      await toolsPage.waitForFunction(text => document.getElementById("status").textContent.includes(text), value, { timeout: 10000 })
+    } catch (error) {
+      const detail = await toolsPage.locator("#status, #scan-geometry-status, #comic-panel-status").allTextContents()
+      throw new Error(`${value}: ${detail.join(" | ")}. ${errors.join(" | ")}`, { cause: error })
+    }
+  }
+  await toolsPage.locator("#images").setInputFiles({ name: "scan.png", mimeType: "image/png", buffer })
+  await statusContains("Đã thêm 1 ảnh")
+  const canvasSize = () => toolsPage.locator("#page-canvas").evaluate(el => [el.width, el.height])
+  const originalSize = await canvasSize()
+  await menuAction("image", "#open-scan-geometry")
+  await toolsPage.locator("#scan-geometry-rotate").click()
+  await toolsPage.locator("#scan-geometry-mode").selectOption("perspective")
+  const corner = toolsPage.locator('[data-corner="0"]')
+  await corner.focus()
+  await corner.press("Shift+ArrowRight")
+  await toolsPage.locator("#scan-geometry-angle").fill("2.5")
+  const scanView = toolsPage.locator("#scan-geometry-dialog")
+  await toolsPage.setViewportSize({ width: 320, height: 900 })
+  assert.ok(await scanView.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+  await toolsPage.setViewportSize({ width: 1200, height: 920 })
+  await toolsPage.locator("#scan-geometry-apply").click()
+  await statusContains("Đã cập nhật hình học")
+  assert.notDeepEqual(await canvasSize(), originalSize)
+  await toolsPage.keyboard.press("Control+z")
+  assert.deepEqual(await canvasSize(), originalSize)
+
+  await menuAction("file", "#open-comic-page")
+  await toolsPage.locator("#comic-page-layout").selectOption("two")
+  const frame = await toolsPage.locator("#comic-panel-bounds").boundingBox()
+  await toolsPage.mouse.move(frame.x + 16, frame.y + 16)
+  await toolsPage.mouse.down()
+  await toolsPage.mouse.move(frame.x + 29, frame.y + 31)
+  await toolsPage.mouse.up()
+  const x = await toolsPage.locator("#comic-panel-x").inputValue()
+  assert.ok(Number(x) > 60, "drag moved the panel")
+  const handle = await toolsPage.locator("#comic-panel-resize").boundingBox()
+  const heightBefore = Number(await toolsPage.locator("#comic-panel-height").inputValue())
+  await toolsPage.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2)
+  await toolsPage.mouse.down()
+  await toolsPage.mouse.move(handle.x + handle.width / 2, handle.y + 8)
+  await toolsPage.mouse.up()
+  const panelHeight = await toolsPage.locator("#comic-panel-height").inputValue()
+  assert.ok(Number(panelHeight) < heightBefore, "dragging the handle resized the panel")
+  await toolsPage.locator("#comic-panel-stage").evaluate((el, base64) => {
+    const image = new File([Uint8Array.from(atob(base64), byte => byte.charCodeAt(0))], "art.png", { type: "image/png" })
+    const dataTransfer = new DataTransfer()
+    dataTransfer.items.add(image)
+    const frame = document.getElementById("comic-panel-bounds").getBoundingClientRect()
+    el.dispatchEvent(new DragEvent("drop", {
+      dataTransfer, clientX: frame.x + frame.width / 2, clientY: frame.y + frame.height / 2,
+      bubbles: true, cancelable: true,
+    }))
+  }, buffer.toString("base64"))
+  await toolsPage.waitForFunction(() => !document.getElementById("comic-panel-remove-art").disabled &&
+    !document.getElementById("add-comic-page").disabled)
+  await toolsPage.locator("#comic-panel-zoom").fill("1.5")
+  await toolsPage.locator("#comic-panel-zoom").blur()
+  await toolsPage.locator("#comic-page-name").fill("Panel test")
+  await toolsPage.setViewportSize({ width: 320, height: 900 })
+  assert.ok(await toolsPage.locator("#comic-page-dialog").evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+  await toolsPage.setViewportSize({ width: 1200, height: 920 })
+  await toolsPage.locator("#add-comic-page").click()
+  await toolsPage.locator("#comic-page-dialog").waitFor({ state: "hidden" })
+  await statusContains("Đã thêm 1 ảnh")
+  const download = toolsPage.waitForEvent("download")
+  await menuAction("file", "#save-project")
+  const saved = await readFile(await (await download).path())
+  const reopened = await browser.newPage()
+  reopened.on("pageerror", error => errors.push(error.message))
+  await reopened.goto(base)
+  await reopened.locator("#project-file").setInputFiles({ name: "panels.khungthoai", mimeType: "application/octet-stream", buffer: saved })
+  await reopened.waitForFunction(() => document.getElementById("page-count").textContent.trim() === "2 / 50")
+  await reopened.locator("#menu-file-trigger").click()
+  await reopened.locator("#edit-comic-panels").click()
+  await reopened.waitForFunction(() => !document.getElementById("add-comic-page").disabled)
+  assert.equal(await reopened.locator("#comic-panel-x").inputValue(), x)
+  assert.equal(await reopened.locator("#comic-panel-height").inputValue(), panelHeight)
+  assert.equal(await reopened.locator("#comic-panel-zoom").inputValue(), "1.5")
+  assert.equal(await reopened.locator("#comic-panel-remove-art").isEnabled(), true)
+  await reopened.locator("#comic-panel-height").fill("220")
+  await reopened.locator("#comic-panel-height").blur()
+  await reopened.locator("#add-comic-page").click()
+  await reopened.waitForFunction(() => document.getElementById("status").textContent.includes("Đã lưu bố cục"))
+  const afterEdit = await reopened.locator("#page-canvas").evaluate(canvas =>
+    [...canvas.getContext("2d").getImageData(20, 20, 1, 1).data],
+  )
+  assert.deepEqual(afterEdit, [255, 255, 255, 255])
+  const exported = reopened.waitForEvent("download")
+  await reopened.locator('[data-export="png"]').first().evaluate(el => el.click())
+  const preflight = reopened.locator("#continue-export")
+  if (await preflight.isVisible()) await preflight.click()
+  const png = await readFile(await (await exported).path())
+  assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a")
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1200, 1800])
+  const archiveDownload = reopened.waitForEvent("download")
+  await reopened.locator("#menu-file-trigger").click()
+  await reopened.locator("#export-all").click()
+  await reopened.locator("#zip-format").selectOption("profile")
+  await reopened.locator("#export-profile").selectOption("naver")
+  await reopened.locator("#zip-dialog button[value=export]").click()
+  if (await preflight.isVisible()) await preflight.click()
+  const profileZip = await JSZip.loadAsync(await readFile(await (await archiveDownload).path()), { checkCRC32: true })
+  const profileManifest = JSON.parse(await profileZip.file("manifest.json").async("string"))
+  assert.equal(profileManifest.profile.id, "naver")
+  assert.deepEqual(Object.keys(profileZip.files), [...profileManifest.slices.map(slice => slice.file), "manifest.json"])
+  assert.equal(profileManifest.slices.find(slice => slice.page === "Panel test.png")?.width, 800)
+  assert.deepEqual(errors, [])
+  console.log("Scan geometry, panel dragging, panel artwork and editable project round-trip passed.")
+
+  const updaterPage = await browser.newPage()
+  updaterPage.on("pageerror", error => errors.push(error.message))
+  await updaterPage.addInitScript(() => {
+    const core = "Nixio-1.4.5-linux-x64-core-e45.5.0.nxupdate"
+    const full = "nixio-1.4.5-1.x86_64.rpm"
+    window.updateTest = { calls: [], coreError: "updateCanceled" }
+    window.khungThoaiDesktop = {
+      async checkUpdate() {
+        return {
+          ok: true, hasUpdate: true, currentVersion: "1.4.4", latestVersion: "1.4.5",
+          detectedTarget: { platform: "linux", arch: "x64", packageKind: "rpm" },
+          coreUpdateSupported: true, verifiedPackages: [core, full],
+          release: { assets: [{ name: core, size: 250 }, { name: full, size: 1000 }] },
+        }
+      },
+      async stageUpdate(name) {
+        if (name === core && window.updateTest.coreError) throw new Error(window.updateTest.coreError)
+      },
+      async revealUpdate(name, backupId) { window.updateTest.calls.push(["reveal", name, backupId]) },
+      async applyUpdate() { window.updateTest.calls.push(["apply"]) },
+      async rollbackUpdate() { window.updateTest.calls.push(["rollback"]) },
+      async updateReady() { return null },
+      async updateState() { return { canRollback: true } },
+    }
+  })
+  await updaterPage.goto(base)
+  await updaterPage.locator("#open-settings").click()
+  await updaterPage.locator("#settings-tab-about").click()
+  await updaterPage.locator('#settings-dialog [data-proxy="check-update"]').click()
+  const updateDialog = updaterPage.locator("#update-dialog[open]")
+  await updateDialog.waitFor()
+  const coreButton = updateDialog.locator("#update-light")
+  const fullButton = updateDialog.locator("#update-recommended-installer")
+  const revealButton = updateDialog.locator("#update-reveal")
+  const progress = updateDialog.locator("#update-progress")
+  await coreButton.click()
+  assert.equal(await fullButton.isVisible(), false, "cancellation does not switch to the full installer")
+  await updaterPage.evaluate(() => { window.updateTest.coreError = "updateDownloadFailed" })
+  await coreButton.click()
+  await fullButton.waitFor()
+  assert.match(await coreButton.innerText(), /Thử tải lại/)
+  assert.equal(await updateDialog.locator("#update-installers").evaluate(el => el.open), true)
+  await fullButton.click()
+  await revealButton.waitFor()
+  await revealButton.click()
+  await updaterPage.waitForFunction(() => document.getElementById("update-reveal").dataset.i18n === "update.openInstallerFolder")
+  assert.match(await progress.innerText(), /Không sao lưu được dự án/)
+  await revealButton.click()
+  assert.match(await progress.innerText(), /chưa sao lưu dự án/)
+  assert.deepEqual(await updaterPage.evaluate(() => window.updateTest.calls), [["reveal", "nixio-1.4.5-1.x86_64.rpm", null]])
+
+  await updaterPage.evaluate(() => { window.updateTest.coreError = null })
+  await coreButton.click()
+  await updaterPage.waitForFunction(() => document.getElementById("update-reveal").dataset.i18n === "update.backupAndRestart")
+  await revealButton.click()
+  assert.match(await progress.innerText(), /Không xác nhận được bản sao/)
+  assert.equal(await revealButton.getAttribute("data-i18n"), "update.backupAndRestart")
+  await updateDialog.locator("#update-rollback").click()
+  assert.match(await progress.innerText(), /Không xác nhận được bản sao/)
+  assert.equal(await updaterPage.evaluate(() => window.updateTest.calls.length), 1, "core apply and rollback both require backups")
+  assert.deepEqual(errors, [])
+  console.log("Update download fallback, reveal-only warning and core backup requirements passed.")
 } finally {
   await browser?.close()
   server.kill("SIGTERM")

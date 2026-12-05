@@ -95,6 +95,8 @@ export function setupWorkbench({
   openAgent = () => byId("open-chat")?.click(),
   importFiles = null,
   openSettings = null,
+  // Open QA findings per page (a WeakMap lookup in the editor), for the page status dots.
+  openIssues = null,
 } = {}) {
   const root = doc.documentElement
   const editor = byId("editor")
@@ -635,7 +637,7 @@ export function setupWorkbench({
       ai.dataset.busy = String(Boolean(state?.translating))
       ai.setAttribute("aria-pressed", String(agentOpen()))
     }
-    const summary = summarizePageStatuses(pages, { signature: translationSignature() })
+    const summary = summarizePageStatuses(pages, { signature: translationSignature(), openIssuesFor: openIssues })
     setText("status-errors", String(summary.errors))
     setText("status-warnings", String(summary.warnings))
     const problemsButton = byId("status-problems")
@@ -853,7 +855,11 @@ export function setupWorkbench({
 
   // --- Explorer ------------------------------------------------------------------------------
   function pageStatus(page) {
-    const status = derivePageStatus(page, { signature: translationSignature() })
+    // A page with an open QA finding needs review even when its translation job is finished.
+    const status = derivePageStatus(page, {
+      signature: translationSignature(),
+      openIssues: openIssues?.(page) ?? 0,
+    })
     return { status, label: t("ide.pageStatus." + status) }
   }
 

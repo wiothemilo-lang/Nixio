@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import {
   CANVAS_LIMITS,
+  computeSourceBandRange,
   findSmartSliceCuts,
   planVerticalStitch,
   smartSlicePageImage,
@@ -366,6 +367,105 @@ test("smartSlicePageImage rejects invalid images before creating a probe", async
   await assert.rejects(smartSlicePageImage({ image: { naturalWidth: 0, naturalHeight: 0 } }), /không có ảnh hợp lệ/)
   await assert.rejects(smartSlicePageImage(null), /không có ảnh hợp lệ/)
   assert.equal(canvases.length, 0)
+})
+
+test("computeSourceBandRange covers identity, upscaling, and downscaling bands cleanly", () => {
+  assert.deepEqual(computeSourceBandRange(100, 200, 500, 500), { sourceRowStart: 100, sourceHeight: 200 })
+  const up = computeSourceBandRange(50, 50, 100, 200)
+  assert.equal(up.sourceRowStart, 24)
+  assert.ok(up.sourceRowStart + up.sourceHeight <= 100)
+  assert.ok(up.sourceHeight >= 25)
+  const down = computeSourceBandRange(25, 25, 200, 100)
+  assert.deepEqual(down, { sourceRowStart: 50, sourceHeight: 50 })
+})
+
+test("stitchPagesVertically streams bands through native C# and falls back cleanly on worker preference or failure", async (t) => {
+  const { canvases } = installCanvasHarness(t)
+  const pngHeader = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0])
+  const calls = []
+  const native = async (op, options, data) => {
+    calls.push({ op, action: options.action, options, bytes: data?.byteLength ?? 0 })
+    if (options.action === "stream_begin") return { result: { sessionId: "s-1" } }
+    if (options.action === "stream_band") return { result: { writtenRows: options.destRowCount } }
+    if (options.action === "stream_finish") return { result: { width: 800, height: 3000 }, data: pngHeader }
+    return { result: { cancelled: true } }
+  }
+  const first = { name: "chapter.png", image: { naturalWidth: 800, naturalHeight: 1200 } }
+  const second = { name: "narrow.png", image: { naturalWidth: 400, naturalHeight: 900 } }
+  const files = await stitchPagesVertically([first, second], { native, preferences: { processingEngine: "auto" } })
+  assert.equal(files.length, 1)
+  assert.equal(files[0].name, "chapter-ghep.png")
+  assert.equal(files[0].size, pngHeader.byteLength)
+  assert.equal(calls[0].action, "stream_begin")
+  assert.equal(calls.at(-1).action, "stream_finish")
+  assert.ok(calls.some((c) => c.action === "stream_band" && c.bytes === 800 * 1200 * 4))
+  // The reusable scratch band canvas never allocates the full 800x3000 output strip and resets to 1x1.
+  assert.equal(canvases.length, 1)
+  assert.deepEqual([canvases[0].width, canvases[0].height], [1, 1])
+
+  // Respect processingEngine: "worker" by skipping native completely.
+  calls.length = 0
+  await stitchPagesVertically([first, second], { native, preferences: { processingEngine: "worker" } })
+  assert.equal(calls.length, 0)
+
+  // A native failure cancels the open session and falls back seamlessly to Canvas.
+  const failedCalls = []
+  const failingNative = async (_op, options) => {
+    failedCalls.push(options.action)
+    if (options.action === "stream_begin") return { result: { sessionId: "s-fail" } }
+    if (options.action === "stream_band") throw new Error("Unknown native operation")
+    return { result: { cancelled: true } }
+  }
+  const fallbackFiles = await stitchPagesVertically([first, second], {
+    native: failingNative,
+    preferences: { processingEngine: "auto" },
+  })
+  assert.equal(fallbackFiles.length, 1)
+  assert.deepEqual(failedCalls, ["stream_begin", "stream_band", "stream_cancel"])
+})
+
+test("smartSlicePageImage routes slices through native C# encode_png or stream and falls back cleanly", async (t) => {
+  installCanvasHarness(t, { probe: (width, height) => gutterPixels(width, height, 100) })
+  const pngHeader = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4])
+  const actions = []
+  const native = async (_op, options) => {
+    actions.push(options.action)
+    if (options.action === "encode_png") return { result: { width: options.width, height: options.height }, data: pngHeader }
+    if (options.action === "stream_begin") return { result: { sessionId: "slice-1" } }
+    if (options.action === "stream_band") return { result: { writtenRows: options.destRowCount } }
+    if (options.action === "stream_finish") return { result: {}, data: pngHeader }
+    return { result: { cancelled: true } }
+  }
+
+  // Normal slices <= 2 MP use single-shot encode_png.
+  const normalFiles = await smartSlicePageImage(
+    { name: "ep.png", image: { naturalWidth: 800, naturalHeight: 4000 } },
+    { targetHeight: 1600, native, preferences: { processingEngine: "auto" } },
+  )
+  assert.ok(normalFiles.length >= 2)
+  assert.ok(actions.every((a) => a === "encode_png"))
+
+  // Wide slices > 2 MP stream in bounded bands instead of allocating a giant transfer.
+  actions.length = 0
+  const wideFiles = await smartSlicePageImage(
+    { name: "wide.png", image: { naturalWidth: 8192, naturalHeight: 8192 } },
+    { targetHeight: 1600, native, preferences: { processingEngine: "auto" } },
+  )
+  assert.equal(wideFiles.length, 5)
+  assert.ok(actions.includes("stream_begin"))
+  assert.ok(actions.includes("stream_band"))
+  assert.ok(actions.includes("stream_finish"))
+
+  // Native failure falls back to Canvas without failing the slice.
+  const fallback = await smartSlicePageImage(
+    { name: "ep.png", image: { naturalWidth: 800, naturalHeight: 4000 } },
+    {
+      targetHeight: 1600,
+      native: async () => { throw new Error("worker unavailable") },
+      preferences: { processingEngine: "auto" },
+    },
+  )
+  assert.ok(fallback.length >= 2)
 })
 
 function installCanvasHarness(t, { blob = () => new Blob([]), probe = null } = {}) {

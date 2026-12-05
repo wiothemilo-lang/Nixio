@@ -1,5 +1,73 @@
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
 
+// Half extents, in units of the page height, of the box the user actually sees: for an unrotated
+// box that is the rectangle itself, for a rotated one the bounding box of the turned rectangle.
+function visibleExtents(w, h, rotation, ratio) {
+  const rad = (rotation ?? 0) * Math.PI / 180
+  const cos = Math.abs(Math.cos(rad))
+  const sin = Math.abs(Math.sin(rad))
+  const halfW = w * ratio / 2
+  const halfH = h / 2
+  return [cos * halfW + sin * halfH, sin * halfW + cos * halfH]
+}
+
+// Keeps the box the user sees on the page, without ever leaving the page with the box's own
+// frame: the project file stores the frame and validates it inside the page, so a frame pushed
+// out to keep a turned box visible would make the project unsavable. For an upright box both
+// ranges are the same rectangle, so nothing changes for boxes without rotation. For a tilted box
+// the visible corners reach further than the frame, and the second range stops them from hanging
+// off the page; for a box turned on its side the frame is wider than the visible box, and the
+// first range keeps the frame valid (the visible box then stops short of the edge).
+// The centre range on each axis is the intersection of the frame's range and the visible box's
+// range. The frame rule is the hard one: when the visible box cannot fit on an axis, the frame
+// range decides alone.
+function centerRange(halfW, halfH, rotation, ratio) {
+  const [extentX, extentY] = visibleExtents(halfW * 2 / ratio, halfH * 2, rotation, ratio)
+  const intersect = (frameLow, frameHigh, visibleLow, visibleHigh) =>
+    Math.max(frameLow, visibleLow) <= Math.min(frameHigh, visibleHigh)
+      ? [Math.max(frameLow, visibleLow), Math.min(frameHigh, visibleHigh)]
+      : [frameLow, frameHigh]
+  return {
+    x: intersect(halfW, ratio - halfW, extentX, ratio - extentX),
+    y: intersect(halfH, 1 - halfH, extentY, 1 - extentY),
+  }
+}
+
+export function clampToPage({ x, y, w, h }, { rotation = 0, aspect = 1 } = {}) {
+  const ratio = Number.isFinite(aspect) && aspect > 0 ? aspect : 1
+  const halfW = w * ratio / 2
+  const halfH = h / 2
+  const range = centerRange(halfW, halfH, rotation, ratio)
+  // A frame larger than the page on an axis is pinned to the page origin, which is what the
+  // rectangle clamp `clamp(x, 0, max(0, 1 - w))` always did for it.
+  const centerX = range.x[0] > range.x[1] ? halfW : clamp(x * ratio + halfW, range.x[0], range.x[1])
+  const centerY = range.y[0] > range.y[1] ? halfH : clamp(y + halfH, range.y[0], range.y[1])
+  return { x: (centerX - halfW) / ratio, y: centerY - halfH, w, h }
+}
+
+// How far a box may shift on each axis before the box the user sees, or its frame, leaves the
+// page. A box that already sits outside that range (loaded from a file written before this rule)
+// may only move back toward the page, never further away.
+export function pageShiftLimits({ x, y, w, h }, { rotation = 0, aspect = 1 } = {}) {
+  const ratio = Number.isFinite(aspect) && aspect > 0 ? aspect : 1
+  const halfW = w * ratio / 2
+  const halfH = h / 2
+  const range = centerRange(halfW, halfH, rotation, ratio)
+  // The frame limits are written directly so an upright box gets exact values (no rounding dust
+  // at the page edge); the visible limits only tighten them when they are the stricter ones.
+  const tightenLowX = Math.max(0, (range.x[0] - halfW) / ratio)
+  const tightenHighX = Math.max(0, ((ratio - halfW) - range.x[1]) / ratio)
+  const tightenLowY = Math.max(0, range.y[0] - halfH)
+  const tightenHighY = Math.max(0, (1 - halfH) - range.y[1])
+  // A box that already sits outside its range may only move back toward the page.
+  return {
+    minDx: Math.min(0, -x + tightenLowX),
+    maxDx: Math.max(0, 1 - w - x - tightenHighX),
+    minDy: Math.min(0, -y + tightenLowY),
+    maxDy: Math.max(0, 1 - h - y - tightenHighY),
+  }
+}
+
 export function resizeBox(start, handle, delta, { rotation = 0, aspect = 1, minW = .03, minH = .03 } = {}) {
   if (!rotation) {
     let left = start.x
@@ -47,12 +115,10 @@ export function resizeBox(start, handle, delta, { rotation = 0, aspect = 1, minW
   const shiftY = (topLocal + bottomLocal) / 2
   const newCx = cx + shiftX * cos - shiftY * sin
   const newCy = cy + shiftX * sin + shiftY * cos
-  return {
-    x: clamp(newCx / ratio - newW / 2, 0, Math.max(0, 1 - newW)),
-    y: clamp(newCy - newH / 2, 0, Math.max(0, 1 - newH)),
-    w: newW,
-    h: newH,
-  }
+  return clampToPage(
+    { x: newCx / ratio - newW / 2, y: newCy - newH / 2, w: newW, h: newH },
+    { rotation, aspect: ratio },
+  )
 }
 
 export function snapBox(rect, others, { thresholdX = .008, thresholdY = .008 } = {}) {
@@ -183,10 +249,11 @@ export function rotateBox(center, pointer, { snap = false } = {}) {
   return degrees === 0 ? 0 : degrees
 }
 
-export function nudgeBox(box, dx, dy) {
+export function nudgeBox(box, dx, dy, { aspect = 1 } = {}) {
+  const limits = pageShiftLimits(box, { rotation: box.rotation, aspect })
   return {
-    x: clamp(box.x + dx, 0, Math.max(0, 1 - box.w)),
-    y: clamp(box.y + dy, 0, Math.max(0, 1 - box.h)),
+    x: clamp(box.x + clamp(dx, limits.minDx, limits.maxDx), 0, Math.max(0, 1 - box.w)),
+    y: clamp(box.y + clamp(dy, limits.minDy, limits.maxDy), 0, Math.max(0, 1 - box.h)),
   }
 }
 

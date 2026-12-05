@@ -626,6 +626,19 @@ test("background tasks reveal the Tasks tab once on a tall window and update the
   assert.deepEqual(workbench.pageStatus({ boxes: [] }), { status: "empty", label: "ide.pageStatus.empty" })
 })
 
+test("a page with open QA findings is marked for review in the explorer and the status bar", () => {
+  const done = { id: "p3", name: "003.png", boxes: [{ text: "Xin chào", cleanup: true }], translationJob: { state: "done", signature: "sig" } }
+  const { workbench, byId, state } = setup({ deps: { openIssues: (page) => (page === done ? 2 : 0) } })
+  state.pages.push(done)
+  workbench.refresh()
+  assert.deepEqual(workbench.pageStatus(done), { status: "review", label: "ide.pageStatus.review" })
+  assert.equal(byId("status-warnings").textContent, "1", "the page with open findings")
+  assert.equal(byId("status-errors").textContent, "1", "the failed translation page is still counted as an error")
+  // Without a lookup the same page is simply finished.
+  const plain = setup()
+  assert.equal(plain.workbench.pageStatus(done).status, "done")
+})
+
 test("the explorer filter hides rows that do not match and reports an empty result", () => {
   const { byId, workbench } = setup()
   const list = byId("pages")

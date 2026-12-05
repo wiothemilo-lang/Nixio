@@ -409,6 +409,31 @@ test("custom fonts stay readable next to namespaced snapshots", async () => {
   assert.deepEqual(await tab.listCustomFonts(), [])
 })
 
+// A rejected race turns a stuck promise into a failing test instead of a hung suite when the
+// abort handler regresses.
+function settles(promise, timeoutMs = 1000) {
+  let timer
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("font storage promise never settled")), timeoutMs)
+    }),
+  ]).finally(() => clearTimeout(timer))
+}
+
+test("font writes settle when IndexedDB aborts at commit instead of hanging", async () => {
+  fake.drop(dbName)
+  await ensureStores()
+  const tab = await openTab()
+  const buffer = new Uint8Array([1, 2, 3, 4]).buffer
+
+  fake.indexedDB.abortNextWrite()
+  assert.equal(await settles(tab.saveCustomFont("Font Hỏng", buffer)), false)
+  fake.indexedDB.abortNextWrite()
+  assert.equal(await settles(tab.deleteCustomFont("Font Hỏng")), false)
+  assert.deepEqual(await settles(tab.listCustomFonts()), [])
+})
+
 test("listing without IndexedDB degrades to no snapshots instead of throwing", async () => {
   const indexedDb = globalThis.indexedDB
   globalThis.indexedDB = undefined

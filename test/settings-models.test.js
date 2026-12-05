@@ -222,3 +222,27 @@ test("endpoint models are offered to the composer picker", async () => {
   assert.deepEqual(controller.geminiModels(), ["gemini-3.1-flash-lite", "gemini-9-preview"])
   assert.equal(serializeModelConfig(controller.config()).includes("version"), true)
 })
+
+test("OpenCode import selects the requested model and never saves rejected credentials", async () => {
+  const { byId, storage } = setup()
+  await settle()
+  const json = byId("model-config-json")
+  const document = {
+    provider: { sample: { options: { baseURL: "https://models.example/v1" }, models: { a: {}, b: {} } } },
+    model: "sample/b",
+  }
+  json.value = JSON.stringify(document)
+  await byId("model-config-save").onclick()
+  assert.equal(byId("model-config-provider").value, "sample")
+  assert.equal(byId("model-config-model").value, "b")
+  byId("model-config-apply").onclick()
+  assert.equal(byId("llm-base-url").value, "https://models.example/v1")
+  assert.equal(byId("llm-model").value, "b")
+  const saved = storage.getItem(modelConfigStorageKey)
+  document.provider.sample.options.apiKey = "not-a-real-key"
+  const file = { text: async () => JSON.stringify(document) }
+  await byId("model-config-file").onchange({ target: { files: [file] } })
+  assert.equal(storage.getItem(modelConfigStorageKey), saved)
+  assert.equal(json.value, saved)
+  assert.match(byId("model-config-status").textContent, /^providers\.config\.error\.secret-in-config.*options\.apiKey/)
+})

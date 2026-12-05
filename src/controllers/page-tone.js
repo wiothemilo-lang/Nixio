@@ -25,11 +25,13 @@ export function setupPageTone({
   const stop = byId("page-tone-stop")
   const error = byId("page-tone-error")
   const fields = Object.fromEntries(Object.keys(pageToneDefaults).map((key) => [key, byId(`page-tone-${key}`)]))
-  const groups = ["levels", "brightness-contrast", "threshold", "unsharp", "adaptive-threshold"]
+  const groups = ["levels", "curves", "posterize", "brightness-contrast", "threshold", "unsharp", "adaptive-threshold"]
 
   function options() {
     const active = {
       levels: ["black", "white", "gamma"],
+      curves: ["curveShadows", "curveMidtones", "curveHighlights"],
+      posterize: ["posterizeLevels"],
       "brightness-contrast": ["brightness", "contrast"],
       threshold: ["threshold"],
       unsharp: ["radius", "amount", "noiseThreshold"],

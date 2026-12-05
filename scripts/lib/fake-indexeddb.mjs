@@ -23,6 +23,7 @@ function matchRange(range, key) {
 
 export function createFakeIndexedDB({ schedule = (run) => queueMicrotask(run) } = {}) {
   const databases = new Map()
+  let pendingAbort = false
 
   const database = (name) => {
     let record = databases.get(name)
@@ -193,6 +194,12 @@ export function createFakeIndexedDB({ schedule = (run) => queueMicrotask(run) } 
             finish(tx)
           })
         }
+        // Aborting schedules onabort through the same queue, so the caller still gets to attach
+        // its handlers before the event fires, exactly like a quota failure at commit.
+        if (pendingAbort && mode !== "readonly") {
+          pendingAbort = false
+          tx.abort()
+        }
         return tx
       },
       close() {
@@ -256,6 +263,11 @@ export function createFakeIndexedDB({ schedule = (run) => queueMicrotask(run) } 
 
   const indexedDB = {
     open,
+    // Forces the next readwrite transaction to abort, so tests can cover commit failures
+    // (for example an exhausted quota) that IndexedDB reports only through onabort.
+    abortNextWrite() {
+      pendingAbort = true
+    },
     deleteDatabase(name) {
       const request = { onsuccess: null, onerror: null, onblocked: null, result: undefined, error: null }
       const record = databases.get(name)

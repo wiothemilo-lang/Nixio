@@ -159,6 +159,20 @@ test("a spill store belongs to one tools object, so sessions never share spilled
   assert.equal((await a.execute("recall_output", { id })).ok, true)
 })
 
+test("spilled output is forgotten when another project is opened", async () => {
+  const state = { projectId: "project-a", pages: [], queue: [], presets: [] }
+  const tools = createAgentTools({
+    state, byId: () => null, selectedPage: () => null, selectedIndex: () => -1, checkpoint: () => {}, render: () => {},
+  })
+  const id = tools.spillStore.put("private dialogue of project a")
+  assert.equal((await tools.execute("recall_output", { id })).ok, true)
+
+  // The same tools object serves the window for its whole life; the project underneath changes.
+  state.projectId = "project-b"
+  assert.equal((await tools.execute("recall_output", { id })).ok, false, "project b cannot recall project a's output")
+  assert.equal(tools.spillStore.size, 0)
+})
+
 test("RepeatToolGuard detects period-2 and period-3 cycles after two full repeats", () => {
   const two = new RepeatToolGuard()
   const hits = ["a", "b", "a", "b"].map((name) => two.observe(name, {}, true))

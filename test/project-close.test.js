@@ -152,6 +152,38 @@ test("closing with unsaved edits and no worker writes a recoverable snapshot ins
   assert.equal(project.pages.length, 2)
 })
 
+test("a session without pages yet still snapshots the script and settings it already holds", async () => {
+  const api = await boot()
+  // A brand-new session holds nothing worth recovering, so the heartbeat writes no empty record.
+  harness.intervals.at(-1)()
+  await harness.tick()
+  assert.equal((await snapshots()).length, 0)
+
+  // The script is a settings field: pasting it before importing any page is an edit like any
+  // other, and losing it on reload is the same loss as losing a typeset page.
+  const projectId = harness.state.projectId
+  api.projectSettings.find((field) => field.id === "script-text").value = "Trang 1\nXin chào"
+  api.changed()
+  harness.intervals.at(-1)()
+  await waitFor(async () => (await snapshots()).length === 1)
+  const [saved] = await snapshots()
+  assert.equal(saved.pageCount, 0)
+  assert.equal(saved.projectId, projectId)
+  const project = await readProject(await harness.resolve(storage.loadWebSnapshot(saved.id)))
+  assert.equal(project.pages.length, 0)
+  assert.equal(project.settings["script-text"], "Trang 1\nXin chào")
+
+  // Unplaced lines and a style guide count as content on their own as well.
+  harness.reset()
+  const fresh = harness.start(setupProjects)
+  await harness.drive(() => harness.pending() === 0)
+  harness.state.queue.push("Một câu chưa đặt")
+  harness.state.styleGuide = {}
+  fresh.changed()
+  harness.intervals.at(-1)()
+  await waitFor(async () => (await snapshots()).length >= 1)
+})
+
 test("repeated close events share one flush and close the window once", async () => {
   const api = await boot()
   harness.state.pages = harness.pages(1)

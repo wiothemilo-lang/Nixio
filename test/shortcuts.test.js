@@ -348,3 +348,43 @@ test("Escape clears the page selection and Ctrl+A inside the page list selects a
   assert.equal(outside.defaultPrevented, false, "Ctrl+A outside the page list keeps its native meaning")
   assert.equal(selection.selectedAll, 1)
 })
+
+test("arrow keys nudge the selected box while the canvas itself holds focus", () => {
+  const listeners = installDom()
+  const stage = { closest: () => null }
+  const { deps, calls, state } = makeDeps({ stage })
+  setupShortcuts(deps)
+  const before = { ...state.pages[0].boxes[0] }
+
+  // The canvas walks pages with these keys only while nothing is selected, so a box that was
+  // just drawn or clicked keeps its keyboard geometry instead of losing the page.
+  const left = keyEvent("ArrowLeft", { target: stage })
+  press(listeners, left)
+  assert.equal(left.defaultPrevented, true, "the nudge claims the key")
+  assert.ok(state.pages[0].boxes[0].x < before.x, "the box moved left")
+  assert.equal(state.pages[0].boxes[0].y, before.y)
+  release(listeners, keyEvent("ArrowLeft", { target: stage }))
+  assert.equal(calls.checkpoints.length, 1, "the step is recorded as one nudge")
+
+  const up = keyEvent("ArrowUp", { target: stage, shiftKey: true })
+  press(listeners, up)
+  assert.ok(state.pages[0].boxes[0].y < before.y, "Shift+ArrowUp moves the box up")
+})
+
+test("Escape abandons a pointer drag that is still in progress", () => {
+  const listeners = installDom()
+  let cancelled = 0
+  const { deps } = makeDeps({
+    gestures: {
+      setSpaceHeld() {},
+      getSpaceHeld() { return false },
+      cancelGesture() { cancelled++ ; return true },
+    },
+  })
+  setupShortcuts(deps)
+  const escape = keyEvent("Escape", { target: plainTarget })
+  press(listeners, escape)
+  assert.equal(cancelled, 1, "the drag is rolled back")
+  assert.equal(escape.defaultPrevented, true)
+})
+

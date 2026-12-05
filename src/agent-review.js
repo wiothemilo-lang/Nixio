@@ -6,7 +6,10 @@
 // project so an identical proposal is surfaced instead of being silently applied again.
 
 import { copyEditor } from "./history.js"
-import { addLayer, addStroke, cleanLayerName, ensurePageLayers, layerOpacity, layerStrokes, layerVisible, pageLayers, removeLayer } from "./layers.js"
+import {
+  addLayer, addStroke, cleanLayerName, ensurePageLayers, layerLocked, layerOpacity, layerStrokes,
+  layerVisible, pageLayers, removeLayer, setLayerLocked,
+} from "./layers.js"
 import { validateRetouchStroke } from "./retouch.js"
 import { cleanupRectangle } from "./cleanup.js"
 
@@ -16,17 +19,18 @@ export const CHANGE_FIELDS = [
   "bold", "italic", "uppercase", "vertical", "bubbleFit",
   "warp", "warpAmount", "lineHeight", "strokeWidth", "strokeColor",
   "shadowBlur", "shadowColor", "fill", "fillShape", "fillColor",
-  "cleanup", "cleanupMode", "cleanupExpand", "cleanupFeather", "x", "y", "w", "h",
+  "cleanup", "cleanupMode", "cleanupExpand", "cleanupFeather", "x", "y", "w", "h", "rotation",
 ]
 
 // Layer properties a tool may propose. A layer row addresses `layerId` instead of a box.
-export const LAYER_FIELDS = ["visible", "opacity", "name", "position"]
+export const LAYER_FIELDS = ["visible", "opacity", "name", "position", "locked"]
 
 export const LAYER_FIELD_LABELS = {
   visible: "Hiển thị",
   opacity: "Độ đục",
   name: "Tên lớp",
   position: "Thứ tự",
+  locked: "Khóa",
 }
 
 const STROKE_MODE_LABELS = { paint: "cọ vẽ", inpaint: "inpaint", erase: "tẩy", clone: "sao chép nền" }
@@ -60,11 +64,12 @@ export const FIELD_LABELS = {
   y: "Vị trí dọc",
   w: "Chiều rộng",
   h: "Chiều cao",
+  rotation: "Góc xoay",
   glossary: "Bảng thuật ngữ",
 }
 
 const NUMBER_FIELDS = new Set([
-  "x", "y", "w", "h", "size", "warpAmount", "lineHeight", "strokeWidth", "shadowBlur",
+  "x", "y", "w", "h", "rotation", "size", "warpAmount", "lineHeight", "strokeWidth", "shadowBlur",
   "cleanupExpand", "cleanupFeather", "opacity",
 ])
 
@@ -110,13 +115,17 @@ export function changeKey(change) {
 }
 
 function snapshotLayer(layer) {
-  return { id: layer.id, kind: layer.kind, name: layer.name, visible: layerVisible(layer), opacity: layerOpacity(layer) }
+  return {
+    id: layer.id, kind: layer.kind, name: layer.name, visible: layerVisible(layer), opacity: layerOpacity(layer),
+    locked: layerLocked(layer),
+  }
 }
 
 function layerValue(page, layer, field) {
   if (field === "visible") return layerVisible(layer)
   if (field === "opacity") return layerOpacity(layer)
   if (field === "position") return pageLayers(page).indexOf(layer)
+  if (field === "locked") return layerLocked(layer)
   return layer[field]
 }
 
@@ -413,26 +422,36 @@ function reviewConflict(pages, change, glossaryField, addedLayerIds = new Set())
   if (!page) return true
   if (change.kind === "layer") {
     const layer = pageLayers(page).find((item) => item.id === change.layerId)
-    return !layer || !sameValue(layerValue(page, layer, change.field), change.before)
+    if (!layer) return true
+    // A layer the user locked after the proposal is not the one that was reviewed for a restyle;
+    // only the unlock itself may still land on it.
+    if (change.field !== "locked" && layerLocked(layer)) return true
+    return !sameValue(layerValue(page, layer, change.field), change.before)
   }
   if (change.kind === "layerAdded") return pageLayers(page).some((item) => item.id === change.layerId)
   if (change.kind === "layerRemoved") {
     // A layer the user renamed, restyled or painted into since the proposal is not the one reviewed.
     const layer = pageLayers(page).find((item) => item.id === change.layerId)
     if (!layer) return true
+    // A locked layer is never deleted, whichever path asks for it.
+    if (layerLocked(layer)) return true
     const { index, strokeCount, ...reviewed } = change.before ?? {}
     return !unchanged(snapshotLayer(layer), reviewed) || layerStrokes(page, layer).length !== strokeCount
   }
   if (change.kind === "stroke") {
-    // The stroke paints into a retouch layer that has to exist now or arrive in the same batch.
+    // The stroke paints into a retouch layer that has to exist now or arrive in the same batch,
+    // and that layer must not have been locked since the proposal.
     const target = change.after?.layerId
+    const layer = pageLayers(page).find((item) => item.id === target)
     return !validateRetouchStroke(change.after)
+      || layerLocked(layer)
       || !(pageLayers(page).some((item) => item.id === target && item.kind === "retouch") || addedLayerIds.has(target))
   }
   const box = page.boxes?.find((item) => item.id === change.boxId)
   if (change.kind === "added") return Boolean(box)
   if (!box) return true
-  // Only reviewed fields count: untracked box data such as rotation must not block a deletion.
+  // The whole tracked box counts: a box the user edited in any reviewed field after the proposal
+  // is not the one that was reviewed.
   if (change.kind === "removed") return !unchanged(snapshotBox(box), change.before)
   return !sameValue(normalizeValue(change.field, box[change.field]), change.before)
 }
@@ -441,6 +460,9 @@ function applyLayer(page, change) {
   const layers = ensurePageLayers(page)
   const layer = layers.find((item) => item.id === change.layerId)
   if (!layer) return false
+  // The lock itself can always be written; every other field needs the layer to be unlocked.
+  if (change.field !== "locked" && layerLocked(layer)) return false
+  if (change.field === "locked") return setLayerLocked(layer, Boolean(change.after))
   if (change.field === "visible") layer.visible = Boolean(change.after)
   else if (change.field === "opacity") layer.opacity = Math.min(1, Math.max(0, Number(change.after) || 0))
   else if (change.field === "name") layer.name = cleanLayerName(String(change.after ?? "")) || layer.name
@@ -467,11 +489,12 @@ function applyOne(pages, change, glossaryField) {
   if (!page) return false
   if (change.kind === "layer") return applyLayer(page, change)
   if (change.kind === "layerAdded") {
-    const { id, kind, name, visible, opacity, index } = change.after ?? {}
+    const { id, kind, name, visible, opacity, locked, index } = change.after ?? {}
     const layer = addLayer(page, kind, { id, name, index })
     if (!layer) return false
     layer.visible = visible !== false
     layer.opacity = Math.min(1, Math.max(0, Number.isFinite(opacity) ? opacity : 1))
+    if (locked === true) setLayerLocked(layer, true)
     return true
   }
   if (change.kind === "layerRemoved") return removeLayer(page, change.layerId)
@@ -482,7 +505,10 @@ function applyOne(pages, change, glossaryField) {
   }
   if (change.kind === "added") {
     if (!change.after) return false
-    const box = { ...change.after }
+    // The box has to satisfy the project validator on its own: a later save re-reads every field,
+    // and a missing one (rotation used to be left out of the snapshot) made the whole project
+    // unsavable.
+    const box = { rotation: 0, ...change.after }
     page.boxes = [...(page.boxes ?? []), box]
     return true
   }

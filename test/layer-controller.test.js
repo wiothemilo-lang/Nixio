@@ -87,7 +87,13 @@ test("the panel lists the stack bottom to top and hides itself without a page", 
 test("the copy and remove actions are drawn, not written, so no font fallback decides them", () => {
   const harness = createHarness()
   harness.layers.sync()
-  const row = layerRows(harness)[2]
+  // The brush row (bottom to top: background, brush, text) carries a working copy action; the
+  // text row's copy is explained instead, because that layer paints the whole page.
+  const rows = layerRows(harness)
+  const row = rows[1]
+  assert.equal(rows[2].children[5].disabled, true, "a text layer cannot be duplicated")
+  assert.equal(rows[2].children[5]["aria-label"], "layers.action.copyUnsupported")
+  assert.equal(rows[1].children[5].disabled, false)
   // A text glyph here is resolved by whatever symbol font the host has installed: a Debian
   // baseline drew a thin box for "⧉" and an Ubuntu runner drew a filled double square, which the
   // visual gate reported as 284 unexplained pixels. Vectors keep the buttons identical.
@@ -100,6 +106,40 @@ test("the copy and remove actions are drawn, not written, so no font fallback de
     assert.equal(icon["aria-hidden"], "true")
     assert.ok(icon.children.length >= 2, "the icon keeps its drawn shapes")
   }
+})
+
+test("a lock makes the row inert and the brush shortcuts leave its strokes alone", () => {
+  const harness = createHarness()
+  addStroke(harness.page, { mode: "paint", color: "#ffffff", size: 5, points: [{ x: .1, y: .1 }] })
+  harness.layers.sync()
+  const row = () => layerRows(harness)[1]
+  assert.equal(row().children[7]["aria-pressed"], "false")
+
+  row().children[7].click()
+  assert.equal(harness.page.layers[1].locked, true)
+  assert.equal(lastLabel(harness), "layers.history.lock")
+  assert.equal(harness.messages.at(-1)[0], "layers.status.locked")
+  assert.equal(harness.page.retouchStrokes.length, 1, "locking keeps the strokes")
+
+  // Every control but the lock itself is inert while the row is locked.
+  for (const index of [0, 1, 2, 3, 4, 5, 6]) {
+    assert.equal(row().children[index].disabled, true, `control ${index} is off in a locked row`)
+  }
+  assert.equal(row().children[7].disabled, false, "the lock stays reachable to open the layer again")
+  assert.equal(row().dataset.locked, "true")
+  assert.equal(row().children[7]["aria-pressed"], "true")
+  assert.deepEqual(rows(harness, "stroke-list").map((li) => li.dataset.locked), ["true"])
+
+  // The two stroke shortcuts say nothing is editable instead of deleting the stroke anyway.
+  assert.equal(harness.layers.undoLastStroke(harness.page), false)
+  assert.equal(harness.layers.clearStrokes(harness.page), false)
+  assert.equal(harness.page.retouchStrokes.length, 1)
+
+  row().children[7].click()
+  assert.equal(harness.page.layers[1].locked, undefined)
+  assert.equal(lastLabel(harness), "layers.history.unlock")
+  assert.equal(row().dataset.locked, undefined)
+  assert.equal(row().children[0].disabled, false)
 })
 
 test("visibility, rename and opacity are one named action each", () => {
@@ -278,5 +318,14 @@ test("controls re-enable as soon as projectBusy clears and main.js syncs layers 
   const main = await readFile(new URL("../src/main.js", import.meta.url), "utf8")
   const syncBlock = main.slice(main.indexOf("function syncProjectActions("), main.indexOf("let chat"))
   assert.match(syncBlock, /syncLayers\(\)/, "syncProjectActions must refresh the layer stack on busy transitions")
+})
+
+test("undoLastStroke and clearStrokes return false without mutating when the editor is busy", () => {
+  const harness = createHarness({ busy: true })
+  addStroke(harness.page, { mode: "paint", size: .05, color: "#112233", points: [{ x: .2, y: .2 }] })
+  assert.equal(harness.layers.undoLastStroke(harness.page), false)
+  assert.equal(harness.layers.clearStrokes(harness.page), false)
+  assert.equal(harness.page.retouchStrokes.length, 1)
+  assert.deepEqual(harness.recorded, [])
 })
 

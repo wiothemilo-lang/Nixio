@@ -353,6 +353,13 @@ class UpdateDownload {
     }
   }
 
+  async revealInstaller(name, backupId, backupReady, showInFolder) {
+    if (typeof name !== "string" || name.endsWith(extension)) throw new Error("updateUnavailable")
+    // Explicit null means the user chose to reveal the file only, not run or install it.
+    if (backupId !== null && !(await backupReady(backupId))) throw new Error("updateBackupFailed")
+    await this.handoff(name, (file) => showInFolder(file))
+  }
+
   async pruneCoreDownloads(keep) {
     const files = await readdir(this.directory).catch(() => [])
     await Promise.all(files.filter((file) => file !== keep && (partialDownload.test(file) || staleCore.test(file)))

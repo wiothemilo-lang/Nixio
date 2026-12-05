@@ -455,3 +455,28 @@ function gutterPixels(width, height, period, gutter = 4) {
   }
   return pixels
 }
+
+test("profile slice encoding waits for the sink and retains no output files in streaming mode", async (t) => {
+  const { canvases } = installCanvasHarness(t)
+  const image = { width: 800, height: 5000 }
+  const plan = planExportSlices(resolveExportProfile("naver"), image)
+  let release
+  const firstWritten = new Promise(resolve => { release = resolve })
+  let started
+  const firstStarted = new Promise(resolve => { started = resolve })
+  const entries = []
+  const result = renderExportSlices(image, plan, {
+    async writeSlice(file) {
+      entries.push(file.name)
+      if (entries.length === 1) {
+        started()
+        await firstWritten
+      }
+    },
+  })
+  await firstStarted
+  assert.equal(canvases.length, 1)
+  release()
+  assert.deepEqual(await result, [], "streaming must not retain output files")
+  assert.deepEqual(entries, plan.slices.map(slice => slice.fileName))
+})

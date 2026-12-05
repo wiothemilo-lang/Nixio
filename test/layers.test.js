@@ -1,10 +1,11 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import {
-  addLayer, addStroke, canPaint, compositedLayers, defaultLayers, duplicateLayer, hasVisibleLayer,
-  layerKindNames, layerLimit, layerStrokes, layersEqualDefault, layersNativeFriendly, moveLayer,
-  pageLayers, removeLayer, removeStroke, renameLayer, retargetStroke, serializeLayers,
-  setLayerHidden, setLayerOpacity, setStrokeHidden, strokeLabel, strokeLayer, strokeTarget, validateLayers,
+  addLayer, addStroke, canPaint, compositedLayers, defaultLayers, duplicateLayer, editableStrokes, hasVisibleLayer,
+  layerKindNames, layerLimit, layerLocked, layerStrokes, layersEqualDefault, layersNativeFriendly,
+  lastEditableStroke, moveLayer, pageLayers, paintTarget, removeLayer, removeStroke, renameLayer,
+  retargetStroke, serializeLayers, setLayerHidden, setLayerLocked, setLayerOpacity, setStrokeHidden,
+  strokeLabel, strokeLayer, strokeTarget, validateLayers,
 } from "../src/layers.js"
 
 const paintStroke = (overrides = {}) => ({
@@ -101,7 +102,7 @@ test("hidden layers and hidden strokes drop out of the painted stack without tou
   const hidden = paintStroke()
   addStroke(page, visible, retouch.id)
   addStroke(page, hidden, retouch.id)
-  setStrokeHidden(hidden, true)
+  setStrokeHidden(page, hidden, true)
 
   assert.deepEqual(compositedLayers(page).map(({ layer }) => layer.kind), ["cleanup", "retouch", "text"])
   const retouchGroup = compositedLayers(page).find(({ layer }) => layer.id === retouch.id)
@@ -161,7 +162,7 @@ test("a stroke can be hidden, deleted and retargeted one at a time", () => {
   assert.deepEqual(page.retouchStrokes, [first, third], "deleting a middle stroke keeps the ones around it")
   assert.equal(removeStroke(page, second), false)
 
-  assert.equal(setStrokeHidden(third, true), true)
+  assert.equal(setStrokeHidden(page, third, true), true)
   assert.equal(compositedLayers(page).find(({ layer }) => layer.id === retouch.id).strokes.includes(third), false)
 
   const other = addLayer(page, "retouch")
@@ -243,4 +244,77 @@ test("the native exporter only accepts an opaque stack with every text layer on 
   const hiddenTranslation = { ...page, layers: defaultLayers() }
   setLayerHidden(hiddenTranslation.layers[1], true)
   assert.equal(layersNativeFriendly(hiddenTranslation), true, "a hidden layer is simply absent")
+})
+
+test("a locked layer refuses every change to itself and to the strokes it owns", () => {
+  const page = { retouchStrokes: [] }
+  const retouch = pageLayers(page).find(({ kind }) => kind === "retouch")
+  const cleanup = pageLayers(page).find(({ kind }) => kind === "cleanup")
+  const stroke = addStroke(page, paintStroke(), retouch.id)
+  assert.equal(setLayerLocked(retouch, true), true)
+  assert.equal(layerLocked(retouch), true)
+  assert.equal(setLayerLocked(retouch, true), false, "locking a locked layer changes nothing")
+
+  // Nothing is painted into it, and nothing inside it is edited.
+  assert.equal(canPaint(page, retouch.id), false)
+  assert.equal(paintTarget(page, retouch.id).reason, "locked")
+  assert.equal(addStroke(page, paintStroke(), retouch.id), null, "a stroke is not stored where it could never be edited")
+  assert.equal(page.retouchStrokes.length, 1)
+  assert.equal(removeStroke(page, stroke), false)
+  assert.equal(setStrokeHidden(page, stroke, true), false)
+  assert.equal(stroke.hidden, undefined)
+  assert.equal(lastEditableStroke(page), null)
+  assert.deepEqual(editableStrokes(page), [])
+
+  // The layer itself keeps its name, visibility, opacity, place and existence.
+  assert.equal(renameLayer(retouch, "Khác"), false)
+  assert.equal(setLayerHidden(retouch, true), false)
+  assert.equal(setLayerOpacity(retouch, .5), false)
+  assert.equal(moveLayer(page, retouch.id, 1), false)
+  assert.equal(removeLayer(page, retouch.id), false)
+  assert.deepEqual(pageLayers(page).map(({ id }) => id), [cleanup.id, retouch.id, pageLayers(page)[2].id])
+
+  // Another brush layer still takes strokes, and none of them can be moved into the locked one.
+  const other = addLayer(page, "retouch")
+  assert.equal(canPaint(page, other.id), true)
+  const movable = addStroke(page, paintStroke(), other.id)
+  assert.equal(retargetStroke(page, movable, retouch.id), false)
+  assert.equal(movable.layerId, other.id)
+  // A layer that is not a brush layer can be locked as well, with the same protection.
+  assert.equal(setLayerLocked(cleanup, true), true)
+  assert.equal(removeLayer(page, cleanup.id), false)
+  assert.equal(setLayerOpacity(cleanup, .2), false)
+
+  // Opening the lock restores every one of those edits.
+  assert.equal(setLayerLocked(retouch, false), true)
+  assert.equal(Object.hasOwn(retouch, "locked"), false, "an unlocked layer carries no lock field")
+  assert.equal(canPaint(page, retouch.id), true)
+  assert.equal(removeStroke(page, stroke), true)
+  assert.equal(retargetStroke(page, movable, retouch.id), true)
+})
+
+test("only a brush layer can be duplicated, because the other kinds paint the whole page", () => {
+  const page = { retouchStrokes: [] }
+  const [cleanup, retouch, text] = pageLayers(page)
+  assert.equal(duplicateLayer(page, cleanup.id), null)
+  assert.equal(duplicateLayer(page, text.id), null)
+  assert.equal(page.layers.length, 3, "nothing was added")
+  const copy = duplicateLayer(page, retouch.id)
+  assert.ok(copy, "a brush layer still duplicates")
+  assert.equal(copy.kind, "retouch")
+})
+
+test("the native compositor is used only for a stack it paints the same way as the preview", () => {
+  const single = { retouchStrokes: [], layers: defaultLayers() }
+  assert.equal(layersNativeFriendly(single), true)
+  // Two visible text layers paint every box twice in the preview and once in the native export.
+  const twice = { retouchStrokes: [], layers: defaultLayers() }
+  addLayer(twice, "text")
+  assert.equal(layersNativeFriendly(twice), false)
+  // Hiding the second copy makes the two paths agree again.
+  setLayerHidden(pageLayers(twice)[3], true)
+  assert.equal(layersNativeFriendly(twice), true)
+  const twoCleanups = { retouchStrokes: [], layers: defaultLayers() }
+  addLayer(twoCleanups, "cleanup")
+  assert.equal(layersNativeFriendly(twoCleanups), false)
 })

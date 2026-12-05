@@ -5,10 +5,12 @@ import { filenameStem, saveFile } from "../io.js"
 import { translationSignature } from "../translation.js"
 import { exportDialogueScript } from "../tools.js"
 import { lintChapter } from "../linter.js"
+import { lintStyleGuide } from "../style-guide.js"
 import { deriveQaRowMeta } from "../workspace-ui.js"
 import {
   buildQaBoard,
   filterQaFindings,
+  mergeQaRuns,
   qaBlockingFindings,
   qaExportOverrideNote,
   qaFindingBox,
@@ -28,12 +30,13 @@ import {
   writeArchiveEntry,
 } from "../export-presets.js"
 import { renderExportSlices } from "../webtoon.js"
-import { desktop } from "../native.js"
+import { desktop, nativeCapabilities, saveDesktopProfileZip } from "../native.js"
 
 export function setupExports({
   state,
   byId,
   status,
+  t = key => key,
   renderPages,
   selectedPage,
   selectPage,
@@ -46,6 +49,9 @@ export function setupExports({
   checkpoint,
   render,
   changed,
+  // The project's edit revision: every edit bumps it, which is what tells the page-status
+  // counts that the linter has to run again.
+  revision = () => 0,
   qaReview,
   notify,
 }) {
@@ -79,9 +85,7 @@ export function setupExports({
     return createImageBitmap(blob)
   }
 
-  async function exportProfileZip(pages, profile) {
-    const { default: JSZip } = await import("jszip")
-    const zip = new JSZip()
+  async function writeProfileEntries(pages, profile, writeEntry) {
     const plans = []
     let order = 1
     for (const [index, page] of pages.entries()) {
@@ -94,21 +98,32 @@ export function setupExports({
           order,
           pageName: page.name,
         })
-        const files = await renderExportSlices(bitmap, plan, {
+        await renderExportSlices(bitmap, plan, {
+          writeSlice: file => writeEntry(file.name, file),
           onSlice: ({ index: sliceIndex, total, fileName, width, height }) => {
             status(`Trang ${index + 1}/${pages.length} · mảnh ${sliceIndex}/${total}: ${fileName} (${width}×${height} px).`)
           },
         })
-        for (const file of files) writeArchiveEntry(zip, file.name, file)
         plans.push({ pageName: page.name, plan })
-        order += files.length
+        order += plan.slices.length
       } finally {
         bitmap.close?.()
       }
     }
-    writeArchiveEntry(zip, exportManifestFileName, serializeExportManifest(exportManifest({ profile, plans })))
-    saveFile(await zip.generateAsync({ type: "blob" }), `nixio-${profile.id}.zip`)
-    return plans.reduce((total, { plan }) => total + plan.slices.length, 0)
+    await writeEntry(exportManifestFileName, serializeExportManifest(exportManifest({ profile, plans })))
+    return order - 1
+  }
+
+  async function exportProfileZip(pages, profile) {
+    const name = `nixio-${profile.id}.zip`
+    const capabilities = isNativeReady?.() ? await nativeCapabilities() : null
+    const write = append => writeProfileEntries(pages, profile, append)
+    if (capabilities?.operations?.includes("zipProfileEntry")) return saveDesktopProfileZip(name, write)
+    const { default: JSZip } = await import("jszip")
+    const zip = new JSZip()
+    const count = await write((entry, content) => writeArchiveEntry(zip, entry, content))
+    saveFile(await zip.generateAsync({ type: "blob" }), name)
+    return count
   }
 
   async function performExport(action, summaryLabel) {
@@ -129,11 +144,12 @@ export function setupExports({
         })
       }
     } catch (error) {
-      status("Xuất thất bại. " + error.message, true)
+      const detail = error.message === "PROFILE_ZIP_FAILED" ? t("export.profileWriteFailed") : error.message
+      status("Xuất thất bại. " + detail, true)
       notify?.({
         kind: "error",
         title: "Xuất tệp thất bại",
-        message: error.message,
+        message: detail,
         key: "export-done",
       })
     } finally {
@@ -188,14 +204,21 @@ export function setupExports({
     return issues
   }
 
+  // The board runs every zero-token check the project defines: the glossary linter, and the
+  // style guide's quote, casing and SFX rules when the project has one. The guide used to reach
+  // the translation prompt only, so a quote rule could be broken on every page and the preflight
+  // still said the chapter was ready.
   function lintPages(pages) {
     const settings = readTranslationSettings()
-    return lintChapter(pages, {
-      glossaryText: settings.glossary ?? "",
-      sourceLanguage: settings.source ?? "Japanese",
-      targetLanguage: settings.target ?? "Vietnamese",
-      maxIssues: 200,
-    })
+    return mergeQaRuns([
+      lintChapter(pages, {
+        glossaryText: settings.glossary ?? "",
+        sourceLanguage: settings.source ?? "Japanese",
+        targetLanguage: settings.target ?? "Vietnamese",
+        maxIssues: 200,
+      }),
+      lintStyleGuide(pages, settings.styleGuide, { maxIssues: 200 }),
+    ])
   }
 
   // --- QA triage board -------------------------------------------------------------------------
@@ -503,7 +526,9 @@ export function setupExports({
         async () => {
           const snapshot = copyEditor({ pages }).pages
           if (format === "profile") {
-            sliceCount = await exportProfileZip(snapshot, profile)
+            const result = await exportProfileZip(snapshot, profile)
+            if (result === false) return false
+            sliceCount = result
             return
           }
           // The native path composites one fixed order, so a stack with a reordered or translucent
@@ -582,5 +607,33 @@ export function setupExports({
     }
   }
 
-  return { openZipExport, syncProfileSummary, collectProblems, revealProblem }
+  // Open findings per page, for the explorer's status dot and the status-bar summary. The
+  // linters run only when their input changed: every edit bumps the project revision, a triage
+  // decision bumps the review revision, and the glossary, the language pair and the style guide
+  // are read with them.
+  let openIssueCache = { key: null, counts: new WeakMap() }
+  function openIssueCounts() {
+    const settings = readTranslationSettings()
+    const key = JSON.stringify([
+      revision?.(), qaReview?.revision, settings.glossary, settings.source, settings.target, settings.styleGuide,
+    ])
+    if (key !== openIssueCache.key) {
+      const counts = new WeakMap()
+      for (const finding of buildQaBoard(lintPages(state.pages), qaReview?.review?.()).findings) {
+        if (finding.state !== "open") continue
+        const page = state.pages[finding.pageIndex - 1]
+        if (page) counts.set(page, (counts.get(page) ?? 0) + 1)
+      }
+      openIssueCache = { key, counts }
+    }
+    return openIssueCache.counts
+  }
+
+  return {
+    openZipExport,
+    syncProfileSummary,
+    collectProblems,
+    revealProblem,
+    openIssues: (page) => (page ? openIssueCounts().get(page) ?? 0 : 0),
+  }
 }

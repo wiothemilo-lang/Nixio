@@ -41,7 +41,21 @@ const MAX_MODEL_LENGTH = 64
 const OPENAI_SCOPE_PREFIX = "openai:"
 const OPENAI_CHAT_PATH = "/chat/completions"
 
-const PROVIDER_NAMES = new Set(["gemini", "openai"])
+const ANTHROPIC_HOST = "api.anthropic.com"
+const ANTHROPIC_URL = "https://" + ANTHROPIC_HOST + "/v1/messages"
+const ANTHROPIC_OPERATION = "messages"
+// Pinned API version header: https://docs.anthropic.com/en/api/versioning
+const ANTHROPIC_VERSION = "2023-06-01"
+// ChatGPT plan usage (Sign in with ChatGPT) is only allowed on the public Responses endpoint, never on
+// ChatGPT backend endpoints, and every request there must stream with store=false.
+const CHATGPT_HOST = "api.openai.com"
+const CHATGPT_URL = "https://" + CHATGPT_HOST + "/v1/responses"
+const CHATGPT_OPERATION = "responses"
+// Model IDs for the fixed-host providers are a single JSON value, never a path segment, but are still
+// bounded to a plain identifier grammar.
+const FIXED_MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/
+
+const PROVIDER_NAMES = new Set(["gemini", "openai", "anthropic", "chatgpt"])
 const GEMINI_REQUEST_OPERATION = "generateContent"
 const GEMINI_STREAM_OPERATION = "streamGenerateContent"
 const OPENAI_OPERATION = "chat.completions"
@@ -83,6 +97,18 @@ const MAX_FINISHED_TICKETS = 16
 const REDACTED = "[redacted]"
 const USER_AGENT = "Nixio/1.0 (Manga Editor Provider Transport)"
 
+const CHATGPT_ERROR_CODES = new Set([
+  "subscription_sharing_user_not_eligible",
+  "subscription_sharing_usage_limit_exceeded",
+  "subscription_sharing_usage_unavailable",
+  "subscription_sharing_user_unavailable",
+  "subscription_sharing_unsupported_capability",
+  "subscription_sharing_route_not_supported",
+  "subscription_sharing_invalid_user",
+  "chatpass_v2_scope_not_authorized",
+  "chatpass_v2_invalid_authorization_context",
+])
+
 const PROVIDER_CODES = Object.freeze({
   UNTRUSTED: "ERR_PROVIDER_UNTRUSTED",
   REQUEST: "ERR_PROVIDER_REQUEST",
@@ -92,6 +118,9 @@ const PROVIDER_CODES = Object.freeze({
   SCOPE: "ERR_PROVIDER_SCOPE",
   // Kept distinct from SCOPE so a settings screen can say "enter a key" instead of "bad URL".
   CREDENTIAL: "ERR_PROVIDER_CREDENTIAL",
+  // ChatGPT sign-in is missing, expired beyond refresh, or did not grant ChatGPT plan usage.
+  SIGN_IN: "ERR_PROVIDER_SIGN_IN",
+  PLAN: "ERR_PROVIDER_PLAN",
   POLICY: "ERR_PROVIDER_POLICY",
   REDIRECT: "ERR_PROVIDER_REDIRECT",
   STATUS: "ERR_PROVIDER_STATUS",
@@ -111,6 +140,8 @@ const PROVIDER_MESSAGES = Object.freeze({
   [PROVIDER_CODES.ENDPOINT]: "Invalid provider endpoint.",
   [PROVIDER_CODES.SCOPE]: "Invalid provider credential scope.",
   [PROVIDER_CODES.CREDENTIAL]: "No usable API key is stored for this provider and endpoint.",
+  [PROVIDER_CODES.SIGN_IN]: "Sign in with ChatGPT is required.",
+  [PROVIDER_CODES.PLAN]: "ChatGPT plan usage is not enabled for this sign-in.",
   [PROVIDER_CODES.POLICY]: "The provider endpoint is not an allowed destination.",
   [PROVIDER_CODES.REDIRECT]: "The provider answered with a redirect, which is never followed.",
   [PROVIDER_CODES.STATUS]: "The provider returned an error status.",
@@ -121,11 +152,12 @@ const PROVIDER_MESSAGES = Object.freeze({
 })
 
 class ProviderTransportError extends Error {
-  constructor(code, { status, retryAfterMs } = {}) {
+  constructor(code, { status, retryAfterMs, providerReason } = {}) {
     super(PROVIDER_MESSAGES[code] ?? PROVIDER_MESSAGES[PROVIDER_CODES.NETWORK])
     this.name = "ProviderTransportError"
     this.code = code
     if (Number.isInteger(status)) this.status = status
+    if (CHATGPT_ERROR_CODES.has(providerReason)) this.providerReason = providerReason
     if (Number.isInteger(retryAfterMs)) this.retryAfterMs = retryAfterMs
   }
 }
@@ -282,6 +314,16 @@ function parseProviderRequest(raw, streaming) {
     if (typeof model !== "string" || model.length > MAX_MODEL_LENGTH || !GEMINI_MODEL_PATTERN.test(model)) {
       throw providerError(PROVIDER_CODES.MODEL)
     }
+  } else if (provider === "anthropic") {
+    if (operation !== ANTHROPIC_OPERATION) throw providerError(PROVIDER_CODES.OPERATION)
+    if (typeof payload.model !== "string" || !FIXED_MODEL_PATTERN.test(payload.model)) throw providerError(PROVIDER_CODES.MODEL)
+    if (streaming ? payload.stream !== true : payload.stream !== undefined && payload.stream !== false) {
+      throw providerError(PROVIDER_CODES.REQUEST)
+    }
+  } else if (provider === "chatgpt") {
+    if (operation !== CHATGPT_OPERATION) throw providerError(PROVIDER_CODES.OPERATION)
+    if (typeof payload.model !== "string" || !FIXED_MODEL_PATTERN.test(payload.model)) throw providerError(PROVIDER_CODES.MODEL)
+    if (!streaming || payload.stream !== true || payload.store !== false) throw providerError(PROVIDER_CODES.REQUEST)
   } else {
     if (operation !== OPENAI_OPERATION) throw providerError(PROVIDER_CODES.OPERATION)
     // The stream flag is the only way the OpenAI-compatible shape selects streaming, so the two paths
@@ -365,6 +407,16 @@ function openAiDestination(rawEndpoint) {
   }
 }
 
+function anthropicDestination() {
+  const { scope, handle } = credentialScopeFor("anthropic")
+  return { provider: "anthropic", url: ANTHROPIC_URL, host: ANTHROPIC_HOST, loopback: null, scope, handle }
+}
+
+// No vault handle: the bearer is the signed-in ChatGPT access token, supplied by the session in main.
+function chatGptDestination() {
+  return { provider: "chatgpt", url: CHATGPT_URL, host: CHATGPT_HOST, loopback: null, scope: "chatgpt:session", handle: null }
+}
+
 function buildHeaders(destination, secret, streaming) {
   const accept = streaming ? "text/event-stream, application/json" : "application/json, text/event-stream"
   const headers = {
@@ -376,7 +428,10 @@ function buildHeaders(destination, secret, streaming) {
   }
   if (!secret) return headers
   if (destination.provider === "gemini") headers["x-goog-api-key"] = secret
-  else headers.Authorization = "Bearer " + secret
+  else if (destination.provider === "anthropic") {
+    headers["x-api-key"] = secret
+    headers["anthropic-version"] = ANTHROPIC_VERSION
+  } else headers.Authorization = "Bearer " + secret
   return headers
 }
 
@@ -480,6 +535,7 @@ function failureOf(error) {
   if (error instanceof ProviderTransportError && Object.hasOwn(PROVIDER_MESSAGES, error.code)) {
     const payload = { ok: false, code: error.code, message: PROVIDER_MESSAGES[error.code] }
     if (Number.isInteger(error.status)) payload.status = error.status
+    if (CHATGPT_ERROR_CODES.has(error.providerReason)) payload.providerReason = error.providerReason
     if (Number.isInteger(error.retryAfterMs)) payload.retryAfterMs = error.retryAfterMs
     return payload
   }
@@ -497,13 +553,15 @@ const streamFailureOf = (error) => ({ type: "error", ...failureOf(error) })
 // removes its ownership record, which is what keeps work from outliving the document that asked for
 // it instead of merely hiding a result the renderer no longer wants.
 class ProviderTransport {
-  constructor({ credentials, emit, lookup, request, lifetimeMs, streamLifetimeMs, earlyFrames, earlyBytes } = {}) {
+  constructor({ credentials, emit, lookup, request, lifetimeMs, streamLifetimeMs, earlyFrames, earlyBytes, chatgpt } = {}) {
     if (!credentials || typeof credentials.read !== "function") {
       throw new TypeError("ProviderTransport needs a credential store.")
     }
     if (typeof emit !== "function") throw new TypeError("ProviderTransport needs an event sink.")
     this.credentials = credentials
     this.emit = emit
+    // Optional ChatGPT session: `accessToken()` refreshes near expiry and throws a coded error.
+    this.chatgpt = chatgpt && typeof chatgpt.accessToken === "function" ? chatgpt : null
     // Test seams only: a resolver, a request function and shorter lifetimes let a fake transport
     // prove what main builds and how an exchange ends.
     this.lookup = lookup
@@ -532,8 +590,13 @@ class ProviderTransport {
     const request = parseProviderRequest(raw, streaming)
     const destination = request.provider === "gemini"
       ? geminiDestination(request.model, request.operation)
-      : openAiDestination(raw.endpoint)
+      : request.provider === "anthropic"
+        ? anthropicDestination()
+        : request.provider === "chatgpt"
+          ? chatGptDestination()
+          : openAiDestination(raw.endpoint)
     const entry = this.register(senderKey, request.requestId, streaming ? "stream" : "request", request.timeoutMs)
+    entry.provider = request.provider
     entry.body = request.body
     return { entry, destination }
   }
@@ -594,7 +657,9 @@ class ProviderTransport {
   // The credential is read and the pinned address resolved under the entry's lifetime, and both steps
   // stop being awaited as soon as the exchange is cancelled. `authorize` never dispatches a socket.
   async authorize(entry, destination, streaming) {
-    const secret = await this.race(entry, this.readSecret(destination.handle))
+    const secret = destination.provider === "chatgpt"
+      ? await this.race(entry, this.readSessionToken())
+      : await this.race(entry, this.readSecret(destination.handle))
     // A stored key that cannot be read is an error, not an invitation to try keyless: silently
     // dropping auth would turn "vault locked" into a confusing provider 401.
     if (!secret && !this.allowsKeyless(destination)) throw providerError(PROVIDER_CODES.CREDENTIAL)
@@ -620,6 +685,18 @@ class ProviderTransport {
     // credential and reaches nobody but the endpoint the user named. Gemini keeps a key requirement,
     // because its key is the only thing that identifies the caller there.
     return destination.provider === "openai"
+  }
+
+  async readSessionToken() {
+    if (!this.chatgpt) throw providerError(PROVIDER_CODES.SIGN_IN)
+    try {
+      return await this.chatgpt.accessToken()
+    } catch (error) {
+      if (error?.code === "CHATGPT_PLAN_DISABLED") throw providerError(PROVIDER_CODES.PLAN)
+      // A temporary refresh failure keeps the session; only a missing or unusable one asks for sign-in.
+      if (error?.code === "CHATGPT_NETWORK") throw providerError(PROVIDER_CODES.NETWORK)
+      throw providerError(PROVIDER_CODES.SIGN_IN)
+    }
   }
 
   async readSecret(handle) {
@@ -703,10 +780,20 @@ class ProviderTransport {
         throw providerError(PROVIDER_CODES.REDIRECT, { status })
       }
       if (!isSuccessStatus(status)) {
+        let providerReason
+        if (destination.provider === "chatgpt") {
+          // Report a known admission failure, never the raw authenticated error body.
+          try {
+            const detail = JSON.parse(await readBody(opened.response, 16 * 1024))
+            providerReason = detail?.error?.code ?? detail?.detail?.code ?? detail?.detail
+          } catch {}
+          this.throwIfAborted(entry)
+        }
         opened.response.destroy()
         throw providerError(PROVIDER_CODES.STATUS, {
           status,
           retryAfterMs: parseRetryAfterMs(opened.headers?.["retry-after"]),
+          providerReason,
         })
       }
       // Frames are held until the renderer acknowledges the ticket, so the order of this reply and the
@@ -897,6 +984,12 @@ class ProviderTransport {
     return cancelled
   }
 
+  cancelProvider(provider) {
+    for (const entry of [...this.entries.values()]) {
+      if (entry.provider === provider) this.abortEntry(entry, providerError(PROVIDER_CODES.CANCELLED))
+    }
+  }
+
   cancelSender(senderKey) {
     let cancelled = 0
     for (const entry of [...this.entries.values()]) {
@@ -946,7 +1039,9 @@ module.exports = {
   ProviderTransport,
   ProviderTransportError,
   SecretRedactor,
+  anthropicDestination,
   buildHeaders,
+  chatGptDestination,
   describeContentType,
   failureOf,
   geminiDestination,

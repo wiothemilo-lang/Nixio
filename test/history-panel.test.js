@@ -176,6 +176,63 @@ test("the row under the playhead is the last applied one and cannot move it", ()
   assert.equal(result.reason, "current")
 })
 
+test("undo and redo restore the box group the action was recorded with", () => {
+  const page = { boxes: [{ id: "a" }, { id: "b" }, { id: "c" }] }
+  const state = { pageId: "page", boxId: "b", selectedBoxIds: new Set() }
+  const restore = new Function(
+    "state", "selectedPage",
+    `${mainFunction("syncSelectionAfterRestore")}\nreturn syncSelectionAfterRestore`,
+  )(state, () => page)
+  const sync = (selection) => {
+    restore(selection)
+    return [...state.selectedBoxIds]
+  }
+  // The primary comes first, then every other member in page order.
+  assert.deepEqual(sync(["a", "b", "c"]), ["b", "a", "c"])
+  // A member that no longer exists on the page is left out of the restored group.
+  assert.deepEqual(sync(["b", "gone"]), ["b"])
+  // A primary that is gone clears the selection instead of selecting a stranger.
+  state.boxId = "gone"
+  assert.deepEqual(sync(["a", "b"]), [])
+  // A snapshot recorded without a group (a single selection) restores just the primary.
+  state.boxId = "a"
+  assert.deepEqual(sync([]), ["a"])
+  assert.deepEqual(sync(undefined), ["a"])
+})
+
+test("duplicating a multi-selection copies every member and selects the copies", async () => {
+  const { duplicateBox } = await import("../src/tools.js")
+  const box = (id) => ({ id, text: id, x: .1, y: .1, w: .2, h: .1 })
+  const page = { boxes: [box("a"), box("b"), box("c")] }
+  const state = { boxId: "b", selectedBoxIds: new Set(["a", "b"]) }
+  const recorded = []
+  const messages = []
+  const run = new Function(
+    "state", "selectedPage", "selectedBox", "projectBusy", "commitLiveFormCheckpoint", "checkpoint",
+    "duplicateBox", "render", "status", "msg",
+    `${mainFunction("duplicateSelectedBox")}\nreturn duplicateSelectedBox`,
+  )(
+    state, () => page, () => page.boxes.find((item) => item.id === state.boxId), () => false,
+    () => {}, (_snapshot, meta) => recorded.push(meta), duplicateBox, () => {}, () => {},
+    (key, params) => messages.push({ key, params }),
+  )
+  run()
+  assert.equal(page.boxes.length, 5, "both selected boxes are copied; the unselected one is not")
+  const copies = page.boxes.slice(3)
+  assert.deepEqual(new Set(state.selectedBoxIds), new Set(copies.map((item) => item.id)))
+  assert.equal(state.boxId, copies[1].id, "the copy of the primary becomes the new primary")
+  assert.equal(recorded[0].label, "Nhân bản 2 khung thoại")
+  assert.deepEqual(messages, [{ key: "status.box.duplicatedMany", params: { count: 2 } }])
+
+  // A single selection keeps the single-box action and message.
+  state.boxId = "c"
+  state.selectedBoxIds = new Set(["c"])
+  run()
+  assert.equal(page.boxes.length, 6)
+  assert.equal(recorded[1].label, "Nhân bản khung thoại")
+  assert.deepEqual(messages[1], { key: "status.box.duplicated", params: undefined })
+})
+
 test("a row jump is guarded by busy, gesture and the open form edit", () => {
   const jump = mainFunction("jumpHistory")
   for (const [busy, gesturing, accepted] of [[true, false, false], [false, true, false], [false, false, true]]) {
@@ -192,7 +249,7 @@ test("a row jump is guarded by busy, gesture and the open form edit", () => {
 
   // Undo, redo and jumps share one restore path, so selection and asset release stay identical.
   const apply = mainFunction("applyHistorySnapshot")
-  assert.match(apply, /syncSelectionAfterRestore\(\)/)
+  assert.match(apply, /syncSelectionAfterRestore\(selectedBoxIds\)/)
   assert.match(apply, /render\(\)/)
   assert.match(apply, /releaseUnusedImages\(\)/)
   assert.match(mainFunction("restoreHistory"), /applyHistorySnapshot\(snapshot\)/)

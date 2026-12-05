@@ -8,6 +8,7 @@ import {
   groupDialogue,
   imageMimeType,
   isImageFile,
+  parseCsv,
   readDialogueFile,
 } from "../src/io.js"
 
@@ -98,6 +99,53 @@ test("readDialogueFile falls back to plain rows for headerless sparse XLSX", asy
 </sheetData></worksheet>`
   const text = await readDialogueFile(await xlsxFile(sheet))
   assert.equal(text, "Một ba\nchỉ cột C")
+})
+
+test("parseCsv keeps quoted commas, doubled quotes and line breaks inside a field", () => {
+  const csv = '\uFEFFPage,File,Box,Text\r\n1,"trang, mot",1,"Anh nói ""đi"""\r\n' +
+    '1,"trang, mot",2,"Dòng một\nDòng hai"\r\n\r\n'
+  assert.deepEqual(parseCsv(csv), [
+    ["Page", "File", "Box", "Text"],
+    ["1", "trang, mot", "1", 'Anh nói "đi"'],
+    ["1", "trang, mot", "2", "Dòng một\nDòng hai"],
+  ])
+  // An unterminated last record and a file without a trailing break both import.
+  assert.deepEqual(parseCsv("a,b\nc"), [["a", "b"], ["c"]])
+  assert.deepEqual(parseCsv("a,b\n"), [["a", "b"]])
+  assert.deepEqual(parseCsv(""), [])
+})
+
+test("parseCsv follows the delimiter of the header row", () => {
+  // A locale whose spreadsheet writes semicolons between columns.
+  assert.deepEqual(parseCsv("Page;Translation\n1;Xin chào\n"), [["Page", "Translation"], ["1", "Xin chào"]])
+  // A comma-separated table keeps its commas when a field merely contains a semicolon.
+  assert.deepEqual(parseCsv("Page,Translation\n1,Xin; chào\n"), [["Page", "Translation"], ["1", "Xin; chào"]])
+  assert.deepEqual(parseCsv("a;b,c", { delimiter: "," }), [["a;b", "c"]])
+})
+
+test("the CSV script export imports back onto the same pages with the same lines", async () => {
+  const { exportDialogueScript } = await import("../src/tools.js")
+  const pages = [
+    { name: "01.png", boxes: [{ text: "Xin chào" }, { text: 'Anh nói "đi"' }], unplaced: ["Chưa đặt"] },
+    { name: "02.png", boxes: [{ text: "Tạm biệt\nHẹn gặp" }], unplaced: [] },
+  ]
+  const csv = exportDialogueScript(pages, "csv")
+  const file = new File([csv], "kich-ban.csv", { type: "text/csv" })
+  const text = await readDialogueFile(file)
+  const groups = groupDialogue(text)
+  // A multi-line box text exports as one flattened line, so each box stays one dialogue line.
+  assert.deepEqual(groups.map(({ reference }) => reference), [0, 1])
+  assert.deepEqual(groups[0].lines, ["Xin chào", 'Anh nói "đi"'])
+  assert.deepEqual(groups[1].lines, ["Tạm biệt Hẹn gặp"])
+
+  // Column order and heading language do not matter, and a page cell may carry a file name.
+  const reordered = "Bản dịch;Trang\nXin chào;02.png\nTạm biệt;02.png\n"
+  assert.equal(await readDialogueFile(new File([reordered], "a.csv")), "[02.png]\nXin chào\nTạm biệt")
+
+  // Without recognized headings the rows are read as plain lines.
+  assert.equal(await readDialogueFile(new File(["Một, hai\nba\n"], "a.csv")), "Một hai\nba")
+
+  await assert.rejects(readDialogueFile(new File(["x"], "a.doc")), /TXT, CSV, DOCX hoặc XLSX/)
 })
 
 test("filenameStem strips a real file extension and keeps dots inside a title", async () => {

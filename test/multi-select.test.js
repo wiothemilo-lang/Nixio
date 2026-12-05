@@ -70,7 +70,7 @@ test("the primary keeps the transform handles inside a group (#98)", () => {
 test("the canvas renders those handles from the marks, not from a single-selection count (#98)", () => {
   assert.doesNotMatch(main, /multiCount <= 1/)
   assert.match(main, /showsTransformHandles\(\{ marks, tool, placing: state\.placing, compareOriginal: state\.compareOriginal \}\)/)
-  assert.match(gestures, /resizeGroup\(gesture\.starts, gesture\.box\.id, next\)/)
+  assert.match(gestures, /resizeGroup\(gesture\.starts, gesture\.box\.id, next, \{ aspect \}\)/)
 })
 
 test("the primary outline wins the cascade against the group highlight (#98)", () => {

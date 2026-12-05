@@ -184,17 +184,27 @@ test("chapter QA walks the graph: aliases, variants, forbidden forms, keep flag,
   assert.equal(violations("Tôi gặp Thầy giáo.", variant), 0)
   assert.equal(violations("Tôi gặp Thầy.", variant), 0)
 
-  // (b) A forbidden rendering is always reported, with the preferred one as the suggestion.
+  // (b) A forbidden rendering is always reported. The suggestion repairs the term where it
+  // stands, so applying it keeps the rest of the sentence (the bare target used to replace the
+  // whole balloon with one word).
   const forbidden = lint("Gojo Saturo xuất hiện", "五条悟 = Gojo Satoru\n@forbid Gojo Saturo")
   assert.equal(forbidden.byType.glossary_violation, 1)
   assert.match(forbidden.issues[0].message, /^"Gojo Saturo" là dạng bị cấm của "五条悟"; phải dùng "Gojo Satoru"\.$/)
-  assert.equal(forbidden.issues[0].suggestion, "Gojo Satoru")
+  assert.equal(forbidden.issues[0].suggestion, "Gojo Satoru xuất hiện")
+  // Every occurrence is repaired, and an unrelated sentence is left alone.
+  const twice = lint("GOJO SATURO gặp Gojo Saturo rồi", "五条悟 = Gojo Satoru\n@forbid Gojo Saturo")
+  assert.equal(twice.issues[0].suggestion, "Gojo Satoru gặp Gojo Satoru rồi")
+  // An alias left untranslated is swapped for the term's target inside the sentence.
+  const aliasLeft = lint("五条先生だ", alias)
+  assert.equal(aliasLeft.issues.find((issue) => issue.type === "glossary_violation").suggestion, "Gojo Satoruだ")
 
   // (c) Conflict relations are the kính ngữ check: one line cannot mix both address forms.
   const honorific = "先生 = Thầy\n@pos honorific\n@conflict 悟君\n悟君 = Gojo-kun"
   const mixed = lint("Thầy và Gojo-kun cùng cười", honorific)
   assert.equal(mixed.byType.glossary_violation, 1)
   assert.match(mixed.issues[0].message, /^Xung đột xưng hô: "Thầy" và "Gojo-kun" không dùng cùng một câu\.$/)
+  // Which address form is wrong depends on the speaker, so this finding offers no quick fix.
+  assert.equal(mixed.issues[0].suggestion, undefined)
   assert.equal(violations("Thầy đi rồi", honorific), 0)
   assert.equal(violations("Gojo-kun đi rồi", honorific), 0)
 

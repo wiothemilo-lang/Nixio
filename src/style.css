@@ -1874,6 +1874,26 @@ details.tree-node[open] > summary .icon:first-child {
   display: none;
 }
 
+.credential-status[data-error="true"] {
+  color: var(--danger, #c0392b);
+}
+
+.field-hint {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+
+.link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent, inherit);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .segmented {
   display: grid;
   grid-auto-flow: column;
@@ -3478,7 +3498,7 @@ button.status-item:hover {
   border-radius: var(--radius-sm);
   background: var(--surface-2);
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) 22px 22px 22px 22px;
+  grid-template-columns: auto minmax(0, 1fr) 22px 22px 22px 22px 22px;
   grid-template-rows: auto auto;
   align-items: center;
   gap: 5px 3px;
@@ -3493,6 +3513,19 @@ button.status-item:hover {
 .layer-row[aria-current="true"] {
   background: var(--surface-selected);
   border-color: var(--ink);
+}
+
+/* A locked row keeps its content readable, but every control except the lock is inert: the dashed
+   edge says why the buttons look disabled without hiding the layer name or opacity. */
+.layer-row[data-locked="true"] {
+  border-style: dashed;
+  background: var(--surface);
+}
+
+.layer-row > button[aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--surface-selected);
+  border-color: var(--border-strong);
 }
 
 .layer-visible {
@@ -3576,6 +3609,12 @@ button.status-item:hover {
 
 .stroke-row[data-hidden="true"] {
   opacity: 0.55;
+}
+
+/* A stroke that lives in a locked layer cannot be hidden, deleted or moved, so its row is inert
+   for the same reason the layer row is, and it is marked the same way. */
+.stroke-row[data-locked="true"] {
+  border-style: dashed;
 }
 
 .stroke-pick {
@@ -4773,11 +4812,76 @@ dialog .form-actions:last-child {
   cursor: pointer;
 }
 
-/* Recent Projects Dialog */
-#recent-projects {
+.update-install-command-box {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.update-install-command-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.update-install-command-row code {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  font-size: var(--fs-xs);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+/* Recent Projects Dialog */
+.project-library-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+#recent-projects {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#recent-projects > section {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+#recent-projects > section > p {
+  margin: 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+#recent-projects > section > .button {
+  justify-content: flex-start;
+  text-align: left;
+  height: auto;
+  min-height: var(--control-h);
+  padding: 6px 10px;
+  white-space: normal;
+}
+
+#recent-projects > section > .backup-snapshot-update {
+  border-color: var(--accent-text);
+  background: var(--accent-soft);
+  color: var(--accent-text);
 }
 
 #recent-projects > div,
@@ -5022,3 +5126,103 @@ dialog .form-actions:last-child {
 }
 .settings-dialog-layout:has(> .settings-tabs[hidden]) { grid-template-columns: minmax(0, 1fr); }
 #settings-dialog .view-title { font-size: var(--fs-heading); text-transform: none; letter-spacing: normal; }
+
+.page-edit-dialog { width: min(840px, calc(100vw - 24px)); }
+.page-edit-form,
+.page-edit-fields,
+.comic-editor-controls {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.page-edit-fields {
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.page-edit-controls,
+.scan-geometry-views,
+.comic-editor {
+  display: grid;
+  align-items: start;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+.scan-geometry-views figure {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  min-width: 0;
+}
+.scan-geometry-views figcaption { color: var(--muted); }
+.page-edit-stage {
+  position: relative;
+  display: inline-grid;
+  align-self: start;
+  justify-self: center;
+  min-width: 0;
+  max-width: 100%;
+  outline: 1px solid var(--border);
+  touch-action: none;
+}
+.page-edit-stage canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.page-edit-stage svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2px;
+  pointer-events: none;
+}
+.page-edit-stage line { stroke-dasharray: 4 3; }
+.page-edit-handle,
+#comic-panel-resize {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  cursor: grab;
+}
+.page-edit-handle::after,
+#comic-panel-resize::after {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--accent);
+  background: var(--surface);
+  border-radius: var(--radius-xs);
+}
+.page-edit-status:empty { display: none; }
+#comic-panel-bounds {
+  position: absolute;
+  border: 2px solid var(--accent);
+  pointer-events: none;
+}
+#comic-panel-resize {
+  top: 100%;
+  left: 100%;
+  cursor: nwse-resize;
+  pointer-events: auto;
+}
+.comic-editor-controls input[type="file"] { width: 100%; }
+.comic-panel-numbers {
+  display: grid;
+  gap: var(--space-2);
+  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+}
+.comic-panel-numbers input { min-width: 0; }
+@media (max-width: 640px) {
+  .comic-editor { grid-template-columns: minmax(0, 1fr); }
+}

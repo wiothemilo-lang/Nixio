@@ -59,6 +59,11 @@ export function createSpillStore({
     has(id) {
       return entries.has(String(id ?? ""))
     },
+    // Forgets everything at once, for the moment the store's owner changes (another project).
+    clear() {
+      entries.clear()
+      totalChars = 0
+    },
     get size() {
       return entries.size
     },

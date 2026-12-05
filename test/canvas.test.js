@@ -169,3 +169,24 @@ test("drawPage renders text shadows and psdTextLayer serializes stroke and dropS
   assert.equal(parsed.children[0].effects.stroke[0].size.value, 3)
   assert.equal(parsed.children[0].effects.dropShadow[0].size.value, 6)
 })
+
+test("canvas rendering and PSD text keep graphemes together in vertical dialogue and SFX", (t) => {
+  const { ops, restore } = installCanvasMock()
+  t.after(restore)
+  const canvas = document.createElement("canvas")
+  canvas.width = 400
+  canvas.height = 600
+  const page = { image: { naturalWidth: 400, naturalHeight: 600 }, boxes: [] }
+  const text = "a\u0301👩🏽‍🎨"
+  const box = { ...makeBox(page, { x: .1, y: .1, w: .5, h: .5 }, text), vertical: true }
+  page.boxes.push(box)
+  drawPage(canvas, page)
+  assert.deepEqual(ops.filter(([op]) => op === "fillText").map((op) => op[1]), ["a\u0301", "👩🏽‍🎨"])
+  assert.equal(psdTextLayer(canvas, box).text.text, text)
+  ops.length = 0
+  box.vertical = false
+  box.warp = "arc"
+  box.warpAmount = 20
+  drawPage(canvas, page)
+  assert.deepEqual(ops.filter(([op]) => op === "fillText").map((op) => op[1]), ["a\u0301", "👩🏽‍🎨"])
+})

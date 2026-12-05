@@ -27,7 +27,7 @@ Khảo sát tối thiểu trước khi viết dòng đầu tiên:
 3. **Mọi IPC handler mới phải bọc `trusted()` và nằm trong allowlist tường minh.** Giữ nguyên `contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`, CSP, chặn điều hướng và mở cửa sổ.
 4. **KTR1:** magic `KTR1`, header 12 byte, metadata 2 B–4 MiB, payload 0–512 MiB. Đổi framing phải bump dải protocol ở cả `native/NativeRpc.cs` và `src/native.js`; thêm operation **không** bump; operation lạ trả `ok:false` với `Unknown native operation`.
 5. **Provider call do main dựng.** Renderer chỉ gửi `provider`, `operation`, `model`, `payload`, `endpoint` (chỉ với OpenAI-compatible) và `timeoutMs`; main tự dựng URL/header, đọc khóa từ kho và redact mọi dạng phản chiếu của khóa. Không log, không echo, không trả khóa về renderer.
-6. **`.khungthoai`:** `KHUNGTHOAI\n` + uint32 độ dài manifest (≤ 16 MiB) + manifest JSON + ảnh. Chỉ tăng version khi thật cần (`v3`: bộ nhớ dịch + `templateId`; `v4`: layer stack + quyết định QA), luôn đọc được `v1`–`v4`, validate tập trung ở `src/project.js`. Stack lớp mặc định không ghi xuống.
+6. **`.khungthoai`:** `KHUNGTHOAI\n` + uint32 độ dài manifest (≤ 16 MiB) + manifest JSON + ảnh. Chỉ tăng version khi thật cần (`v3`: bộ nhớ dịch + `templateId`; `v4`: layer stack + quyết định QA; `v5`: bố cục khung truyện và ảnh nguồn), luôn đọc được `v1`–`v5`, validate tập trung ở `src/project.js`. Stack lớp mặc định không ghi xuống.
 7. **Ghi tệp atomic** (temp + rename cùng thư mục). ZIP xuất dùng ngày cố định `1980-01-01`; không thêm timestamp hay random vào artifact.
 8. **Tự lưu:** mỗi page instance một slot; không dọn bản của tab khác; chỉ coi là "đã lưu" khi đọc lại được đúng `{projectId, generation, revision}`.
 9. **i18n:** không hardcode chuỗi UI; khoá mới thêm đủ `locales/vi.js`, `en.js`, `ja.js`; markup dùng `data-i18n*`; `test/i18n.test.js` so khớp `index.html` với catalogue tiếng Việt.
@@ -55,12 +55,12 @@ Node 22.12+, `node:test` + `node:assert/strict`; tên test là câu mô tả hà
 | `src/controllers/**` | `npm test` + `npm run test:coverage` (sàn 25% dòng cho toàn bộ controller và cho từng tệp) |
 | DOM/CSS/`index.html` | thêm `npm run test:visual` (chỉ nền tảng đã calibrate; không tự chạy `--update`) |
 | `desktop/**` | `npm test` + `npm run test:desktop` (cần build) |
-| `native/**` | `npm run desktop:native` rồi `REQUIRE_NATIVE=1 npm test`; máy thiếu .NET thì nêu rõ 27 test bị skip |
+| `native/**` | `npm run desktop:native` rồi `REQUIRE_NATIVE=1 npm test`; máy thiếu .NET thì nêu rõ 43 test bị skip |
 | prompt/tool agent | `npm run eval:agent` |
 | pipeline ảnh | `npm run benchmark` |
 
 - Không sửa test để test xanh; không thêm skip trừ khi môi trường thiếu (ví dụ thiếu `dotnet`) và phải nêu trong báo cáo.
-- Trên máy không có .NET: `npm test` = 974 test, 947 pass, 27 skip, 0 fail.
+- Trên máy chưa build native worker (ví dụ máy không có .NET): `npm test` = 1448 test, 1405 pass, 43 skip, 0 fail (42 test native/worker và 1 fixture benchmark; không phải test bị tắt để né lỗi). Đếm lại từ output `npm test` mỗi khi thêm test.
 
 ## 5. Commit & PR
 
@@ -92,7 +92,7 @@ Node 22.12+, `node:test` + `node:assert/strict`; tên test là câu mô tả hà
 | Vị trí | Vấn đề | Hướng xử lý |
 |---|---|---|
 | `desktop/updater-core.mjs` | `APP_VERSION` đọc từ `package.json` lúc nạp (ESM dùng chung cho main & renderer, nằm ở `desktop/` vì `src/` không được đóng gói) | Không hardcode lại số phiên bản trong code; bump `package.json` + release notes |
-| 27 test native | Bị skip khi thiếu `dotnet` | Không coi là đã kiểm chứng native |
+| 42 test cần worker native + 1 fixture benchmark | Bị skip khi chưa build worker (thiếu `dotnet` hoặc chưa chạy `npm run desktop:native`) hoặc thiếu ảnh mẫu benchmark | Không coi là đã kiểm chứng native |
 
 Đã đối chiếu tài liệu Google ngày 28/11/2026: `gemini-3.1-flash-lite` và `gemini-3.5-flash-lite` đều là model stable, không còn là lệch đã biết. Nhãn "Harness v2.5" đã được sửa thành v3 ở `src/agent-context.js` và `src/controllers/chat.js`.
 

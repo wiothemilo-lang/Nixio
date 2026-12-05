@@ -150,7 +150,7 @@ const packagePreferenceScore = Object.freeze({
 export function rankInstallersForTarget(assets, target) {
   const list = Array.isArray(assets) ? assets.filter((asset) => isInstallerAsset(asset?.name)) : []
   if (!target?.platform) {
-    return { recommended: list[0] ?? null, matching: list, others: [] }
+    return { recommended: null, matching: list, others: [] }
   }
   const scored = []
   const others = []
@@ -166,7 +166,6 @@ export function rankInstallersForTarget(assets, target) {
     }
     let score = 0
     if (target.arch && info.arch === target.arch) score += 1000
-    else if (!target.arch && target.platform === "darwin" && info.arch === "arm64") score += 50
     if (target.packageKind && info.packageKind === target.packageKind) score += 500
     score += packagePreferenceScore[target.platform]?.[info.packageKind] ?? 0
     scored.push({ asset, score, index })
@@ -174,7 +173,8 @@ export function rankInstallersForTarget(assets, target) {
   scored.sort((a, b) => (b.score - a.score) || (a.index - b.index))
   const matching = scored.map((entry) => entry.asset)
   return {
-    recommended: matching[0] ?? null,
+    // Keep manual options when the CPU architecture is unknown; do not endorse a potentially wrong package.
+    recommended: !target.arch && ["darwin", "linux"].includes(target.platform) ? null : (matching[0] ?? null),
     matching,
     others,
   }

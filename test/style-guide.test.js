@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { readProject, writeProject } from "../src/project.js"
 import { lintStyleGuide, normalizeStyleGuide, styleGuideFieldIds, styleGuideFields, styleGuidePrompt } from "../src/style-guide.js"
+import { boxTextStamp } from "../src/qa-review.js"
 import { translationNotes, translationSignature } from "../src/translation.js"
 import { createAgentTools } from "../src/agent-tools.js"
 
@@ -177,3 +178,16 @@ test("styleGuideFields covers the documented guide dimensions", () => {
     assert.ok(styleGuideFields.some((field) => field.id === id))
   }
 })
+
+test("style-guide findings carry the identity the triage board stores its decisions against", () => {
+  const qa = lintStyleGuide([{
+    id: "p1", name: "trang-1.png",
+    boxes: [{ id: "b1", text: "Câu ổn." }, { id: "b2", text: 'Cô ấy nói "đi ngay".' }],
+  }], { quotes: "curly" })
+  const [issue] = qa.issues
+  assert.equal(issue.boxIndex, 1, "the row can send the user back to its box")
+  assert.equal(issue.id, "1:1:quote_style")
+  assert.equal(issue.boxStamp, boxTextStamp('Cô ấy nói "đi ngay".'))
+  assert.equal(issue.boxStamp.length, 8)
+})
+

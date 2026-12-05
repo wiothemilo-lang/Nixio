@@ -28,7 +28,7 @@ flowchart LR
     end
 
     UI --> Bridge --> Trusted --> Allow
-    Allow -->|"pixel ops: capabilities, mask, inpaint,<br/>content_aware_cleanup, seamless_clone,<br/>clean_raw, tone, wand, mask_adjust, preprocess, ocr, png"| IW
+    Allow -->|"pixel ops: capabilities, mask, inpaint,<br/>content_aware_cleanup, seamless_clone,<br/>clean_raw, tone, wand, mask_adjust, preprocess, ocr, png, webtoon"| IW
     Allow -->|"ocr / preprocess / png + taskId"| TQ --> TW
     Trusted -->|"project-* channels"| PF --> FW
     Trusted -->|"web-search / fetch-url / check-update / open-external"| WS
@@ -60,6 +60,12 @@ Median nằm trong `RawCleanup` C#, metadata `despeckle` ngăn lọc lại tại
 
 `src/controllers/settings.js` sở hữu cửa sổ modal với tìm kiếm và 5 tab; các controller locale, credential, model và chat tiếp tục sở hữu trường có ID cũ. `src/controllers/personalization.js` áp dụng tùy chỉnh giao diện/cọ/zoom; `src/personal-preferences.js` chuẩn hóa một allowlist nhỏ lưu trong localStorage, dùng bản phiên khi kho bị chặn. Chúng không nằm trong dữ liệu dự án, lịch sử hoặc bản xuất. Chọn engine Worker chỉ ảnh hưởng các bộ lọc qua `image-processing.js` và dò bong bóng; Raw/OCR giữ engine riêng.
 
+Chỉnh hình học trang scan lấy tứ giác có hướng và kích thước đầu ra từ phần xem trước. Kernel `scan_geometry` nhận RGBA, trả RGBA đổi kích thước bằng ánh xạ ngược và nội suy alpha tiền nhân. Desktop chạy C# theo hàng song song, Web dùng cùng phép tính trong Worker. Mỗi trang được xử lý toàn ảnh một lượt, commit một bước Undo khi ảnh nguồn vẫn là ảnh đã chọn. Công cụ chặn trang đã có bố cục khung, thoại, nét retouch hoặc công việc dịch vì chúng mang tọa độ theo ảnh cũ.
+
+Khung truyện được dựng bằng Canvas ra ảnh nền PNG dùng chung cho xem, OCR và xuất. Phiên chỉnh bố cục giữ bản sao hình học trong dialog, mỗi ảnh nguồn là File riêng. Manifest v5 chứa hình học và metadata ảnh nguồn, sau mỗi ảnh nền là bytes của các ảnh khung tương ứng theo thứ tự khung. Chỉ file có bố cục mới ghi v5. History chia sẻ File bất biến và sao chép hình học. Lưu lại bố cục dựng một ảnh nền mới cùng kích thước trang.
+
+Ghép dọc và cắt thông minh Webtoon trên Desktop dùng operation `webtoon` trong `native/WebtoonImaging.cs`: renderer đọc từng dải nguồn tối đa 2 MP (~8 MiB RGBA) qua một canvas tạm tái sử dụng và stream vào phiên nén PNG trong bộ nhớ của worker (`stream_begin`/`stream_band`/`stream_finish`/`stream_cancel` cho ghép dải hoặc mảnh cắt lớn, `encode_png` cho mảnh cắt ≤ 2 MP). C# đổi kích thước song song theo lát 64 hàng (song tuyến tiền nhân khi phóng, trung bình vùng khi thu nhỏ), ghép nền nếu có và nén thẳng vào `ZLibStream` mà không giữ buffer RGBA toàn dải. Bước tìm khoảng trống (`findSmartSliceCuts`) được đo riêng bằng `node scripts/benchmark-webtoon.mjs`: vì ảnh dò thu nhỏ (`<= 512×4096`) đã nằm trong JS nên tìm khoảng trống chạy nhanh hơn khoảng 3× so với gửi qua KTR1 và tiếp tục giữ ở JS. Bản Web, cấu hình `processingEngine: "worker"` hoặc worker cũ tự lùi về Canvas.
+
 ### 1.2 Hợp đồng ngữ cảnh chỉ đọc và phạm vi tool
 
 Catalogue [src/agent-tools.js](../src/agent-tools.js) là nguồn xác định tool Agent thực sự gọi được. `get_project_state`, `list_chapter_pages`, `list_boxes`, `search_chapter_text`, `query_terminology`, `read_script_excerpt` cung cấp bối cảnh dự án/chương, thoại, dịch và glossary. Tool `inspect_page_image` chụp trang/crop quanh khung qua cơ chế capture đang có để gửi ảnh cho model hỗ trợ; nó không chạy OCR.
@@ -67,13 +73,13 @@ Catalogue [src/agent-tools.js](../src/agent-tools.js) là nguồn xác định t
 `inspect_editor_state` thuộc nhóm `read`, chỉ nhận `pageIndex` tùy chọn (đếm từ 1; mặc định trang đang mở), từ chối tham số lạ và không sửa project. Kết quả giới hạn như sau:
 
 - Kích thước canvas/ảnh và `originalAvailable`; không có pixel buffer, path, file hay handle native.
-- Tối đa `layerLimit` (24) layer, tên rút gọn 80 ký tự, kind/visible/opacity/active và số nét retouch. Kind chỉ là `cleanup`, `retouch`, `text`; `locked: null` và `layerLockingSupported: false` không phải khóa đang hoạt động.
+- Tối đa `layerLimit` (24) layer, tên rút gọn 80 ký tự, kind/visible/opacity/`locked`/active và số nét retouch. Kind chỉ là `cleanup`, `retouch`, `text`; `locked` là khoá thật của dự án nên tool trả `layerLockingSupported: true`, và một lớp đang khoá chỉ nhận đúng một thay đổi: `update_layer` với `locked: false`.
 - Tối đa 12 khung chọn và 12 khung có cleanup/mask, cùng tổng số và cờ `truncated`. Vùng chọn là hình chữ nhật của khung thoại, không phải selection pixel tùy ý.
 - Cleanup cho biết vùng chữ nhật, mode, số nét mask/wand, expand và feather; không trả nội dung từng nét hay mask bitmap tổng quát. Retouch chỉ có tổng số, số nét hiện và thống kê mode `paint`/`clone`/`inpaint`/`erase`.
 
 Hook `readEditorHistory` nối từ controller chat về `history.entries().slice(-20)` và được tool chỉ đọc `read_edit_history` dùng: tool trả nhãn, loại, thời điểm và cờ đã áp dụng, không truyền snapshot chứa dữ liệu trang/ảnh và không cho Agent điều khiển playhead. Lịch sử phục vụ review/undo trong UI vẫn là [src/history.js](../src/history.js), không phải một kho lịch sử AI khác.
 
-Thay đổi lớp do `update_layer` đề xuất là loại `layer` trong [src/agent-review.js](../src/agent-review.js) (khóa `layerId` + trường `visible`/`opacity`/`name`/`position`); khóa thay đổi của khung giữ nguyên định dạng cũ để bộ nhớ từ chối đã lưu vẫn khớp. Xung đột được kiểm tra trên giá trị lớp hiện tại trước khi áp dụng.
+Thay đổi lớp do `update_layer` đề xuất là loại `layer` trong [src/agent-review.js](../src/agent-review.js) (khóa `layerId` + trường `visible`/`opacity`/`name`/`position`/`locked`); khóa thay đổi của khung giữ nguyên định dạng cũ để bộ nhớ từ chối đã lưu vẫn khớp. Xung đột được kiểm tra trên giá trị lớp hiện tại trước khi áp dụng, và một lớp người dùng khoá sau lúc đề xuất chỉ còn nhận đúng thay đổi `locked`.
 
 Các write tool thao tác trường khung, văn bản, glossary, layout và preset: `update_box`, `create_box`, `delete_box`, `replace_box_text_exact`, `replace_chapter_text`, `autofit_page`, `align_boxes`, `distribute_boxes`, `apply_style_preset`, `update_glossary`. Write tool ảnh và lớp là `update_layer`, `add_layer`, `remove_layer` và `add_retouch_stroke`: chúng chạy trên bản nháp như mọi write tool, và review sinh các loại thay đổi `layer`, `layerAdded`, `layerRemoved`, `stroke`. Nét do tool đề xuất mang `proposalId` chỉ trong bản nháp để diff nhận ra; áp dụng sẽ đi qua `validateRetouchStroke` và `addStroke`, nên id này không bao giờ vào dự án. Lớp thêm mới được áp dụng trước nét vẽ vào nó trong cùng lượt; xóa lớp bị coi là xung đột nếu lớp hoặc số nét của nó đã đổi.
 
@@ -175,7 +181,7 @@ API truyền file không trả về đường dẫn hay handle native. Renderer 
 
 ```mermaid
 stateDiagram-v2
-    [*] --> wb: projectBegin → fileBegin/zipBegin (path từ dialog hoặc catalog.prepare)
+    [*] --> wb: projectBegin → fileBegin/zipBegin/zipProfileBegin (path từ dialog hoặc catalog.prepare)
     wb --> wa: projectWrite fileAppend / zipPage (zipPage qua encodePng → zipAppend)
     wa --> wc: fileCommit → flush, đóng tệp tạm, thay thế tệp đích rồi cập nhật bản sao lưu
     wa --> wx: fileCancel / lỗi → xóa temp
@@ -196,6 +202,8 @@ stateDiagram-v2
 - `projectWrite` chỉ chấp nhận operation trong allowlist theo mode: zip → `zipPage|fileCommit|fileCancel`, còn lại → `fileAppend|fileCommit|fileCancel`; `fileCommit`/`fileCancel` đóng phiên và dọn map ([desktop/project-files.cjs:78-97](../desktop/project-files.cjs)).
 - `fileBegin`/`zipBegin` ghi vào `path.<guid>.tmp` cùng thư mục đích; `fileCommit` flush và đóng tệp tạm, kiểm tra ZIP nếu có, chuẩn bị bản sao của tệp dự án cũ, rồi thay thế tệp đích bằng `File.Move` hoặc `File.Replace`. Bản sao `.bak` được công bố sau khi tệp chính đã thay thế thành công. Nếu cập nhật bản sao thất bại, worker giữ bản sao trước đó ([native/ProjectStorage.cs:81-99](../native/ProjectStorage.cs)).
 - ZIP giới hạn 50 trang, tên phải là `*.png` an toàn; `zipPage` được main chuyển thành `zipAppend` sau khi `encodePng` (tác vụ `png` qua TaskQueue) ([native/ProjectStorage.cs:65-80](../native/ProjectStorage.cs), [desktop/project-files.cjs:83-87](../desktop/project-files.cjs)).
+
+Xuất ZIP theo hồ sơ trên Desktop dùng phiên `profile-zip`. Canvas vẫn dựng và mã hóa từng mảnh, chờ `zipProfileEntry` ghi xong rồi mới tạo mảnh sau. Main mở hộp thoại lưu, giữ đường dẫn và handle native, giới hạn thao tác theo loại phiên và gửi mã lỗi cố định. Worker chỉ nhận tên mục phẳng PNG/JPEG và manifest cuối cùng khớp danh sách tên/thứ tự, dùng ngày ZIP 1980-01-01 và công bố tệp khi commit. Hủy hoặc lỗi dọn phiên tạm. Web và worker chưa khai báo capability `zipProfileEntry` đi qua JSZip.
 
 ### 4.3 Vòng đời snapshot phục hồi
 
@@ -238,7 +246,7 @@ Mô tả theo hướng phòng thủ: mỗi hàng là một điểm mà dữ li�
 | Preload → main (IPC) | Mọi handler `ipcMain.handle` đều bọc bởi `trusted()`: `event.sender === mainWindow.webContents`, `senderFrame` không có parent, và `senderFrame.url` (bỏ fragment) đúng bằng `app://khung-thoai/index.html`. Frame lạ nhận `{error: "Untrusted desktop frame."}` ([desktop/main.cjs:93-99](../desktop/main.cjs)). |
 | Điều hướng & cửa sổ | `setWindowOpenHandler` deny, `will-navigate` prevent, `will-attach-webview` prevent; `did-start-navigation` chỉ dọn dẹp khi là main frame, **không** in-place và URL khác entry — chuyển giữa `#editor`/`#library` giữ nguyên TaskQueue và phiên file, còn điều hướng thật đóng queue, hủy phiên file và `cancelAll()` các lượt provider ([desktop/main.cjs](../desktop/main.cjs)). CSP chặt qua header trên scheme `app` ([desktop/main.cjs:13-21](../desktop/main.cjs)). |
 | Static assets | `localFile()` chỉ phục vụ file nằm dưới `dist/` sau `path.resolve` + kiểm `path.relative` — chặn path traversal ([desktop/main.cjs:43-50](../desktop/main.cjs)). Quyền permission (camera, notification…) bị deny toàn bộ. |
-| Renderer → native op | Allowlist cứng trong `khung-thoai:native`: `capabilities, mask, inpaint, content_aware_cleanup, seamless_clone, clean_raw, tone, wand, mask_adjust, preprocess, ocr, png` — `redraw` đi kênh riêng `redraw-texture`, file ops không bao giờ lộ ra renderer ([desktop/main.cjs:100-105](../desktop/main.cjs)). |
+| Renderer → native op | Allowlist cứng trong `khung-thoai:native`: `capabilities, mask, inpaint, content_aware_cleanup, seamless_clone, clean_raw, tone, wand, mask_adjust, preprocess, ocr, png, webtoon` — `redraw` đi kênh riêng `redraw-texture`, file ops không bao giờ lộ ra renderer ([desktop/main.cjs:100-105](../desktop/main.cjs)). |
 | Renderer → kho khóa của OS | Chỉ ba kênh `credential-status`, `credential-save`, `credential-remove`; không có kênh đọc, liệt kê hay xuất. Scope được main suy ra từ cặp `provider`/`endpoint` do chính main canonical hóa (HTTPS, hoặc HTTP với loopback literal; từ chối userinfo/query/fragment), renderer chỉ nhận handle băm 31 ký tự. Mọi lỗi được thay bằng chuỗi cố định nên cause native, stack hay path không tới renderer ([desktop/credential-ipc.cjs](../desktop/credential-ipc.cjs)). Ciphertext nằm ở `userData/credentials/<handle>` (file 0600, thư mục 0700) và chỉ được coi là đã bảo vệ khi tag của safeStorage chứng minh provider của OS — `v10` DPAPI/Keychain, `v11` Secret Service, `v12` portal; tag lạ bị từ chối thay vì tin ([desktop/credential-store.cjs](../desktop/credential-store.cjs)). |
 | Renderer → danh mục model | Hai kênh `config-read`/`config-write` sau `trusted()`; main đọc/ghi đúng một tệp cố định `userData/model-config.json` (tên tệp không do renderer chọn, ≤ 256 KiB, tệp tạm + `rename`, mode 0600). Renderer chỉ thấy chuỗi JSON và mã lỗi cố định (`MODEL_CONFIG_WRITE_FAILED`, `MODEL_CONFIG_TOO_LARGE`); tệp không chứa khóa API ([desktop/model-config.cjs](../desktop/model-config.cjs), [src/model-config.js](../src/model-config.js)). |
 | Renderer → provider | `provider-request`, `provider-stream`, `provider-activate`, `provider-cancel` chỉ nhận `provider`, `operation`, `model`, `payload`, `endpoint` (chỉ với OpenAI-compatible) và `timeoutMs` đã kiểm biên. Main tự dựng URL từ scope canonical, đọc khóa từ kho, ghim đúng IP đã phân giải, áp hạn chót cho cả lượt, và redact mọi dạng phản chiếu của khóa (literal, base64, base64url, URL-encode) trước khi body tới renderer ([desktop/provider-transport.cjs](../desktop/provider-transport.cjs), [src/provider-bridge.js](../src/provider-bridge.js)). |
@@ -252,7 +260,7 @@ Mô tả theo hướng phòng thủ: mỗi hàng là một điểm mà dữ li�
 
 | Loại | Nơi sở hữu | Định dạng / vòng đời |
 |---|---|---|
-| Dữ liệu dự án persist | File `.khungthoai` do `ProjectStorage` ghi atomic; nội dung do renderer dựng | Blob `KHUNGTHOAI\n` + uint32 độ dài manifest + JSON manifest ≤16 MiB (`version: 2`, thêm `version: 3` khi có bộ nhớ dịch, `version: 4` khi trang có layer stack riêng hoặc có quyết định QA, đọc được `version: 1`–`4`) + bytes ảnh từng trang; validate từng field ở `src/project.js`, sai cấu trúc → `invalidProject()`. Stack mặc định không được ghi xuống, nên dự án chưa đụng tới lớp vẫn mở được ở bản cũ. |
+| Dữ liệu dự án persist | File `.khungthoai` do `ProjectStorage` ghi atomic; nội dung do renderer dựng | Blob `KHUNGTHOAI\n` + uint32 độ dài manifest + JSON manifest ≤16 MiB (`version: 2`, thêm `version: 3` khi có bộ nhớ dịch, `version: 4` khi trang có layer stack riêng hoặc có quyết định QA, thêm `version: 5` khi có bố cục khung truyện, đọc được `version: 1`–`5`) + bytes ảnh từng trang; validate từng field ở `src/project.js`, sai cấu trúc → `invalidProject()`. Stack mặc định không được ghi xuống, nên dự án chưa đụng tới lớp vẫn mở được ở bản cũ; `locked` là field tuỳ chọn của bản ghi lớp v4 (chỉ ghi khi lớp đang khoá), nên bản cũ đọc tệp mới vẫn mở được và bỏ qua khoá. |
 | Catalog & snapshot phục hồi | `RecoveryCatalog` trong main process sở hữu `userData/projects/<id>/` và `metadata.json` | Tối đa 10 snapshot `.khungthoai` mỗi `projectId` + bản legacy `recovery.khungthoai[.bak]`; path không bao giờ do renderer tự chọn. |
 | Trạng thái phiên renderer | `EditHistory` (Undo/Redo ≤40) và DOM/canvas | Lịch sử chỉ sống trong bộ nhớ renderer; mỗi checkpoint có id, tên hành động, thời điểm và nhóm, nên panel lịch sử nhảy tới đúng mốc trước một hành động mà vẫn giữ được thứ tự redo (`Ctrl+Shift+H`). Tệp dự án lưu trạng thái chỉnh sửa hiện tại và `translationJob`; job đang chạy được lưu ở trạng thái chờ. Ảnh/File dùng chung tham chiếu, chỉ dữ liệu editable bị clone ([src/history.js](../src/history.js)). |
 | Khóa API | `CredentialStore` trong main process, thư mục `userData/credentials/` | Ciphertext của `safeStorage` theo handle; plaintext chỉ sống trong biến cục bộ của main đúng lúc gọi provider, không cache lại. Cấu hình AI cũ được migrate một lần qua `migrateLegacyCredentials`: khóa chỉ bị xóa khỏi localStorage sau khi đã nằm trong kho, và giữ nguyên khi kho chưa mở (`MIGRATION_DEFERRED`) ([src/credential-settings.js](../src/credential-settings.js)). |
@@ -274,6 +282,12 @@ Tổng hợp từ [Extending the worker](../native/README.md#extending-the-worke
 9. **Cập nhật tài liệu**: thêm operation vào danh sách protocol trong `native/README.md` và sơ đồ §1 của tài liệu này nếu thêm vai trò worker/kênh IPC mới.
 
 Các operation pixel `tone`, `wand`, `mask_adjust` áp dụng checklist này: kernel nằm ở `native/PageTone.cs`, `native/MaskFilters.cs` và `NativeImaging.Mask`, được đăng ký trong dispatch/operations và allowlist sau `trusted()`. Chỉ nhận option và RGBA, không có path/handle. `test/native-filters.test.js` kiểm biên, alpha, stream phục hồi và parity; native/README mô tả tham số. `spatial_filter` và `bubbles` cũng theo checklist này: implementation riêng, đăng ký `NativeRpc.Operations`/dispatch, allowlist sau `trusted()`, test parity/bounds/khôi phục stream trong `test/native-tools.test.js`, và smoke UI Desktop có xác nhận native trả thành công. `clean_raw` chỉ thêm option/metadata median tương thích ngược; không bump protocol.
+
+Operation `scan_geometry` đã được nối vào capability và allowlist IPC ảnh. Đầu vào chỉ là RGBA và tùy chọn tọa độ/kích thước đã giới hạn, đầu ra là RGBA. Bộ test xác minh kernel JavaScript/C# cho cùng kết quả, từ chối góc giao nhau/kích thước lỗi và thao tác Desktop thực sự gọi worker. KTR1 giữ nguyên framing và version.
+
+Capability `zipProfileEntry` nhận diện nhóm thao tác file `zipProfileBegin` / `zipProfileEntry`. Dispatch nằm ở `ProjectStorage`, sau `project-*` tin cậy và allowlist `profile-zip` trong main, giữ nguyên KTR1. Kiểm thử đối chiếu bytes ZIP sau giải nén, thứ tự, ngày cố định và việc bảo toàn tệp đích khi manifest sai hoặc ghi lỗi.
+
+Operation `webtoon` (`native/WebtoonImaging.cs`) thuần xử lý ảnh/PNG trong bộ nhớ, không đụng filesystem, nằm trong `NativeRpc.Operations` và allowlist `khung-thoai:native` sau `trusted()`, giữ nguyên KTR1. `test/native-webtoon.test.js` và `test/webtoon.test.js` kiểm tra đối chiếu pixel/PNG không vết nối giữa stream theo dải và một lượt, đối chiếu `find_cuts`, giới hạn phiên, phục hồi lỗi stream và fallback về Canvas; `scripts/desktop-smoke.mjs` xác nhận cả ghép dọc lẫn cắt thông minh trên Electron đều gọi worker C#.
 
 ## 8. Walkthrough (docs-only): operation giả định `inkBounds`
 

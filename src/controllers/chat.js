@@ -344,37 +344,48 @@ export function setupChat({
     return resolveProvider(readTranslationSettings()).credential.vaultMessage
   }
 
-  // The composer's model picker mirrors the live provider: the project's Gemini list, or the models
-  // the catalogue offers for the endpoint now in Settings. Picking one writes the same field a change
-  // in Settings would, so the chat and the translation panel can never point at different models.
+  function providerModelField() {
+    switch (readTranslationSettings()?.provider) {
+      case "gemini": return byId("gemini-model")
+      case "anthropic": return byId("anthropic-model")
+      case "chatgpt": return byId("chatgpt-model")
+      default: return null
+    }
+  }
+
+  // The composer mirrors the live provider's settings, not the previous endpoint's catalogue.
   function syncModelSelect() {
     if (!modelSelect) return
     const settings = readTranslationSettings()
-    const gemini = settings?.provider === "gemini"
-    const source = byId("gemini-model")
-    const options = gemini
-      ? [...(source?.options ?? [])].map((option) => ({ value: option.value, label: option.text }))
-      : (readModelChoices?.(settings?.baseUrl) ?? []).map((model) => ({ value: model, label: model }))
-    // A hand-typed model is still the live one: keep it selectable instead of silently showing a
-    // different model than the one the next turn will use.
-    if (!gemini && settings?.llmModel && !options.some((entry) => entry.value === settings.llmModel)) {
+    const source = providerModelField()
+    const openAi = settings?.provider === "openai"
+    const options = openAi
+      ? (readModelChoices?.(settings.baseUrl) ?? []).map((model) => ({ value: model, label: model }))
+      : [...(source?.options ?? [])].map((option) => ({ value: option.value, label: option.text }))
+    if (openAi && settings.llmModel && !options.some((entry) => entry.value === settings.llmModel)) {
       options.unshift({ value: settings.llmModel, label: settings.llmModel })
     }
-    // Options are rebuilt even when the picker hides, so reopening it later cannot show a model that
-    // belongs to the endpoint the user just left.
     modelSelect.replaceChildren(...options.map((entry) => new Option(entry.label, entry.value)))
-    modelSelect.value = gemini ? source?.value ?? "" : settings?.llmModel ?? ""
+    modelSelect.value = openAi ? settings.llmModel ?? "" : source?.value ?? ""
     modelSelect.hidden = options.length < 2
   }
 
   if (modelSelect) {
     modelSelect.onchange = () => {
-      if (readTranslationSettings()?.provider !== "gemini") {
+      const provider = readTranslationSettings()?.provider
+      if (provider === "openai") {
         applyModel?.(modelSelect.value)
         refreshModelBadge()
         return
       }
-      const source = byId("gemini-model")
+      const source = providerModelField()
+      if (provider !== "gemini") {
+        if (source && source.value !== modelSelect.value) {
+          source.value = modelSelect.value
+          source.dispatchEvent(new Event("change", { bubbles: true }))
+        }
+        return
+      }
       if (!source || source.value === modelSelect.value) return
       // The field is a project setting: the focus/change pair is what records the history entry
       // and marks the project dirty, exactly as a change made in Settings would.
@@ -492,7 +503,11 @@ export function setupChat({
     const page = index >= 0 ? pages[index] : null
     const boxes = page?.boxes ?? []
     const lines = page?.translationContext?.lines ?? []
-    const sourceOf = (box) => lines.find((line) => line?.text && line.text === box.text)?.source ?? ""
+    // A translated box carries its source line in the stamp the run left behind; the page
+    // context is the fallback for a box the model answered without one.
+    const sourceOf = (box) => (box.translationStamp && box.text === box.translationStamp.output
+      ? box.translationStamp.source
+      : lines.find((line) => line?.text && line.text === box.text)?.source ?? "")
     let settings = {}
     try {
       settings = readTranslationSettings() ?? {}
@@ -1998,10 +2013,13 @@ export function setupChat({
       streamThought = ""
     }
 
+    // Declared outside the try: a turn that is stopped or fails still owes the reader the changes
+    // its tools staged before that happened.
+    let review = null
     try {
       const confirmBulkEdits = Boolean(confirmBulkInput?.checked)
       const autoApply = !reviewEveryChange()
-      const review = createReviewSession({ turnId: `turn_${Date.now()}`, projectId: turnProjectId, pages: state.pages })
+      review = createReviewSession({ turnId: `turn_${Date.now()}`, projectId: turnProjectId, pages: state.pages })
       commitLiveForm?.()
       turnBeforeSnapshot = editorSnapshot?.() ?? null
       turnCheckpointRecorded = false
@@ -2162,6 +2180,21 @@ export function setupChat({
         errEl.append(retryBtn)
       }
       turnEl.append(errEl)
+      // Work the tools staged before the turn ended is real work: it is offered for review like
+      // the proposals of a finished turn, with the same conflict checks, instead of vanishing
+      // with the "stopped" message. A failed turn is not auto-applied, whatever the mode says.
+      const staged = review?.summary?.()
+      if (staged?.total) {
+        renderReviewCard(review, turnEl, { onRetry: retry })
+        if (staged.pending) {
+          notify?.({
+            kind: "info",
+            title: t("agent.review.pendingTitle"),
+            message: t("agent.review.pendingMessage", { count: staged.pending }),
+            key: "ai-review",
+          })
+        }
+      }
       setStatus(stopped ? t("agent.status.stopped") : t("agent.status.failed"))
       // The transcript keeps the steps that did run, and says why the turn ended early.
       recorder.finish({

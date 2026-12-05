@@ -38,7 +38,7 @@ export function cleanLayerName(name) {
   return typeof name === "string" ? name.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, layerNameLimit) : ""
 }
 
-export function makeLayer(kind, { id, name, visible = true, opacity = 1 } = {}) {
+export function makeLayer(kind, { id, name, visible = true, opacity = 1, locked = false } = {}) {
   if (!isKind(kind)) throw new Error("Loại lớp không hợp lệ.")
   const trimmed = cleanLayerName(name)
   return {
@@ -47,6 +47,7 @@ export function makeLayer(kind, { id, name, visible = true, opacity = 1 } = {}) 
     name: trimmed || layerKindNames[kind],
     visible: visible !== false,
     opacity: clampOpacity(opacity),
+    ...(locked === true && { locked: true }),
   }
 }
 
@@ -80,6 +81,30 @@ export function ensurePageLayers(page) {
 export const layerVisible = (layer) => layer?.visible !== false
 export const layerOpacity = (layer) => (layer ? clampOpacity(layer.opacity) : 1)
 export const strokeVisible = (stroke) => stroke?.hidden !== true
+
+// A locked layer is protected from accidental edits: nothing about the layer itself changes
+// (visibility, opacity, name, order, deletion) and, because a retouch layer is its strokes, no
+// stroke is painted into it, moved into it or taken out of it. Locking is advisory protection,
+// not security: unlocking is one click and every rule below is a plain check.
+export const layerLocked = (layer) => layer?.locked === true
+
+export function setLayerLocked(layer, locked) {
+  const next = Boolean(locked)
+  if (!layer || layerLocked(layer) === next) return false
+  if (next) layer.locked = true
+  else delete layer.locked
+  return true
+}
+
+// The layer a brush gesture would paint into, and the reason it may not: the layer is locked,
+// or the page has no brush layer and no room to add one (the stroke would be stored but never
+// painted). An empty reason means the gesture may start.
+export function paintTarget(page, layerId) {
+  const target = strokeTarget(page, layerId)
+  if (!target) return { target: null, reason: pageLayers(page).length < layerLimit ? "" : "noLayer" }
+  if (layerLocked(target)) return { target: null, reason: "locked" }
+  return { target, reason: "" }
+}
 
 export function hasVisibleLayer(page, kind) {
   return pageLayers(page).some((layer) => layer.kind === kind && layerVisible(layer))
@@ -121,7 +146,7 @@ export function strokeTarget(page, layerId) {
 // A brush gesture should not start when the page has neither a brush layer nor room for one: the
 // stroke would be accepted but never painted. The layer panel enforces the same limit.
 export function canPaint(page, layerId) {
-  return Boolean(strokeTarget(page, layerId)) || pageLayers(page).length < layerLimit
+  return paintTarget(page, layerId).reason === ""
 }
 
 export function addStroke(page, stroke, layerId) {
@@ -136,6 +161,8 @@ export function addStroke(page, stroke, layerId) {
   // A full stack cannot take a brush layer. Refuse the stroke instead of storing one that would
   // never paint; the caller reports why so the rejection is not silent.
   if (!target) return null
+  // A locked layer keeps its strokes exactly as they are.
+  if (layerLocked(target)) return null
   page.retouchStrokes ??= []
   // The id is always written: reordering the stack must never move a stroke to another layer.
   if (target) stroke.layerId = target.id
@@ -144,7 +171,13 @@ export function addStroke(page, stroke, layerId) {
   return stroke
 }
 
+// A stroke that sits in a locked layer stays there: it cannot be deleted, hidden or moved out.
+export function strokeLocked(page, stroke) {
+  return layerLocked(strokeLayer(page, stroke))
+}
+
 export function removeStroke(page, stroke) {
+  if (strokeLocked(page, stroke)) return false
   const strokes = page?.retouchStrokes
   const index = strokes?.indexOf(stroke) ?? -1
   if (index < 0) return false
@@ -152,7 +185,8 @@ export function removeStroke(page, stroke) {
   return true
 }
 
-export function setStrokeHidden(stroke, hidden) {
+export function setStrokeHidden(page, stroke, hidden) {
+  if (strokeLocked(page, stroke)) return false
   const next = Boolean(hidden)
   if (!stroke || (stroke.hidden === true) === next) return false
   if (next) stroke.hidden = true
@@ -161,10 +195,27 @@ export function setStrokeHidden(stroke, hidden) {
 }
 
 export function retargetStroke(page, stroke, layerId) {
+  if (strokeLocked(page, stroke)) return false
   const target = pageLayers(page).find((layer) => layer.kind === "retouch" && layer.id === layerId)
   if (!target || !stroke || stroke.layerId === target.id) return false
+  if (layerLocked(target)) return false
   stroke.layerId = target.id
   return true
+}
+
+// The most recent stroke a "undo the last brush stroke" action may remove: locked layers keep
+// their strokes even when they were painted last.
+export function lastEditableStroke(page) {
+  const strokes = page?.retouchStrokes ?? []
+  for (let index = strokes.length - 1; index >= 0; index--) {
+    if (!strokeLocked(page, strokes[index])) return strokes[index]
+  }
+  return null
+}
+
+// Every stroke that is not inside a locked layer, for "clear the hand-painted strokes".
+export function editableStrokes(page) {
+  return (page?.retouchStrokes ?? []).filter((stroke) => !strokeLocked(page, stroke))
 }
 
 export function strokeLabel(stroke, index, pixelSize) {
@@ -173,23 +224,26 @@ export function strokeLabel(stroke, index, pixelSize) {
   return [`#${index + 1}`, mode, size].filter(Boolean).join(" · ")
 }
 
+// Every change below refuses a locked layer, so a lock means the same thing wherever the change
+// comes from: the panel, a shortcut or an agent tool.
+
 export function renameLayer(layer, name) {
   const next = cleanLayerName(name)
-  if (!layer || !next || next === layer.name) return false
+  if (layerLocked(layer) || !layer || !next || next === layer.name) return false
   layer.name = next
   return true
 }
 
 export function setLayerHidden(layer, hidden) {
   const next = Boolean(hidden)
-  if (!layer || layerVisible(layer) === !next) return false
+  if (layerLocked(layer) || !layer || layerVisible(layer) === !next) return false
   layer.visible = !next
   return true
 }
 
 export function setLayerOpacity(layer, value) {
   const next = clampOpacity(value)
-  if (!layer || layer.opacity === next) return false
+  if (layerLocked(layer) || !layer || layer.opacity === next) return false
   layer.opacity = next
   return true
 }
@@ -198,7 +252,7 @@ export function moveLayer(page, id, delta) {
   const layers = ensurePageLayers(page)
   const index = layers.findIndex((layer) => layer.id === id)
   const target = index + Math.sign(Number(delta) || 0)
-  if (index < 0 || target === index || target < 0 || target >= layers.length) return false
+  if (index < 0 || layerLocked(layers[index]) || target === index || target < 0 || target >= layers.length) return false
   const [layer] = layers.splice(index, 1)
   layers.splice(target, 0, layer)
   return true
@@ -214,11 +268,13 @@ export function addLayer(page, kind, { name, id, index } = {}) {
 }
 
 // A duplicate sits directly above its source and copies the strokes it owns, so the copy can be
-// restyled or retargeted without touching the original.
+// restyled or retargeted without touching the original. Only a retouch layer can be duplicated:
+// a cleanup or text layer owns nothing (it paints every cleanup patch or every box on the page),
+// so a second copy would paint that content twice under another opacity.
 export function duplicateLayer(page, id) {
   const layers = ensurePageLayers(page)
   const index = layers.findIndex((layer) => layer.id === id)
-  if (index < 0 || layers.length >= layerLimit) return null
+  if (index < 0 || layers[index].kind !== "retouch" || layers.length >= layerLimit) return null
   const source = layers[index]
   const copy = makeLayer(source.kind, {
     name: `${source.name} (bản sao)`,
@@ -244,7 +300,7 @@ export function duplicateLayer(page, id) {
 export function removeLayer(page, id) {
   const layers = ensurePageLayers(page)
   const index = layers.findIndex((layer) => layer.id === id)
-  if (index < 0 || layers.length <= 1) return false
+  if (index < 0 || layers.length <= 1 || layerLocked(layers[index])) return false
   const layer = layers[index]
   // Owned strokes are collected before the layer leaves the stack, while it can still resolve them.
   const owned = new Set(layerStrokes(page, layer))
@@ -258,7 +314,7 @@ export function layersEqualDefault(layers) {
   return layers.every((layer, index) => {
     const kind = layerKinds[index]
     return layer?.kind === kind && layer.name === layerKindNames[kind] &&
-      layerVisible(layer) && layerOpacity(layer) === 1
+      layerVisible(layer) && layerOpacity(layer) === 1 && !layerLocked(layer)
   })
 }
 
@@ -272,6 +328,8 @@ export function serializeLayers(layers) {
     ...(layer.name !== layerKindNames[layer.kind] && { name: layer.name }),
     ...(layer.visible === false && { visible: false }),
     ...(layerOpacity(layer) !== 1 && { opacity: layerOpacity(layer) }),
+    // An optional field on the version 4 layer record: a build that predates locking ignores it.
+    ...(layerLocked(layer) && { locked: true }),
   }))
 }
 
@@ -281,7 +339,9 @@ export function validateLayers(value) {
   const ids = new Set()
   const layers = []
   for (const entry of value) {
-    if (!isKind(entry?.kind) || !isLayerId(entry.id) || ids.has(entry.id)) return null
+    // An id names the kind it draws, so a cleanup layer cannot travel under a retouch id.
+    if (!isKind(entry?.kind) || !isLayerId(entry.id) || entry.id.split("-")[1] !== entry.kind || ids.has(entry.id)) return null
+    if (entry.locked !== undefined && typeof entry.locked !== "boolean") return null
     if (entry.name !== undefined &&
         (typeof entry.name !== "string" || !entry.name.trim() || entry.name.length > layerNameLimit || /[\u0000-\u001f]/.test(entry.name))) {
       return null
@@ -289,7 +349,9 @@ export function validateLayers(value) {
     if (entry.visible !== undefined && typeof entry.visible !== "boolean") return null
     if (entry.opacity !== undefined && !(Number.isFinite(entry.opacity) && entry.opacity >= 0 && entry.opacity <= 1)) return null
     ids.add(entry.id)
-    layers.push(makeLayer(entry.kind, { id: entry.id, name: entry.name, visible: entry.visible !== false, opacity: entry.opacity }))
+    layers.push(makeLayer(entry.kind, {
+      id: entry.id, name: entry.name, visible: entry.visible !== false, opacity: entry.opacity, locked: entry.locked === true,
+    }))
   }
   return layers
 }
@@ -300,6 +362,12 @@ export function validateLayers(value) {
 export function layersNativeFriendly(page) {
   const layers = pageLayers(page).filter(layerVisible)
   if (layers.some((layer) => layerOpacity(layer) !== 1)) return false
+  // The native compositor paints the cleanup patches and the text once each. A stack with two
+  // visible layers of one of those kinds paints them twice in the preview, so only the renderer
+  // can export what the user sees.
+  for (const kind of ["cleanup", "text"]) {
+    if (layers.filter((layer) => layer.kind === kind).length > 1) return false
+  }
   const firstText = layers.findIndex((layer) => layer.kind === "text")
   return firstText < 0 || layers.slice(firstText).every((layer) => layer.kind === "text")
 }

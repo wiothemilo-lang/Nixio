@@ -60,6 +60,104 @@ function columnIndex(cell) {
   return [...reference].reduce((value, ch) => value * 26 + ch.charCodeAt(0) - 64, 0) - 1
 }
 
+const scriptHeadings = ["translation", "bản dịch", "thoại", "text"]
+const pageHeadings = ["page", "trang", "ảnh"]
+
+// Spreadsheet rows become script text: a recognized Translation column carries the dialogue, a
+// Page column groups it under page headings, and a table without those headings is read as plain
+// rows. The headings match what the CSV exporter writes, so an exported script imports back onto
+// the same pages after being edited in a spreadsheet. A row is one dialogue line, so a line break
+// inside a cell (a multi-line box the exporter quoted, or Alt+Enter in a spreadsheet) is read as a
+// space: the script format has no way to address a second line of the same box.
+const oneLine = (cell) => String(cell ?? "").replace(/\r?\n/g, " ").trim()
+
+function scriptFromRows(rows) {
+  const headings = Array.from(rows[0] ?? [], (cell) => String(cell ?? "").trim().toLowerCase())
+  const script = headings.findIndex((cell) => scriptHeadings.includes(cell))
+  const page = headings.findIndex((cell) => pageHeadings.includes(cell))
+  if (script < 0)
+    return rows.map((row) => row.map(oneLine).filter(Boolean).join(" ").trim()).filter(Boolean).join("\n")
+  let previousPage = ""
+  return rows.slice(1).flatMap((row) => {
+    const dialogue = oneLine(row[script])
+    if (!dialogue) return []
+    const currentPage = (page >= 0 ? row[page]?.trim() : "") || previousPage
+    const heading = currentPage && currentPage !== previousPage ? ( /^\d+$/.test(currentPage) ? "Trang " + currentPage : "[" + currentPage + "]") : ""
+    previousPage = currentPage
+    return heading ? [heading, dialogue] : [dialogue]
+  }).join("\n")
+}
+
+// RFC 4180: quoted fields keep commas, quotes (written as "") and line breaks; a record ends at a
+// line break outside quotes. The delimiter is read from the header row, because spreadsheet
+// locales whose decimal separator is a comma export semicolon-separated files instead.
+export function parseCsv(source, { delimiter } = {}) {
+  const text = String(source ?? "").replace(/^\uFEFF/, "")
+  const rows = []
+  let row = []
+  let field = ""
+  let quoted = false
+  let closedQuote = false
+  let separator = delimiter
+  if (separator === undefined) {
+    let commas = 0
+    let semicolons = 0
+    let inQuotes = false
+    for (let index = 0; index < text.length; index++) {
+      const char = text[index]
+      if (char === '"') inQuotes = !inQuotes
+      else if (!inQuotes && char === ",") commas++
+      else if (!inQuotes && char === ";") semicolons++
+      else if (!inQuotes && (char === "\n" || char === "\r")) break
+    }
+    separator = semicolons > commas ? ";" : ","
+  }
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index]
+    if (quoted) {
+      if (char === '"') {
+        // A doubled quote is a literal quote inside the field; a single one closes the field.
+        if (text[index + 1] === '"') {
+          field += '"'
+          index++
+        } else {
+          quoted = false
+          closedQuote = true
+        }
+      } else {
+        field += char
+      }
+      continue
+    }
+    if (char === '"' && !field && !closedQuote) {
+      quoted = true
+      continue
+    }
+    if (char === separator) {
+      row.push(field)
+      field = ""
+      closedQuote = false
+      continue
+    }
+    if (char === "\n" || char === "\r") {
+      if (char === "\r" && text[index + 1] === "\n") index++
+      row.push(field)
+      rows.push(row)
+      row = []
+      field = ""
+      closedQuote = false
+      continue
+    }
+    field += char
+  }
+  // A trailing line break already closed the last record; anything left is an unterminated one.
+  if (field || row.length || closedQuote) {
+    row.push(field)
+    rows.push(row)
+  }
+  return rows.filter((cells) => cells.some((cell) => cell.trim() !== ""))
+}
+
 async function spreadsheetText(zip) {
   const sheets = Object.keys(zip.files).filter((path) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(path))
   const path = sheets.sort((a, b) => a.localeCompare(b, "en", { numeric: true }))[0]
@@ -77,26 +175,15 @@ async function spreadsheetText(zip) {
     }
     return values
   })
-  const headings = Array.from(rows[0] ?? [], (cell) => String(cell ?? "").trim().toLowerCase())
-  const script = headings.findIndex((cell) => ["translation", "bản dịch", "thoại", "text"].includes(cell))
-  const page = headings.findIndex((cell) => ["page", "trang", "ảnh"].includes(cell))
-  if (script < 0) return rows.map((row) => row.filter(Boolean).join(" ")).filter(Boolean).join("\n")
-  let previousPage = ""
-  return rows.slice(1).flatMap((row) => {
-    const dialogue = row[script]?.trim()
-    if (!dialogue) return []
-    const currentPage = (page >= 0 ? row[page]?.trim() : "") || previousPage
-    const heading = currentPage && currentPage !== previousPage ? ( /^\d+$/.test(currentPage) ? "Trang " + currentPage : "[" + currentPage + "]") : ""
-    previousPage = currentPage
-    return heading ? [heading, dialogue] : [dialogue]
-  }).join("\n")
+  return scriptFromRows(rows)
 }
 
 export async function readDialogueFile(file) {
   if (file.size > 2 * 1024 * 1024) throw new Error("Tệp kịch bản vượt quá 2 MB.")
   const extension = file.name.split(".").pop()?.toLowerCase()
   if (extension === "txt") return file.text()
-  if (extension !== "docx" && extension !== "xlsx") throw new Error("Chọn một tệp TXT, DOCX hoặc XLSX.")
+  if (extension === "csv") return scriptFromRows(parseCsv(await file.text()))
+  if (extension !== "docx" && extension !== "xlsx") throw new Error("Chọn một tệp TXT, CSV, DOCX hoặc XLSX.")
   const { default: JSZip } = await import("jszip")
   const zip = await JSZip.loadAsync(await file.arrayBuffer())
   if (extension === "xlsx") return spreadsheetText(zip)

@@ -22,6 +22,7 @@
 // `type: "gemini"` uses the fixed Gemini endpoint and only contributes extra model names. Every other
 // type is the OpenAI-compatible transport and needs a base URL. Validation happens here, once, so the
 // file editor, the file channel and the renderer all agree on what a usable document is.
+import { parseProviderConfig } from "./custom-providers.js"
 import { validateEndpointUrl } from "./provider-bridge.js"
 
 export const modelConfigStorageKey = "khung-thoai-model-config"
@@ -177,6 +178,19 @@ export function parseModelConfig(text) {
     return { ok: false, error: "syntax" }
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, error: "shape" }
+  if (Object.hasOwn(raw, "provider") && !Object.hasOwn(raw, "providers")) {
+    const imported = parseProviderConfig(source)
+    if (!imported.ok) return { ok: false, error: "opencode", detail: imported.errors[0] }
+    const config = sanitizeModelConfig({ providers: imported.providers.map((provider) => ({
+      id: provider.id,
+      label: provider.name,
+      baseUrl: provider.baseUrl,
+      models: provider.models.map((model) => model.modelId),
+      defaultModel: imported.defaultModel?.providerId === provider.id ? imported.defaultModel.modelId : undefined,
+    })) })
+    if (!config.providers.length) return { ok: false, error: "providers" }
+    return { ok: true, config, preferredProvider: imported.defaultModel?.providerId }
+  }
   if (raw.version !== undefined && raw.version !== modelConfigVersion) return { ok: false, error: "version" }
   if (!Array.isArray(raw.providers)) return { ok: false, error: "shape" }
   const config = sanitizeModelConfig(raw)

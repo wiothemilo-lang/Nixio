@@ -1,8 +1,10 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { applyAcceptedChanges, createReviewSession, describeChange, reviewNeedsConfirmation } from "../src/agent-review.js"
+import { makeBox } from "../src/canvas.js"
+import { readProject, writeProject } from "../src/project.js"
 import { createAgentTools, regionPath } from "../src/agent-tools.js"
-import { defaultLayers, serializeLayers, validateLayers } from "../src/layers.js"
+import { defaultLayers, ensurePageLayers, layerLocked, removeLayer, serializeLayers, setLayerLocked, validateLayers } from "../src/layers.js"
 import { validateToolArgs } from "../src/tool-registry.js"
 
 const changedProject = "AGENT_REVIEW_PROJECT_CHANGED"
@@ -233,8 +235,8 @@ test("editor inspection reports bounded layer, box-region, cleanup-mask and reto
   const data = (await tools.execute("inspect_editor_state", {})).data
   assert.deepEqual(data.dimensions, { width: 800, height: 1200 })
   assert.equal(data.originalAvailable, true)
-  assert.equal(data.layerLockingSupported, false)
-  assert.equal(data.layers[1].locked, null)
+  assert.equal(data.layerLockingSupported, true)
+  assert.equal(data.layers[1].locked, false)
   assert.equal(data.layers[1].visible, false)
   assert.equal(data.layers[1].opacity, .4)
   assert.equal(data.layers[1].retouchCount, 2)
@@ -350,6 +352,162 @@ test("edit history is readable as bounded descriptors and is unavailable without
   assert.equal(JSON.stringify(result.data).includes("must not leak"), false)
   const { tools: bare } = setup()
   assert.equal((await bare.execute("read_edit_history", {})).ok, false)
+})
+
+// The project as the editor would hand it to the writer: every page carries its image file.
+function savable(pages) {
+  return {
+    pages: pages.map((page) => ({ ...page, file: new File([Uint8Array.of(1, 2, 3)], page.name, { type: "image/png" }) })),
+    queue: [],
+    presets: [],
+    currentPage: 0,
+    fit: true,
+    settings: {
+      "script-text": "", "direction": "rtl", "gemini-model": "auto", "source-language": "Japanese",
+      "target-language": "Vietnamese", "translation-notes": "", "translation-glossary": "",
+    },
+  }
+}
+
+test("a box the agent added is a complete box, so the project still saves after it is accepted", async () => {
+  // The real box constructor is what the editor's own "add box" uses.
+  const { tools, state, session } = setup({ makeBoxFn: makeBox })
+  assert.equal((await tools.execute("create_box", { text: "Xin chào" })).ok, true)
+  const outcome = applyAcceptedChanges({ pages: state.pages, session, projectId: "project-a" })
+  assert.equal(outcome.applied.length, 1)
+  const added = state.pages[0].boxes.at(-1)
+  // The snapshot used to leave the rotation out, and the project validator requires it: every
+  // later save, autosave and export of the project then failed.
+  assert.equal(added.rotation, 0)
+  // The fixture box predates the validator's rules; give it the fields a real box always has.
+  Object.assign(state.pages[0].boxes[0], { rotation: 0, fill: true })
+  assert.doesNotThrow(() => writeProject(savable(state.pages)))
+  const reopened = await readProject(writeProject(savable(state.pages)))
+  assert.equal(reopened.pages[0].boxes.at(-1).text, "Xin chào")
+})
+
+test("a staged deletion conflicts when the user turned the box after the proposal", async () => {
+  const { tools, state, session } = setup()
+  await tools.execute("delete_box", { boxId: "b1" })
+  state.pages[0].boxes[0].rotation = 25
+  const outcome = applyAcceptedChanges({ pages: state.pages, session, projectId: "project-a" })
+  assert.equal(outcome.applied.length, 0)
+  assert.equal(outcome.conflicted.length, 1)
+  assert.equal(state.pages[0].boxes.length, 1, "a box edited after the review is not deleted")
+})
+
+test("update_box refuses a malformed colour and an unknown field instead of reporting success", async () => {
+  const { tools, state, session, calls } = setup()
+  const short = await tools.execute("update_box", { boxId: "b1", color: "#fff" })
+  assert.equal(short.ok, false)
+  assert.match(short.error, /#rrggbb/)
+  // The agent pipeline checks every call against this schema before the tool runs.
+  assert.equal(validateToolArgs(tools.parametersOf("update_box"), { boxId: "b1", colour: "#ff0000" }).ok, false)
+  assert.match(validateToolArgs(tools.parametersOf("update_box"), { boxId: "b1", colour: "#ff0000" }).message, /Unknown argument "colour"/)
+  assert.equal(validateToolArgs(tools.parametersOf("create_box"), { text: "ok", colour: "#ff0000" }).ok, false)
+  assert.equal(state.pages[0].boxes[0].color, "#000000")
+  assert.equal(session.changes.length, 0, "nothing was staged")
+  assert.equal(calls.checkpoint, 0, "and no history entry was spent")
+
+  // A well-formed colour is staged, and so is the rotation the inspector exposes (clamped to the
+  // editor's range); both land on the live box once the review is accepted.
+  assert.equal((await tools.execute("update_box", { boxId: "b1", color: "#1A2B3c", rotation: 400 })).ok, true)
+  const staged = Object.fromEntries(session.changes.map((change) => [change.field, change.after]))
+  assert.equal(staged.color, "#1A2B3c")
+  assert.equal(staged.rotation, 180)
+  applyAcceptedChanges({ pages: state.pages, session, projectId: "project-a" })
+  assert.equal(state.pages[0].boxes[0].color, "#1A2B3c")
+  assert.equal(state.pages[0].boxes[0].rotation, 180)
+})
+
+test("replace_chapter_text reports the queued lines it cannot edit instead of dropping their edits", async () => {
+  const live = {
+    projectId: "project-a", pageId: "p1", boxId: "b1", selectedBoxIds: new Set(["b1"]), queue: [], presets: [], layerId: "layer-retouch",
+    pages: [{
+      ...page(),
+      boxes: [{ ...box("b1", "Motesaku đi rồi") }],
+      unplaced: [{ id: "L1", text: "Motesaku ở đây" }],
+    }],
+  }
+  const { tools, session } = setup({ state: live })
+  const result = await tools.execute("replace_chapter_text", { query: "Motesaku", replacement: "Motezako", includeUnplaced: true })
+  assert.equal(result.ok, true, result.error)
+  // The box is staged; the queued line is not, and the model is told so instead of reading a
+  // success that the apply step would not deliver.
+  assert.equal(result.data.proposed.replacedItems, 1)
+  assert.equal(result.data.proposed.unplacedMatches, 1)
+  assert.equal(result.data.proposed.replacedOccurrences, 1)
+  assert.equal(session.changes.length, 1)
+  assert.equal(session.changes[0].field, "text")
+  assert.equal(session.changes[0].after, "Motezako đi rồi")
+  applyAcceptedChanges({ pages: live.pages, session, projectId: "project-a" })
+  assert.equal(live.pages[0].boxes[0].text, "Motezako đi rồi")
+  assert.equal(live.pages[0].unplaced[0].text, "Motesaku ở đây")
+
+  // When only queued lines match, nothing is staged and no history entry is spent.
+  const { tools: quiet, calls } = setup({ state: {
+    ...live,
+    pages: [{ ...page(), boxes: [{ ...box("b1", "Không liên quan") }], unplaced: [{ id: "L1", text: "Motesaku ở đây" }] }],
+  } })
+  const onlyQueued = await quiet.execute("replace_chapter_text", { query: "Motesaku", replacement: "Motezako", includeUnplaced: true })
+  assert.equal(onlyQueued.ok, true)
+  assert.match(onlyQueued.summary, /hàng chờ "Chưa đặt"; đặt các dòng này lên trang/)
+  assert.equal(onlyQueued.data.replacedItems, 0)
+  assert.equal(onlyQueued.data.unplacedMatches, 1)
+  assert.equal(calls.checkpoint, 0)
+})
+
+test("a locked layer refuses the agent's edits until a reviewed change unlocks it", async () => {
+  const { tools, state, session, calls } = setup()
+  // The user locked the brush layer in the panel before asking the agent for help.
+  const layers = ensurePageLayers(state.pages[0])
+  setLayerLocked(layers[1], true)
+  assert.equal((await tools.execute("inspect_editor_state", {})).data.layers[1].locked, true)
+  assert.match((await tools.execute("update_layer", { layerId: "layer-retouch", opacity: .5 })).error, /đã khóa/)
+  assert.match((await tools.execute("remove_layer", { layerId: "layer-retouch" })).error, /đã khóa/)
+  assert.match((await tools.execute("add_retouch_stroke", { mode: "paint", color: "#ffffff", points: [{ x: .5, y: .5 }] })).error, /đã khóa/)
+  assert.equal(calls.checkpoint, 0, "a refused edit spends no history entry")
+
+  // Unlocking is itself a reviewed change: one row, applied like any other.
+  assert.equal((await tools.execute("update_layer", { layerId: "layer-retouch", locked: false })).ok, true)
+  assert.equal(session.changes.length, 1)
+  assert.equal(session.changes[0].field, "locked")
+  assert.equal(session.changes[0].before, true)
+  assert.equal(session.changes[0].after, false)
+  assert.equal(layerLocked(layers[1]), true, "the live layer is still locked before the review")
+  applyAcceptedChanges({ pages: state.pages, session, projectId: "project-a" })
+  assert.equal(layerLocked(layers[1]), false)
+
+  // Once unlocked the same edits go through.
+  const { tools: open, session: next } = setup()
+  assert.equal((await open.execute("update_layer", { layerId: "layer-retouch", opacity: .5 })).ok, true)
+  assert.equal((await open.execute("update_layer", { layerId: "layer-retouch", locked: true })).ok, true)
+  applyAcceptedChanges({ pages: state.pages, session: next, projectId: "project-a" })
+  assert.equal(layerLocked(layers[1]), true, "the agent can lock a layer through the review")
+  assert.equal(layers[1].opacity, .5)
+})
+
+test("a change staged on a layer conflicts when the user locks that layer afterwards", async () => {
+  const { tools, state, session } = setup()
+  await tools.execute("update_layer", { layerId: "layer-retouch", name: "Cọ AI" })
+  setLayerLocked(ensurePageLayers(state.pages[0])[1], true)
+  const outcome = applyAcceptedChanges({ pages: state.pages, session, projectId: "project-a" })
+  assert.equal(outcome.applied.length, 0)
+  assert.equal(outcome.conflicted.length, 1)
+  assert.equal(ensurePageLayers(state.pages[0])[1].name, "Cọ vẽ tay", "the rename is not written onto a layer the user just locked")
+})
+
+test("add_layer only adds a background or text layer when the page has none", async () => {
+  const { tools, state } = setup()
+  assert.match((await tools.execute("add_layer", { kind: "text" })).error, /đã có lớp text/)
+  assert.match((await tools.execute("add_layer", { kind: "cleanup" })).error, /đã có lớp cleanup/)
+  assert.equal(ensurePageLayers(state.pages[0]).length, 3, "nothing was added")
+  // Removing the text layer in the panel (the stack keeps a brush layer) makes adding one back
+  // valid on the next turn; a review never re-reads the live stack in the middle of a turn.
+  removeLayer(state.pages[0], "layer-text")
+  tools.endReview()
+  tools.beginReview(createReviewSession())
+  assert.equal((await tools.execute("add_layer", { kind: "text" })).ok, true)
 })
 
 test("a staged deletion still applies when the box carries fields the review does not track", async () => {
@@ -505,4 +663,31 @@ test("renaming a staged new layer updates the name its review row shows", async 
   const row = session.changes.find((change) => change.kind === "layerAdded")
   assert.equal(row.after.name, "Renamed")
   assert.match(describeChange(row), /Thêm lớp "Renamed"/)
+})
+
+
+test("harness image inspection previews a tone effect without editing the source or review", async (t) => {
+  const previous = globalThis.document
+  t.after(() => { globalThis.document = previous })
+  const original = Uint8ClampedArray.of(64, 128, 192, 255)
+  let encodedPixels
+  globalThis.document = { createElement: () => ({
+    getContext: () => ({
+      drawImage() { encodedPixels = original.slice() },
+      getImageData() { return { data: encodedPixels.slice() } },
+      putImageData({ data }) { encodedPixels = data },
+    }),
+    toDataURL: () => `data:image/jpeg;base64,${Buffer.from(encodedPixels).toString("base64")}`,
+  }) }
+  const { state, tools, session } = setup()
+  const source = state.pages[0].image
+  const preview = await tools.execute("inspect_page_image", { toneMode: "posterize", posterizeLevels: 2 })
+  assert.equal(preview.ok, true)
+  assert.deepEqual([...Buffer.from(preview.attachment.base64, "base64")], [0, 255, 255, 255])
+  assert.deepEqual(preview.data.tone, { mode: "posterize", posterizeLevels: 2 })
+  assert.equal((await tools.execute("inspect_page_image", { toneMode: "posterize", posterizeLevels: 1 })).ok, false)
+  const plain = await tools.execute("inspect_page_image", {})
+  assert.deepEqual([...Buffer.from(plain.attachment.base64, "base64")], [...original])
+  assert.equal(state.pages[0].image, source)
+  assert.equal(session.changes.length, 0)
 })

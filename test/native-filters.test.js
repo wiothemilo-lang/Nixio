@@ -42,6 +42,8 @@ test("native tone matches Web pixels for every shipped mode including hidden RGB
     { mode: "levels", gamma: 0.1 }, { mode: "levels", gamma: 10 },
     { mode: "brightness-contrast", brightness: 10, contrast: -20 },
     { mode: "brightness-contrast", brightness: -100, contrast: 100 },
+    { mode: "curves" }, { mode: "curves", curveShadows: 32, curveMidtones: 96.5, curveHighlights: 224 },
+    { mode: "posterize" }, { mode: "posterize", posterizeLevels: 2 }, { mode: "posterize", posterizeLevels: 255 },
     { mode: "contrast" }, { mode: "grayscale" }, { mode: "invert" },
     { mode: "threshold", threshold: 0 }, { mode: "threshold", threshold: 255 }, { mode: "auto-threshold" },
   ]
@@ -87,6 +89,8 @@ test("filter errors preserve the RPC stream and new operations are discoverable 
   for (const [operation, options] of [
     ["tone", { width: 2, height: 2, mode: "missing" }],
     ["tone", { width: 2, height: 2, mode: "levels", gamma: 0 }],
+    ["tone", { width: 2, height: 2, mode: "curves", curveShadows: -1 }],
+    ["tone", { width: 2, height: 2, mode: "posterize", posterizeLevels: 2.5 }],
     ["mask_adjust", { width: 2, height: 2, feather: -1 }],
     ["wand", { width: 200, height: 200 }],
   ]) await assert.rejects(worker.call(operation, options, input), /Invalid/)

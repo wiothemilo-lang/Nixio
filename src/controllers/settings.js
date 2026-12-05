@@ -14,6 +14,12 @@ export const SETTINGS_TAB_STORAGE_KEY = "khung-thoai-settings-tab"
 // including <select> options — is text a user would reasonably search for.
 const SKIPPED_TAGS = new Set(["DATALIST", "SVG", "SCRIPT", "STYLE"])
 
+function normalizeSettingsSearch(value) {
+  // Fold Latin accents for Vietnamese queries without changing Japanese kana voicing.
+  return value.normalize("NFD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1")
+    .normalize("NFC").toLowerCase().replaceAll("đ", "d").replace(/\s+/g, " ").trim()
+}
+
 function searchableText(node) {
   let text = ""
   const walk = (element) => {
@@ -27,7 +33,7 @@ function searchableText(node) {
     }
   }
   walk(node)
-  return text.replace(/\s+/g, " ").trim().toLocaleLowerCase()
+  return normalizeSettingsSearch(text)
 }
 
 export function setupSettings({
@@ -100,7 +106,7 @@ export function setupSettings({
   }
 
   function applyFilter() {
-    const query = searchInput?.value?.trim().toLocaleLowerCase() ?? ""
+    const query = normalizeSettingsSearch(searchInput?.value ?? "")
     if (!query) {
       if (tablist) tablist.hidden = false
       if (emptyNote) emptyNote.hidden = true

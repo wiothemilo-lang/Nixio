@@ -54,7 +54,10 @@ export function derivePageStatus(page, { signature = null, openIssues = 0 } = {}
 
 export function summarizePageStatuses(pages = [], options = {}) {
   const counts = Object.fromEntries(PAGE_STATUSES.map((status) => [status, 0]))
-  for (const page of pages) counts[derivePageStatus(page, options)]++
+  for (const page of pages) {
+    // `openIssuesFor` answers per page, because the number of open findings is only known per page.
+    counts[derivePageStatus(page, { ...options, openIssues: options.openIssuesFor?.(page) ?? options.openIssues ?? 0 })]++
+  }
   return {
     counts,
     errors: counts.failed,

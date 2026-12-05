@@ -1,3 +1,4 @@
+import { cloneComicLayout } from "./comic-page.js"
 import { shareInpaintOrigins } from "./retouch.js"
 
 // Page-list bulk selection (#74). `selectedPageIds` is additive UI state: the inspector keeps
@@ -67,13 +68,14 @@ export function moveSelectedPages(pages, selectedIds, delta) {
 // confuse the two. The untouched scan a raw cleanup kept is shared the same way, because an
 // HTMLImageElement cannot be structured-cloned and would otherwise throw on a cleaned page.
 export function duplicatePage(page, createId = () => crypto.randomUUID()) {
-  const { image, file, url, originalImage, originalFile, originalUrl, ...data } = page
+  const { image, file, url, originalImage, originalFile, originalUrl, comicLayout, ...data } = page
   const id = createId()
   const copy = structuredClone(data)
   for (const box of copy.boxes ?? []) box.id = createId()
   shareInpaintOrigins(page.retouchStrokes, copy.retouchStrokes)
   return {
     ...copy, id, name: `${page.name} (bản sao)`, image, file, url,
+    ...(comicLayout && { comicLayout: cloneComicLayout(comicLayout) }),
     ...(originalFile && { originalImage, originalFile, originalUrl }),
   }
 }

@@ -158,6 +158,47 @@ test("a glossary edit invalidates the boxes that cite the term and nothing else"
   assert.deepEqual(staleBoxes(page, removedTerm).map(({ id }) => id), ["a"])
 })
 
+test("a box that still holds a placeholder is never sent to the provider", () => {
+  const config = settings()
+  // Bubble detection names a new box "Thoại N" until dialogue is supplied for it.
+  const page = makePage([makeBox("a", "Thoại 1"), makeBox("b", "Khung thoại"), makeBox("c", "TEXT"), makeBox("d", "おはよう")])
+  assert.deepEqual(staleBoxes(page, config).map(({ id }) => id), ["d"])
+  // A line that merely starts like a placeholder is real dialogue.
+  assert.deepEqual(staleBoxes(makePage([makeBox("a", "Thoại 1 là bạn tôi")]), config).map(({ id }) => id), ["a"])
+})
+
+test("a glossary edit through an alias or a directive invalidates the boxes that cite the term", () => {
+  const alias = "五条悟 = Gojo Satoru\n@alias 五条先生\n先生 = thầy"
+  const page = makePage([makeBox("a", "五条先生だ"), makeBox("b", "雨が降る")])
+  translate(page, { a: "Gojo Satoru đây", b: "Trời mưa" }, settings({ glossary: alias }))
+  assert.deepEqual(staleBoxes(page, settings({ glossary: alias })), [], "the alias is cited and settled")
+  // Renaming the term reaches a line that only mentions the alias.
+  assert.deepEqual(staleBoxes(page, settings({ glossary: "五条悟 = Satoru\n@alias 五条先生\n先生 = thầy" })).map(({ id }) => id), ["a"])
+  // Renaming the alias itself does too, and so does removing the alias the line cites.
+  assert.deepEqual(staleBoxes(page, settings({ glossary: "五条悟 = Gojo Satoru\n@alias 五条さん\n先生 = thầy" })).map(({ id }) => id), ["a"])
+  assert.deepEqual(staleBoxes(page, settings({ glossary: "五条悟 = Gojo Satoru\n先生 = thầy" })).map(({ id }) => id), ["a"])
+  // A line that cites neither the term nor its aliases is left alone by every one of those edits.
+  assert.equal(staleBoxes(page, settings({ glossary: "五条悟 = Gojo Satoru\n先生 = thầy" })).some(({ id }) => id === "b"), false)
+
+  // Directives that change how a citing line is handled count as well.
+  const keep = "五条悟 = Gojo Satoru"
+  const kept = makePage([makeBox("a", "五条悟だ")])
+  translate(kept, { a: "Gojo Satoru đây" }, settings({ glossary: keep }))
+  assert.deepEqual(staleBoxes(kept, settings({ glossary: keep })), [])
+  assert.deepEqual(staleBoxes(kept, settings({ glossary: keep + "\n@keep" })), [kept.boxes[0]])
+  // The helper reads the source from the box text, so the line is put back the way the
+  // controller sends it (the stamp's source, not the translation on screen).
+  kept.boxes[0].text = "五条悟だ"
+  translate(kept, { a: "五条悟 đây" }, settings({ glossary: keep + "\n@keep" }))
+  assert.deepEqual(staleBoxes(kept, settings({ glossary: keep + "\n@keep" })), [])
+  assert.deepEqual(staleBoxes(kept, settings({ glossary: keep + "\n@keep\n@forbid Satoru" })), [kept.boxes[0]])
+
+  // The recorded pair stays two strings, which is the shape the project file stores.
+  const [pair] = kept.boxes[0].translationStamp.terms
+  assert.equal(pair.length, 2)
+  assert.ok(pair.every((value) => typeof value === "string"))
+})
+
 test("replacing a page image invalidates that page and leaves the rest alone", () => {
   const config = settings()
   const first = makePage([makeBox("a", "おはよう")], "trang-1.png")

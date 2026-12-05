@@ -144,7 +144,14 @@ test("glossary casing QA ignores sentence-initial capitals but keeps proper-noun
   assert.equal(violations("Anh ay đi thôi", phrasal), 0)
   const accentIssue = lint("Anh ay di thoi", phrasal).issues[0]
   assert.match(accentIssue.message, /^Thuật ngữ "Đi thôi" bị mất dấu trong "Anh ay di thoi"\.$/)
-  assert.equal(accentIssue.suggestion, "Đi thôi")
+  // The suggestion restores the term's own accents where it stands; the neighbouring word that
+  // also lost its accent is not this entry's to fix.
+  assert.equal(accentIssue.suggestion, "Anh ay Đi thôi")
+  assert.equal(lint("Di thoi nào!", phrasal).issues[0].suggestion, "Đi thôi nào!")
+  // A proper noun written in the wrong casing is repaired the same way, word for word.
+  const names = "五条悟 = Gojo Satoru\n@pos name"
+  assert.equal(lint("gojo satoru đi rồi", names).issues[0].suggestion, "Gojo Satoru đi rồi")
+  assert.equal(lint("Gôjô Satoru đi rồi", names).issues[0].suggestion, "Gojo Satoru đi rồi")
 
   // Explicit proper nouns and terms keep their explanatory casing QA.
   const terms = "五条悟 = Gojo Satoru\n領域展開 = Lãnh Địa Triển Khai\n先生 = Thầy"
@@ -343,3 +350,18 @@ test("inspect_page_image attaches multimodal images for Gemini & OpenAI and prun
   assert.equal(pruned.prunedCount, 1)
   assert.equal(typeof oldOaiThread[1].content, "string")
 })
+
+test("the source line a translated box keeps in its stamp drives the identity rule", () => {
+  const leaks = (box) => lintChapter(
+    [{ id: "p1", name: "01.png", boxes: [box] }],
+    { sourceLanguage: "English", targetLanguage: "Vietnamese" },
+  ).byType.untranslated_source
+  // The translation pipeline stores the line a box was translated from in its stamp; the box
+  // itself only ever shows the translation.
+  const stamp = (source, output) => ({ hash: "0000000000000000", source, output, terms: [] })
+  assert.equal(leaks({ id: "b1", text: "Satoru, open the gate.", translationStamp: stamp("Satoru, open the gate.", "Satoru, mở cổng.") }), 1,
+    "a box put back to its source line is reported")
+  assert.equal(leaks({ id: "b1", text: "Satoru, mở cổng.", translationStamp: stamp("Satoru, open the gate.", "Satoru, mở cổng.") }), 0,
+    "the translation itself is not mistaken for untranslated source")
+})
+

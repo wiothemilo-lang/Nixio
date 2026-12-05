@@ -4,6 +4,7 @@ import { nativeCapabilities, runNativeTask } from "./native.js"
 import { paintRedraw, redrawLayout } from "./redraw.js"
 import { ensureNativeRetouch, paintRetouchStrokes, waitForNativeRetouch } from "./retouch.js"
 import { fitBoxFontSize } from "./tools.js"
+import { textGraphemes, textMeasurer, wrapText, wrapVertical } from "./text-layout.js"
 
 export const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
 
@@ -42,72 +43,13 @@ function fontSpec(box) {
   return `${box.italic ? "italic " : ""}${box.bold ? "bold " : ""}${box.size}px "${box.font}", sans-serif`
 }
 
-function wrap(context, text, width) {
-  return text.split(/\r?\n/).flatMap((paragraph) => {
-    const lines = []
-    let line = ""
-    for (const word of paragraph.split(/\s+/).filter(Boolean)) {
-      const candidate = line ? line + " " + word : word
-      if (line && context.measureText(candidate).width > width) {
-        lines.push(line)
-        line = ""
-      }
-      if (context.measureText(word).width > width) {
-        for (const char of word) {
-          if (line && context.measureText(line + char).width > width) {
-            lines.push(line)
-            line = ""
-          }
-          line += char
-        }
-      } else {
-        line = line ? line + " " + word : word
-      }
-    }
-    lines.push(line)
-    return lines
-  })
-}
-
 export function ellipseChordWidth(innerW, innerH, lineCenterY) {
   const b = Math.max(1, innerH / 2)
   const yNorm = Math.min(0.98, Math.abs(lineCenterY) / b)
   return Math.max(1, innerW * Math.sqrt(Math.max(0.04, 1 - yNorm * yNorm)))
 }
 
-function wrapIntoLineWidths(context, text, widths) {
-  const lines = []
-  const maxSlots = widths.length
-  const widthAt = (idx) => widths[Math.min(idx, maxSlots - 1)]
-  for (const paragraph of text.split(/\r?\n/)) {
-    let line = ""
-    for (const word of paragraph.split(/\s+/).filter(Boolean)) {
-      const limit = widthAt(lines.length)
-      const candidate = line ? line + " " + word : word
-      if (line && context.measureText(candidate).width > limit) {
-        lines.push(line)
-        line = ""
-      }
-      const nextLimit = widthAt(lines.length)
-      if (context.measureText(word).width > nextLimit) {
-        for (const char of word) {
-          const charLimit = widthAt(lines.length)
-          if (line && context.measureText(line + char).width > charLimit) {
-            lines.push(line)
-            line = ""
-          }
-          line += char
-        }
-      } else {
-        line = line ? line + " " + word : word
-      }
-    }
-    lines.push(line)
-  }
-  return lines
-}
-
-function wrapEllipse(context, text, innerW, innerH, lineHeight) {
+function wrapEllipse(measure, text, innerW, innerH, lineHeight) {
   const maxRows = Math.max(1, Math.min(40, Math.floor(innerH / Math.max(1, lineHeight))))
   let best = null
   for (let rows = 1; rows <= maxRows; rows++) {
@@ -119,7 +61,7 @@ function wrapEllipse(context, text, innerW, innerH, lineHeight) {
       const botW = ellipseChordWidth(innerW, innerH, cy + lineHeight * 0.35)
       return Math.min(topW, botW)
     })
-    const lines = wrapIntoLineWidths(context, text, widths)
+    const lines = wrapText(measure, text, (index) => widths[Math.min(index, widths.length - 1)])
     if (lines.length <= rows) {
       const actualStartY = -((lines.length - 1) * lineHeight) / 2
       const lineWidths = lines.map((_, i) => {
@@ -134,11 +76,11 @@ function wrapEllipse(context, text, innerW, innerH, lineHeight) {
     }
     best = { lines, lineWidths: lines.map((_, i) => widths[Math.min(i, widths.length - 1)]) }
   }
-  return best ?? { lines: wrap(context, text, innerW), lineWidths: null }
+  return best ?? { lines: wrapText(measure, text, () => innerW), lineWidths: null }
 }
 
 function drawWarpedLine(context, line, centerX, centerY, spanWidth, warp, warpAmount, strokeWidth) {
-  const chars = Array.from(line)
+  const chars = textGraphemes(line)
   if (!chars.length) return
   const widths = chars.map((ch) => context.measureText(ch).width)
   const totalW = widths.reduce((sum, w) => sum + w, 0)
@@ -175,22 +117,6 @@ function drawWarpedLine(context, line, centerX, centerY, spanWidth, warp, warpAm
   }
 }
 
-function wrapVertical(text, maxHeight, step) {
-  const perColumn = Math.max(1, Math.floor(maxHeight / Math.max(1, step)))
-  const columns = []
-  for (const paragraph of text.split(/\r?\n/)) {
-    const chars = Array.from(paragraph.trim())
-    if (!chars.length) {
-      columns.push([""])
-      continue
-    }
-    for (let index = 0; index < chars.length; index += perColumn) {
-      columns.push(chars.slice(index, index + perColumn))
-    }
-  }
-  return columns.length ? columns : [[""]]
-}
-
 function geometry(context, box, width, height) {
   const w = box.w * width
   const h = box.h * height
@@ -215,10 +141,11 @@ function geometry(context, box, width, height) {
     }
   }
 
+  const measure = textMeasurer(context)
   const innerW = Math.max(1, w - padding * 2)
   const innerH = Math.max(1, h - padding * 2)
   if (box.bubbleFit) {
-    const { lines, lineWidths } = wrapEllipse(context, text, innerW, innerH, lineHeight)
+    const { lines, lineWidths } = wrapEllipse(measure, text, innerW, innerH, lineHeight)
     return {
       w, h, padding, vertical: false, lines, lineWidths, lineHeight, cx, cy, angle,
       offsetX: { left: -w / 2 + padding, center: 0, right: w / 2 - padding }[box.align],
@@ -226,7 +153,7 @@ function geometry(context, box, width, height) {
     }
   }
 
-  const lines = wrap(context, text, innerW)
+  const lines = wrapText(measure, text, () => innerW)
   return {
     w, h, padding, vertical: false, lines, lineWidths: null, lineHeight, cx, cy, angle,
     offsetX: { left: -w / 2 + padding, center: 0, right: w / 2 - padding }[box.align],

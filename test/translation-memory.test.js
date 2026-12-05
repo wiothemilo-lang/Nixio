@@ -440,6 +440,10 @@ function installGlobals(t, { desktop }) {
   return (id) => globalThis.document.getElementById(id)
 }
 
+// The dialogue lines a captured Gemini request carries, read out of the page-data part.
+const sentLines = (request) =>
+  JSON.parse(request.payload.contents[0].parts[0].text.split("\n\nDữ liệu trang (JSON):\n")[1]).lines
+
 const geminiAnswer = (text) => ({
   candidates: [{ finishReason: "STOP", content: { parts: [{ text: JSON.stringify({ lines: [{ id: "B1", text }] }) }] } }],
 })
@@ -547,6 +551,48 @@ test("a machine pair is offered through the panel, not applied behind the user's
   await harness.byId("translate-boxes").onclick()
   assert.equal(harness.requests.length, 2)
   assert.equal(harness.page.boxes[0].text, "Chào buổi sáng.")
+})
+
+test("a stale translated box is sent again with the line it was translated from", async (t) => {
+  const harness = await createHarness(t)
+  await harness.byId("translate-boxes").onclick()
+  assert.equal(harness.page.boxes[0].text, "Chào buổi sáng.")
+  assert.deepEqual(sentLines(harness.requests[0]), [{ id: "B1", text: "おはよう" }])
+
+  // A glossary edit makes the box stale while it still shows its translation. Re-translating it
+  // has to send the Japanese line again: the old run sent the Vietnamese text on screen and the
+  // provider was asked to translate the translation.
+  harness.byId("translation-glossary").value = "おはよう = chào buổi sáng"
+  await harness.byId("translate-boxes").onclick()
+  assert.equal(harness.requests.length, 2, "the stale box is re-sent")
+  assert.deepEqual(sentLines(harness.requests[1]), [{ id: "B1", text: "おはよう" }])
+  assert.equal(harness.page.boxes[0].translationStamp.source, "おはよう")
+  assert.deepEqual(harness.page.boxes[0].translationStamp.terms, [["おはよう", "chào buổi sáng"]])
+
+  // Nothing is stale any more, so a third press sends nothing.
+  await harness.byId("translate-boxes").onclick()
+  assert.equal(harness.requests.length, 2)
+
+  // A box whose text was edited after translation is its own source, as before.
+  harness.page.boxes[0].text = "またね"
+  await harness.byId("translate-boxes").onclick()
+  assert.equal(harness.requests.length, 3)
+  assert.deepEqual(sentLines(harness.requests[2]), [{ id: "B1", text: "またね" }])
+})
+
+test("a box that took a remembered translation is stamped with its real source", async (t) => {
+  const scope = japaneseVietnamese()
+  const seed = seeded([[{ source: "Ohayou!", target: "Chào bạn" }, scope, { now: 1, reviewed: true }]]).snapshot()
+  const harness = await createHarness(t, { source: "ohayou", memory: seed })
+  harness.controller.syncMemory()
+  harness.byId("use-approved-translation").onclick()
+  assert.equal(harness.page.boxes[0].text, "Chào bạn")
+  // The stamp names the line the text came from, so a later run re-sends "ohayou" and not "Chào bạn".
+  assert.equal(harness.page.boxes[0].translationStamp?.source, "ohayou")
+  harness.byId("translation-glossary").value = "ohayou = xin chào"
+  await harness.byId("translate-boxes").onclick()
+  assert.equal(harness.requests.length, 1)
+  assert.deepEqual(sentLines(harness.requests[0]), [{ id: "B1", text: "ohayou" }])
 })
 
 test("the panel says how many old pairs the cap removed", async (t) => {

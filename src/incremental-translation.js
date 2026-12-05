@@ -1,4 +1,5 @@
-import { citesGlossaryTerm, parseGlossary } from "./linter.js"
+import { citesGlossaryTerm, isPlaceholderText } from "./linter.js"
+import { parseTerminologyGraph } from "./terminology-graph.js"
 import { remainingTranslations, translationNotes, translationSignature } from "./translation.js"
 
 // Incremental box translation.
@@ -95,13 +96,27 @@ export function boxFingerprint(box, settings, page) {
   }))
 }
 
-// The glossary entries whose source term appears in a line, in a stable order.
+// Directives that change how a line citing the term is handled travel with the pair, so editing
+// one of them invalidates the boxes that cite the term exactly like renaming its target does.
+// The pair stays two strings, which is the shape the project file stores.
+function citedTarget(term) {
+  const marks = [
+    term.translate === false && "@keep",
+    term.forbidden.length && "@forbid " + term.forbidden.join(" | "),
+    term.variants.length && "@variant " + term.variants.join(" | "),
+    term.preferred.length > 1 && "@prefer " + term.preferred.slice(1).join(" | "),
+  ].filter(Boolean)
+  return marks.length ? `${term.target} ${marks.join(" ")}` : term.target
+}
+
+// The glossary entries whose term appears in a line, in a stable order. A listed alias is the
+// same term, so a line that only cites the alias is invalidated when the term is renamed.
 export function citedGlossary(glossaryText, source) {
   const line = textual(source)
   if (!line) return []
-  return parseGlossary(glossaryText)
-    .filter(({ source: term }) => citesGlossaryTerm(line, term))
-    .map(({ source: term, target }) => [term, target])
+  return parseTerminologyGraph(glossaryText).terms
+    .filter((term) => [term.source, ...term.aliases].some((form) => citesGlossaryTerm(line, form)))
+    .map((term) => [term.source, citedTarget(term)])
     .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
 }
 
@@ -130,7 +145,8 @@ function boxIsStale(box, settings, page) {
 }
 
 function hasSourceLine(box) {
-  return textual(box?.text).trim().length > 0
+  const text = textual(box?.text).trim()
+  return text.length > 0 && !isPlaceholderText(text)
 }
 
 export function staleBoxes(page, settings) {

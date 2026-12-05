@@ -3,12 +3,14 @@ import test from "node:test"
 import { groupDialogue } from "../src/io.js"
 import {
   alignBoxes,
+  clampToPage,
   distributeBoxes,
   duplicateBox,
   exportDialogueScript,
   findMatches,
   fitBoxFontSize,
   nudgeBox,
+  pageShiftLimits,
   reorderBox,
   replaceMatches,
   resizeBox,
@@ -170,3 +172,85 @@ test("alignBoxes and distributeBoxes align and evenly space multi-selected boxes
   assert.equal(distributeBoxes(boxes, ["a", "b", "c"], "vertical"), true)
   assert.ok(Math.abs(boxes[1].y - .35) < 1e-9)
 })
+
+// The furthest any corner of a rotated box reaches from its centre, per axis, in units of the page
+// height. This is what touches the page edge, not the box's own frame.
+function cornerReach({ w, h }, rotation, ratio = 1) {
+  const rad = rotation * Math.PI / 180
+  const halfW = w * ratio / 2
+  const halfH = h / 2
+  return {
+    x: Math.abs(Math.cos(rad)) * halfW + Math.abs(Math.sin(rad)) * halfH,
+    y: Math.abs(Math.sin(rad)) * halfW + Math.abs(Math.cos(rad)) * halfH,
+  }
+}
+
+test("an upright box is clamped to the page exactly as before", () => {
+  assert.deepEqual(clampToPage({ x: -.2, y: .5, w: .3, h: .2 }), { x: 0, y: .5, w: .3, h: .2 })
+  assert.deepEqual(clampToPage({ x: .8, y: .95, w: .3, h: .2 }), { x: .7, y: .8, w: .3, h: .2 })
+  const upright = pageShiftLimits({ x: .2, y: .3, w: .3, h: .2 })
+  assert.ok(Math.abs(upright.minDx + .2) < 1e-9 && Math.abs(upright.maxDx - .5) < 1e-9)
+  assert.ok(Math.abs(upright.minDy + .3) < 1e-9 && Math.abs(upright.maxDy - .5) < 1e-9)
+  // The frame limits come out exactly, so a nudge onto the edge lands on 0 and not on 1e-17.
+  assert.equal(Math.abs(pageShiftLimits({ x: 0, y: 0, w: .3, h: .2 }).minDx), 0)
+  assert.equal(pageShiftLimits({ x: .7, y: .8, w: .3, h: .2 }).maxDx, 1 - .3 - .7)
+  // A frame wider than the page is pinned to the origin, exactly like the rectangle clamp.
+  assert.deepEqual(clampToPage({ x: .1, y: .1, w: 1.2, h: .2 }), { x: 0, y: .1, w: 1.2, h: .2 })
+})
+
+test("a tilted box is kept on the page by its visible corners", () => {
+  // A full-width, 45-degree box would otherwise reach y of about 1.245.
+  const tilted = clampToPage({ x: 0, y: .55, w: 1, h: .4 }, { rotation: 45 })
+  const reach = cornerReach(tilted, 45)
+  const centerY = tilted.y + tilted.h / 2
+  assert.ok(centerY + reach.y <= 1 + 1e-9, "the lowest corner stays on the page")
+  assert.ok(centerY - reach.y >= -1e-9, "the highest corner stays on the page")
+  // A tilted box whose corners cannot fit keeps a valid frame instead of chasing the impossible.
+  const huge = clampToPage({ x: .2, y: .55, w: 1, h: .6 }, { rotation: 45 })
+  assert.ok(huge.y + huge.h <= 1 + 1e-9 && huge.y >= 0, "the frame stays inside the page")
+  assert.ok(pageShiftLimits({ x: .2, y: .55, w: 1, h: .6 }, { rotation: 45 }).maxDy <= 0)
+  // The frame rule still holds for the same box.
+  assert.ok(tilted.x >= 0 && tilted.x + tilted.w <= 1 + 1e-9)
+
+  // A small tilted box near the top edge stops as soon as its corners touch it.
+  const near = clampToPage({ x: .4, y: -.05, w: .2, h: .1 }, { rotation: 45 })
+  const nearReach = cornerReach(near, 45)
+  assert.ok(Math.abs((near.y + near.h / 2) - nearReach.y) < 1e-9, "the top corner rests on the page edge")
+  assert.ok(near.y >= 0, "the frame stays inside the page as well")
+
+  // Moving limits follow the same rule: the box cannot be nudged further off the page.
+  const limits = pageShiftLimits({ x: 0, y: .55, w: 1, h: .4 }, { rotation: 45 })
+  assert.ok(limits.maxDy === 0 && limits.minDy < 0, "a box hanging off the page may only move back on")
+})
+
+test("a box turned on its side still keeps its frame inside the page", () => {
+  // The visible strip of a 90-degree box is narrow, but the stored frame is wide: the project
+  // validator rejects a frame that leaves the page, so the frame decides where the box may go.
+  const turned = clampToPage({ x: -.3, y: .45, w: .8, h: .1 }, { rotation: 90 })
+  assert.equal(turned.x, 0)
+  assert.equal(turned.y, .45)
+  const limits = pageShiftLimits({ x: .1, y: .45, w: .8, h: .1 }, { rotation: 90 })
+  assert.ok(Math.abs(limits.minDx - (-.1)) < 1e-9)
+  assert.ok(Math.abs(limits.maxDx - .1) < 1e-9)
+
+  // Resizing from the handle keeps the frame on the page for every drag distance.
+  for (const handle of ["n", "s", "e", "w", "ne", "se", "sw", "nw"]) {
+    for (const step of [-.9, -.3, -.05, 0, .05, .3, .9]) {
+      const next = resizeBox({ x: .1, y: .45, w: .8, h: .1 }, handle, { x: step, y: step }, { rotation: 90, aspect: 1 })
+      assert.ok(next.x >= 0 && next.x + next.w <= 1 + 1e-9, `${handle} ${step}: frame x inside the page`)
+      assert.ok(next.y >= 0 && next.y + next.h <= 1 + 1e-9, `${handle} ${step}: frame y inside the page`)
+    }
+  }
+})
+
+test("nudging a tilted box stops at its visible edge and never leaves rounding dust", () => {
+  const tilted = { x: .4, y: .1, w: .2, h: .1, rotation: 45 }
+  const moved = { ...tilted, ...nudgeBox(tilted, 0, -1, { aspect: 1 }) }
+  const reach = cornerReach(moved, 45)
+  assert.ok(Math.abs((moved.y + moved.h / 2) - reach.y) < 1e-9, "the top corner rests on the page edge")
+  assert.ok(Math.abs(pageShiftLimits(tilted, { rotation: 45, aspect: 1 }).minDy + .04393398282201787) < 1e-9)
+  assert.equal(nudgeBox({ x: 0, y: 0, w: .2, h: .1 }, -1, -1).x, 0)
+  assert.equal(nudgeBox({ x: 0, y: 0, w: .2, h: .1 }, -1, -1).y, 0)
+  assert.ok(!Object.is(nudgeBox({ x: 0, y: 0, w: .2, h: .1 }, -1, -1).x, -0), "no negative zero")
+})
+

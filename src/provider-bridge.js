@@ -21,6 +21,8 @@ const DEFAULT_TIMEOUT_MS = 120000
 const MIN_TIMEOUT_MS = 1000
 const MAX_TIMEOUT_MS = 600000
 const CHAT_PATH = "/chat/completions"
+const ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
+const ANTHROPIC_VERSION = "2023-06-01"
 
 // Mirrors the codes in desktop/provider-transport.cjs; a test asserts the two lists stay equal.
 export const PROVIDER_BRIDGE_CODES = Object.freeze({
@@ -31,6 +33,8 @@ export const PROVIDER_BRIDGE_CODES = Object.freeze({
   ENDPOINT: "ERR_PROVIDER_ENDPOINT",
   SCOPE: "ERR_PROVIDER_SCOPE",
   CREDENTIAL: "ERR_PROVIDER_CREDENTIAL",
+  SIGN_IN: "ERR_PROVIDER_SIGN_IN",
+  PLAN: "ERR_PROVIDER_PLAN",
   POLICY: "ERR_PROVIDER_POLICY",
   REDIRECT: "ERR_PROVIDER_REDIRECT",
   STATUS: "ERR_PROVIDER_STATUS",
@@ -111,9 +115,22 @@ function browserCall(spec) {
   const signal = spec.signal ? AbortSignal.any([spec.signal, timeoutSignal]) : timeoutSignal
   let url
   let headers
+  if (spec.provider === "chatgpt") {
+    // OAuth tokens never exist in a browser tab; Sign in with ChatGPT is a desktop feature.
+    return Promise.reject(new Error("Sign in with ChatGPT needs the desktop app."))
+  }
   if (spec.provider === "gemini") {
     url = geminiUrl(spec.model, stream)
     headers = { "Content-Type": "application/json", "x-goog-api-key": spec.key }
+  } else if (spec.provider === "anthropic") {
+    url = ANTHROPIC_URL
+    headers = {
+      "Content-Type": "application/json",
+      "x-api-key": String(spec.key || "").trim(),
+      "anthropic-version": ANTHROPIC_VERSION,
+      // Required by Anthropic for calls made from a browser page with the user's own key.
+      "anthropic-dangerous-direct-browser-access": "true",
+    }
   } else {
     url = validateEndpointUrl(spec.endpoint) + CHAT_PATH
     headers = { "Content-Type": "application/json" }
@@ -147,6 +164,15 @@ function envelopeFor(spec, requestId, stream) {
       provider: "gemini",
       operation: stream ? "streamGenerateContent" : "generateContent",
       model: spec.model,
+      payload: spec.payload,
+      requestId,
+      ...timeout,
+    }
+  }
+  if (spec.provider === "anthropic" || spec.provider === "chatgpt") {
+    return {
+      provider: spec.provider,
+      operation: spec.provider === "anthropic" ? "messages" : "responses",
       payload: spec.payload,
       requestId,
       ...timeout,
@@ -190,6 +216,7 @@ function statusResponse(failure) {
   if (Number.isInteger(failure.retryAfterMs) && failure.retryAfterMs >= 0) {
     headers.set("retry-after", String(Math.max(0, Math.ceil(failure.retryAfterMs / 1000))))
   }
+  if (typeof failure.providerReason === "string") headers.set("x-nixio-provider-reason", failure.providerReason)
   return new Response(bodyAllowed(status) ? "" : null, { status, headers })
 }
 

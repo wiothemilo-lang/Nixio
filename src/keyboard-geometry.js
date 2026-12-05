@@ -1,5 +1,5 @@
 import { clamp } from "./canvas.js"
-import { resizeBox, snapBox } from "./tools.js"
+import { clampToPage, pageShiftLimits, resizeBox, snapBox } from "./tools.js"
 import { resizeGroup } from "./selection.js"
 
 // Keyboard geometry speaks the same units as the page: one arrow step is one image pixel and Shift
@@ -66,7 +66,7 @@ function forward(step, candidate) {
 
 // One delta for the whole selection: the group keeps its layout, the edge of the group is clamped
 // so no member leaves the page, and the group rectangle is snapped against the boxes that stay put.
-export function moveSelection(boxes, ids, { dx, dy, snap = true }) {
+export function moveSelection(boxes, ids, { dx, dy, snap = true, aspect = 1 }) {
   const targets = boxes.filter((box) => ids.has(box.id))
   const moves = new Map()
   if (!targets.length) return moves
@@ -75,10 +75,12 @@ export function moveSelection(boxes, ids, { dx, dy, snap = true }) {
   let minDy = -Infinity
   let maxDy = Infinity
   for (const box of targets) {
-    minDx = Math.max(minDx, -box.x)
-    maxDx = Math.min(maxDx, 1 - box.w - box.x)
-    minDy = Math.max(minDy, -box.y)
-    maxDy = Math.min(maxDy, 1 - box.h - box.y)
+    // A turned box may move as far as the box the user sees allows, not just its frame.
+    const limits = pageShiftLimits(box, { rotation: box.rotation, aspect })
+    minDx = Math.max(minDx, limits.minDx)
+    maxDx = Math.min(maxDx, limits.maxDx)
+    minDy = Math.max(minDy, limits.minDy)
+    maxDy = Math.min(maxDy, limits.maxDy)
   }
   let moveX = clamp(dx, minDx, maxDx)
   let moveY = clamp(dy, minDy, maxDy)
@@ -105,10 +107,10 @@ export function resizeSelection(boxes, ids, primaryId, handle, { dx, dy, rotatio
   if (!resizeHandles.includes(handle)) return resized
   const starts = new Map(boxes
     .filter((box) => ids.has(box.id))
-    .map((box) => [box.id, { x: box.x, y: box.y, w: box.w, h: box.h }]))
+    .map((box) => [box.id, { x: box.x, y: box.y, w: box.w, h: box.h, rotation: box.rotation ?? 0 }]))
   const start = starts.get(primaryId)
   if (!start) return resized
-  return resizeGroup(starts, primaryId, resizeBox(start, handle, { x: dx, y: dy }, { rotation, aspect }))
+  return resizeGroup(starts, primaryId, resizeBox(start, handle, { x: dx, y: dy }, { rotation, aspect }), { aspect })
 }
 
 // Rotation is per box, so one step turns every selected box around its own centre.

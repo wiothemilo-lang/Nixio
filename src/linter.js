@@ -13,6 +13,11 @@ const SOURCE_SCRIPT_PATTERNS = {
 
 const PLACEHOLDER_PATTERN = /^(?:thoại\s+\d+|khung\s+thoại|text\s*\d*)$/i
 
+// Text a tool wrote as a stand-in for dialogue the translator has not supplied yet ("Thoại 1",
+// the name bubble detection gives a new box). It is a placeholder to the linter, so it is never a
+// line worth sending to a translation provider.
+export const isPlaceholderText = (text) => PLACEHOLDER_PATTERN.test(String(text ?? "").trim())
+
 // English has no exclusive script, so a leftover English line is recognised from its
 // word profile instead of from code points. The two lists are deliberately one-sided:
 // Vietnamese words can only suppress a report and English words can only raise one, so
@@ -109,6 +114,46 @@ export function citesGlossaryTerm(text, source) {
   return isAscii
     ? new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(term)}(?![\\p{L}\\p{N}_])`, "iu").test(line)
     : line.includes(term)
+}
+
+// Replaces every occurrence of a listed form with its replacement: a Latin form as a whole word
+// (in any casing, the way the linter finds it), anything else as a plain substring. The rest of
+// the sentence is untouched.
+function replaceAllForms(text, form, replacement) {
+  if (!form) return text
+  const isAscii = /^[a-z0-9 _-]+$/i.test(form)
+  return isAscii
+    ? text.replace(new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(form)}(?![\\p{L}\\p{N}_])`, "giu"), replacement)
+    : text.replaceAll(form, replacement)
+}
+
+// Replaces the words that spell a term without its accents or its casing with the term itself.
+// The comparison runs on the folded text the drift checks use, so only the term's own words are
+// rewritten and a neighbour that also lost its accents is left alone.
+function replaceDriftedTerm(text, target) {
+  const want = normalizedSearch(target)
+  if (!want) return text
+  const tokens = [...text.matchAll(WORD_TOKEN)]
+  let result = ""
+  let cursor = 0
+  let index = 0
+  while (index < tokens.length) {
+    let joined = ""
+    let end = index
+    while (end < tokens.length && joined.length < want.length) {
+      const token = normalizedSearch(tokens[end][0])
+      joined = joined ? `${joined} ${token}` : token
+      end++
+    }
+    if (end > index && joined === want) {
+      result += text.slice(cursor, tokens[index].index) + target
+      cursor = tokens[end - 1].index + tokens[end - 1][0].length
+      index = end
+      continue
+    }
+    index++
+  }
+  return result + text.slice(cursor)
 }
 
 function clipText(text, max = 44) {
@@ -243,7 +288,9 @@ export function lintChapter(
         continue
       }
 
-      if (checkSourceLeak?.(trimmed, box.source)) {
+      // A translated box keeps the line it came from in its stamp; that is the text the
+      // "identical to the source" rule of the English check compares against.
+      if (checkSourceLeak?.(trimmed, box.translationStamp?.source ?? box.source)) {
         pushIssue({
           type: "untranslated_source",
           severity: "warning",
@@ -274,7 +321,9 @@ export function lintChapter(
             subject: term.id,
             snippet: clipText(trimmed),
             message: `"${banned}" là dạng bị cấm của "${term.source}"; phải dùng "${term.target}".`,
-            suggestion: term.target,
+            // The suggestion repairs the term where it stands; the bare target used to overwrite
+            // the whole balloon with one word when the row's fix was applied.
+            suggestion: replaceAllForms(trimmed, banned, term.target),
           })
           break
         }
@@ -292,7 +341,7 @@ export function lintChapter(
             subject: term.id,
             snippet: clipText(trimmed),
             message: `Thuật ngữ "${sourceForm}" chưa đổi sang "${term.target}".`,
-            suggestion: term.target,
+            suggestion: replaceAllForms(trimmed, sourceForm, term.target),
           })
           break
         }
@@ -310,7 +359,8 @@ export function lintChapter(
             subject: term.id,
             snippet: clipText(trimmed),
             message: `Xung đột xưng hô: "${term.target}" và "${conflict.target}" không dùng cùng một câu.`,
-            suggestion: term.target,
+            // Which of the two address forms is wrong depends on who is speaking, so this one
+            // has no automatic fix.
           })
           break
         }
@@ -331,7 +381,7 @@ export function lintChapter(
               subject: term.id,
               snippet: clipText(trimmed),
               message: `Thuật ngữ "${term.target}" bị mất dấu trong "${clipText(trimmed)}".`,
-              suggestion: term.target,
+              suggestion: replaceDriftedTerm(trimmed, term.target),
             })
             break
           }
@@ -350,7 +400,7 @@ export function lintChapter(
               subject: term.id,
               snippet: clipText(trimmed),
               message: `Tên/thuật ngữ lệch chuẩn chữ hoa hoặc dấu so với "${term.target}".`,
-              suggestion: term.target,
+              suggestion: replaceDriftedTerm(trimmed, term.target),
             })
             break
           }

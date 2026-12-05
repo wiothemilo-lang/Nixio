@@ -3,6 +3,9 @@
 // prompt block for every translation request, and checked by a zero-token linter
 // that reports violations with page/box coordinates.
 
+import { boxTextStamp } from "./qa-review.js"
+import { findingId } from "./linter.js"
+
 export const styleGuideFieldIds = ["register", "pronouns", "quotes", "casing", "sfx", "notes"]
 
 const TEXT_LIMITS = { pronouns: 400, notes: 1200 }
@@ -192,9 +195,13 @@ export function lintStyleGuide(pages = [], input, { maxIssues = 80 } = {}) {
   const byType = { quote_style: 0, casing: 0, sfx: 0 }
   if (!guide) return { total: 0, byType, issues }
 
+  // Each finding carries the same identity a linter finding has (page, box position, check and
+  // the text of its box), so the triage board can store a decision against it and the row can
+  // send the user back to its box.
+  let boxStamp = ""
   const pushIssue = (issue) => {
     byType[issue.type] = (byType[issue.type] ?? 0) + 1
-    if (issues.length < maxIssues) issues.push(issue)
+    if (issues.length < maxIssues) issues.push({ ...issue, boxStamp, id: findingId(issue) })
   }
 
   const quoteStyle = guide.quotes ? QUOTE_STYLES[guide.quotes] : null
@@ -203,10 +210,11 @@ export function lintStyleGuide(pages = [], input, { maxIssues = 80 } = {}) {
   for (let p = 0; p < pages.length; p++) {
     const page = pages[p]
     const pageIndex = p + 1
-    for (const box of page.boxes ?? []) {
+    for (const [boxIndex, box] of (page.boxes ?? []).entries()) {
       const trimmed = String(box.text ?? "").trim()
       if (!trimmed) continue
-      const base = { pageIndex, pageName: page.name, boxId: box.id, snippet: clip(trimmed) }
+      boxStamp = boxTextStamp(trimmed)
+      const base = { pageIndex, boxIndex, pageName: page.name, boxId: box.id, snippet: clip(trimmed) }
 
       if (quoteStyle) {
         const offenders = quoteViolations(trimmed, guide.quotes)

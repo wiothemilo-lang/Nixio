@@ -60,6 +60,10 @@ export const qaReviewTypeLabels = {
   glossary_violation: "Thuật ngữ",
   empty_or_placeholder: "Trống hoặc mẫu",
   punctuation_spacing: "Dấu câu",
+  // The project style guide's own checks, reported by the same board as the linter's.
+  quote_style: "Dấu ngoặc",
+  casing: "Viết hoa",
+  sfx: "SFX",
 }
 
 const severityOrder = Object.keys(qaReviewSeverityLabels)
@@ -127,6 +131,23 @@ export function attachQaReviewState(issues = [], review) {
 // ignored, fixed and false-positive rows are recorded decisions, so they no longer block.
 export function qaBlockingFindings(findings = []) {
   return findings.filter((finding) => finding.state === "open" && finding.severity === "warning")
+}
+
+// One board out of several linter runs (the glossary linter and the style-guide checks): the
+// totals and the per-type counts add up and the rows keep their order. A run that listed fewer
+// rows than it counted leaves the merged run incomplete as well, which is what stops
+// `reconcileQaReview` from expiring decisions on a partial picture.
+export function mergeQaRuns(runs = []) {
+  const byType = {}
+  const issues = []
+  let total = 0
+  for (const run of runs) {
+    if (!run) continue
+    total += Number.isInteger(run.total) ? run.total : (run.issues?.length ?? 0)
+    for (const [type, count] of Object.entries(run.byType ?? {})) byType[type] = (byType[type] ?? 0) + count
+    issues.push(...(run.issues ?? []))
+  }
+  return { total, byType, issues }
 }
 
 function countBy(findings, key) {

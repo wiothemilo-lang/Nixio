@@ -242,6 +242,12 @@ export function setupProjects({
         page.layers = saved.layers ?? defaultLayers()
         page.translationContext = saved.translationContext
         page.translationJob = saved.translationJob
+        if (saved.comicLayout) {
+          if (page.image.naturalWidth !== saved.comicLayout.width || page.image.naturalHeight !== saved.comicLayout.height) {
+            throw new Error(t("comic.invalidPageSize"))
+          }
+          page.comicLayout = saved.comicLayout
+        }
         loaded.push(page)
       }
       for (const preset of project.presets) registerFontName?.(preset.style.font)
@@ -336,9 +342,14 @@ export function setupProjects({
     return file ? loadProject(file) : false
   }
   byId("recover-project").onclick = async () => {
-    const info = await desktop.projectStatus()
-    if (info.projects) showLibrary()
-    else openNativeProject("recovery")
+    if (!desktop?.projectStatus || projectBusy()) return
+    try {
+      const info = await desktop.projectStatus()
+      if (info.projects) showLibrary()
+      else openNativeProject("recovery")
+    } catch (error) {
+      status("Không mở được dự án. " + error.message, true)
+    }
   }
   byId("recover-backup").onclick = () => openNativeProject("backup")
 
@@ -369,11 +380,11 @@ export function setupProjects({
   }
 
   async function showLibrary() {
-    if (projectBusy()) return status("Hãy chờ tác vụ hiện tại hoàn tất.", true)
+    if (projectBusy()) return status(t("projectLibrary.waitForTask"), true)
     try {
       const projects = await desktop.projectList()
       const busy = projectBusy()
-      const busyReason = "Đang có tác vụ chạy; hãy chờ hoàn tất trước khi mở hoặc khôi phục."
+      const busyReason = t("projectLibrary.busy")
       const busyNote = byId("project-library-busy")
       busyNote.textContent = busy ? busyReason : ""
       busyNote.hidden = !busy
@@ -387,7 +398,7 @@ export function setupProjects({
         if (project.saved) {
           const open = document.createElement("button")
           open.className = "button"
-          open.textContent = "Mở tệp đã lưu"
+          open.textContent = t("projectLibrary.openSaved")
           open.disabled = busy
           if (busy) open.title = busyReason
           open.onclick = () => {
@@ -398,7 +409,7 @@ export function setupProjects({
         }
         if (project.backup) {
           const restore = document.createElement("button")
-          restore.className = "button"
+          restore.className = "button backup-snapshot-disk"
           restore.textContent = t("update.restoreDiskBackup")
           restore.disabled = busy
           if (busy) restore.title = busyReason
@@ -410,13 +421,13 @@ export function setupProjects({
         }
         for (const snapshot of project.snapshots) {
           const restore = document.createElement("button")
-          restore.className = "button"
+          restore.className = snapshot.kind === "update" ? "button backup-snapshot-update" : "button"
           restore.disabled = busy
           if (busy) restore.title = busyReason
           const date = new Date(snapshot.updatedAt).toLocaleString(dateLocale(locale()))
           restore.textContent = snapshot.kind === "update"
             ? t("update.restoreBackup", { date })
-            : "Khôi phục " + date
+            : t("projectLibrary.restoreSnapshot", { date })
           // The label is a locale time, which is ambiguous within a second; the id names the exact
           // revision the button opens, for the recovery smoke test and for assistive tooling.
           restore.dataset.snapshotId = snapshot.id
@@ -430,6 +441,12 @@ export function setupProjects({
           section.append(restore)
         }
         destination.append(section)
+      }
+      const backupNow = byId("project-library-backup-now")
+      if (backupNow) {
+        backupNow.hidden = !nativeReady || !state.pages.length
+        backupNow.disabled = busy
+        backupNow.title = busy ? busyReason : ""
       }
       const legacy = await desktop.projectStatus()
       const legacyButton = byId("legacy-recovery")
@@ -446,6 +463,22 @@ export function setupProjects({
   byId("legacy-recovery").onclick = () => {
     byId("project-library").close()
     openNativeProject("recovery")
+  }
+  const backupNowButton = byId("project-library-backup-now")
+  if (backupNowButton) {
+    backupNowButton.onclick = async () => {
+      backupNowButton.disabled = true
+      try {
+        await createUpdateBackup()
+        status(t("projectLibrary.backupCreated"))
+        await showLibrary()
+      } catch (error) {
+        const key = error?.message === "updateBusy" ? "update.updateBusy" : "update.updateBackupFailed"
+        status(t(key), true)
+      } finally {
+        backupNowButton.disabled = projectBusy() || hasGesture()
+      }
+    }
   }
   byId("recent-projects-button").onclick = showLibrary
 
@@ -864,13 +897,28 @@ export function setupProjects({
     if (!webAutosaving) flushQueuedWebAutosave()
   }
 
+  // Work that exists before the first page is imported (a pasted script, a glossary, a style
+  // guide, remembered pairs, triage decisions or changed settings) is session content too: the
+  // desktop worker autosaves it, so the browser snapshot must not wait for an image to exist.
+  function hasSessionContent() {
+    return Boolean(
+      state.pages.length ||
+      state.queue.length ||
+      state.styleGuide ||
+      state.templateId ||
+      translationMemory?.size ||
+      qaReview?.size ||
+      projectSettings.some(({ value }, index) => value !== defaultProjectSettings[index]),
+    )
+  }
+
   async function webAutosave({ fallback = false } = {}) {
     if (nativeReady && !fallback) return false
     if (
       webAutosaving ||
       projectBusy() ||
       hasGesture() ||
-      (!state.pages.length && !fallback) ||
+      (!hasSessionContent() && !fallback) ||
       !webSnapshotDue()
     )
       return false
@@ -1122,6 +1170,9 @@ export function setupProjects({
     refreshDirty,
     get ready() {
       return nativeReady
+    },
+    get revision() {
+      return revision
     },
   }
 }

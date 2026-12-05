@@ -14,6 +14,12 @@ test("personal preferences validate all fields and never retain provider keys or
   assert.deepEqual(normalizePersonalPreferences(null), personalPreferenceDefaults)
 })
 
+test("old bubble preferences preserve custom tolerances but restore distinct defaults", () => {
+  assert.equal(normalizePersonalPreferences({ bubbleTolerance: 40 }).bubbleClickTolerance, 45)
+  assert.equal(normalizePersonalPreferences({ bubbleTolerance: 60 }).bubbleClickTolerance, 60)
+  assert.equal(normalizePersonalPreferences({ bubbleTolerance: 60, bubbleClickTolerance: 0 }).bubbleClickTolerance, 0)
+})
+
 test("personal preferences survive reload and recover from corrupt or unavailable storage", () => {
   const store = new Map()
   const storage = { getItem: key => store.get(key), setItem: (key, value) => store.set(key, value) }
@@ -29,7 +35,7 @@ test("personal preferences survive reload and recover from corrupt or unavailabl
 test("personalization controls apply to the UI, save individually and reset without touching AI settings", () => {
   const items = new Map()
   const byId = id => {
-    if (!items.has(id)) items.set(id, { value: "", type: ["brushSize", "wheelZoomFactor", "bubbleTolerance", "bubbleInset"].some(name => id.endsWith(name)) ? "number" : "select", handlers: {}, get valueAsNumber() { return Number(this.value) }, checkValidity: () => true, addEventListener(type, fn) { this.handlers[type] = fn } })
+    if (!items.has(id)) items.set(id, { value: "", type: ["brushSize", "wheelZoomFactor", "bubbleTolerance", "bubbleClickTolerance", "bubbleInset"].some(name => id.endsWith(name)) ? "number" : "select", handlers: {}, get valueAsNumber() { return Number(this.value) }, checkValidity: () => true, addEventListener(type, fn) { this.handlers[type] = fn } })
     return items.get(id)
   }
   const store = new Map()

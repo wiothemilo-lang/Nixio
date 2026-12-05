@@ -513,3 +513,22 @@ test("visual review builds a proposal with the shared scan without changing live
   assert.equal(buildReviewPreview({ pages: [page], session, pageId: page.id, projectId: "p" }), null)
   assert.equal(buildReviewPreview({ pages: [page], session, pageId: page.id, projectId: "other" }), null)
 })
+
+test("applying a proposed layerAdded change preserves locked state", () => {
+  const page = makePage()
+  const session = createReviewSession()
+  session.add([{
+    id: "layer-add-locked",
+    kind: "layerAdded",
+    pageId: page.id,
+    pageIndex: 0,
+    layerId: "layer-retouch-locked1",
+    layerName: "Cọ khoá",
+    after: { id: "layer-retouch-locked1", kind: "retouch", name: "Cọ khoá", visible: true, opacity: .8, locked: true, index: 2 },
+  }])
+  const result = applyAcceptedChanges({ pages: [page], session })
+  assert.equal(result.applied.length, 1)
+  const added = page.layers.find((layer) => layer.id === "layer-retouch-locked1")
+  assert.equal(added?.locked, true)
+  assert.equal(added?.opacity, .8)
+})

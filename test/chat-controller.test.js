@@ -795,6 +795,25 @@ test("AI edits wait for per-change approval and land as one named history action
   assert.match(byClass(card, "chat-badge")[0].textContent, /Đã áp dụng 2/)
 })
 
+test("stopping a turn keeps the changes it staged before the stop for review", async () => {
+  const page = reviewPage()
+  const harness = await createHarness({ pages: [page] })
+  // The first answer proposes an edit; the provider then keeps working until the user stops it.
+  harness.setFetch((index, init) => (index === 0 ? geminiCall("update_box", { boxId: "b1", text: "Mới" }) : hangingFetch(init)))
+  harness.submit("Đổi lời thoại khung 1 rồi kiểm tra tiếp")
+  await drain()
+  harness.byId("chat-stop").onclick()
+  await drain()
+
+  assert.match(harness.status(), /Đã dừng/)
+  const card = harness.reviewCard()
+  assert.ok(card, "the proposal staged before the stop is still offered")
+  assert.equal(page.boxes[0].text, "Cũ", "and nothing was written by the stop")
+  byButtonLabel(card, "Áp dụng mục đã chọn")[0].click()
+  assert.equal(page.boxes[0].text, "Mới")
+  assert.equal(harness.checkpoints.length, 1)
+})
+
 test("the agent's undo tool asks first, then undoes exactly the applied AI batch through its token", async () => {
   const page = reviewPage()
   const tokens = []

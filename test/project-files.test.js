@@ -111,3 +111,67 @@ test("opening a sibling project backup creates a recovery session", async (t) =>
   assert.equal(reopened.name, "chapter.khungthoai.bak")
   assert.equal(reopened.title, "Chapter")
 })
+
+test("closing a profile export cancels its native handle even with a slice in flight", async () => {
+  let finishSlice
+  const pending = new Promise(resolve => { finishSlice = resolve })
+  const requests = []
+  const files = new ProjectFiles({
+    async call(operation, options) {
+      requests.push([operation, options])
+      if (operation === "zipProfileEntry") await pending
+      return { result: { id: "internal" } }
+    },
+  }, os.tmpdir(), () => null, { showSaveDialog: async () => ({ filePath: "/chosen.zip" }) })
+  const { id } = await files.begin("profile-zip", "chapter.zip")
+  assert.notEqual(id, "internal")
+  const write = files.write(id, "zipProfileEntry", { name: "01.png", path: "/ignored" }, new Uint8Array(8))
+  try {
+    await files.cancelAll()
+    assert.deepEqual(requests.slice(1), [
+      ["zipProfileEntry", { id: "internal", name: "01.png" }],
+      ["fileCancel", { id: "internal" }],
+    ])
+    await assert.rejects(files.write(id, "fileCommit"), /Phiên ghi/)
+  } finally {
+    finishSlice()
+    await write
+  }
+})
+
+test("a failed fileCommit drops its dead writer handle and concurrent activate ignores stale metadata", async (t) => {
+  const folder = await mkdtemp(path.join(os.tmpdir(), "nixio-writer-cleanup-"))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const files = new ProjectFiles({
+    async call(operation) {
+      if (operation === "fileCommit") throw new Error("disk full")
+      return { result: { id: "native-writer" } }
+    },
+  }, folder, () => null, {
+    showOpenDialog: async () => ({ canceled: false, filePaths: [] }),
+    showSaveDialog: async () => ({ canceled: false, filePath: "" }),
+  })
+  assert.equal(await files.open(), null)
+  assert.equal(await files.begin("project", "chapter.khungthoai"), null)
+
+  const { id } = await files.begin("autosave", "Draft")
+  await assert.rejects(files.write(id, "fileCommit"), /disk full/)
+  assert.equal(files.writers.has(id), false, "a failed commit must not leave a dead writer handle behind")
+
+  const firstId = randomUUID()
+  const secondId = randomUUID()
+  let resolveFirst
+  const firstMeta = new Promise((resolve) => { resolveFirst = resolve })
+  const originalMetadata = files.catalog.metadata.bind(files.catalog)
+  files.catalog.metadata = async (projectId) => {
+    if (projectId === firstId) return firstMeta
+    if (projectId === secondId) return { path: "/second.khungthoai" }
+    return originalMetadata(projectId)
+  }
+  const slow = files.activate(firstId)
+  await files.activate(secondId)
+  resolveFirst({ path: "/first.khungthoai" })
+  await slow
+  assert.equal(files.activeId, secondId)
+  assert.equal(files.projectPath, "/second.khungthoai")
+})

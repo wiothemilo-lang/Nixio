@@ -1,16 +1,18 @@
+import { cloneComicLayout } from "./comic-page.js"
 import { shareInpaintOrigins } from "./retouch.js"
 
 // Images and Files stay shared. Only editable data is copied into history.
 export function copyEditor(editor) {
   return {
     ...structuredClone({ ...editor, pages: undefined }),
-    pages: editor.pages.map(({ image, file, url, originalImage, originalFile, originalUrl, ...data }) => {
+    pages: editor.pages.map(({ image, file, url, originalImage, originalFile, originalUrl, comicLayout, ...data }) => {
       const copy = structuredClone(data)
       shareInpaintOrigins(data.retouchStrokes, copy.retouchStrokes)
       // The untouched scan a raw cleanup kept is shared like the working one, so undo never copies
       // the image bytes and still puts the original back with the page.
       return {
         ...copy, image, file, url,
+        ...(comicLayout && { comicLayout: cloneComicLayout(comicLayout) }),
         ...(originalFile && { originalFile, originalImage, originalUrl }),
       }
     }),

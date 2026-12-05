@@ -2,7 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -177,11 +177,22 @@ test("a pinned RPM fixes the header build time and host and touches files writte
   }
 })
 
-test("packageRelease rejects an unpackaged app before doing any work", async () => {
+test("packageRelease rejects an unpackaged app before doing any work", async (t) => {
+  // Run against an empty root so a gitignored desktop-dist from a local desktop:package run
+  // cannot make this test try to build a .deb (and depend on dpkg-deb) instead of rejecting.
+  const dir = mkdtempSync(path.join(tmpdir(), "nixio-unpackaged-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const outDir = path.join(dir, "release-verify-test")
   await assert.rejects(
-    () => packageRelease({ rid: "linux-x64", version: "0.0.0-test", outDir: path.join(root, "release-verify-test") }),
+    () => packageRelease({
+      rid: "linux-x64",
+      version: "0.0.0-test",
+      outDir,
+      packagedApp: path.join(dir, "missing", "Nixio-linux-x64"),
+    }),
     /Packaged desktop app not found/,
   )
+  assert.equal(existsSync(outDir), false, "the guard rejects before creating the output directory")
 })
 
 test("repo pins its release inputs: lock file, deterministic flags and verify script exist", () => {

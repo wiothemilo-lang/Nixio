@@ -29,6 +29,17 @@ export function normalizeSourceText(value) {
   return String(value ?? "").normalize("NFC").replace(/\s+/gu, " ").trim()
 }
 
+// The line a box is translated from. Once the pipeline has translated a box, its on-screen text is
+// the target and the source survives only in the stamp the run left behind; sending the on-screen
+// text again would ask the provider to translate the translation. A box without a stamp (typed,
+// OCR or script-placed text), or one whose text was edited afterwards (a retyped or freshly pasted
+// line), is its own source.
+export function sourceTextOf(box) {
+  const stamp = box?.translationStamp
+  if (stamp && typeof stamp.source === "string" && stamp.source.trim() && box.text === stamp.output) return stamp.source
+  return box?.text
+}
+
 // The comparison key: case, whitespace, punctuation, symbols and diacritics are all removed, so
 // "Đã hiểu!" and "da hieu" fold together. Vietnamese "đ" has no Unicode decomposition, hence the
 // explicit swap. A folded key is only ever used to *offer* a pair, never to apply one.
@@ -342,14 +353,17 @@ export function planBoxTranslations(memory, boxes, context = {}, options = {}) {
   const pending = []
   for (const box of Array.isArray(boxes) ? boxes : []) {
     const style = boxStyleSignature(box)
-    const match = lookupTranslation(memory, { text: box?.text, scope: context.scope, page: context.page, style }, options)
+    // The memory is keyed on source lines, so a box that already shows its translation is looked
+    // up by the line it was translated from.
+    const source = normalizeSourceText(sourceTextOf(box))
+    const match = lookupTranslation(memory, { text: source, scope: context.scope, page: context.page, style }, options)
     if (!match) {
       pending.push(box)
       continue
     }
     const item = {
       box, boxId: box.id, style,
-      source: normalizeSourceText(box.text),
+      source,
       target: match.entry.target,
       entry: match.entry, kind: match.kind,
       score: match.score, similarity: match.similarity, reviewed: match.reviewed,

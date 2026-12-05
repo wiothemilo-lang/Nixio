@@ -137,7 +137,7 @@ test("one hidden or deleted stroke changes the page without clearing the others"
   drawPage(mock.newCanvas(), page)
   assert.deepEqual(mock.strokes(), ["#112233", "#445566", "#778899"])
 
-  setStrokeHidden(middle, true)
+  setStrokeHidden(page, middle, true)
   mock.reset()
   drawPage(mock.newCanvas(), page)
   assert.deepEqual(mock.strokes(), ["#112233", "#778899"])

@@ -280,14 +280,6 @@ internal static class NativeImaging
 
     internal static byte[] Png(byte[] rgba, int width, int height)
     {
-        using var output = new MemoryStream();
-        output.Write(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
-        var header = new byte[13];
-        BinaryPrimitives.WriteInt32BigEndian(header, width);
-        BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(4), height);
-        header[8] = 8;
-        header[9] = 6;
-        Chunk("IHDR", header);
         using var compressed = new MemoryStream();
         using (var zlib = new ZLibStream(compressed, CompressionLevel.Fastest, true))
         {
@@ -297,7 +289,20 @@ internal static class NativeImaging
                 zlib.Write(rgba, y * width * 4, width * 4);
             }
         }
-        Chunk("IDAT", compressed.ToArray());
+        return BuildPng(width, height, compressed.ToArray());
+    }
+
+    internal static byte[] BuildPng(int width, int height, byte[] compressedIdat)
+    {
+        using var output = new MemoryStream(compressedIdat.Length + 64);
+        output.Write(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
+        var header = new byte[13];
+        BinaryPrimitives.WriteInt32BigEndian(header, width);
+        BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(4), height);
+        header[8] = 8;
+        header[9] = 6;
+        Chunk("IHDR", header);
+        Chunk("IDAT", compressedIdat);
         Chunk("IEND", []);
         return output.ToArray();
 

@@ -174,6 +174,10 @@ export function buildRpmSpec({ version, sourceDir, iconPath, arch = "x86_64", so
     `mkdir -p %{buildroot}/usr/share/icons/hicolor/512x512/apps`,
     `mkdir -p %{buildroot}/usr/share/mime/packages`,
     `cp -a "${sourceDir}/." "%{buildroot}/opt/${PACKAGE_ID}/"`,
+    // @electron/packager creates its output directory with mode 0700 on Linux; ensure /opt/nixio
+    // and its payload are readable/traversable by non-root users after system installation.
+    `chmod 0755 "%{buildroot}/opt/${PACKAGE_ID}"`,
+    `chmod -R a+rX "%{buildroot}/opt/${PACKAGE_ID}"`,
     `cat << 'EOF' > "%{buildroot}/usr/bin/${PACKAGE_ID}"`,
     buildLinuxLauncher().trimEnd(),
     "EOF",
@@ -435,6 +439,24 @@ export function normalizeTreeTimestamps(dir, epochSeconds) {
   lutimesSync(dir, time, time)
 }
 
+export function normalizeTreePermissions(dir) {
+  const visit = (current) => {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) continue
+      const full = path.join(current, entry.name)
+      const mode = statSync(full).mode & 0o777
+      if (entry.isDirectory()) {
+        chmodSync(full, mode | 0o755)
+        visit(full)
+      } else {
+        chmodSync(full, mode | 0o444 | (mode & 0o100 ? 0o111 : 0))
+      }
+    }
+  }
+  chmodSync(dir, (statSync(dir).mode & 0o777) | 0o755)
+  visit(dir)
+}
+
 export function buildTarArgs({ archivePath, stageDir, folderName, epochSeconds }) {
   return [
     "-cf", archivePath,
@@ -442,6 +464,7 @@ export function buildTarArgs({ archivePath, stageDir, folderName, epochSeconds }
     "--dereference",
     `--mtime=@${normalizeSourceDateEpoch(epochSeconds)}`,
     "--owner=0", "--group=0", "--numeric-owner",
+    "--mode=a+rX",
     "-C", stageDir, folderName,
   ]
 }
@@ -569,6 +592,7 @@ function packageLinux({ version, arch, sourceDir, outDir, sourceDateEpoch }) {
   mkdirSync(path.join(debRoot, "usr", "share", "mime", "packages"), { recursive: true })
 
   cpSync(sourceDir, debOpt, { recursive: true, verbatimSymlinks: true })
+  normalizeTreePermissions(debOpt)
   const launcherPath = path.join(debRoot, "usr", "bin", PACKAGE_ID)
   writeFileSync(launcherPath, buildLinuxLauncher(), "utf8")
   chmodSync(launcherPath, 0o755)
@@ -802,7 +826,7 @@ export function electronVersion(sourceDir, rootDir = root) {
   throw new Error("Could not determine the packaged Electron version.")
 }
 
-export async function packageRelease({ rid, version, outDir = path.join(root, "release-dist") } = {}) {
+export async function packageRelease({ rid, version, outDir = path.join(root, "release-dist"), packagedApp = null } = {}) {
   const resolvedVersion = normalizeVersion(version || process.env.RELEASE_VERSION || pkg.version)
   const defaultFamily = { win32: "win", darwin: "osx", linux: "linux" }[process.platform] ?? "linux"
   const resolvedRid = rid || `${defaultFamily}-${process.arch}`
@@ -811,7 +835,9 @@ export async function packageRelease({ rid, version, outDir = path.join(root, "r
     throw new Error("Usage: node scripts/package-release.mjs <linux-x64|win-x64|osx-x64|osx-arm64> [version]")
   }
   const { family, arch, platformName } = target
-  const sourceDir = path.join(root, "desktop-dist", `${APP_BINARY}-${platformName}-${arch}`)
+  // Tests point this at an empty directory: a previous `npm run desktop:package` leaves a
+  // gitignored desktop-dist behind, and the guard must not depend on that local build.
+  const sourceDir = packagedApp ?? path.join(root, "desktop-dist", `${APP_BINARY}-${platformName}-${arch}`)
   if (!existsSync(sourceDir)) {
     throw new Error(`Packaged desktop app not found at ${sourceDir}. Run \`npm run desktop:package -- ${resolvedRid}\` first.`)
   }
