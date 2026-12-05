@@ -19,10 +19,10 @@ const HANDLE_PREFIX = "c"
 const HANDLE_DIGEST_LENGTH = 31
 const MAX_ENDPOINT_LENGTH = 2048
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"])
-// `gemini` always talks to one baked-in endpoint, so its scope carries no URL. `openai` is the
+// `gemini` and `anthropic` always talk to one baked-in endpoint, so their scope carries no URL. `openai` is the
 // OpenAI-compatible provider whose base URL the user configures, so its key is bound to exactly the
 // endpoint it was entered for.
-const FIXED_PROVIDERS = new Set(["gemini"])
+const FIXED_PROVIDERS = new Set(["gemini", "anthropic"])
 const ENDPOINT_PROVIDERS = new Set(["openai"])
 
 const scopeError = (code) => new CredentialStoreError(code)

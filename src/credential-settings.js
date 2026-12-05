@@ -25,9 +25,9 @@
 
 export const LLM_CONFIG_STORAGE_KEY = "khung-thoai-llm-config"
 
-// The three fields the current controller writes (`src/controllers/translation.js`). Everything else
-// in the record is either a legacy secret or data no reader in this app consumes.
-const PERSISTED_FIELDS = Object.freeze(["provider", "baseUrl", "llmModel"])
+// The fields the current controller writes (`src/controllers/translation.js`). Everything else in the
+// record is either a legacy secret or data no reader in this app consumes. Model IDs are not secret.
+const PERSISTED_FIELDS = Object.freeze(["provider", "baseUrl", "llmModel", "anthropicModel", "chatgptModel"])
 // Field names that name their provider, so the scope is provable from the name alone.
 const GEMINI_SECRET_FIELDS = Object.freeze(["geminiKey", "geminiApiKey"])
 const OPENAI_SECRET_FIELDS = Object.freeze(["openaiKey", "openaiApiKey", "llmKey"])
@@ -78,7 +78,7 @@ export const CREDENTIAL_SETTINGS_CODES = Object.freeze({
 export const CREDENTIAL_SETTINGS_MESSAGES = Object.freeze({
   [CREDENTIAL_SETTINGS_CODES.SCOPE_SET]: "Đã xác định phạm vi khóa API cho cấu hình hiện tại.",
   [CREDENTIAL_SETTINGS_CODES.INVALID_SCOPE]: "Base URL chưa gắn được khóa API: chỉ dùng HTTPS, hoặc HTTP với localhost, và không kèm tham số truy vấn.",
-  [CREDENTIAL_SETTINGS_CODES.KEY_REQUIRED]: "Hãy nhập khóa API Gemini.",
+  [CREDENTIAL_SETTINGS_CODES.KEY_REQUIRED]: "Hãy nhập khóa API trước khi lưu.",
   [CREDENTIAL_SETTINGS_CODES.INVALID_SECRET]: "Khóa API phải là chuỗi khác rỗng, không có khoảng trắng ở hai đầu và không có ký tự điều khiển.",
   [CREDENTIAL_SETTINGS_CODES.KEYLESS]: "Không có khóa mới để lưu: endpoint này vẫn dùng được mà không cần khóa (ví dụ máy chủ cục bộ).",
   [CREDENTIAL_SETTINGS_CODES.NO_VAULT]: "Bản chạy trên trình duyệt không có kho khóa bảo mật: khóa chỉ nằm trong phiên làm việc này và mất khi tải lại trang.",
@@ -152,7 +152,7 @@ function desktopCredentialApi() {
 }
 
 export function requiresCredential(provider) {
-  return provider === "gemini"
+  return provider === "gemini" || provider === "anthropic"
 }
 
 // Canonical form of the endpoint a key is bound to. Mirrors `canonicalEndpoint` in
@@ -179,11 +179,11 @@ export function canonicalCredentialEndpoint(rawEndpoint) {
 // derives the handle itself from the provider/endpoint pair it receives; this key is only compared
 // with itself to drop a status that belongs to a previous scope.
 export function resolveCredentialScope(provider, endpoint) {
-  if (provider === "gemini") {
+  if (provider === "gemini" || provider === "anthropic") {
     if (endpoint !== undefined && endpoint !== null && endpoint !== "") {
       return { ok: false, code: CREDENTIAL_SETTINGS_CODES.INVALID_SCOPE }
     }
-    return { ok: true, provider: "gemini", endpoint: undefined, scopeKey: "gemini:fixed" }
+    return { ok: true, provider, endpoint: undefined, scopeKey: provider + ":fixed" }
   }
   if (provider === "openai") {
     const canonical = canonicalCredentialEndpoint(endpoint)

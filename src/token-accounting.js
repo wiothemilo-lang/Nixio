@@ -101,9 +101,13 @@ function modelDigest(name) {
   return a.toString(16).padStart(8, "0") + b.toString(16).padStart(8, "0")
 }
 
+// Providers the ledger keeps apart; anything else keeps the historical Gemini bucket.
+const ledgerProviders = new Set(["gemini", "openai", "anthropic", "chatgpt"])
+const ledgerProvider = (value) => (ledgerProviders.has(value) ? value : "gemini")
+
 export function priceKey(provider, model) {
   const name = String(model ?? "").trim().toLowerCase()
-  const prefix = (provider === "openai" ? "openai" : "gemini") + ":"
+  const prefix = ledgerProvider(provider) + ":"
   const full = name || "auto"
   const room = priceKeyLimit - prefix.length
   if (full.length <= room) return prefix + full
@@ -255,7 +259,7 @@ export function hydrateLedger(raw) {
     sessions: cleanBuckets(raw.sessions, MAX_SESSIONS),
     pages: cleanBuckets(raw.pages, MAX_PAGES),
     models: cleanBuckets(raw.models, MAX_MODELS, (value) => ({
-      provider: value?.provider === "openai" ? "openai" : "gemini",
+      provider: ledgerProvider(value?.provider),
       model: typeof value?.model === "string" ? value.model.slice(0, 120) : "auto",
       priceKey: typeof value?.priceKey === "string" ? value.priceKey : "",
     })),
@@ -278,7 +282,7 @@ function bucket(buckets, key, entry, limit, decorate = () => ({})) {
  */
 export function recordCall(ledger, call = {}) {
   const base = ledger ?? createLedger()
-  const provider = call.provider === "openai" ? "openai" : "gemini"
+  const provider = ledgerProvider(call.provider)
   // Key the bucket on the full id before truncating the display name, so two long models that share
   // a 120-character prefix still get their own prices and usage history.
   const fullModel = String(call.model || "auto")

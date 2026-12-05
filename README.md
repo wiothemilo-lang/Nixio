@@ -17,7 +17,7 @@ Nixio là dự án độc lập, lấy cảm hứng từ Lilyzono; workspace the
 | Cọ retouch thủ công (Hút màu, Cọ vẽ che chữ, Cọ sao chép nền Clone Stamp có **Hòa biên Poisson Seamless**, **Cọ tẩy chữ thông minh Inpaint**, **Cọ tẩy nét redraw**, **Xem trước Xử lý Raw 60fps** & **Làm sạch ảnh Raw từng trang / cả chương**, hoàn tác nét cọ gần nhất, cache offscreen) & mặt nạ vùng xóa cửa sổ trượt, **Đũa thần chọn vùng cùng màu** (dung sai, liền kề, khử răng cưa), **Làm mềm biên vùng xóa (feather Gauss)**, **Khử lốm đốm median** trong Làm sạch raw | Có (Inpaint JS; Raw, median, feather và đũa thần dùng **Web Worker**) | Có (**Inpaint C# Multi-Scale Gradient-Aware SIMD PatchMatch + Poisson Seamless Clone/Blend**, **Làm sạch ảnh raw + median C# đa luồng**, feather và đũa thần C#) |
 | Xóa chữ tự động (Redraw) | Nền giấy sáng trơn trên Canvas + Cọ Inpaint JS | Nền trơn, nền chuyển sắc, screentone lặp (chu kỳ ≤ 32 px, kể cả screentone chuyển sáng), **Auto Content-Aware Cleanup (PatchMatch C#)** chọn trực tiếp trên từng khung, bảo vệ nét vẽ cắt biên + Cọ Inpaint/Clone C# |
 | **Tự làm truyện** từ trang trắng, mẫu hai hoặc bốn khung hay Webtoon ba khung, kéo thả khung và ảnh. **Cắt và nắn trang** với xoay 90°, cân theo đường kẻ và phối cảnh bốn góc. **Chỉnh tông ảnh** với Levels/Gamma, Curves ba điểm, Posterize, sáng–tương phản, ngưỡng đen trắng thủ công/tự động Otsu, tương phản tự động, thang xám, đảo màu, **tăng nét Unsharp** và **ngưỡng thích ứng Sauvola**; xem trước và áp dụng cho các trang đã chọn với tiến độ, dừng và Undo chung | Có (Worker cho ảnh đầy đủ) | Có (C# tự động, Worker dự phòng) |
-| Dịch & ghép kịch bản bằng **Gemini API** hoặc **OpenAI-compatible / Local LLM** (Ollama, LM Studio, Hy-MT2, OpenRouter) có **tự thử lại (`withLlmRetry`)** + **Dịch các khung chữ đang có** (không cần model Vision) | Có | Có (cho phép kết nối HTTPS và HTTP loopback `localhost`/`127.0.0.1`) |
+| Dịch & ghép kịch bản bằng **Gemini API**, **OpenAI-compatible / Local LLM** (Ollama, LM Studio, Hy-MT2, OpenRouter, hoặc model riêng khai báo bằng JSON kiểu `opencode.json`), **Anthropic API (Claude)** hoặc **gói ChatGPT** (đăng nhập, chỉ Desktop) — xem [docs/providers.md](docs/providers.md) — có **tự thử lại (`withLlmRetry`)** + **Dịch các khung chữ đang có** (không cần model Vision) | Có | Có (cho phép kết nối HTTPS và HTTP loopback `localhost`/`127.0.0.1`) |
 | **Trợ lý AI · Agent Harness v3** (**AI Vision `inspect_page_image`** soi trực tiếp ảnh đa phương thức Gemini/OpenAI, **Glossary & QA Linter 0-token `lint_chapter_qa`**, **SSE Token & Reasoning Streaming**, **Đo ngân sách ngữ cảnh thực tế `Context Budget Meter`**, **Gom 1 mốc Undo + Thẻ tóm tắt Diff cho cả lượt AI**, `<system-reminder>`, 5 **Hồ sơ kỹ năng theo thể loại**, thẻ hỏi `ask_user`, duyệt thao tác hàng loạt & **Web-Taint Write Gate**, Todo, **Plan Mode**, lệnh nhanh `/qc`, `/plan`, `/autofit`, `/compact ai`, chống lặp công cụ & tự thử lại 429/503, lưu lịch sử chat theo dự án, **Web Search**, **Duyệt từng thay đổi của AI** (review card), **Ghi & phát lại lượt chạy (`/replay`)**, **Kế toán token/chi phí kèm hạn mức**, **registry nhà cung cấp/công cụ** & **35 công cụ**, **tự phục hồi khi tràn ngữ cảnh**, **sửa JSON tham số công cụ + kiểm tra schema (`BAD_ARGS`)**, **tràn kết quả lớn sang kho `recall_output` (phân trang giữ nguyên ký tự Unicode)**, **phát hiện vòng lặp A/B/C & dừng `stalled`**) | Có (Wikipedia CORS / Tavily / SearXNG) | Có (DuckDuckGo + Jisho + Wikipedia miễn phí qua IPC **pin IP DNS chống SSRF/DNS Rebinding**, **kho khóa `safeStorage` + transport provider ở main process**, hoặc Tavily / SearXNG) |
 | **Bộ nhớ dịch & dịch tăng dần**: cặp đã dịch lưu theo văn bản nguồn + cặp ngôn ngữ + phiên bản glossary + trang/kiểu khung; khớp `exact` và `near` (bỏ dấu tiếng Việt, ngưỡng 0.8), **chỉ cặp đã duyệt** mới tự áp, cặp do máy dịch chỉ được gợi ý; mỗi khung có dấu vân tay đầu vào nên lần dịch sau chỉ gửi khung đã cũ và **Tiếp tục dịch** bỏ qua trang đã xong | Có | Có |
 | **QA Triage & Style guide**: finding có mã ổn định, bảng lọc theo trạng thái (`open`/`accepted`/`ignored`/`fixed`/`false-positive`), mức độ, trang, loại; quyết định lưu vào dự án nên không "dính" sang khung khác sau khi sửa; style guide theo dự án (xưng hô, đại từ, quy ước) + công cụ `check_style_guide` | Có | Có |
@@ -66,34 +66,157 @@ Trước khi áp dụng hoặc dựng preview, Nixio chốt form đang sửa và
 
 **Giới hạn raw gốc:** sau xử lý raw, `originalFile`/`originalImage`/`originalUrl` giữ bản scan trước xử lý trong **phiên đang mở** để so sánh và dùng lại nguồn. `.khungthoai` và snapshot tự lưu chỉ lưu ảnh trang hiện tại, không lưu riêng raw gốc hay toàn bộ lịch sử Undo/Redo. Đóng/mở lại dự án không bảo đảm lấy lại raw trước xử lý; cần giữ tệp scan nguồn riêng. Preview và Undo không thay đổi giới hạn này.
 
-## Cài đặt bản phát hành chính thức (Windows, macOS & Linux)
+## Cài đặt
 
-Tải bộ cài tích hợp sẵn runtime **.NET 10** tự chứa tại trang [GitHub Releases](https://github.com/wiothemilo-lang/Nixio/releases):
+Nixio có hai cách dùng: **cài bản phát hành** (khuyến nghị cho người dùng cuối) hoặc **chạy từ mã nguồn** (cho lập trình viên). Bản phát hành mới nhất nằm ở trang [GitHub Releases](https://github.com/wiothemilo-lang/Nixio/releases/latest) (hiện là [v1.4.1](https://github.com/wiothemilo-lang/Nixio/releases/tag/v1.4.1)).
 
-| Hệ điều hành | Tệp phát hành | Cách cài đặt |
+### Yêu cầu hệ thống
+
+| | Người dùng bản phát hành | Chạy từ mã nguồn |
 |---|---|---|
-| **Windows 10 / 11 (x64)** | `Nixio-*-win-x64-setup.exe` | Chạy trình cài đặt Inno Setup (không cần quyền Admin mặc định, tự liên kết tệp `.khungthoai`) |
-| **Windows 10 / 11 (Portable)** | `Nixio-*-win-x64-portable.zip` | Giải nén và mở `Nixio.exe` |
-| **macOS 12+ (Apple Silicon)** | `Nixio-*-mac-arm64.dmg` | Mở `.dmg` và kéo **Nixio** vào `Applications` |
-| **macOS 12+ (Intel)** | `Nixio-*-mac-x64.dmg` | Mở `.dmg` và kéo **Nixio** vào `Applications` |
-| **macOS (Portable)** | `Nixio-*-mac-arm64.zip` / `Nixio-*-mac-x64.zip` | Giải nén và mở `Nixio.app` |
-| **Ubuntu / Debian / Mint / Pop!_OS (x64)** | `nixio_*_amd64.deb` | `sudo apt install ./nixio_*_amd64.deb` *(tương thích cả Debian 11/12 và Ubuntu 22.04/24.04 `t64`)* |
-| **Fedora Linux (x64)** | `nixio-*-1.x86_64.rpm` | `sudo dnf install ./nixio-*-1.x86_64.rpm` |
-| **Linux khác (Portable x64)** | `nixio-*-linux-x64.tar.gz` | Giải nén và chạy `./Nixio` |
+| **Hệ điều hành** | Windows 10/11 x64; macOS 12+ (Apple Silicon hoặc Intel); Linux x64 (Ubuntu/Debian và dẫn xuất, Fedora, hoặc bản `.tar.gz` portable) | Windows, macOS hoặc Linux |
+| **Runtime** | Không cần cài thêm: Electron và lõi C#/.NET 10 đã đóng gói tự chứa (self-contained) | Node.js **22.12+** (`engines` trong `package.json`; CI chạy Node.js 24 LTS); **.NET 10 SDK** để biên dịch lõi C# |
+| **OCR cục bộ (tùy chọn)** | Cài riêng Tesseract (xem [Bật OCR cục bộ](#bật-ocr-cục-bộ-tùy-chọn)) | Như cột bên trái |
+| **Mạng** | Chỉ cần khi gọi nhà cung cấp AI, tra web hoặc kiểm tra cập nhật | Cần thêm khi chạy `npm ci` |
 
-> **OCR cục bộ offline (tùy chọn)**: cài thêm Tesseract cho hệ điều hành của bạn:
-> - **Ubuntu / Debian**: `sudo apt install tesseract-ocr tesseract-ocr-eng tesseract-ocr-jpn tesseract-ocr-jpn-vert`
-> - **Fedora**: `sudo dnf install tesseract tesseract-langpack-eng tesseract-langpack-jpn tesseract-langpack-jpn_vert`
-> - **Windows 10 / 11**: `winget install UB-Mannheim.TesseractOCR` (hoặc tải từ [UB-Mannheim Tesseract](https://github.com/UB-Mannheim/tesseract/wiki))
-> - **macOS**: `brew install tesseract tesseract-lang`
+Gói `.deb`/`.rpm` khai báo phụ thuộc hệ thống: GTK 3, NSS, GBM, libXScrnSaver, ALSA, AT-SPI và libdrm (`apt`/`dnf` tự cài khi bạn cài bằng lệnh bên dưới).
 
-Kiểm tra toàn vẹn tệp tải về bằng `SHA256SUMS.txt` đi kèm bản phát hành (`sha256sum -c SHA256SUMS.txt`).
+### Cài bản phát hành (người dùng cuối)
 
----
+#### Bước 1 — Chọn tệp phù hợp
 
-## Yêu cầu & Chạy từ mã nguồn
+Tên tệp thật của bản v1.4.1 (các bản sau chỉ khác số phiên bản):
 
-Yêu cầu **Node.js 22.12+** (CI chạy **Node.js 24 LTS**). Để biên dịch lõi xử lý ảnh C# trên desktop cần thêm **.NET 10 SDK** (và **Tesseract** nếu dùng OCR cục bộ).
+| Hệ điều hành | Tệp cần tải | Ghi chú |
+|---|---|---|
+| **Windows 10/11 x64** | `Nixio-1.4.1-win-x64-setup.exe` | Trình cài đặt (Inno Setup), tự liên kết tệp `.khungthoai` |
+| Windows (không cài) | `Nixio-1.4.1-win-x64-portable.zip` | Giải nén và chạy `Nixio.exe` |
+| **macOS Apple Silicon (M1/M2/M3…)** | `Nixio-1.4.1-mac-arm64.dmg` | Kéo vào `Applications` |
+| **macOS Intel** | `Nixio-1.4.1-mac-x64.dmg` | Kéo vào `Applications` |
+| macOS (không dùng dmg) | `Nixio-1.4.1-mac-arm64.zip` / `Nixio-1.4.1-mac-x64.zip` | Giải nén ra `Nixio.app` |
+| **Ubuntu / Debian / Mint / Pop!_OS x64** | `nixio_1.4.1_amd64.deb` | Cài bằng `apt` |
+| **Fedora x64** | `nixio-1.4.1-1.x86_64.rpm` | Cài bằng `dnf` |
+| **Linux khác x64** | `nixio-1.4.1-linux-x64.tar.gz` | Portable, giải nén và chạy |
+
+Release hiện **không** có AppImage, bản Linux ARM hay bản Windows ARM. Ba tệp còn lại là siêu dữ liệu, không cần tải để dùng: `SHA256SUMS.txt`, `release-manifest.json`, `reproducibility-report.json`.
+
+#### Bước 2 — Kiểm tra toàn vẹn (khuyến nghị)
+
+Tải thêm `SHA256SUMS.txt` vào cùng thư mục với tệp cài đặt rồi so sánh:
+
+```sh
+# Linux
+sha256sum -c SHA256SUMS.txt --ignore-missing
+
+# macOS
+grep "Nixio-1.4.1-mac-arm64.dmg" SHA256SUMS.txt && shasum -a 256 Nixio-1.4.1-mac-arm64.dmg
+```
+
+```powershell
+# Windows (PowerShell): so hai giá trị với dòng tương ứng trong SHA256SUMS.txt
+Get-FileHash .\Nixio-1.4.1-win-x64-setup.exe -Algorithm SHA256
+Select-String "win-x64-setup.exe" .\SHA256SUMS.txt
+```
+
+#### Bước 3 — Cài đặt theo hệ điều hành
+
+**Windows**
+
+1. Chạy `Nixio-1.4.1-win-x64-setup.exe`. Mặc định trình cài đặt chạy với quyền người dùng thường (không cần Admin); hộp thoại của Inno Setup cho phép chọn cài cho mọi người dùng nếu muốn. Có tùy chọn tạo biểu tượng trên Desktop.
+2. Windows SmartScreen có thể cảnh báo "Windows protected your PC". Kho mã **không có bước ký Authenticode** cho bản Windows, nên cảnh báo này là bình thường với tệp mới tải: sau khi đối chiếu SHA-256 ở bước 2, chọn **More info → Run anyway**.
+3. Bản portable: giải nén toàn bộ `Nixio-1.4.1-win-x64-portable.zip` rồi mở `Nixio.exe`.
+
+**macOS**
+
+1. Mở tệp `.dmg` đúng kiến trúc (`arm64` cho chip Apple, `x64` cho Mac Intel) và kéo **Nixio** vào `Applications`. Với bản `.zip`, giải nén rồi chuyển `Nixio.app` vào `Applications`.
+2. Workflow phát hành chỉ ký và notarise khi có chứng chỉ Developer ID (secret `MACOS_CODESIGN_IDENTITY` và các secret Apple); nếu không, `.app` không được ký. Tự kiểm tra bản đã tải: `codesign -dv /Applications/Nixio.app` và `spctl -a -vv /Applications/Nixio.app`.
+3. Nếu Gatekeeper báo không mở được vì không xác minh được nhà phát triển: nhấp chuột phải vào Nixio → **Open** → **Open**, hoặc gỡ cờ cách ly một lần:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Nixio.app
+```
+
+**Ubuntu / Debian / Mint / Pop!_OS**
+
+```sh
+sudo apt install ./nixio_1.4.1_amd64.deb
+nixio        # hoặc mở "Nixio" từ menu ứng dụng
+```
+
+Gói cài vào `/opt/nixio`, thêm lệnh `/usr/bin/nixio`, mục menu ứng dụng và liên kết tệp `.khungthoai`.
+
+**Fedora**
+
+```sh
+sudo dnf install ./nixio-1.4.1-1.x86_64.rpm
+nixio
+```
+
+**Linux khác (portable `.tar.gz`)**
+
+```sh
+tar -xzf nixio-1.4.1-linux-x64.tar.gz
+cd nixio-1.4.1-linux-x64
+chmod +x Nixio    # chỉ cần khi tệp mất quyền thực thi sau khi giải nén
+./Nixio
+```
+
+Bản này không cài mục menu và không tự cài thư viện hệ thống: máy cần sẵn các thư viện tương đương danh sách phụ thuộc của gói `.deb`/`.rpm` ở trên.
+
+#### Bước 4 — Cấu hình nhà cung cấp AI
+
+Dịch tự động và Trợ lý AI cần một nhà cung cấp model. Mở menu **AI → Cấu hình nhà cung cấp AI** (hoặc mục **Nhà cung cấp AI & khóa API** trong Cài đặt). Bản Desktop lưu khóa API trong kho bảo mật của hệ điều hành; renderer không bao giờ đọc lại được khóa. Hướng dẫn chi tiết, kể cả thêm model riêng của nhà cung cấp bên ngoài và đăng nhập tài khoản: [docs/providers.md](docs/providers.md). Cách dùng Trợ lý AI: [docs/agent-guide.md](docs/agent-guide.md).
+
+#### Bật OCR cục bộ (tùy chọn)
+
+Bản phát hành **không đóng gói Tesseract**; OCR offline cần cài riêng (Nixio tìm `tesseract` trong `PATH`, hoặc dùng biến môi trường `KHUNG_THOAI_TESSERACT` trỏ tới tệp thực thi):
+
+- **Ubuntu / Debian**: `sudo apt install tesseract-ocr tesseract-ocr-eng tesseract-ocr-jpn tesseract-ocr-jpn-vert`
+- **Fedora**: `sudo dnf install tesseract tesseract-langpack-eng tesseract-langpack-jpn tesseract-langpack-jpn_vert`
+- **Windows 10/11**: `winget install UB-Mannheim.TesseractOCR` (hoặc tải từ [UB-Mannheim Tesseract](https://github.com/UB-Mannheim/tesseract/wiki))
+- **macOS**: `brew install tesseract tesseract-lang`
+
+#### Cập nhật
+
+- Nixio tự kiểm tra bản mới trên GitHub Releases khoảng 4 giây sau khi mở và tối đa mỗi 24 giờ một lần. Bạn cũng có thể kiểm tra ngay bằng menu **Trợ giúp → Cập nhật** (hoặc nút **Kiểm tra cập nhật** trong Trung tâm thông báo).
+- Khi có bản mới, hộp thoại hiện ghi chú phát hành và nút **Mở trang phát hành**; **Bỏ qua bản này** tắt nhắc cho đúng phiên bản đó. Ứng dụng **không tự tải hay tự cài**: bạn tải tệp mới và cài đè theo các bước trên.
+- Gói `.deb`/`.rpm`: cài đè bằng đúng lệnh `apt install ./…` / `dnf install ./…` với tệp mới. Bản portable: giải nén bản mới sang thư mục khác rồi xóa thư mục cũ.
+- Dự án `.khungthoai` bạn lưu, khóa API và bản tự lưu nằm ngoài thư mục cài đặt nên được giữ lại khi cập nhật.
+
+#### Gỡ cài đặt
+
+- **Windows**: Settings → Apps → Nixio → Uninstall (bản portable: xóa thư mục đã giải nén).
+- **macOS**: kéo `Nixio.app` khỏi `Applications` vào Thùng rác.
+- **Debian/Ubuntu**: `sudo apt remove nixio`. **Fedora**: `sudo dnf remove nixio`.
+- **Portable Linux**: xóa thư mục đã giải nén.
+
+Gỡ cài đặt không tự xóa dữ liệu người dùng (bản tự lưu, khóa API đã mã hóa) trong thư mục dữ liệu ứng dụng của hệ điều hành (`userData` của Electron). Xóa thư mục đó nếu muốn dọn sạch; **hãy lưu dự án `.khungthoai` ra ngoài trước**.
+
+#### Xử lý sự cố
+
+| Hiện tượng | Cách xử lý |
+|---|---|
+| Windows hiện SmartScreen | Xem bước 3 → Windows: đối chiếu SHA-256 rồi chọn **More info → Run anyway** |
+| macOS báo không mở được | Chuột phải → **Open**, hoặc `xattr -dr com.apple.quarantine /Applications/Nixio.app` |
+| `apt install` báo thiếu phụ thuộc | Chạy `sudo apt update`, rồi cài lại bằng đường dẫn có `./` (`./nixio_1.4.1_amd64.deb`) |
+| Linux không mở được cửa sổ (lỗi thư viện) | Cài các gói trong danh sách phụ thuộc ở mục Yêu cầu hệ thống (đặc biệt GTK 3, NSS, GBM) |
+| `Chưa tìm thấy Tesseract. Cài Tesseract hoặc đặt KHUNG_THOAI_TESSERACT.` | Cài Tesseract theo mục OCR; hoặc trỏ `KHUNG_THOAI_TESSERACT` tới tệp thực thi |
+| `Chưa biên dịch worker C#. Chạy npm run desktop:native.` | Chỉ gặp khi chạy từ mã nguồn: chạy `npm run desktop:native` rồi `npm run desktop` |
+| `Chưa có khóa API … trong kho bảo mật` | Mở cấu hình nhà cung cấp AI và lưu lại khóa; xem [docs/providers.md](docs/providers.md) |
+| Không lưu được khóa API (`OS credential encryption is unavailable…`) | Hệ điều hành không cung cấp kho mã hóa (thường gặp trên Linux không có Secret Service/keyring): bật dịch vụ keyring của môi trường desktop rồi thử lại. Nixio từ chối lưu khóa khi không có bảo vệ của hệ điều hành |
+| Mất thay đổi sau khi đóng đột ngột | Mở lại Nixio: bản tự lưu (mỗi 20 giây) được đưa vào danh sách phục hồi |
+| Lỗi khác | Mở [issue](https://github.com/wiothemilo-lang/Nixio/issues) kèm hệ điều hành, phiên bản Nixio và thông báo lỗi (đã xóa khóa API) |
+
+### Chạy từ mã nguồn (lập trình viên)
+
+#### Yêu cầu
+
+- **Node.js 22.12+** và npm (CI dùng Node.js 24 LTS).
+- **.NET 10 SDK** (`net10.0`) để biên dịch lõi xử lý ảnh C# trên Desktop. Có thể bỏ qua nếu chỉ chạy bản Web; khi đó không có worker native và 27 test native bị bỏ qua.
+- Tesseract (tùy chọn) cho OCR cục bộ.
+- Để tạo gói cài đặt: Linux cần `dpkg-deb`, `rpmbuild`, `tar`; Windows cần Inno Setup 6 (`ISCC.exe`); macOS cần `ditto`, `hdiutil`, `codesign`, `xcrun notarytool`.
+
+#### Clone và cài phụ thuộc
 
 ```sh
 git clone https://github.com/wiothemilo-lang/Nixio.git
@@ -101,15 +224,15 @@ cd Nixio
 npm ci
 ```
 
-### Chạy bản Web
+#### Chạy bản Web
 
 ```sh
-npm run dev       # Chạy máy chủ phát triển Vite
-npm run build     # Build bản production vào dist/
+npm run dev       # Máy chủ phát triển Vite
+npm run build     # Build production vào dist/
 npm run preview   # Xem trước bản production
 ```
 
-### Chạy & đóng gói App Desktop (Electron + C#)
+#### Chạy & đóng gói App Desktop (Electron + C#)
 
 ```sh
 npm run desktop:native                  # Biên dịch lõi C# (.NET 10 SDK) vào native/out/
@@ -128,6 +251,20 @@ npm run desktop:release -- win-x64      # Yêu cầu Inno Setup 6 (ISCC.exe)
 npm run desktop:release -- osx-arm64    # Yêu cầu macOS: ditto, hdiutil, codesign, xcrun notarytool
 npm run desktop:release -- osx-x64
 ```
+
+#### Kiểm thử
+
+```sh
+npm test                    # Toàn bộ unit/integration test (node --test)
+npm run test:coverage       # Độ phủ + luật phủ controller
+npm run test:desktop        # Smoke test Electron (cần build)
+npm run test:autosave       # Tự lưu trên Chromium thật
+npm run test:visual         # So khớp ảnh chụp giao diện
+npm run eval:agent          # Chấm prompt/tool của Agent offline
+npm run benchmark           # Benchmark pipeline ảnh
+```
+
+Quy ước làm việc và bảng "chạm vào đâu thì chạy gì": [AGENTS.md](AGENTS.md).
 
 #### Ký và notarisation bản macOS
 
@@ -151,6 +288,15 @@ xattr -dr com.apple.quarantine /Applications/Nixio.app
 
 Bật `MAC_NOTARIZE=1` mà thiếu `CODESIGN_IDENTITY` cũng dừng bằng lỗi tiếng Việt tương ứng — không có bản notarise nào được tạo từ app chưa ký.
 
+## Tài liệu
+
+- [Hướng dẫn dùng Trợ lý AI (Agent)](docs/agent-guide.md): chế độ, ngữ cảnh `@`, lệnh `/`, duyệt thay đổi, công cụ của Agent.
+- [Nhà cung cấp & model AI](docs/providers.md): cấu hình model, khóa API Anthropic, đăng nhập ChatGPT.
+- [Kiến trúc](docs/architecture.md): KTR1, ranh giới tin cậy IPC, tự lưu, native worker.
+- [Đa ngôn ngữ](docs/i18n.md): thêm và kiểm tra chuỗi giao diện.
+- [Bản phát hành tái lập](docs/release-reproducibility.md): đóng gói và xác minh artifact.
+- [Native worker C#](native/README.md) và [quy chuẩn cho người đóng góp/AI agent](AGENTS.md).
+
 ---
 
 ## Cấu trúc mã nguồn
@@ -171,6 +317,7 @@ Nixio/
 │   ├── gemini.js, openai-compat.js, llm-retry.js, llm-response.js, translation.js  # Dịch ảnh/khung thoại Gemini & Local/OpenAI LLM, chuẩn hóa phản hồi & tự thử lại
 │   ├── translation-memory.js, incremental-translation.js  # Bộ nhớ dịch exact/near, dấu vân tay đầu vào & resume chỉ khung đã cũ
 │   ├── provider-registry.js, provider-bridge.js, credential-settings.js  # Registry nhà cung cấp, transport (main giữ khóa trên Desktop) & hợp đồng kho khóa
+│   ├── provider-formats.js, custom-providers.js  # Chuyển đổi Anthropic Messages / Responses API & cấu hình model riêng kiểu OpenCode
 │   ├── agent-context.js, agent-harness.js, agent-pipeline.js, agent-tools.js, tool-registry.js, agent-guards.js, agent-skills.js, agent-commands.js  # Agent Harness v3 (AI Vision, SSE streaming, context budget, 35 công cụ)
 │   ├── agent-review.js, agent-replay.js, token-accounting.js  # Duyệt từng thay đổi (diff trên bản nháp), ghi/phát lại lượt chạy & sổ token/chi phí kèm hạn mức
 │   ├── web-search.js           # Client tìm kiếm web & chuẩn hóa nội dung an toàn
@@ -185,6 +332,7 @@ Nixio/
 │   ├── main.cjs, preload.cjs   # Tiến trình chính Electron, CSP, IPC bảo mật & mở liên kết HTTPS ngoài
 │   ├── native-worker.cjs, worker.cjs, task-queue.cjs, project-files.cjs, recovery-catalog.cjs
 │   ├── credential-store.cjs, credential-ipc.cjs, provider-transport.cjs  # Kho khóa safeStorage & transport provider trong main process (không nhận URL/method/header từ renderer)
+│   ├── chatgpt-auth.cjs  # Sign in with ChatGPT: OAuth PKCE loopback, xác thực ID token qua JWKS, refresh & thu hồi token
 │   ├── web-search.cjs          # DuckDuckGo + Jisho + Wikipedia (DNS IP Pinning chống SSRF/DNS Rebinding & decompression bomb)
 │   ├── updater.cjs, update-download.cjs, core-update.cjs, core-package.cjs, bootstrap.cjs  # Kiểm tra bản phát hành, tải & kiểm tra SHA-256, chọn gói nhẹ trong hồ sơ, khoá phiên bản lõi và tự quay về bản trước
 │   ├── updater-core.mjs        # ESM dùng chung với renderer: SemVer 2.0, allowlist URL GitHub, digest, phân loại tài sản & xếp hạng gói theo nền tảng, trần 40 tệp
@@ -313,12 +461,13 @@ Nixio/
 | `?` | Mở bảng phím tắt |
 
 ### 5. Dịch ảnh & khung thoại bằng Gemini / Local LLM, OCR cục bộ & Trợ lý AI Harness v3
+- **Anthropic API, gói ChatGPT & model riêng**: chọn **Anthropic API (Claude)** để dùng khóa Anthropic Console (Claude Sonnet/Opus/Fable/Haiku 5.x), hoặc **ChatGPT** để bấm **Tiếp tục với ChatGPT** và dùng gói ChatGPT qua luồng *Sign in with ChatGPT* chính thức (OAuth PKCE trên `127.0.0.1`, token chỉ nằm ở main process trong kho bảo mật, chỉ gọi `/v1/responses`). Với OpenAI-compatible có thể dán khối `provider` giống `opencode.json` (tối đa 24 nhà cung cấp × 64 model, khóa không bao giờ nằm trong JSON). Nixio không có đăng nhập tài khoản Claude vì Anthropic không cho ứng dụng bên thứ ba dùng gói Claude Free/Pro/Max. Chi tiết: [docs/providers.md](docs/providers.md).
 - **Gemini API & OpenAI-compatible / Local LLM**: Mở **Dịch ảnh & LLM (Gemini / Local)**, chọn **Gemini API** hoặc **OpenAI-compatible / Local LLM** (có cấu hình sẵn cho **Ollama** `http://localhost:11434/v1`, **LM Studio** `http://localhost:1234/v1`, **OpenRouter**, **OpenAI** hoặc server **Hy-MT2 Manga / vLLM** cục bộ; chỉ cho phép HTTPS hoặc HTTP loopback `localhost`/`127.0.0.1` và **không bao giờ lưu API key vào `.khungthoai`**). Trên **Desktop**, khóa được gửi một chiều vào kho khóa hệ điều hành (`safeStorage`): renderer chỉ nhận trạng thái `đã lưu/chưa lưu`, còn main process tự dựng request và tự đính khóa — không có đường đọc lại, không nhận URL/method/header từ renderer. Trên **Web** không có kho khóa hệ điều hành, nên khóa chỉ sống trong phiên làm việc hiện tại và mất khi tải lại trang (khóa cũ từng lưu dạng văn bản thuần được chuyển vào kho hoặc xóa khỏi `localStorage`).
   - **Dịch các khung chữ đang có**: Dịch trực tiếp các khung đã OCR cục bộ bằng Tesseract (hoặc tạo thủ công) mà **không cần model Vision** — tương thích hoàn toàn với các model dịch chữ thuần như Hy-MT2 Manga, Qwen2.5, Llama, Gemma.
   - **Dịch trang đang mở / Dịch cả lượt / Tiếp tục dịch chương / Ghép nghĩa kịch bản**: Hỗ trợ ngữ cảnh qua trang và **Bảng thuật ngữ** (`từ gốc = từ dịch`, kèm chỉ thị `@alias`/`@variant`/`@pos`/`@keep`/`@prefer`/`@forbid` và quan hệ `@broader`/`@narrower`/`@related`/`@conflict`). [Tài liệu Gemini](https://ai.google.dev/api/generate-content)
   - **Bộ nhớ dịch & dịch tăng dần**: mỗi cặp đã dịch được lưu kèm văn bản nguồn, cặp ngôn ngữ, phiên bản glossary, trang và kiểu khung; lần sau tra **khớp chính xác** rồi **khớp gần** (bỏ dấu tiếng Việt, ngưỡng 0.8). Cặp do người dùng duyệt được tự áp, cặp do máy dịch chỉ hiện gợi ý để chọn. **Tiếp tục dịch chương** dựa trên dấu vân tay đầu vào (`text + ngôn ngữ + glossary + kiểu khung`) nên chỉ gửi những khung đã cũ, bỏ qua trang đã xong và giữ nguyên kết quả đã đặt. Một khung đã dịch luôn được gửi lại bằng **dòng gốc** mà lần dịch trước đã ghi lại (không phải bản dịch đang hiển thị), kể cả khi nó cũ vì đổi thuật ngữ, đổi ghi chú hay ảnh trang; khung chỉ còn tên giữ chỗ (`Thoại 1`…) không bao giờ được gửi đi. Đổi thuật ngữ qua **biệt danh** (`@alias`) hay đổi chỉ thị `@keep`/`@forbid`/`@variant`/`@prefer` cũng làm cũ đúng những khung nhắc tới thuật ngữ đó.
 - **OCR trên máy (Desktop)**: Sau khi cài Tesseract cùng gói ngôn ngữ, dùng mục **OCR trên máy** để tiền xử lý (phóng lớn bilinear 1×–3×, giảm nhiễu, xoay 0/90/180/270°), chọn chế độ chữ dọc Nhật (`jpn_vert`), gom dòng gần nhau và kiểm tra/chỉnh sửa trong cửa sổ duyệt kết quả kèm ảnh cắt và độ tin cậy trước khi **Đặt lên trang**. Xem chi tiết cấu hình trong [native/README.md](native/README.md).
-- **Trợ lý AI · Agent Harness v3, AI Vision & Web Search**: Bấm nút **Trợ lý AI** trên thanh tiêu đề để mở khung chat agent đa bước (dùng chung cấu hình **Gemini** hoặc **Local/OpenAI LLM** ở cột trái):
+- **Trợ lý AI · Agent Harness v3, AI Vision & Web Search**: Bấm nút **Trợ lý AI** trên thanh tiêu đề để mở khung chat agent đa bước (dùng chung cấu hình **Gemini**, **Local/OpenAI LLM**, **Anthropic** hoặc **ChatGPT** ở cột trái):
   - **AI Vision (`inspect_page_image`)**: Cho phép AI Agent soi trực tiếp vùng ảnh trang truyện đa phương thức (Gemini `inlineData` & OpenAI `image_url`) để kiểm tra biểu cảm, SFX, ngữ cảnh tranh và tự động tỉa ảnh đính kèm cũ khi nén ngữ cảnh.
   - **Glossary & QA Linter 0-token (`lint_chapter_qa`)**: Rà tức thì toàn chương (không tốn token LLM) để phát hiện chữ chưa dịch, lệch từ điển thuật ngữ (alias/biến thể/dạng bị cấm/xung đột xưng hô), placeholder còn sót, lỗi dấu câu (hỗ trợ tự sửa `autoFixPunctuation`), đồng thời gắn trực tiếp vào bước rà trước khi xuất (**Export Preflight**).
   - **SSE Token & Reasoning Streaming**: Hiển thị câu trả lời và suy luận (`reasoning_content` / `thought`) theo thời gian thực ngay khi sinh ra cho cả Gemini và OpenAI-compat/DeepSeek-R1/Qwen. Nếu API tương thích OpenAI kết thúc mà chưa trả nội dung, suy luận hay lời gọi công cụ, trợ lý tự thử lại trong giới hạn số lần và ngân sách của lượt chat. Với DeepSeek Flash/V4, yêu cầu tiếp theo trong cùng lượt giữ nguyên phần suy luận của lời gọi công cụ.
