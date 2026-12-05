@@ -2,6 +2,8 @@
 
 Tài liệu này hướng dẫn chọn nhà cung cấp model cho **Dịch ảnh / khung thoại** và **Trợ lý AI (Agent)**, tự khai báo model của nhà cung cấp bên ngoài theo kiểu `opencode.json`, dùng khóa API Anthropic và đăng nhập bằng gói ChatGPT.
 
+Hướng dẫn này mô tả mã nguồn hiện tại. Bản phát hành v1.4.4 chưa hỗ trợ Anthropic, đăng nhập ChatGPT hoặc nhập cấu hình kiểu OpenCode.
+
 Mọi cấu hình nằm ở menu **AI → Cấu hình nhà cung cấp AI** (hoặc **Cài đặt → Nhà cung cấp AI & khóa API**). Dịch và Agent dùng chung một lựa chọn.
 
 ## 1. Bốn nguồn có sẵn

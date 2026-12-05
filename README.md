@@ -167,6 +167,8 @@ Bản này không cài mục menu và không tự cài thư viện hệ thống:
 
 Dịch tự động và Trợ lý AI cần một nhà cung cấp model. Mở menu **AI → Cấu hình nhà cung cấp AI** (hoặc mục **Nhà cung cấp AI & khóa API** trong Cài đặt). Bản Desktop lưu khóa API trong kho bảo mật của hệ điều hành; renderer không bao giờ đọc lại được khóa. Hướng dẫn chi tiết, kể cả thêm model riêng của nhà cung cấp bên ngoài và đăng nhập tài khoản: [docs/providers.md](docs/providers.md). Cách dùng Trợ lý AI: [docs/agent-guide.md](docs/agent-guide.md).
 
+Bản phát hành v1.4.4 chưa có Anthropic, đăng nhập ChatGPT hoặc nhập JSON kiểu OpenCode. Nếu dùng bản này, hãy chọn Gemini hoặc OpenAI-compatible / Local LLM.
+
 #### Bật OCR cục bộ (tùy chọn)
 
 Bản phát hành **không đóng gói Tesseract**; OCR offline cần cài riêng (Nixio tìm `tesseract` trong `PATH`, hoặc dùng biến môi trường `KHUNG_THOAI_TESSERACT` trỏ tới tệp thực thi):
