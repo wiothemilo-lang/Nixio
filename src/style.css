@@ -3766,6 +3766,23 @@ button.status-item:hover {
   font-size: var(--fs-xs);
 }
 
+.chat-controls { flex: 0 0 auto; min-width: 0; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--surface); }
+
+/* Wrap model controls before they shrink below a usable width. */
+.chat-model-bar { display: grid; gap: 6px; margin-bottom: 8px; }
+.chat-model-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.chat-model-row > select, .chat-model-row > input { min-height: 28px; font-size: var(--fs-sm); min-width: 0; }
+.chat-model-provider { flex: 1 1 140px; }
+.chat-model-name { flex: 1 1 160px; }
+.chat-model-effort { flex: 0 1 130px; }
+.chat-model-icon { min-height: 28px; min-width: 28px; padding: 2px 7px; font-size: var(--fs-sm); }
+.chat-model-row > input:focus-visible, .chat-model-row > select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.chat-profile-form { display: grid; gap: 4px; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface-hover); }
+.chat-profile-form h3 { margin: 0 0 2px; font-size: var(--fs-sm); }
+.chat-profile-form .field { margin: 0; font-size: var(--fs-sm); }
+.chat-profile-form .field > input { width: 100%; box-sizing: border-box; min-height: 28px; }
+.chat-profile-form .form-actions { margin-top: 4px; }
+
 /* Usage & Cost Accounting */
 .usage-models {
   display: flex;

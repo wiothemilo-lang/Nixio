@@ -1004,6 +1004,43 @@
       </div>
       <div id="chat-history-menu" class="agent-popover agent-history-menu" role="menu" aria-label="Hội thoại trước" data-i18n-aria-label="agent.history" hidden></div>
     </div>
+      <div class="chat-controls chat-model-bar" role="group" aria-label="Nhà cung cấp và model" data-i18n-aria-label="model.bar.label">
+        <div class="chat-model-row">
+          <label class="sr-only" for="chat-provider" data-i18n="model.provider.label">Nhà cung cấp</label>
+          <select id="chat-provider" class="chat-model-provider"></select>
+          <button type="button" id="chat-profile-add" class="button chat-model-icon" data-i18n-title="model.add" title="Thêm nhà cung cấp" aria-label="Thêm nhà cung cấp" data-i18n-aria-label="model.add">+</button>
+          <button type="button" id="chat-profile-edit" class="button chat-model-icon" data-i18n-title="model.edit" title="Sửa nhà cung cấp" aria-label="Sửa nhà cung cấp" data-i18n-aria-label="model.edit" hidden>✎</button>
+        </div>
+        <div class="chat-model-row">
+          <label class="sr-only" for="chat-model-gemini" data-i18n="model.name">Model</label>
+          <select id="chat-model-gemini" class="chat-model-name" hidden></select>
+          <label class="sr-only" for="chat-model-llm" data-i18n="model.name">Model</label>
+          <input id="chat-model-llm" class="chat-model-name" type="text" autocomplete="off" spellcheck="false" data-i18n-placeholder="model.llm.placeholder" placeholder="Tên model, ví dụ qwen2.5:7b">
+          <label class="sr-only" for="chat-effort" data-i18n="model.effort.label">Mức suy luận</label>
+          <select id="chat-effort" class="chat-model-effort" data-i18n-title="model.effort.title" title="Mức suy luận (effort) cho lượt chat tiếp theo"></select>
+        </div>
+        <form id="chat-profile-form" class="chat-profile-form" hidden>
+          <h3 id="chat-profile-title" data-i18n="model.profile.titleNew">Nhà cung cấp mới</h3>
+          <label class="field" for="chat-profile-name"><span data-i18n="model.profile.name">Tên</span>
+            <input id="chat-profile-name" type="text" maxlength="48" required autocomplete="off">
+          </label>
+          <label class="field" for="chat-profile-url"><span>Base URL</span>
+            <input id="chat-profile-url" type="url" required spellcheck="false" autocomplete="off" placeholder="http://localhost:11434/v1">
+          </label>
+          <label class="field" for="chat-profile-model"><span data-i18n="model.name">Model</span>
+            <input id="chat-profile-model" type="text" maxlength="128" required autocomplete="off" spellcheck="false">
+          </label>
+          <label class="field" for="chat-profile-key"><span data-i18n="model.profile.key">Khóa API</span>
+            <input id="chat-profile-key" type="password" autocomplete="off" spellcheck="false" data-i18n-placeholder="model.profile.keyHint" placeholder="Để trống nếu server không cần khóa">
+          </label>
+          <p id="chat-profile-error" class="credential-status" role="alert" data-error="true" hidden></p>
+          <div class="form-actions">
+            <button type="submit" id="chat-profile-save" class="button primary" data-i18n="model.profile.save">Lưu</button>
+            <button type="button" id="chat-profile-delete" class="button danger" data-i18n="model.profile.delete" hidden>Xóa</button>
+            <button type="button" id="chat-profile-cancel" class="button" data-i18n="model.profile.cancel">Hủy</button>
+          </div>
+        </form>
+      </div>
     <div class="chat-log">
       <div id="chat-empty" class="agent-empty">
         <p class="agent-empty-title" data-i18n="agent.empty.title">Hỏi, sửa hoặc giao việc cho Agent</p>
@@ -1454,23 +1491,6 @@
                 <select id="chatgpt-model"></select>
               </label>
               <p id="chatgpt-usage" class="field-hint" hidden><span data-i18n="providers.chatgpt.usingPlan">Đang dùng gói ChatGPT</span> · <button type="button" id="chatgpt-manage-usage" class="link-button" data-i18n="providers.chatgpt.manageUsage">Quản lý mức dùng</button></p>
-            </div>
-          </div>
-          <div class="settings-group">
-            <h3 class="settings-group-title" data-i18n="settings.group.model">Model &amp; suy luận</h3>
-            <div class="settings-item" data-settings-item>
-              <div class="settings-item-head">
-                <span class="settings-item-label" data-i18n="settings.effort">Mức suy luận AI</span>
-                <span class="settings-item-hint muted" data-i18n="settings.effort.help">Áp dụng cho lượt chat tiếp theo trên model có hỗ trợ. Mức cao có thể tốn thêm token.</span>
-              </div>
-              <div class="settings-item-control">
-                <select id="chat-effort">
-                  <option value="" data-i18n="settings.effort.default">Theo model</option>
-                  <option value="low" data-i18n="settings.effort.low">Thấp</option>
-                  <option value="medium" data-i18n="settings.effort.medium">Vừa</option>
-                  <option value="high" data-i18n="settings.effort.high">Cao</option>
-                </select>
-              </div>
             </div>
           </div>
           <details class="view-section settings-catalogue" data-settings-item>
