@@ -17,7 +17,7 @@ Trên bản **Desktop**, khóa API và token đăng nhập được mã hóa b�
 
 ## 2. Thêm model riêng (kiểu OpenCode)
 
-Chọn nguồn **OpenAI-compatible / Local LLM**, mở mục **Nhà cung cấp & model riêng (JSON kiểu OpenCode)**, dán cấu hình rồi bấm **Áp dụng cấu hình**. Nút **Chèn ví dụ** điền sẵn một mẫu.
+Trong **Cài đặt → AI → Model & nhà cung cấp tùy chỉnh**, dán JSON kiểu OpenCode vào ô cấu hình rồi bấm **Lưu cấu hình**, hoặc dùng **Nhập JSON**. Nixio chuyển dữ liệu sang định dạng danh mục của ứng dụng và thay thế danh mục hiện tại; dùng **Xuất JSON** trước nếu muốn giữ bản cũ.
 
 Định dạng là tập con của khối `provider` trong [`opencode.json`](https://opencode.ai/docs/providers/), nên có thể dán lại khối bạn đang dùng với OpenCode:
 
@@ -44,17 +44,17 @@ Chọn nguồn **OpenAI-compatible / Local LLM**, mở mục **Nhà cung cấp &
 }
 ```
 
-Sau khi áp dụng, các model xuất hiện trong ô **Cấu hình nhanh** ở nhóm **Cấu hình của bạn** dưới dạng `Tên nhà cung cấp · Tên model`. Chọn một model sẽ điền **Base URL** và **Tên Model**; nếu có trường `model` ở cấp gốc, model đó được chọn ngay khi áp dụng.
+Sau khi lưu, chọn nhà cung cấp và model trong danh mục rồi bấm **Áp dụng cho Dịch & Trợ lý AI** để điền **Base URL** và **Tên Model**. Nếu có trường `model` ở cấp gốc, danh mục điền sẵn lựa chọn đó khi lưu; kết nối đang dùng chỉ đổi sau khi bạn bấm áp dụng.
 
 ### Các trường được đọc
 
 | Trường | Bắt buộc | Quy tắc |
 |---|---|---|
-| `provider.<id>` | có | `<id>` gồm chữ thường, số, `-`, `_`, tối đa 32 ký tự; tối đa **24** nhà cung cấp |
+| `provider.<id>` | có | `<id>` gồm chữ thường, số, `-`, `_`, tối đa 32 ký tự; tối đa **16** nhà cung cấp |
 | `npm` | không | Chỉ `@ai-sdk/openai-compatible` hoặc `@ai-sdk/openai` (API kiểu Chat Completions). Với Claude hãy dùng nguồn **Anthropic API** |
-| `name` | không | Tên hiển thị, tối đa 80 ký tự; mặc định là `<id>` |
+| `name` | không | Tên hiển thị, tối đa 48 ký tự; mặc định là `<id>` |
 | `options.baseURL` | có | HTTPS, hoặc HTTP chỉ với `localhost` / `127.0.0.1` / `[::1]`; không kèm query, fragment hay user:pass. Nixio gọi `<baseURL>/chat/completions` |
-| `models.<model-id>` | có (≥ 1) | Model ID gửi nguyên văn tới nhà cung cấp, 1–128 ký tự; tối đa **64** model mỗi nhà cung cấp |
+| `models.<model-id>` | có (≥ 1) | Model ID gửi nguyên văn tới nhà cung cấp, 1–128 ký tự; tối đa **40** model mỗi nhà cung cấp |
 | `models.<model-id>.name` | không | Tên hiển thị |
 | `model` | không | `"<provider-id>/<model-id>"`, phải khớp một model đã khai báo |
 
@@ -64,7 +64,7 @@ Các trường khác của OpenCode (`limit`, `modalities`, `$schema`…) đư�
 
 Cấu hình được lưu dạng văn bản thường trong bộ nhớ cục bộ của ứng dụng, nên Nixio **từ chối** mọi cấu hình có trường trông như bí mật ở bất kỳ cấp nào: `apiKey`, `api_key`, `key`, `token`, `secret`, `password`, `authorization`, `headers`. Cú pháp `{env:...}` của OpenCode cũng bị từ chối. Thông báo lỗi chỉ nêu đường dẫn trường, không lặp lại giá trị.
 
-Để thêm khóa: chọn model trong **Cấu hình nhanh**, nhập khóa ở ô **API Key**, bấm **Lưu khóa**. Khóa gắn với đúng Base URL đó; đổi sang Base URL khác thì khóa cũ không được gửi đi.
+Để thêm khóa: áp dụng model từ danh mục, nhập khóa ở ô **API Key**, bấm **Lưu khóa**. Khóa gắn với đúng Base URL đó; đổi sang Base URL khác thì khóa cũ không được gửi đi.
 
 ### Mẹo cho nhà cung cấp phổ biến
 
@@ -133,7 +133,7 @@ Giới hạn hiện tại (bản xem trước của OpenAI):
 |---|---|
 | Registry provider, bước gọi Agent, hoàn tất văn bản cho dịch | `src/provider-registry.js` |
 | Chuyển đổi luồng hội thoại sang Anthropic Messages / Responses và giải mã stream | `src/provider-formats.js` |
-| Cấu hình JSON kiểu OpenCode | `src/custom-providers.js`, `src/controllers/ai-providers.js` |
+| Cấu hình JSON kiểu OpenCode | `src/custom-providers.js`, `src/model-config.js`, `src/controllers/settings-models.js` |
 | Đăng nhập ChatGPT (OAuth, JWKS, refresh, thu hồi, danh sách model) | `desktop/chatgpt-auth.cjs` |
 | Transport ở main (đích cố định, header, redact) | `desktop/provider-transport.cjs` |
 | Kênh IPC | `chatgpt-status`, `chatgpt-sign-in`, `chatgpt-cancel`, `chatgpt-sign-out`, `chatgpt-models` (chỉ trả trạng thái và tên model) |

@@ -60,6 +60,13 @@ export function setupSettingsModels({
     setStatus(t(ERROR_KEYS[code] ?? ERROR_KEYS.storage), true)
   }
 
+  function failParse({ error, detail }) {
+    if (error === "opencode") {
+      return setStatus(t("providers.config.error." + detail.code, { path: detail.path }), true)
+    }
+    fail(error)
+  }
+
   function provider() {
     return modelConfigProvider(config, providerSelect.value)
   }
@@ -174,17 +181,24 @@ export function setupSettingsModels({
 
   async function save() {
     const parsed = parseModelConfig(jsonArea.value)
-    if (!parsed.ok) return fail(parsed.error)
-    jsonArea.value = serializeModelConfig(parsed.config)
+    if (!parsed.ok) return failParse(parsed)
+    const text = serializeModelConfig(parsed.config)
+    if (!(await store(text))) return
+    jsonArea.value = text
     config = parsed.config
-    if (!(await store(jsonArea.value))) return
     mirror()
     render()
+    if (parsed.preferredProvider) {
+      providerSelect.value = parsed.preferredProvider
+      modelInput.value = provider()?.defaultModel ?? ""
+      fillModels()
+    }
     setStatus(t("settings.model.notice.saved"))
     status(t("settings.model.notice.saved"))
   }
 
-  async function load() {    let text = null
+  async function load() {
+    let text = null
     if (desktop?.configRead) {
       try {
         const answer = await desktop.configRead()
@@ -205,14 +219,16 @@ export function setupSettingsModels({
     if (text) {
       const parsed = parseModelConfig(text)
       if (parsed.ok) config = parsed.config
-      else fail(parsed.error)
+      else failParse(parsed)
     }
     render()
   }
 
   function exportFile() {
     try {
-      const blob = new Blob([jsonArea.value], { type: "application/json" })
+      const parsed = parseModelConfig(jsonArea.value)
+      if (!parsed.ok) return failParse(parsed)
+      const blob = new Blob([serializeModelConfig(parsed.config)], { type: "application/json" })
       const url = URL.createObjectURL(blob)
       const anchor = doc.createElement("a")
       anchor.href = url

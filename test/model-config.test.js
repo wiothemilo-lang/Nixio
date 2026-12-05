@@ -108,3 +108,15 @@ test("an empty document is still a document", () => {
   assert.deepEqual(serializeModelConfig(empty), '{\n  "version": 1,\n  "providers": []\n}\n')
   assert.equal(sanitizeModelConfig("nonsense").providers.length, 0)
 })
+
+test("OpenCode JSON is imported into the existing catalogue without carrying extra fields", () => {
+  const parsed = parseModelConfig(JSON.stringify({
+    provider: { local: { npm: "@ai-sdk/openai-compatible", options: { baseURL: "http://localhost:11434/v1" }, models: { a: {}, "vendor/b": {} } } },
+    model: "local/vendor/b",
+  }))
+  assert.equal(parsed.ok, true)
+  assert.equal(parsed.preferredProvider, "local")
+  assert.equal(parsed.config.providers[0].defaultModel, "vendor/b")
+  assert.deepEqual(modelsForEndpoint(parsed.config, "http://localhost:11434/v1"), ["a", "vendor/b"])
+  assert.doesNotMatch(serializeModelConfig(parsed.config), /"npm"|"options"/)
+})

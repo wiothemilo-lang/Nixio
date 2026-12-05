@@ -13,19 +13,17 @@
 //   }
 //
 // Every entry runs through the existing OpenAI-compatible transport, so a key stays bound to the
-// entry's base URL in the OS vault. The config itself is not secret and lives in localStorage; any
-// field that looks like a credential is refused instead of stored.
+// entry's base URL in the OS vault. Credential fields are refused before catalogue import.
 
 import { canonicalCredentialEndpoint } from "./credential-settings.js"
 
-export const PROVIDER_CONFIG_STORAGE_KEY = "khung-thoai-provider-config"
-export const customProviderLimit = 24
-export const customModelLimit = 64
+export const customProviderLimit = 16
+export const customModelLimit = 40
 export const providerConfigMaxChars = 64 * 1024
 
 const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/
 const MODEL_ID_MAX = 128
-const NAME_MAX = 80
+const NAME_MAX = 48
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/
 // OpenCode's adapters that speak the OpenAI chat-completions wire format.
 const SUPPORTED_NPM = new Set(["@ai-sdk/openai-compatible", "@ai-sdk/openai"])
@@ -143,26 +141,4 @@ export function parseProviderConfig(source) {
   }
   if (errors.length) return { ok: false, errors }
   return { ok: true, providers: Object.freeze(providers), models: Object.freeze(models), defaultModel }
-}
-
-export function loadProviderConfigText(storage = globalThis.localStorage) {
-  try {
-    const text = storage?.getItem(PROVIDER_CONFIG_STORAGE_KEY)
-    return typeof text === "string" ? text : ""
-  } catch {
-    return ""
-  }
-}
-
-// Only a config that parses cleanly is persisted, so storage never holds a refused credential.
-export function saveProviderConfigText(text, storage = globalThis.localStorage) {
-  const parsed = parseProviderConfig(text)
-  if (!parsed.ok) return parsed
-  try {
-    if (String(text).trim()) storage?.setItem(PROVIDER_CONFIG_STORAGE_KEY, String(text))
-    else storage?.removeItem(PROVIDER_CONFIG_STORAGE_KEY)
-  } catch {
-    // Private browsing: the config still applies for this session.
-  }
-  return parsed
 }

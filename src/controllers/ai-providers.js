@@ -1,36 +1,5 @@
-// Settings wiring for the AI providers that are not a plain key + Base URL pair: Sign in with ChatGPT
-// (desktop only, tokens stay in main) and the user's own OpenCode-style provider config.
-
-import {
-  PROVIDER_CONFIG_CODES,
-  loadProviderConfigText,
-  parseProviderConfig,
-  saveProviderConfigText,
-} from "../custom-providers.js"
+// Sign in with ChatGPT is desktop only; tokens stay in main.
 import { CHATGPT_USAGE_URL } from "../provider-registry.js"
-
-export const CUSTOM_PRESET_PREFIX = "custom:"
-
-export const PROVIDER_CONFIG_EXAMPLE = JSON.stringify({
-  provider: {
-    openrouter: {
-      npm: "@ai-sdk/openai-compatible",
-      name: "OpenRouter",
-      options: { baseURL: "https://openrouter.ai/api/v1" },
-      models: {
-        "deepseek/deepseek-v4.1-flash": { name: "DeepSeek V4.1 Flash" },
-        "moonshotai/kimi-k3": { name: "Kimi K3" },
-      },
-    },
-    ollama: {
-      npm: "@ai-sdk/openai-compatible",
-      name: "Ollama",
-      options: { baseURL: "http://localhost:11434/v1" },
-      models: { "qwen2.5:7b": { name: "Qwen 2.5 7B" } },
-    },
-  },
-  model: "openrouter/deepseek/deepseek-v4.1-flash",
-}, null, 2)
 
 const knownChatGptCodes = new Set([
   "CHATGPT_NOT_SIGNED_IN",
@@ -54,9 +23,8 @@ function chatGptApi(desktop) {
     : null
 }
 
-export function setupAiProviders({ byId, t, onChange, desktop = globalThis.khungThoaiDesktop, storage = globalThis.localStorage }) {
+export function setupAiProviders({ byId, t, onChange, desktop = globalThis.khungThoaiDesktop }) {
   const api = chatGptApi(desktop)
-  let customModels = []
 
   // --- Sign in with ChatGPT ----------------------------------------------------------------------
 
@@ -155,63 +123,5 @@ export function setupAiProviders({ byId, t, onChange, desktop = globalThis.khung
     else globalThis.open?.(CHATGPT_USAGE_URL, "_blank", "noopener")
   }
 
-  // --- OpenCode-style provider config --------------------------------------------------------------
-
-  function configErrorText(errors) {
-    const first = errors[0]
-    const known = Object.values(PROVIDER_CONFIG_CODES).includes(first?.code)
-    return t(known ? "providers.config.error." + first.code : "providers.config.error.shape", { path: first?.path ?? "$" })
-  }
-
-  function renderCustomPresets() {
-    const select = byId("llm-preset")
-    select.querySelector("optgroup[data-custom]")?.remove()
-    if (!customModels.length) return
-    const group = document.createElement("optgroup")
-    group.dataset.custom = "true"
-    group.label = t("providers.config.group")
-    for (const model of customModels) {
-      const option = document.createElement("option")
-      option.value = CUSTOM_PRESET_PREFIX + model.ref
-      option.textContent = model.providerName + " · " + model.modelName
-      group.append(option)
-    }
-    select.append(group)
-  }
-
-  function applyConfig(text, { persist }) {
-    const parsed = persist ? saveProviderConfigText(text, storage) : parseProviderConfig(text)
-    const status = byId("provider-config-status")
-    if (!parsed.ok) {
-      status.textContent = configErrorText(parsed.errors)
-      status.dataset.error = "true"
-      return null
-    }
-    customModels = [...parsed.models]
-    renderCustomPresets()
-    status.textContent = t("providers.config.applied", { providers: parsed.providers.length, models: parsed.models.length })
-    status.dataset.error = "false"
-    return parsed
-  }
-
-  byId("provider-config").value = loadProviderConfigText(storage)
-  applyConfig(byId("provider-config").value, { persist: false })
-  if (!byId("provider-config").value) byId("provider-config-status").textContent = ""
-
-  byId("provider-config-example").onclick = () => {
-    byId("provider-config").value = PROVIDER_CONFIG_EXAMPLE
-  }
-
-  return {
-    refreshChatGpt,
-    // Called by the settings controller when the user applies the JSON; returns the default model.
-    applyProviderConfig() {
-      return applyConfig(byId("provider-config").value, { persist: true })?.defaultModel ?? null
-    },
-    customModel(presetValue) {
-      if (typeof presetValue !== "string" || !presetValue.startsWith(CUSTOM_PRESET_PREFIX)) return null
-      const ref = presetValue.slice(CUSTOM_PRESET_PREFIX.length)
-      return customModels.find((model) => model.ref === ref) ?? null
-    },
-  }
+  return { refreshChatGpt }
 }

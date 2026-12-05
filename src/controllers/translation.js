@@ -261,20 +261,6 @@ export function setupTranslation({
     saveStoredLlmConfig()
     onSettingsChange?.()
   }
-  function useCustomModel(model) {
-    byId("llm-base-url").value = model.baseUrl
-    byId("llm-model").value = model.modelId
-    bindCredentialScope()
-    saveStoredLlmConfig()
-    onSettingsChange?.()
-  }
-  byId("provider-config-apply").onclick = () => {
-    const model = aiProviders.applyProviderConfig()
-    if (model) {
-      byId("llm-preset").value = "custom:" + model.ref
-      useCustomModel(model)
-    }
-  }
   for (const id of ["anthropic-model", "chatgpt-model"]) {
     byId(id).onchange = () => {
       saveStoredLlmConfig()
@@ -282,8 +268,6 @@ export function setupTranslation({
     }
   }
   byId("llm-preset").onchange = () => {
-    const custom = aiProviders.customModel(byId("llm-preset").value)
-    if (custom) return useCustomModel(custom)
     const preset = llmPresets[byId("llm-preset").value]
     if (!preset) return
     byId("llm-base-url").value = preset.baseUrl
