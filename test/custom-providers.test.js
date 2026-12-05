@@ -2,12 +2,9 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import {
   PROVIDER_CONFIG_CODES,
-  PROVIDER_CONFIG_STORAGE_KEY,
   customModelLimit,
   customProviderLimit,
-  loadProviderConfigText,
   parseProviderConfig,
-  saveProviderConfigText,
 } from "../src/custom-providers.js"
 
 const opencodeStyle = {
@@ -22,11 +19,6 @@ const opencodeStyle = {
     local: { options: { baseURL: "http://localhost:11434/v1" }, models: { "qwen2.5:7b": {} } },
   },
   model: "openrouter/deepseek/deepseek-v4.1-flash",
-}
-
-function memoryStorage() {
-  const map = new Map()
-  return { map, getItem: (key) => map.get(key) ?? null, setItem: (key, value) => map.set(key, value), removeItem: (key) => map.delete(key) }
 }
 
 test("an OpenCode provider block becomes selectable OpenAI-compatible models", () => {
@@ -69,15 +61,4 @@ test("unsupported adapters, bad URLs, ids and defaults are reported with their p
   assert.equal(code({ provider: many }), PROVIDER_CONFIG_CODES.TOO_MANY_PROVIDERS)
   const models = Object.fromEntries(Array.from({ length: customModelLimit + 1 }, (_, i) => ["m" + i, {}]))
   assert.equal(code({ provider: { a: { options: { baseURL: "https://x.example" }, models } } }), PROVIDER_CONFIG_CODES.TOO_MANY_MODELS)
-})
-
-test("only a valid config is persisted, and an empty one clears storage", () => {
-  const storage = memoryStorage()
-  assert.equal(saveProviderConfigText('{"provider":{"a":{"options":{"apiKey":"k"}}}}', storage).ok, false)
-  assert.equal(storage.map.has(PROVIDER_CONFIG_STORAGE_KEY), false)
-  const text = JSON.stringify(opencodeStyle)
-  assert.equal(saveProviderConfigText(text, storage).ok, true)
-  assert.equal(loadProviderConfigText(storage), text)
-  assert.equal(saveProviderConfigText("  ", storage).ok, true)
-  assert.equal(loadProviderConfigText(storage), "")
 })

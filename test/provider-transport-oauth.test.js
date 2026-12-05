@@ -128,3 +128,17 @@ test("a missing or plan-less ChatGPT session becomes a fixed provider code", asy
   assert.equal(result.code, PROVIDER_CODES.SIGN_IN)
   assert.equal(expired.calls.length, 0)
 })
+
+test("ChatGPT admission failures expose a known reason but never the authenticated body", async () => {
+  const { instance } = harness({
+    chatgpt: { accessToken: async () => ACCESS_TOKEN },
+    answer: () => ({
+      status: 403,
+      chunks: [JSON.stringify({ error: { code: "subscription_sharing_user_not_eligible", message: ACCESS_TOKEN } })],
+    }),
+  })
+  const result = await instance.stream("w1", chatGptRequest())
+  assert.equal(result.status, 403)
+  assert.equal(result.providerReason, "subscription_sharing_user_not_eligible")
+  assert.equal(JSON.stringify(result).includes(ACCESS_TOKEN), false)
+})

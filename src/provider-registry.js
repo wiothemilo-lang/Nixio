@@ -864,6 +864,14 @@ export function chatGptFailureError(failure) {
   return err
 }
 
+function chatGptStatusError(response) {
+  const reason = response.headers.get("x-nixio-provider-reason")
+    ?? (response.status === 429 ? "subscription_sharing_usage_limit_exceeded" : null)
+  return reason
+    ? Object.assign(chatGptFailureError({ code: reason }), { status: response.status })
+    : providerStatusError("ChatGPT", response, "Kiểm tra đăng nhập ChatGPT và model đã chọn.")
+}
+
 async function callChatGptStep({ settings, thread, toolDefs, signal, onDelta }) {
   const model = chatGptModel(settings)
   if (!model) throw new Error("Hãy chọn model ChatGPT ở mục Nhà cung cấp AI.")
@@ -878,10 +886,7 @@ async function callChatGptStep({ settings, thread, toolDefs, signal, onDelta }) 
   }
   // The plan route only streams, so a non-streaming harness call still consumes the stream here.
   const response = await callProvider({ provider: "chatgpt", payload: body, stream: true, signal, timeoutMs: 600000 })
-  if (!response.ok) {
-    if (response.status === 429) throw Object.assign(chatGptFailureError({ code: "subscription_sharing_usage_limit_exceeded" }), { status: 429 })
-    throw providerStatusError("ChatGPT", response, "Kiểm tra đăng nhập ChatGPT và model đã chọn.")
-  }
+  if (!response.ok) throw chatGptStatusError(response)
   const decoded = await readJsonEvents(response.body, createResponsesStreamDecoder(onDelta))
   if (decoded.failure) throw chatGptFailureError(decoded.failure)
   if (!decoded.completed) throw Object.assign(new Error("Luồng trả lời ChatGPT bị ngắt trước khi hoàn tất."), { status: 503 })
@@ -987,10 +992,7 @@ export async function completeProviderText({ settings, messages, signal, maxToke
       signal,
       timeoutMs: 600000,
     })
-    if (!response.ok) {
-      if (response.status === 429) throw Object.assign(chatGptFailureError({ code: "subscription_sharing_usage_limit_exceeded" }), { status: 429 })
-      throw providerStatusError("ChatGPT", response, "Kiểm tra đăng nhập ChatGPT và model đã chọn.")
-    }
+    if (!response.ok) throw chatGptStatusError(response)
     const decoded = await readJsonEvents(response.body, createResponsesStreamDecoder())
     if (decoded.failure?.code === "incomplete:max_output_tokens") return { model, text: decoded.text, usage: decoded.usage, truncated: true }
     if (decoded.failure) throw chatGptFailureError(decoded.failure)

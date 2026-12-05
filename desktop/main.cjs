@@ -181,7 +181,11 @@ function startApplication() {
   handle(CHATGPT_CHANNELS.status, () => chatgpt.status(), sanitizeChatGptError)
   handle(CHATGPT_CHANNELS.signIn, () => chatgpt.signIn(), sanitizeChatGptError)
   handle(CHATGPT_CHANNELS.cancel, () => chatgpt.cancel(), sanitizeChatGptError)
-  handle(CHATGPT_CHANNELS.signOut, () => chatgpt.signOut(), sanitizeChatGptError)
+  handle(CHATGPT_CHANNELS.signOut, () => {
+    const result = chatgpt.signOut()
+    providerTransport.cancelProvider("chatgpt")
+    return result
+  }, sanitizeChatGptError)
   handle(CHATGPT_CHANNELS.models, () => chatgpt.models(), sanitizeChatGptError)
   const provider = (channel, action) => ipcMain.handle(channel, providerChannel(trusted, action, sanitizeProviderError))
   provider(PROVIDER_CHANNELS.request, (senderKey, request) => providerTransport.execute(senderKey, request))

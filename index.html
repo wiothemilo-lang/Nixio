@@ -1423,23 +1423,6 @@
                 <p id="llm-key-status" class="credential-status" role="status" aria-live="polite"></p>
               </div>
             </div>
-          </div>
-          <div class="settings-group">
-            <h3 class="settings-group-title" data-i18n="settings.group.model">Model &amp; suy luận</h3>
-            <div class="settings-item" data-settings-item>
-              <div class="settings-item-head">
-                <span class="settings-item-label" data-i18n="settings.effort">Mức suy luận AI</span>
-                <span class="settings-item-hint muted" data-i18n="settings.effort.help">Áp dụng cho lượt chat tiếp theo trên model có hỗ trợ. Mức cao có thể tốn thêm token.</span>
-              </div>
-              <div class="settings-item-control">
-                <select id="chat-effort">
-                  <option value="" data-i18n="settings.effort.default">Theo model</option>
-                  <option value="low" data-i18n="settings.effort.low">Thấp</option>
-                  <option value="medium" data-i18n="settings.effort.medium">Vừa</option>
-                  <option value="high" data-i18n="settings.effort.high">Cao</option>
-                </select>
-              </div>
-            </div>
             <div id="anthropic-fields" class="settings-subgroup" hidden>
               <p class="field-hint" data-i18n="providers.anthropic.hint">Dùng khóa API tạo ở Anthropic Console (tính phí theo API). Anthropic không cho ứng dụng bên thứ ba đăng nhập bằng tài khoản Claude Free/Pro/Max.</p>
               <label class="field" for="anthropic-key"><span data-i18n="providers.anthropic.key">Khóa API Anthropic</span>
@@ -1471,6 +1454,23 @@
                 <select id="chatgpt-model"></select>
               </label>
               <p id="chatgpt-usage" class="field-hint" hidden><span data-i18n="providers.chatgpt.usingPlan">Đang dùng gói ChatGPT</span> · <button type="button" id="chatgpt-manage-usage" class="link-button" data-i18n="providers.chatgpt.manageUsage">Quản lý mức dùng</button></p>
+            </div>
+          </div>
+          <div class="settings-group">
+            <h3 class="settings-group-title" data-i18n="settings.group.model">Model &amp; suy luận</h3>
+            <div class="settings-item" data-settings-item>
+              <div class="settings-item-head">
+                <span class="settings-item-label" data-i18n="settings.effort">Mức suy luận AI</span>
+                <span class="settings-item-hint muted" data-i18n="settings.effort.help">Áp dụng cho lượt chat tiếp theo trên model có hỗ trợ. Mức cao có thể tốn thêm token.</span>
+              </div>
+              <div class="settings-item-control">
+                <select id="chat-effort">
+                  <option value="" data-i18n="settings.effort.default">Theo model</option>
+                  <option value="low" data-i18n="settings.effort.low">Thấp</option>
+                  <option value="medium" data-i18n="settings.effort.medium">Vừa</option>
+                  <option value="high" data-i18n="settings.effort.high">Cao</option>
+                </select>
+              </div>
             </div>
           </div>
           <details class="view-section settings-catalogue" data-settings-item>

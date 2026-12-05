@@ -42,7 +42,7 @@ function jsonResponse(status, body) {
 }
 
 // A fake OpenAI: discovery, JWKS, token endpoint (code + refresh), revocation and model list.
-function fakeOpenAi({ scope = SCOPES, refreshError = null, idClaims = {}, revokeStatus = 200 } = {}) {
+function fakeOpenAi({ scope = SCOPES, refreshError = null, refreshScope = scope, idClaims = {}, revokeStatus = 200 } = {}) {
   const calls = []
   let nonce = null
   const fetch = async (url, init = {}) => {
@@ -65,7 +65,7 @@ function fakeOpenAi({ scope = SCOPES, refreshError = null, idClaims = {}, revoke
     }
     if (url === TOKEN_URL && body.grant_type === "refresh_token") {
       if (refreshError) return jsonResponse(400, { error: refreshError })
-      return jsonResponse(200, { access_token: "access-2", refresh_token: "refresh-2", expires_in: 3600, scope })
+      return jsonResponse(200, { access_token: "access-2", refresh_token: "refresh-2", expires_in: 3600, scope: refreshScope })
     }
     if (url === "https://api.openai.com/v1/models") {
       return jsonResponse(200, { models: [
@@ -246,8 +246,14 @@ test("sign-out revokes the refresh token and clears the session, reporting an un
   assert.equal(result.signedIn, false)
   const revoke = openai.calls.find((call) => call.url.endsWith("/oauth/revoke"))
   assert.deepEqual(revoke.body, { token: "refresh-1", token_type_hint: "refresh_token", client_id: CLIENT_ID })
-  assert.equal(store.map.has("chatgpt-session"), false)
+  const retained = JSON.parse(store.map.get("chatgpt-session"))
+  assert.equal(retained.client_id, CLIENT_ID)
+  for (const key of ["access_token", "refresh_token", "id_token"]) assert.equal(Object.hasOwn(retained, key), false)
   assert.ok(store.map.has("chatgpt-host"), "the host ID outlives a sign-out")
+  await instance.signIn()
+  const exchanges = openai.calls.filter((call) => call.body?.grant_type === "authorization_code")
+  assert.equal(exchanges.length, 2)
+  assert.equal(exchanges[1].body.client_id, CLIENT_ID)
 
   const flaky = fakeOpenAi({ revokeStatus: 503 })
   const store2 = memoryStore()
@@ -255,7 +261,7 @@ test("sign-out revokes the refresh token and clears the session, reporting an un
   await second.signIn()
   assert.equal((await second.signOut()).revoked, false)
   assert.equal(flaky.calls.filter((call) => call.url.endsWith("/oauth/revoke")).length, 3)
-  assert.equal(store2.map.has("chatgpt-session"), false)
+  assert.equal(JSON.parse(store2.map.get("chatgpt-session")).refresh_token, undefined)
 })
 
 test("the model list keeps listed, well-formed slugs only", async () => {
@@ -281,4 +287,45 @@ test("a second sign-in while one is pending is refused, and cancel ends the wait
 test("errors reaching the renderer are fixed codes", () => {
   assert.equal(sanitizeChatGptError(new Error("token=secret at /home/user")), CHATGPT_CODES.FAILED)
   assert.equal(sanitizeChatGptError(Object.assign(new Error("x"), { code: "CHATGPT_DENIED" })), CHATGPT_CODES.FAILED)
+})
+
+test("refresh cannot lend a token after ChatGPT plan scope was removed", async () => {
+  const openai = fakeOpenAi({ refreshScope: "openid profile email offline_access resource.invoke" })
+  let now = NOW
+  const instance = auth(openai, memoryStore(), browser(openai), { now: () => now })
+  await instance.signIn()
+  now += 2 * 3600 * 1000
+  await assert.rejects(instance.models(), { code: CHATGPT_CODES.PLAN_DISABLED })
+  assert.equal(openai.calls.some((call) => call.url.endsWith("/v1/models")), false)
+  assert.equal((await instance.status()).planUsage, false)
+})
+
+test("sign-out blocks new requests and revokes the token rotated by a pending refresh", async () => {
+  const openai = fakeOpenAi()
+  const store = memoryStore()
+  let now = NOW
+  let releaseRefresh, announceRefresh
+  const blocked = new Promise((resolve) => { releaseRefresh = resolve })
+  const started = new Promise((resolve) => { announceRefresh = resolve })
+  const instance = auth(openai, store, browser(openai), {
+    now: () => now,
+    async fetch(url, init) {
+      if (new URLSearchParams(init?.body).get("grant_type") === "refresh_token") {
+        announceRefresh()
+        await blocked
+      }
+      return openai.fetch(url, init)
+    },
+  })
+  await instance.signIn()
+  now += 2 * 3600 * 1000
+  const access = assert.rejects(instance.accessToken(), { code: CHATGPT_CODES.NOT_SIGNED_IN })
+  await started
+  const signOut = instance.signOut()
+  await assert.rejects(instance.accessToken(), { code: CHATGPT_CODES.NOT_SIGNED_IN })
+  releaseRefresh()
+  await access
+  assert.equal((await signOut).revoked, true)
+  assert.equal(openai.calls.find((call) => call.url.endsWith("/oauth/revoke")).body.token, "refresh-2")
+  assert.equal(JSON.parse(store.map.get("chatgpt-session")).refresh_token, undefined)
 })

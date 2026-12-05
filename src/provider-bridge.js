@@ -216,6 +216,7 @@ function statusResponse(failure) {
   if (Number.isInteger(failure.retryAfterMs) && failure.retryAfterMs >= 0) {
     headers.set("retry-after", String(Math.max(0, Math.ceil(failure.retryAfterMs / 1000))))
   }
+  if (typeof failure.providerReason === "string") headers.set("x-nixio-provider-reason", failure.providerReason)
   return new Response(bodyAllowed(status) ? "" : null, { status, headers })
 }
 

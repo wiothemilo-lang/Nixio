@@ -189,6 +189,8 @@ class ChatGptAuth {
     this.retryDelayMs = retryDelayMs
     this.pending = null
     this.refreshing = null
+    this.signingOut = null
+    this.sessionRevision = 0
     this.discovery = null
     this.jwks = null
   }
@@ -212,11 +214,12 @@ class ChatGptAuth {
   }
 
   async signIn() {
-    if (this.pending) throw authError(CHATGPT_CODES.BUSY)
+    if (this.pending || this.signingOut || this.refreshing) throw authError(CHATGPT_CODES.BUSY)
     const controller = new AbortController()
-    this.pending = { controller }
+    const result = this.runSignIn(controller.signal)
+    this.pending = { controller, result }
     try {
-      const status = await this.runSignIn(controller.signal)
+      const status = await result
       return { ...status, pending: false }
     } finally {
       this.pending = null
@@ -302,6 +305,7 @@ class ChatGptAuth {
         welcomed: previous?.welcomed === true || planUsage,
         saved_at: new Date(this.now()).toISOString(),
       }
+      if (signal.aborted) throw authError(CHATGPT_CODES.CANCELLED)
       await this.writeSession(record)
       return this.publicStatus(record, { firstPlanUse })
     } finally {
@@ -334,14 +338,24 @@ class ChatGptAuth {
   // Returns a current access token for a ChatGPT-plan request, refreshing near expiry. Refreshes are
   // serialized so two requests never race a rotating refresh token.
   async accessToken() {
+    const revision = this.sessionRevision
+    this.assertSessionCurrent(revision)
     const record = await this.readSession()
+    this.assertSessionCurrent(revision)
     if (!record?.access_token || !record?.refresh_token) throw authError(CHATGPT_CODES.NOT_SIGNED_IN)
     if (!record.scopes?.includes(PLAN_SCOPE)) throw authError(CHATGPT_CODES.PLAN_DISABLED)
     if (Number(record.expires_at) - this.now() > REFRESH_MARGIN_MS) return record.access_token
     if (!this.refreshing) {
       this.refreshing = this.refresh().finally(() => { this.refreshing = null })
     }
-    return (await this.refreshing).access_token
+    const refreshed = await this.refreshing
+    this.assertSessionCurrent(revision)
+    if (!refreshed.scopes?.includes(PLAN_SCOPE)) throw authError(CHATGPT_CODES.PLAN_DISABLED)
+    return refreshed.access_token
+  }
+
+  assertSessionCurrent(revision) {
+    if (this.signingOut || revision !== this.sessionRevision) throw authError(CHATGPT_CODES.NOT_SIGNED_IN)
   }
 
   async refresh() {
@@ -383,13 +397,30 @@ class ChatGptAuth {
     return next
   }
 
-  async signOut() {
+  signOut() {
+    if (!this.signingOut) {
+      this.sessionRevision += 1
+      this.signingOut = this.clearSession().finally(() => { this.signingOut = null })
+    }
+    return this.signingOut
+  }
+
+  async clearSession() {
+    this.cancel()
+    // An in-flight refresh may rotate the token. Revoke the last token it wrote.
+    await Promise.allSettled([this.pending?.result, this.refreshing])
     const record = await this.readSession()
-    let revoked = !record?.refresh_token
-    if (record?.refresh_token) revoked = await this.revoke(record)
-    // Clearing the registration too means the next sign-in registers afresh instead of reusing a
-    // client that may belong to a different account; the old one can be removed in ChatGPT settings.
-    try { await this.store.remove(SESSION_HANDLE) } catch { throw authError(CHATGPT_CODES.STORAGE) }
+    const revoked = !record?.refresh_token || await this.revoke(record)
+    if (record) {
+      await this.writeSession({
+        version: record.version,
+        email: record.email,
+        issuer: record.issuer,
+        subject: record.subject,
+        client_id: record.client_id,
+        welcomed: record.welcomed,
+      })
+    }
     return { ...this.publicStatus(null), revoked }
   }
 
@@ -412,12 +443,15 @@ class ChatGptAuth {
   }
 
   async models() {
+    const revision = this.sessionRevision
     const token = await this.accessToken()
+    this.assertSessionCurrent(revision)
     const response = await this.request(MODELS_URL, { headers: { Authorization: "Bearer " + token, Accept: "application/json" } })
     if (response.status === 401) throw authError(CHATGPT_CODES.REAUTH, { status: 401 })
     if (response.status < 200 || response.status >= 300) throw authError(CHATGPT_CODES.NETWORK, { status: response.status })
     let body
     try { body = JSON.parse(await readBounded(response, MAX_AUTH_RESPONSE_BYTES)) } catch { throw authError(CHATGPT_CODES.NETWORK) }
+    this.assertSessionCurrent(revision)
     const list = Array.isArray(body?.models) ? body.models : []
     return list
       .filter((model) => model?.visibility === "list" && typeof model.slug === "string" && MODEL_SLUG_PATTERN.test(model.slug))
@@ -491,7 +525,8 @@ class ChatGptAuth {
     let body = null
     try { body = JSON.parse(await readBounded(response, MAX_AUTH_RESPONSE_BYTES)) } catch {}
     if (response.status !== 200) {
-      throw authError(CHATGPT_CODES.FAILED, { oauthError: oauthErrorCode(body), status: response.status })
+      const code = response.status >= 500 || response.status === 429 ? CHATGPT_CODES.NETWORK : CHATGPT_CODES.FAILED
+      throw authError(code, { oauthError: oauthErrorCode(body), status: response.status })
     }
     if (!body || typeof body !== "object") throw authError(CHATGPT_CODES.FAILED)
     return body

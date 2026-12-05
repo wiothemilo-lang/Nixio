@@ -97,6 +97,18 @@ const MAX_FINISHED_TICKETS = 16
 const REDACTED = "[redacted]"
 const USER_AGENT = "Nixio/1.0 (Manga Editor Provider Transport)"
 
+const CHATGPT_ERROR_CODES = new Set([
+  "subscription_sharing_user_not_eligible",
+  "subscription_sharing_usage_limit_exceeded",
+  "subscription_sharing_usage_unavailable",
+  "subscription_sharing_user_unavailable",
+  "subscription_sharing_unsupported_capability",
+  "subscription_sharing_route_not_supported",
+  "subscription_sharing_invalid_user",
+  "chatpass_v2_scope_not_authorized",
+  "chatpass_v2_invalid_authorization_context",
+])
+
 const PROVIDER_CODES = Object.freeze({
   UNTRUSTED: "ERR_PROVIDER_UNTRUSTED",
   REQUEST: "ERR_PROVIDER_REQUEST",
@@ -140,11 +152,12 @@ const PROVIDER_MESSAGES = Object.freeze({
 })
 
 class ProviderTransportError extends Error {
-  constructor(code, { status, retryAfterMs } = {}) {
+  constructor(code, { status, retryAfterMs, providerReason } = {}) {
     super(PROVIDER_MESSAGES[code] ?? PROVIDER_MESSAGES[PROVIDER_CODES.NETWORK])
     this.name = "ProviderTransportError"
     this.code = code
     if (Number.isInteger(status)) this.status = status
+    if (CHATGPT_ERROR_CODES.has(providerReason)) this.providerReason = providerReason
     if (Number.isInteger(retryAfterMs)) this.retryAfterMs = retryAfterMs
   }
 }
@@ -522,6 +535,7 @@ function failureOf(error) {
   if (error instanceof ProviderTransportError && Object.hasOwn(PROVIDER_MESSAGES, error.code)) {
     const payload = { ok: false, code: error.code, message: PROVIDER_MESSAGES[error.code] }
     if (Number.isInteger(error.status)) payload.status = error.status
+    if (CHATGPT_ERROR_CODES.has(error.providerReason)) payload.providerReason = error.providerReason
     if (Number.isInteger(error.retryAfterMs)) payload.retryAfterMs = error.retryAfterMs
     return payload
   }
@@ -582,6 +596,7 @@ class ProviderTransport {
           ? chatGptDestination()
           : openAiDestination(raw.endpoint)
     const entry = this.register(senderKey, request.requestId, streaming ? "stream" : "request", request.timeoutMs)
+    entry.provider = request.provider
     entry.body = request.body
     return { entry, destination }
   }
@@ -765,10 +780,20 @@ class ProviderTransport {
         throw providerError(PROVIDER_CODES.REDIRECT, { status })
       }
       if (!isSuccessStatus(status)) {
+        let providerReason
+        if (destination.provider === "chatgpt") {
+          // Report a known admission failure, never the raw authenticated error body.
+          try {
+            const detail = JSON.parse(await readBody(opened.response, 16 * 1024))
+            providerReason = detail?.error?.code ?? detail?.detail?.code ?? detail?.detail
+          } catch {}
+          this.throwIfAborted(entry)
+        }
         opened.response.destroy()
         throw providerError(PROVIDER_CODES.STATUS, {
           status,
           retryAfterMs: parseRetryAfterMs(opened.headers?.["retry-after"]),
+          providerReason,
         })
       }
       // Frames are held until the renderer acknowledges the ticket, so the order of this reply and the
@@ -957,6 +982,12 @@ class ProviderTransport {
     }
     this.finished.clear()
     return cancelled
+  }
+
+  cancelProvider(provider) {
+    for (const entry of [...this.entries.values()]) {
+      if (entry.provider === provider) this.abortEntry(entry, providerError(PROVIDER_CODES.CANCELLED))
+    }
   }
 
   cancelSender(senderKey) {
