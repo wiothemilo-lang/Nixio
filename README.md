@@ -599,3 +599,5 @@ npm run eval:agent       # Chấm output AI offline bằng fixture vàng
 - `preload.test.js` & `desktop-smoke.test.js`: Bề mặt preload (chỉ kênh trong allowlist) và smoke test Electron đóng gói.
 
 Bộ lọc rank trong pipeline ảnh Desktop dùng C# cho median/min/max/percentile với vùng mẫu disc/square/diamond và bán kính 0–16 px. Ảnh từ 65.536 pixel dùng native; vùng nhỏ và tùy chọn Web Worker dùng JS. Kernel median của Làm sạch raw dùng chung triển khai này. `node scripts/benchmark-filters.mjs` kiểm tra khớp pixel trước khi đo JS và C# qua KTR1, gồm chi phí stdio và mẫu RSS của Node/worker.
+
+Chỉnh hình scan chặn xem trước và áp dụng khi góc nhập rỗng hoặc vượt phạm vi, cho phép thao tác tiếp sau khi sửa góc hợp lệ. Khi các lượt refresh tài khoản ChatGPT chạy đồng thời, trạng thái và danh sách model chỉ nhận kết quả của lượt refresh mới nhất.

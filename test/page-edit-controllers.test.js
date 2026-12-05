@@ -108,3 +108,35 @@ test("editing a comic layout stages geometry until save and commits one change",
   assert.equal(page.image.new, true)
   assert.equal(byId("comic-page-dialog").open, false)
 })
+
+test("invalid scan angles block submission until a valid angle is entered", async t => {
+  stub(t, "requestAnimationFrame", callback => { callback(); return 1 })
+  stub(t, "cancelAnimationFrame", () => {})
+  stub(t, "ImageData", class { constructor(data) { this.data = data } })
+  const { byId, doc } = controls()
+  const page = { name: "scan.png", image: { naturalWidth: 3, naturalHeight: 2 } }
+  const state = { projectId: "p", pages: [page] }
+  let processed = 0
+  setupScanGeometry({
+    byId, doc, state, selectedPage: () => page, projectBusy: () => false,
+    t: key => key, msg: key => key, status() {}, render() {}, renderPages() {}, checkpoint() {},
+    filenameStem: () => "scan", canvasPageFile: async () => ({}), openImage: async () => ({}), releaseImage() {},
+    processPixels: async (_, options, data) => { processed++; return rectifyScan(data, options) },
+  })
+  byId("open-scan-geometry").onclick()
+  const angle = byId("scan-geometry-angle")
+  angle.checkValidity = () => angle.value !== "" && Number.isFinite(angle.valueAsNumber) && Math.abs(angle.valueAsNumber) <= 45
+  for (const value of ["", "46", "-46", "invalid"]) {
+    angle.value = value
+    angle.oninput()
+    assert.equal(byId("scan-geometry-apply").disabled, true, value)
+    byId("scan-geometry-apply").disabled = false
+    await byId("scan-geometry-form").onsubmit({ preventDefault() {} })
+    assert.equal(processed, 0)
+  }
+  angle.value = "10"
+  angle.oninput()
+  assert.equal(byId("scan-geometry-apply").disabled, false)
+  await byId("scan-geometry-form").onsubmit({ preventDefault() {} })
+  assert.equal(processed, 1)
+})

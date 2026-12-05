@@ -25,6 +25,12 @@ export function setupScanGeometry({
   }
 
   function queuePreview() {
+    if (!angle.checkValidity()) {
+      cancelAnimationFrame(shared.frame)
+      apply.disabled = true
+      message.textContent = t("scanGeometry.failed")
+      return
+    }
     const box = geometry(shared.probe.width, shared.probe.height)
     const scale = Math.min(1, 300 / Math.max(box.outputWidth, box.outputHeight))
     apply.disabled = shared.busy || !validScanQuad(box.quad)
@@ -162,9 +168,7 @@ export function setupScanGeometry({
     }
     queuePreview()
   }
-  angle.oninput = () => {
-    if (angle.checkValidity()) queuePreview()
-  }
+  angle.oninput = queuePreview
   byId("scan-geometry-reset").onclick = reset
   byId("scan-geometry-rotate").onclick = () => {
     shared.turns = (shared.turns + 1) % 4
@@ -205,7 +209,7 @@ export function setupScanGeometry({
   byId("scan-geometry-form").onsubmit = async event => {
     event.preventDefault()
     const page = shared.page
-    if (apply.disabled || shared.busy || projectBusy() || !page || selectedPage() !== page || !scanCanTransform(page)) return
+    if (!angle.checkValidity() || apply.disabled || shared.busy || projectBusy() || !page || selectedPage() !== page || !scanCanTransform(page)) return
     const image = page.image
     const projectId = state.projectId
     const { outline, ...options } = geometry(image.naturalWidth, image.naturalHeight)

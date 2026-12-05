@@ -107,3 +107,90 @@ test("a model no longer offered by the ChatGPT account is not restored", async (
   assert.deepEqual(selector.children.map((option) => option.value), ["gpt-visible"])
   assert.equal(selector.value, "gpt-visible")
 })
+
+test("a late status refresh cannot restore an account after a newer signed-out status", async () => {
+  let firstStatus
+  let calls = 0
+  const { byId, controller } = setup({ desktop: {
+    chatgptSignIn: async () => {},
+    chatgptStatus: () => ++calls === 1 ? new Promise(resolve => { firstStatus = resolve }) : Promise.resolve({ signedIn: false }),
+    chatgptModels: async () => [{ slug: "stale-model", name: "Stale" }],
+  } })
+  const first = controller.refreshChatGpt()
+  await controller.refreshChatGpt()
+  firstStatus({ signedIn: true, planUsage: true, email: "old@example.com" })
+  await first
+  assert.match(byId("chatgpt-account").textContent, /Chưa đăng nhập/)
+  assert.equal(byId("chatgpt-model").children.length, 0)
+})
+
+test("a late model refresh cannot replace the newest account model list", async () => {
+  let finish
+  let started
+  const waiting = new Promise(resolve => { started = resolve })
+  let calls = 0
+  const { byId, controller } = setup({ desktop: {
+    chatgptSignIn: async () => {},
+    chatgptStatus: async () => ({ signedIn: true, planUsage: true }),
+    chatgptModels: () => ++calls === 1 ? new Promise(resolve => { finish = resolve; started() }) : Promise.resolve([{ slug: "new-model", name: "New" }]),
+  } })
+  const first = controller.refreshChatGpt()
+  await waiting
+  await controller.refreshChatGpt()
+  finish([{ slug: "old-model", name: "Old" }])
+  await first
+  assert.equal(byId("chatgpt-model").value, "new-model")
+})
+
+test("refreshing while sign-in is pending still allows sign-in to finish", async () => {
+  let finish
+  const { byId, controller } = setup({ desktop: {
+    chatgptSignIn: () => new Promise(resolve => { finish = resolve }),
+    chatgptStatus: async () => ({ pending: true, signedIn: false }),
+    chatgptModels: async () => [{ slug: "signed-in-model", name: "Model" }],
+  } })
+  const pending = byId("chatgpt-sign-in").onclick()
+  await controller.refreshChatGpt()
+  finish({ signedIn: true, planUsage: true, email: "current@example.com" })
+  await pending
+  assert.equal(byId("chatgpt-model").value, "signed-in-model")
+  assert.equal(byId("chatgpt-sign-in").disabled, false)
+})
+
+test("an older failed model refresh cannot clear the newest successful models", async () => {
+  let fail
+  let started
+  const waiting = new Promise(resolve => { started = resolve })
+  let calls = 0
+  const { byId, controller } = setup({ desktop: {
+    chatgptSignIn: async () => {},
+    chatgptStatus: async () => ({ signedIn: true, planUsage: true }),
+    chatgptModels: () => ++calls === 1 ? new Promise((_, reject) => { fail = reject; started() }) : Promise.resolve([{ slug: "current-model", name: "Current" }]),
+  } })
+  const old = controller.refreshChatGpt()
+  await waiting
+  await controller.refreshChatGpt()
+  fail(Error("CHATGPT_NETWORK"))
+  await old
+  assert.equal(byId("chatgpt-model").value, "current-model")
+  assert.equal(byId("chatgpt-usage").hidden, false)
+})
+
+test("a pending status read cannot put the UI back into signing-in after sign-in completes", async () => {
+  let finishSignIn
+  let finishStatus
+  const { byId, controller } = setup({ desktop: {
+    chatgptSignIn: () => new Promise(resolve => { finishSignIn = resolve }),
+    chatgptStatus: () => new Promise(resolve => { finishStatus = resolve }),
+    chatgptModels: async () => [{ slug: "ready-model", name: "Ready" }],
+  } })
+  const signIn = byId("chatgpt-sign-in").onclick()
+  const refresh = controller.refreshChatGpt()
+  finishSignIn({ signedIn: true, planUsage: true })
+  await signIn
+  finishStatus({ pending: true, signedIn: false })
+  await refresh
+  assert.equal(byId("chatgpt-sign-in").disabled, false)
+  assert.equal(byId("chatgpt-usage").hidden, false)
+  assert.equal(byId("chatgpt-model").value, "ready-model")
+})

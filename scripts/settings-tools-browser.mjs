@@ -141,7 +141,12 @@ try {
   const corner = toolsPage.locator('[data-corner="0"]')
   await corner.focus()
   await corner.press("Shift+ArrowRight")
+  for (const angle of ["", "46", "-46"]) {
+    await toolsPage.locator("#scan-geometry-angle").fill(angle)
+    assert.equal(await toolsPage.locator("#scan-geometry-apply").isDisabled(), true)
+  }
   await toolsPage.locator("#scan-geometry-angle").fill("2.5")
+  assert.equal(await toolsPage.locator("#scan-geometry-apply").isEnabled(), true)
   const scanView = toolsPage.locator("#scan-geometry-dialog")
   await toolsPage.setViewportSize({ width: 320, height: 900 })
   assert.ok(await scanView.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
