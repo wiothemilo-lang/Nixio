@@ -306,3 +306,5 @@ Ví dụ minh họa checklist trên với một operation **không đụng files
 | 9. Docs | Thêm bullet `inkBounds` vào protocol list trong `native/README.md`; sơ đồ §1 đã đủ vì không thêm vai trò/kênh mới. | Danh sách protocol [native/README.md:21-29](../native/README.md). |
 
 Kết quả mong đợi nếu triển khai thật: renderer gọi `inkBounds` → main kiểm `trusted()` + allowlist → `imageWorker.call` (hoặc `TaskQueue` nếu truyền `taskId`) → frame KTR1 → C# dispatch → reply metadata-only → JS resolve `{result:{version:1, ok:true, boxes}, data:empty}` — không chạm `ProjectFiles`, không path nào lộ ra renderer.
+
+`rank_filter` follows the operation checklist in §7. `RankFilter.Execute` validates dimensions and bounded rank options; `NativeRpc.Operations`/dispatch and the trusted renderer allowlist expose only RGBA processing. The existing raw median wrapper shares the kernel. `processImagePixels` normalizes JS options and selects native at 65,536 pixels for rank/despeckle, with preference-aware Worker fallback. Kernel parity, RPC error recovery and packaged IPC are covered by native rank tests and desktop smoke.

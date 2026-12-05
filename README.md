@@ -597,3 +597,5 @@ npm run eval:agent       # Chấm output AI offline bằng fixture vàng
 - `native-framing.test.js` & `native-negotiation.test.js`: Khung KTR1 (magic, độ dài LE, giới hạn meta/payload) và thương lượng khoảng protocol kèm mã lỗi `NATIVE_PROTOCOL_INCOMPATIBLE`.
 - `release-notes.test.js`, `release-reproducible.test.js`, `release-workflow.test.js` & `ci-gates.test.js`: Ghi chú phát hành khớp tag, digest tái lập, workflow CD và cổng CI (coverage, visual, eval).
 - `preload.test.js` & `desktop-smoke.test.js`: Bề mặt preload (chỉ kênh trong allowlist) và smoke test Electron đóng gói.
+
+Bộ lọc rank trong pipeline ảnh Desktop dùng C# cho median/min/max/percentile với vùng mẫu disc/square/diamond và bán kính 0–16 px. Ảnh từ 65.536 pixel dùng native; vùng nhỏ và tùy chọn Web Worker dùng JS. Kernel median của Làm sạch raw dùng chung triển khai này. `node scripts/benchmark-filters.mjs` kiểm tra khớp pixel trước khi đo JS và C# qua KTR1, gồm chi phí stdio và mẫu RSS của Node/worker.

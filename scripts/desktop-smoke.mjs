@@ -140,7 +140,7 @@ try {
   assert.equal(await page.locator("#preference-processingEngine").inputValue(), "auto")
   await page.locator("#close-settings").click()
   const capabilities = await page.evaluate(async () => (await window.khungThoaiDesktop.native("capabilities")).result)
-  for (const operation of ["bubbles", "spatial_filter", "scan_geometry", "tone", "wand", "mask_adjust", "webtoon"]) assert.ok(capabilities.operations.includes(operation))
+  for (const operation of ["rank_filter", "bubbles", "spatial_filter", "scan_geometry", "tone", "wand", "mask_adjust", "webtoon"]) assert.ok(capabilities.operations.includes(operation))
   const filters = await page.evaluate(async () => {
     const native = window.khungThoaiDesktop.native
     const source = Uint8Array.of(40, 40, 40, 255, 200, 200, 200, 128)
@@ -148,13 +148,15 @@ try {
     const wand = await native("wand", { width: 2, height: 1, seedX: 0, seedY: 0, tolerance: 0, antiAlias: false }, source)
     const mask = await native("mask_adjust", { width: 2, height: 1, feather: 1 }, source)
     const raw = await native("clean_raw", { width: 2, height: 1, strength: 0, despeckle: 1 }, source)
-    return { tone: [...tone.data], wand: [...wand.data], mask: [...mask.data], radius: raw.result.despeckle }
+    const rank = await native("rank_filter", { width: 2, height: 1, radius: 1, shape: "square", percentile: 100 }, source)
+    return { rank: [...rank.data], tone: [...tone.data], wand: [...wand.data], mask: [...mask.data], radius: raw.result.despeckle }
   })
   assert.deepEqual(filters.tone, [0, 0, 0, 255, 255, 255, 255, 128])
   assert.equal(filters.wand[3], 255)
   assert.equal(filters.wand[7], 0)
   assert.ok(filters.mask[3] > 0 && filters.mask[3] < 255)
   assert.equal(filters.radius, 1)
+  assert.deepEqual(filters.rank, [200, 200, 200, 255, 200, 200, 200, 128])
   await (await reveal("#open-comic-page")).click()
   await page.evaluate(() => {
     const encode = HTMLCanvasElement.prototype.toBlob

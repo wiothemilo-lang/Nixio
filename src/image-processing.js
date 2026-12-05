@@ -1,3 +1,4 @@
+import { normalizeRankOptions } from "./rank-filter.js"
 import { loadPersonalPreferences } from "./personal-preferences.js"
 import { runImageWorker } from "./image-worker-client.js"
 import { transformPixels } from "./pixel-ops.js"
@@ -12,9 +13,14 @@ export async function processImagePixels(operation, options, bytes, {
   // Measured KTR1 copies dominate cheap LUT passes. Keep those on the transferable Worker;
   // native histogram passes pay off on large pages, while spatial filters benefit at patch sizes.
   const nativeTone = ["auto-threshold", "contrast"].includes(options.mode) && options.width * options.height >= 4_000_000
-  if (preferences.processingEngine !== "worker" && native && operation !== "despeckle" && (operation !== "tone" || nativeTone)) {
+  const rankOperation = operation === "despeckle" || operation === "rank_filter"
+  const nativeOperation = rankOperation ? "rank_filter" : operation
+  const nativeOptions = rankOperation ? { ...options, ...normalizeRankOptions(operation === "despeckle"
+    ? { radius: options.radius } : options) } : options
+  const nativeRank = !rankOperation || options.width * options.height >= 65_536
+  if (preferences.processingEngine !== "worker" && native && nativeRank && (operation !== "tone" || nativeTone)) {
     try {
-      const response = await native(operation, options, bytes)
+      const response = await native(nativeOperation, nativeOptions, bytes)
       if (response?.data?.byteLength === outputBytes) return new Uint8ClampedArray(response.data)
     } catch { /* Optional native engine; retain the Web path for missing/older workers. */ }
   }
