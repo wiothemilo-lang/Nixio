@@ -24,7 +24,7 @@ Trên bản **Web** (không có `window.khungThoaiDesktop`) danh mục nằm tro
 
 ## 2. Sửa trong ứng dụng
 
-**Cài đặt → Model & nhà cung cấp tùy chỉnh**:
+**Cài đặt → AI → Model & nhà cung cấp tùy chỉnh**:
 
 1. Chọn nhà cung cấp trong danh mục, chọn hoặc gõ tên model.
 2. **Áp dụng cho Dịch & Trợ lý AI** — ghi thẳng vào các ô nhà cung cấp / Base URL / model mà cả bản
@@ -32,6 +32,8 @@ Trên bản **Web** (không có `window.khungThoaiDesktop`) danh mục nằm tro
 3. Sửa trực tiếp khối JSON nếu cần, rồi **Lưu cấu hình**.
 4. **Nhập JSON** / **Xuất JSON** để chuyển cấu hình; **Khôi phục mặc định** nạp lại danh mục dựng sẵn
    (chỉ ghi ra tệp khi bấm Lưu).
+
+Bạn cũng có thể dán hoặc nhập JSON kiểu OpenCode. Xem [các trường được hỗ trợ](providers.md#2-thêm-model-riêng-kiểu-opencode).
 
 Sửa tệp bằng trình soạn thảo bên ngoài thì bấm **Nạp lại từ tệp** (hoặc mở lại ứng dụng) để đọc bản mới.
 Không có kênh tự theo dõi tệp: danh mục chỉ được đọc khi khởi động và khi bấm nút này.

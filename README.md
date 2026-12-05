@@ -68,13 +68,13 @@ Trước khi áp dụng hoặc dựng preview, Nixio chốt form đang sửa và
 
 ## Cài đặt
 
-Nixio có hai cách dùng: **cài bản phát hành** (khuyến nghị cho người dùng cuối) hoặc **chạy từ mã nguồn** (cho lập trình viên). Bản phát hành mới nhất nằm ở trang [GitHub Releases](https://github.com/wiothemilo-lang/Nixio/releases/latest) (hiện là [v1.4.1](https://github.com/wiothemilo-lang/Nixio/releases/tag/v1.4.1)).
+Nixio có hai cách dùng: **cài bản phát hành** (khuyến nghị cho người dùng cuối) hoặc **chạy từ mã nguồn** (cho lập trình viên). Bản phát hành mới nhất nằm ở trang [GitHub Releases](https://github.com/wiothemilo-lang/Nixio/releases/latest) (hiện là [v1.4.4](https://github.com/wiothemilo-lang/Nixio/releases/tag/v1.4.4)).
 
 ### Yêu cầu hệ thống
 
 | | Người dùng bản phát hành | Chạy từ mã nguồn |
 |---|---|---|
-| **Hệ điều hành** | Windows 10/11 x64; macOS 12+ (Apple Silicon hoặc Intel); Linux x64 (Ubuntu/Debian và dẫn xuất, Fedora, hoặc bản `.tar.gz` portable) | Windows, macOS hoặc Linux |
+| **Hệ điều hành** | Windows 10/11 x64; macOS 13+ (Apple Silicon hoặc Intel); Linux x64 (Ubuntu/Debian và dẫn xuất, Fedora, hoặc bản `.tar.gz` portable) | Windows, macOS hoặc Linux |
 | **Runtime** | Không cần cài thêm: Electron và lõi C#/.NET 10 đã đóng gói tự chứa (self-contained) | Node.js **22.12+** (`engines` trong `package.json`; CI chạy Node.js 24 LTS); **.NET 10 SDK** để biên dịch lõi C# |
 | **OCR cục bộ (tùy chọn)** | Cài riêng Tesseract (xem [Bật OCR cục bộ](#bật-ocr-cục-bộ-tùy-chọn)) | Như cột bên trái |
 | **Mạng** | Chỉ cần khi gọi nhà cung cấp AI, tra web hoặc kiểm tra cập nhật | Cần thêm khi chạy `npm ci` |
@@ -85,18 +85,18 @@ Gói `.deb`/`.rpm` khai báo phụ thuộc hệ thống: GTK 3, NSS, GBM, libXSc
 
 #### Bước 1 — Chọn tệp phù hợp
 
-Tên tệp thật của bản v1.4.1 (các bản sau chỉ khác số phiên bản):
+Tên tệp cài đặt của bản v1.4.4:
 
 | Hệ điều hành | Tệp cần tải | Ghi chú |
 |---|---|---|
-| **Windows 10/11 x64** | `Nixio-1.4.1-win-x64-setup.exe` | Trình cài đặt (Inno Setup), tự liên kết tệp `.khungthoai` |
-| Windows (không cài) | `Nixio-1.4.1-win-x64-portable.zip` | Giải nén và chạy `Nixio.exe` |
-| **macOS Apple Silicon (M1/M2/M3…)** | `Nixio-1.4.1-mac-arm64.dmg` | Kéo vào `Applications` |
-| **macOS Intel** | `Nixio-1.4.1-mac-x64.dmg` | Kéo vào `Applications` |
-| macOS (không dùng dmg) | `Nixio-1.4.1-mac-arm64.zip` / `Nixio-1.4.1-mac-x64.zip` | Giải nén ra `Nixio.app` |
-| **Ubuntu / Debian / Mint / Pop!_OS x64** | `nixio_1.4.1_amd64.deb` | Cài bằng `apt` |
-| **Fedora x64** | `nixio-1.4.1-1.x86_64.rpm` | Cài bằng `dnf` |
-| **Linux khác x64** | `nixio-1.4.1-linux-x64.tar.gz` | Portable, giải nén và chạy |
+| **Windows 10/11 x64** | `Nixio-1.4.4-win-x64-setup.exe` | Trình cài đặt (Inno Setup), tự liên kết tệp `.khungthoai` |
+| Windows (không cài) | `Nixio-1.4.4-win-x64-portable.zip` | Giải nén và chạy `Nixio.exe` |
+| **macOS Apple Silicon (M1/M2/M3…)** | `Nixio-1.4.4-mac-arm64.dmg` | Kéo vào `Applications` |
+| **macOS Intel** | `Nixio-1.4.4-mac-x64.dmg` | Kéo vào `Applications` |
+| macOS (không dùng dmg) | `Nixio-1.4.4-mac-arm64.zip` / `Nixio-1.4.4-mac-x64.zip` | Giải nén ra `Nixio.app` |
+| **Ubuntu / Debian / Mint / Pop!_OS x64** | `nixio_1.4.4_amd64.deb` | Cài bằng `apt` |
+| **Fedora x64** | `nixio-1.4.4-1.x86_64.rpm` | Cài bằng `dnf` |
+| **Linux khác x64** | `nixio-1.4.4-linux-x64.tar.gz` | Portable, giải nén và chạy |
 
 Release hiện **không** có AppImage, bản Linux ARM hay bản Windows ARM. Ba tệp còn lại là siêu dữ liệu, không cần tải để dùng: `SHA256SUMS.txt`, `release-manifest.json`, `reproducibility-report.json`.
 
@@ -109,12 +109,12 @@ Tải thêm `SHA256SUMS.txt` vào cùng thư mục với tệp cài đặt rồi
 sha256sum -c SHA256SUMS.txt --ignore-missing
 
 # macOS
-grep "Nixio-1.4.1-mac-arm64.dmg" SHA256SUMS.txt && shasum -a 256 Nixio-1.4.1-mac-arm64.dmg
+grep "Nixio-1.4.4-mac-arm64.dmg" SHA256SUMS.txt && shasum -a 256 Nixio-1.4.4-mac-arm64.dmg
 ```
 
 ```powershell
 # Windows (PowerShell): so hai giá trị với dòng tương ứng trong SHA256SUMS.txt
-Get-FileHash .\Nixio-1.4.1-win-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Nixio-1.4.4-win-x64-setup.exe -Algorithm SHA256
 Select-String "win-x64-setup.exe" .\SHA256SUMS.txt
 ```
 
@@ -122,9 +122,9 @@ Select-String "win-x64-setup.exe" .\SHA256SUMS.txt
 
 **Windows**
 
-1. Chạy `Nixio-1.4.1-win-x64-setup.exe`. Mặc định trình cài đặt chạy với quyền người dùng thường (không cần Admin); hộp thoại của Inno Setup cho phép chọn cài cho mọi người dùng nếu muốn. Có tùy chọn tạo biểu tượng trên Desktop.
+1. Chạy `Nixio-1.4.4-win-x64-setup.exe`. Mặc định trình cài đặt chạy với quyền người dùng thường (không cần Admin); hộp thoại của Inno Setup cho phép chọn cài cho mọi người dùng nếu muốn. Có tùy chọn tạo biểu tượng trên Desktop.
 2. Windows SmartScreen có thể cảnh báo "Windows protected your PC". Kho mã **không có bước ký Authenticode** cho bản Windows, nên cảnh báo này là bình thường với tệp mới tải: sau khi đối chiếu SHA-256 ở bước 2, chọn **More info → Run anyway**.
-3. Bản portable: giải nén toàn bộ `Nixio-1.4.1-win-x64-portable.zip` rồi mở `Nixio.exe`.
+3. Bản portable: giải nén toàn bộ `Nixio-1.4.4-win-x64-portable.zip` rồi mở `Nixio.exe`.
 
 **macOS**
 
@@ -139,7 +139,7 @@ xattr -dr com.apple.quarantine /Applications/Nixio.app
 **Ubuntu / Debian / Mint / Pop!_OS**
 
 ```sh
-sudo apt install ./nixio_1.4.1_amd64.deb
+sudo apt install ./nixio_1.4.4_amd64.deb
 nixio        # hoặc mở "Nixio" từ menu ứng dụng
 ```
 
@@ -148,15 +148,15 @@ Gói cài vào `/opt/nixio`, thêm lệnh `/usr/bin/nixio`, mục menu ứng d�
 **Fedora**
 
 ```sh
-sudo dnf install ./nixio-1.4.1-1.x86_64.rpm
+sudo dnf install ./nixio-1.4.4-1.x86_64.rpm
 nixio
 ```
 
 **Linux khác (portable `.tar.gz`)**
 
 ```sh
-tar -xzf nixio-1.4.1-linux-x64.tar.gz
-cd nixio-1.4.1-linux-x64
+tar -xzf nixio-1.4.4-linux-x64.tar.gz
+cd nixio-1.4.4-linux-x64
 chmod +x Nixio    # chỉ cần khi tệp mất quyền thực thi sau khi giải nén
 ./Nixio
 ```
@@ -179,7 +179,7 @@ Bản phát hành **không đóng gói Tesseract**; OCR offline cần cài riên
 #### Cập nhật
 
 - Nixio tự kiểm tra bản mới trên GitHub Releases khoảng 4 giây sau khi mở và tối đa mỗi 24 giờ một lần. Bạn cũng có thể kiểm tra ngay bằng menu **Trợ giúp → Cập nhật** (hoặc nút **Kiểm tra cập nhật** trong Trung tâm thông báo).
-- Khi có bản mới, hộp thoại hiện ghi chú phát hành và nút **Mở trang phát hành**; **Bỏ qua bản này** tắt nhắc cho đúng phiên bản đó. Ứng dụng **không tự tải hay tự cài**: bạn tải tệp mới và cài đè theo các bước trên.
+- Khi có gói cập nhật nhẹ tương thích và có chữ ký hợp lệ, chọn **Tải bản cập nhật nhẹ**, rồi **Sao lưu và khởi động lại** để áp dụng. Nếu không có gói tương thích, chọn **Mở trang phát hành**, tải tệp cài đặt mới và cài đè theo các bước trên. **Bỏ qua bản này** tắt nhắc cho đúng phiên bản đó.
 - Gói `.deb`/`.rpm`: cài đè bằng đúng lệnh `apt install ./…` / `dnf install ./…` với tệp mới. Bản portable: giải nén bản mới sang thư mục khác rồi xóa thư mục cũ.
 - Dự án `.khungthoai` bạn lưu, khóa API và bản tự lưu nằm ngoài thư mục cài đặt nên được giữ lại khi cập nhật.
 
@@ -198,7 +198,7 @@ Gỡ cài đặt không tự xóa dữ liệu người dùng (bản tự lưu, k
 |---|---|
 | Windows hiện SmartScreen | Xem bước 3 → Windows: đối chiếu SHA-256 rồi chọn **More info → Run anyway** |
 | macOS báo không mở được | Chuột phải → **Open**, hoặc `xattr -dr com.apple.quarantine /Applications/Nixio.app` |
-| `apt install` báo thiếu phụ thuộc | Chạy `sudo apt update`, rồi cài lại bằng đường dẫn có `./` (`./nixio_1.4.1_amd64.deb`) |
+| `apt install` báo thiếu phụ thuộc | Chạy `sudo apt update`, rồi cài lại bằng đường dẫn có `./` (`./nixio_1.4.4_amd64.deb`) |
 | Linux không mở được cửa sổ (lỗi thư viện) | Cài các gói trong danh sách phụ thuộc ở mục Yêu cầu hệ thống (đặc biệt GTK 3, NSS, GBM) |
 | `Chưa tìm thấy Tesseract. Cài Tesseract hoặc đặt KHUNG_THOAI_TESSERACT.` | Cài Tesseract theo mục OCR; hoặc trỏ `KHUNG_THOAI_TESSERACT` tới tệp thực thi |
 | `Chưa biên dịch worker C#. Chạy npm run desktop:native.` | Chỉ gặp khi chạy từ mã nguồn: chạy `npm run desktop:native` rồi `npm run desktop` |
@@ -212,7 +212,7 @@ Gỡ cài đặt không tự xóa dữ liệu người dùng (bản tự lưu, k
 #### Yêu cầu
 
 - **Node.js 22.12+** và npm (CI dùng Node.js 24 LTS).
-- **.NET 10 SDK** (`net10.0`) để biên dịch lõi xử lý ảnh C# trên Desktop. Có thể bỏ qua nếu chỉ chạy bản Web; khi đó không có worker native và 27 test native bị bỏ qua.
+- **.NET 10 SDK** (`net10.0`) để biên dịch lõi xử lý ảnh C# trên Desktop. Có thể bỏ qua nếu chỉ chạy bản Web; khi đó các test cần worker native có thể bị bỏ qua.
 - Tesseract (tùy chọn) cho OCR cục bộ.
 - Để tạo gói cài đặt: Linux cần `dpkg-deb`, `rpmbuild`, `tar`; Windows cần Inno Setup 6 (`ISCC.exe`); macOS cần `ditto`, `hdiutil`, `codesign`, `xcrun notarytool`.
 
@@ -430,7 +430,7 @@ Nixio/
 - **Ảnh → Cắt và nắn trang…** dùng cho scan trước khi dàn thoại, retouch hoặc dịch. Kéo góc để cắt chữ nhật hay nắn bốn góc, xoay phải 90°, kéo đường tham chiếu hoặc nhập góc cân thẳng. Xem kết quả thu nhỏ trước khi áp dụng. Ảnh đầy đủ được xử lý bằng C# trên Desktop theo cài đặt engine và đi qua Web Worker trên Web. Áp dụng tạo một bước Undo. Nixio chặn phép đổi hình học khi đã có khung thoại hoặc nét retouch để giữ tọa độ.
 - **Cài đặt** mở cửa sổ lớn bằng nút bánh răng trên thanh đầu trang/Agent hoặc `Ctrl/Cmd+,`, có tìm kiếm xuyên 5 nhóm **Chung / Biên tập / Xử lý ảnh / AI / Giới thiệu**, điều hướng bàn phím và `Esc` để đóng. Các phần ngôn ngữ, giao diện, phím tắt, cập nhật, khóa API, model/nhà cung cấp và cấu hình Agent nằm trong cùng cửa sổ.
 - **Cá nhân hóa** áp dụng ngay và nhớ trên thiết bị: cỡ giao diện Mặc định/Lớn, bàn vẽ chấm/trơn, cỡ cọ mặc định 1–200, hệ số zoom khi giữ Ctrl/Cmd và cuộn 1.05–1.35, dung sai dò bong bóng 0–255 và lề trong 0–0.2. **Engine bộ lọc và dò vùng** mặc định Tự động (dùng C# khi phù hợp), có thể chọn Web Worker cho chỉnh tông, nắn trang, feather, đũa thần và bong bóng; Raw/OCR giữ đường xử lý đang có. Khởi động lại vẫn dùng lựa chọn đã lưu. **Đặt lại cá nhân hóa** chỉ trả các tùy chỉnh này về mặc định; khi kho bị chặn, tùy chỉnh vẫn áp dụng trong phiên và giao diện báo chưa lưu được.
-- Thêm model hay endpoint mới bằng tệp `model-config.json` (hoặc khối JSON trong **Cài đặt → Model & nhà cung cấp tùy chỉnh**): danh mục dùng chung cho bản dịch và Agent, tối đa 16 nhà cung cấp × 40 model, có **Nhập/Xuất JSON** và **Khôi phục mặc định**. Khóa API không nằm trong tệp. Xem [docs/model-config.md](docs/model-config.md).
+- Thêm model hay endpoint mới bằng tệp `model-config.json` (hoặc khối JSON trong **Cài đặt → AI → Model & nhà cung cấp tùy chỉnh**): danh mục dùng chung cho bản dịch và Agent, tối đa 16 nhà cung cấp × 40 model, có **Nhập/Xuất JSON** và **Khôi phục mặc định**. Khóa API không nằm trong tệp. Xem [docs/model-config.md](docs/model-config.md).
 - **Lịch sử thao tác có tên** (`Ctrl/Cmd + Shift + H`): mỗi mốc là một câu tiếng Việt cụ thể kèm giờ (`Làm sạch raw trang 1`, `Dịch trang 3`, `Đẩy khung bằng phím`), gõ không dấu vẫn tìm được (`lam sach` khớp "Làm sạch…"), dùng `↑`/`↓` để chọn mốc và `Enter` để nhảy — nhảy lùi vẫn giữ nguyên phần **Làm lại**, còn nút **Về mốc cũ nhất** đưa về trạng thái trước thao tác cũ nhất còn lưu. Một phiên sửa khung hoặc một đợt đẩy khung bằng phím chỉ chiếm đúng một mốc.
 
 | Phím tắt | Tác dụng |
