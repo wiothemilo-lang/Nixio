@@ -149,7 +149,7 @@ export function setupExports({
       notify?.({
         kind: "error",
         title: "Xuất tệp thất bại",
-        message: error.message,
+        message: detail,
         key: "export-done",
       })
     } finally {

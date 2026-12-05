@@ -329,19 +329,17 @@ export function setupLayers({
   function undoLastStroke(page) {
     const stroke = lastEditableStroke(page)
     if (!stroke) return false
-    edit("Hoàn tác nét cọ gần nhất", () => removeStroke(page, stroke))
-    return true
+    return edit("Hoàn tác nét cọ gần nhất", () => removeStroke(page, stroke))
   }
 
   function clearStrokes(page) {
     const strokes = page.retouchStrokes ?? []
     const kept = strokes.filter((stroke) => strokeLocked(page, stroke))
     if (kept.length === strokes.length) return false
-    edit(`Xóa toàn bộ nét vẽ tay trang ${page.name}`, () => {
+    return edit(`Xóa toàn bộ nét vẽ tay trang ${page.name}`, () => {
       page.retouchStrokes = kept
       return true
     })
-    return true
   }
 
   addButton.onclick = () => {

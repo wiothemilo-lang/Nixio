@@ -342,9 +342,14 @@ export function setupProjects({
     return file ? loadProject(file) : false
   }
   byId("recover-project").onclick = async () => {
-    const info = await desktop.projectStatus()
-    if (info.projects) showLibrary()
-    else openNativeProject("recovery")
+    if (!desktop?.projectStatus || projectBusy()) return
+    try {
+      const info = await desktop.projectStatus()
+      if (info.projects) showLibrary()
+      else openNativeProject("recovery")
+    } catch (error) {
+      status("Không mở được dự án. " + error.message, true)
+    }
   }
   byId("recover-backup").onclick = () => openNativeProject("backup")
 

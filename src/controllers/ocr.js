@@ -71,6 +71,8 @@ export function setupOcr({
     const crop = byId("ocr-crop").checked ? selectedBox() : null
     if (byId("ocr-crop").checked && !crop)
       return status("Hãy chọn khung để cắt vùng OCR.", true)
+    const projectId = state.projectId
+    const sourceImage = page.image
     state.processingNative = true
     renderPages()
     status(preview ? "Đang tiền xử lý ảnh…" : "Đang nhận dạng chữ trên máy…")
@@ -87,6 +89,7 @@ export function setupOcr({
           psm: settings.psm,
           rotation: settings.rotation,
         }, sample.pixels)
+        if (state.projectId !== projectId || selectedPage() !== page || page.image !== sourceImage) return
         const canvas = byId("ocr-preview-canvas")
         canvas.width = result.width
         canvas.height = result.height
@@ -106,7 +109,9 @@ export function setupOcr({
         // Nixio #107: the modal makes the status line inert, so the result is announced separately.
         announce("Đã tạo ảnh tiền xử lý OCR.")
       } else {
-        review = { page, lines: await recognize(page, crop, settings) }
+        const lines = await recognize(page, crop, settings)
+        if (state.projectId !== projectId || selectedPage() !== page || page.image !== sourceImage) return
+        review = { page, lines }
         byId("ocr-review-lines").replaceChildren(
           ...review.lines.map((line, index) => {
             const row = document.createElement("label")
@@ -170,11 +175,16 @@ export function setupOcr({
 
   byId("apply-ocr").onclick = () => {
     if (!review || projectBusy() || !state.pages.includes(review.page)) return
-    checkpoint(undefined, { label: `Đặt ${review.lines.length} dòng OCR lên trang`, kind: "ocr" })
-    let applied = 0
+    const nonEmpty = []
     for (const line of review.lines) {
       line.text = line.text.trim()
-      if (!line.text) continue
+      if (line.text) nonEmpty.push(line)
+    }
+    if (nonEmpty.length) {
+      checkpoint(undefined, { label: `Đặt ${nonEmpty.length} dòng OCR lên trang`, kind: "ocr" })
+    }
+    let applied = 0
+    for (const line of nonEmpty) {
       const overlapping = review.page.boxes.find(
         (box) => overlapScore(toCoordinates(box), line.box) > 0.5,
       )

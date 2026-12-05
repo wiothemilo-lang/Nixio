@@ -489,11 +489,12 @@ function applyOne(pages, change, glossaryField) {
   if (!page) return false
   if (change.kind === "layer") return applyLayer(page, change)
   if (change.kind === "layerAdded") {
-    const { id, kind, name, visible, opacity, index } = change.after ?? {}
+    const { id, kind, name, visible, opacity, locked, index } = change.after ?? {}
     const layer = addLayer(page, kind, { id, name, index })
     if (!layer) return false
     layer.visible = visible !== false
     layer.opacity = Math.min(1, Math.max(0, Number.isFinite(opacity) ? opacity : 1))
+    if (locked === true) setLayerLocked(layer, true)
     return true
   }
   if (change.kind === "layerRemoved") return removeLayer(page, change.layerId)

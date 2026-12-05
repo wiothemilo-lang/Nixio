@@ -72,7 +72,7 @@ internal static class LocalOcr
     {
         var (width, height) = NativeImaging.Dimensions(options, data.Length);
         var language = (string?)options["language"] ?? "eng";
-        if (!language.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '_' or '+') || language.Length > 100)
+        if (string.IsNullOrEmpty(language) || language.Length > 100 || !language.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '_' or '+'))
             throw new InvalidDataException("Invalid OCR language.");
         var psm = (int?)options["psm"] ?? 11;
         if (psm is not (3 or 5 or 6 or 11)) throw new InvalidDataException("Invalid OCR segmentation.");

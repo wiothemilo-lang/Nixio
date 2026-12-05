@@ -56,7 +56,7 @@ async function requestLines({ key, models, modelIndex, report, signal, maxRetrie
           const payload = await readProviderJson(response, { label: "Gemini", signal })
           const candidate = payload.candidates?.[0]
           const finishReason = candidate?.finishReason
-          const text = candidate?.content?.parts?.filter((part) => !part.thought && part.text).map((part) => part.text).join("")
+          const text = candidate?.content?.parts?.filter((part) => !part.thought && part.text).map((part) => part.text).join("") ?? ""
           // Every answered call is billed, including one that is about to be retried for a cut-off
           // answer, so the usage is reported before any content check throws.
           onUsage?.({

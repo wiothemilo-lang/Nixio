@@ -289,3 +289,28 @@ test("an access error fails on the first Gemini attempt (#40)", async (t) => {
   )
   assert.equal(calls, 1)
 })
+
+test("a safety refusal without candidate content parts reports usage and throws the refusal instead of TypeError", async (t) => {
+  const usage = []
+  const restore = installMocks("data:image/png;base64,AAAA", async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ candidates: [{ finishReason: "SAFETY" }] }),
+  }))
+  t.after(restore)
+
+  await assert.rejects(
+    () => translateBoxesGemini(
+      { file: { name: "blocked.png", type: "image/png", size: 128 } },
+      [{ id: "box-1", text: "こんにちは" }],
+      {
+        key: "k", model: "gemini-3.1-flash-lite", source: "Japanese", target: "Vietnamese",
+        notes: "", glossary: "", context: [], report: () => {},
+        onUsage: (entry) => usage.push(entry),
+      },
+    ),
+    /Gemini từ chối xử lý nội dung trang \(SAFETY\)/,
+  )
+  assert.equal(usage.length, 1)
+  assert.equal(usage[0].tokens.completionTokens, 0)
+})

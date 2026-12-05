@@ -974,7 +974,7 @@ function renderPages() {
   const current = selectedIndex()
   const count = state.pages.length
   const settings = translation.settings()
-  if (!state.importing && !state.openingProject) releaseUnusedImages()
+  if (!state.importing && !state.openingProject && !state.processingNative) releaseUnusedImages()
   byId("page-count").textContent = count + " / " + pageLimit
   byId("page-indicator").textContent = current === -1 ? "Chưa có trang" : `Trang ${current + 1} / ${count}`
   byId("prev-page").disabled = current <= 0
@@ -1372,9 +1372,12 @@ byId("apply-preset").onclick = () => {
 
 byId("delete-preset").onclick = () => {
   if (projectBusy() || !state.presets.length) return
+  const raw = byId("style-preset").value
+  const index = raw === "" ? -1 : Number(raw)
+  if (!Number.isInteger(index) || index < 0 || index >= state.presets.length) return
   commitLiveFormCheckpoint()
-  checkpoint(undefined, { label: `Xóa mẫu dàn chữ "${state.presets[Number(byId("style-preset").value)]?.name ?? ""}"`, kind: "preset" })
-  state.presets.splice(Number(byId("style-preset").value), 1)
+  checkpoint(undefined, { label: `Xóa mẫu dàn chữ "${state.presets[index]?.name ?? ""}"`, kind: "preset" })
+  state.presets.splice(index, 1)
   saveGlobalPresets(state.presets)
   renderPresets()
 }
@@ -1488,15 +1491,24 @@ function restoreOriginalScan() {
 
 async function runCleanRawSingle(page, options = { strength: 0.7, denoise: true, sharpen: true }) {
   if (!page || projectBusy()) return
+  const projectId = state.projectId
+  const sourceImage = page.image
   commitLiveFormCheckpoint()
   state.processingNative = true
   renderPages()
   status(msg("status.raw.running"))
+  let decoded = null
   try {
     const { file, engine } = await cleanRawPageImage(page, options)
-    const decoded = await openImage(file)
+    if (state.projectId !== projectId || !state.pages.includes(page) || page.image !== sourceImage) return
+    decoded = await openImage(file)
+    if (state.projectId !== projectId || !state.pages.includes(page) || page.image !== sourceImage) {
+      releasePageImage(decoded)
+      return
+    }
     const token = checkpoint(undefined, { label: `Làm sạch raw trang ${page.name}`, kind: "raw-cleanup" })
     replaceScan(page, decoded)
+    decoded = null
     render()
     status(msg("status.raw.done", { engine: engine === "native-cs" ? "C#" : engine === "js-worker" ? "Web Worker" : "JS" }))
     notify({
@@ -1507,6 +1519,7 @@ async function runCleanRawSingle(page, options = { strength: 0.7, denoise: true,
       actions: [{ label: t("notify.action.undo"), onClick: () => undoCleanupAction(token) }],
     })
   } catch (error) {
+    if (decoded) releasePageImage(decoded)
     status(msg("status.raw.failed", { error: error.message }), true)
   } finally {
     state.processingNative = false
@@ -1520,23 +1533,33 @@ async function runCleanRawChapter(options = { strength: 0.7, denoise: true, shar
     return
   }
   if (!state.pages.length || projectBusy()) return
+  const projectId = state.projectId
+  const targets = [...state.pages]
   commitLiveFormCheckpoint()
   cleanRawController = new AbortController()
   state.processingNative = true
   renderPages()
-  const total = state.pages.length
+  const total = targets.length
   let cleaned = 0
   let engineLabel = "JS"
   let token = null
   let recorded = false
   try {
-    for (let i = 0; i < state.pages.length; i++) {
-      if (cleanRawController.signal.aborted) break
-      const page = state.pages[i]
+    for (let i = 0; i < targets.length; i++) {
+      if (cleanRawController.signal.aborted || state.projectId !== projectId) break
+      const page = targets[i]
+      if (!state.pages.includes(page)) continue
+      const sourceImage = page.image
       status(msg("status.raw.chapterRunning", { index: i + 1, total: total, name: page.name }))
       const { file, engine } = await cleanRawPageImage(page, options)
-      if (cleanRawController.signal.aborted) break
+      if (cleanRawController.signal.aborted || state.projectId !== projectId) break
+      if (!state.pages.includes(page) || page.image !== sourceImage) continue
       const decoded = await openImage(file)
+      if (cleanRawController.signal.aborted || state.projectId !== projectId || !state.pages.includes(page) || page.image !== sourceImage) {
+        releasePageImage(decoded)
+        if (cleanRawController.signal.aborted || state.projectId !== projectId) break
+        continue
+      }
       if (!recorded) {
         token = checkpoint(undefined, { label: `Làm sạch raw cả chương (${total} trang)`, kind: "raw-cleanup" })
         recorded = true
@@ -1653,22 +1676,38 @@ byId("webtoon-stitch-run")?.addEventListener("click", async () => {
   const startIdx = Math.min(from, to) - 1
   const endIdx = Math.max(from, to) - 1
   if (endIdx <= startIdx) return status(msg("status.webtoon.needPages"), true)
+  const projectId = state.projectId
+  const subset = state.pages.slice(startIdx, endIdx + 1)
   webtoonDialog?.close()
   commitLiveFormCheckpoint()
   state.processingNative = true
   renderPages()
   status(msg("status.webtoon.stitching", { from: startIdx + 1, to: endIdx + 1 }))
+  const decoded = []
   try {
     const { stitchPagesVertically } = await import("./webtoon.js")
-    const subset = state.pages.slice(startIdx, endIdx + 1)
     const files = await stitchPagesVertically(subset, { maxPages: pageLimit - (state.pages.length - subset.length) })
-    const decoded = []
+    const isCurrentRange = () => {
+      if (state.projectId !== projectId) return -1
+      const currentStart = state.pages.indexOf(subset[0])
+      if (currentStart < 0) return -1
+      return subset.every((item, offset) => state.pages[currentStart + offset] === item) ? currentStart : -1
+    }
+    if (isCurrentRange() < 0) return
     for (const file of files) decoded.push(await openImage(file))
+    const currentStart = isCurrentRange()
+    if (currentStart < 0 || state.pages.length - subset.length + decoded.length > pageLimit) {
+      decoded.splice(0).forEach(releasePageImage)
+      return
+    }
     checkpoint(undefined, { label: `Ghép dọc ${subset.length} trang`, kind: "page" })
-    state.pages.splice(startIdx, subset.length, ...decoded)
-    selectPage(decoded[0])
-    status(msg("status.webtoon.stitched", { pages: subset.length, strips: decoded.length }))
+    state.pages.splice(currentStart, subset.length, ...decoded)
+    const first = decoded[0]
+    decoded.length = 0
+    selectPage(first)
+    status(msg("status.webtoon.stitched", { pages: subset.length, strips: files.length }))
   } catch (error) {
+    decoded.splice(0).forEach(releasePageImage)
     status(msg("status.webtoon.stitchFailed", { error: error.message }), true)
   } finally {
     state.processingNative = false
@@ -1678,6 +1717,8 @@ byId("webtoon-stitch-run")?.addEventListener("click", async () => {
 byId("webtoon-slice-run")?.addEventListener("click", async () => {
   const page = selectedPage()
   if (!page || projectBusy()) return
+  const projectId = state.projectId
+  const sourceImage = page.image
   const profile = activeExportProfile()
   const targetHeight = clamp(
     Math.round(Number(byId("webtoon-slice-height")?.value) || profile.maxSliceHeight),
@@ -1689,24 +1730,32 @@ byId("webtoon-slice-run")?.addEventListener("click", async () => {
   state.processingNative = true
   renderPages()
   status(msg("status.webtoon.slicing", { name: page.name }))
+  const decoded = []
   try {
     const { smartSlicePageImage } = await import("./webtoon.js")
     const files = await smartSlicePageImage(page, { targetHeight, profile })
+    if (state.projectId !== projectId || page.image !== sourceImage || state.pages.indexOf(page) < 0) return
     if (!files.length) {
       status(msg("status.webtoon.sliceUnneeded"))
       return
     }
-    const idx = state.pages.indexOf(page)
     if (state.pages.length - 1 + files.length > pageLimit) {
       throw new Error(`Số mảnh cắt (${files.length}) sẽ vượt giới hạn ${pageLimit} trang. Hãy tăng chiều cao mục tiêu.`)
     }
-    const decoded = []
     for (const file of files) decoded.push(await openImage(file))
+    const idx = state.projectId === projectId && page.image === sourceImage ? state.pages.indexOf(page) : -1
+    if (idx < 0 || state.pages.length - 1 + decoded.length > pageLimit) {
+      decoded.splice(0).forEach(releasePageImage)
+      return
+    }
     checkpoint(undefined, { label: `Cắt thông minh trang ${page.name} thành ${decoded.length} trang`, kind: "page" })
     state.pages.splice(idx, 1, ...decoded)
-    selectPage(decoded[0])
-    status(msg("status.webtoon.sliced", { pages: decoded.length }))
+    const first = decoded[0]
+    decoded.length = 0
+    selectPage(first)
+    status(msg("status.webtoon.sliced", { pages: files.length }))
   } catch (error) {
+    decoded.splice(0).forEach(releasePageImage)
     status(msg("status.webtoon.sliceFailed", { error: error.message }), true)
   } finally {
     state.processingNative = false

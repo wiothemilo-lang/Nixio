@@ -139,6 +139,15 @@ test("OCR maps rotated text boxes back into the input image coordinate system", 
   assert.ok(box.every((value) => value >= 0 && value <= 1000))
 })
 
+test("native OCR rejects an empty language code before spawning Tesseract", { skip: !available }, async (t) => {
+  const worker = new native.NativeWorker(executable)
+  t.after(() => worker.close())
+  await assert.rejects(
+    worker.call("ocr", { width: 2, height: 2, language: "", psm: 6 }, image(2, 2).pixels),
+    /Invalid OCR language/,
+  )
+})
+
 test("native client reads fragmented progress and final frames from a coalesced stdout chunk", async () => {
   const worker = new native.NativeWorker(executable)
   const events = []

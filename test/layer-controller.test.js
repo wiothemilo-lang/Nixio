@@ -320,3 +320,12 @@ test("controls re-enable as soon as projectBusy clears and main.js syncs layers 
   assert.match(syncBlock, /syncLayers\(\)/, "syncProjectActions must refresh the layer stack on busy transitions")
 })
 
+test("undoLastStroke and clearStrokes return false without mutating when the editor is busy", () => {
+  const harness = createHarness({ busy: true })
+  addStroke(harness.page, { mode: "paint", size: .05, color: "#112233", points: [{ x: .2, y: .2 }] })
+  assert.equal(harness.layers.undoLastStroke(harness.page), false)
+  assert.equal(harness.layers.clearStrokes(harness.page), false)
+  assert.equal(harness.page.retouchStrokes.length, 1)
+  assert.deepEqual(harness.recorded, [])
+})
+

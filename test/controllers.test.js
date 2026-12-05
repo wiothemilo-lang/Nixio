@@ -789,6 +789,81 @@ test("OCR review announces its result because the dialog leaves the status line 
   )
 })
 
+test("OCR review ignores stale project switches and skips empty apply checkpoints", async () => {
+  const { byId } = createById()
+  const page = {
+    id: "p1",
+    name: "1.png",
+    boxes: [],
+    unplaced: [],
+    image: { naturalWidth: 100, naturalHeight: 100 },
+  }
+  const state = { projectId: "proj-1", pages: [page], processingNative: false }
+  let checkpoints = 0
+  let releaseNative
+  const previousNative = globalThis.khungThoaiDesktop.native
+  globalThis.khungThoaiDesktop.native = () => new Promise((resolve) => {
+    releaseNative = () => resolve({
+      result: { lines: [{ text: "   ", confidence: 80, box: [100, 100, 300, 200] }] },
+    })
+  })
+  const { setupOcr } = await controllers("ocr")
+  setupOcr({
+    ...baseArguments(byId, state),
+    selectedPage: () => page,
+    checkpoint: () => { checkpoints++ },
+    notifyOverflowIfAny() {},
+  })
+  byId("direction").value = "rtl"
+
+  try {
+    const staleRun = byId("run-local-ocr").onclick()
+    state.projectId = "proj-2"
+    releaseNative()
+    await staleRun
+    assert.equal(byId("ocr-review").open, false, "a stale OCR result must not open a dialog for the new project")
+
+    const freshRun = byId("run-local-ocr").onclick()
+    releaseNative()
+    await freshRun
+    assert.equal(byId("ocr-review").open, true)
+    byId("apply-ocr").onclick()
+    assert.equal(checkpoints, 0, "applying zero non-empty OCR lines must not push a no-op Undo entry")
+  } finally {
+    globalThis.khungThoaiDesktop.native = previousNative
+  }
+})
+
+test("profile ZIP failure notifies with the localized message instead of the raw error code", async () => {
+  const { byId } = createById()
+  const page = {
+    id: "p1",
+    name: "1.png",
+    boxes: [],
+    unplaced: [],
+    image: { naturalWidth: 100, naturalHeight: 100 },
+  }
+  const state = { pages: [page], queue: [], exporting: false, openingProject: false }
+  const notifications = []
+  const { setupExports } = await controllers("export")
+  const api = setupExports({
+    ...baseArguments(byId, state),
+    notify: (entry) => notifications.push(entry),
+    readTranslationSettings: () => ({}),
+    exportPage: async () => { throw new Error("PROFILE_ZIP_FAILED") },
+  })
+  api.openZipExport([page])
+  byId("zip-format").value = "profile"
+  byId("zip-profile").value = "goc"
+  const dialog = byId("zip-dialog")
+  dialog.returnValue = "export"
+  dialog.dispatch("close")
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  assert.equal(notifications.length, 1)
+  assert.equal(notifications[0].kind, "error")
+  assert.notEqual(notifications[0].message, "PROFILE_ZIP_FAILED")
+})
+
 test("project setup assigns a project id and exposes dirty state helpers", async () => {
   const { byId } = createById()
   const state = { pages: [], projectId: undefined }
