@@ -193,7 +193,7 @@ export function setupUpdates({
     for (const button of byId("update-assets").querySelectorAll("button")) button.disabled = busy
     for (const button of byId("update-other-assets").querySelectorAll("button")) button.disabled = busy
     const rec = recommendUpdate(activeUpdateResult, { desktopBridge: updateDesktop })
-    updateLight.hidden = !rec.core || Boolean(stagedUpdate) || downloading
+    updateLight.hidden = !rec.core || isCoreAsset(stagedUpdate) || downloading
     updateLight.disabled = busy
     const lightKey = coreDownloadFailed ? "update.retryCore" : "update.downloadCore"
     updateLightLabel.dataset.i18n = lightKey
