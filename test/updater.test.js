@@ -21,8 +21,10 @@ import {
   parseReleaseNotesBlocks,
   parseSemver,
   rankInstallersForTarget,
+  readUpdatePrefs,
   recommendUpdate,
   updateOptions,
+  writeUpdatePrefs,
 } from "../src/updater.js"
 import { createTranslator } from "../src/i18n.js"
 import { detectWebUpdateTarget } from "../src/updater.js"
@@ -31,6 +33,24 @@ const require = createRequire(import.meta.url)
 const desktopUpdater = require("../desktop/updater.cjs")
 const corePackage = require("../desktop/core-package.cjs")
 const { version: packagedVersion } = require("../package.json")
+
+test("a desktop cooldown response preserves the last real check and the automatic download preference", async () => {
+  const storage = memoryStorage()
+  assert.equal(readUpdatePrefs(storage).autoDownloadCore, false)
+  writeUpdatePrefs({ lastCheckedAt: 1000, autoDownloadCore: true }, storage)
+  dismissUpdateVersion("2.0.0", storage)
+  const result = await checkAppUpdate({
+    storage,
+    now: 1000 + 25 * 60 * 60 * 1000,
+    desktopBridge: { checkUpdate: async () => ({ ok: true, skipped: true }) },
+  })
+  assert.equal(result.skipped, true)
+  assert.deepEqual(readUpdatePrefs(storage), {
+    lastCheckedAt: 1000,
+    dismissedVersion: "2.0.0",
+    autoDownloadCore: true,
+  })
+})
 const release = (tag, extra = {}) => ({
   tag_name: "v" + tag,
   name: "Nixio " + tag,

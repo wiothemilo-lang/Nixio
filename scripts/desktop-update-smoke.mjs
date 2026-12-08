@@ -69,25 +69,6 @@ try {
   assert.equal(await app.evaluate(({ app }) => app.getPath("userData")), profile)
   const page = await app.firstWindow()
   await page.waitForFunction(() => document.getElementById("autosave-status").textContent.includes("Tự lưu mỗi 20 giây"))
-  const settings = await page.evaluate((ids) => Object.fromEntries(ids.map((id) => [id, document.getElementById(id).value])), projectSettingIds)
-  const projectId = randomUUID()
-  const image = await readFile(new URL("../test/fixtures/comic/english.png", import.meta.url))
-  const project = writeProject({
-    projectId, currentPage: 0, fit: false, settings, queue: [], pages: [{
-      file: new File([image], "first.png", { type: "image/png" }), name: "first.png", unplaced: [],
-      boxes: [{
-        x: .1, y: .1, w: .25, h: .25, text: "Draft before update",
-        size: 24, font: "Arial", color: "#111111", align: "center", rotation: 0, fill: false,
-      }],
-    }],
-  })
-  page.on("dialog", (dialog) => dialog.accept())
-  await page.locator("#project-file").setInputFiles({
-    name: "Draft.khungthoai", mimeType: "application/octet-stream",
-    buffer: Buffer.from(await project.arrayBuffer()),
-  })
-  await page.getByText("Draft before update", { exact: true }).first().waitFor({ state: "attached" })
-
   // Replace release metadata and its download transport with a local artifact. The renderer's
   // buttons, staging, verified project backup, apply and restart all use their normal handlers.
   await app.evaluate(({ app, ipcMain }, asset) => {
@@ -99,7 +80,13 @@ try {
     UpdateDownload.prototype.stage = function (name) {
       if (globalThis.updateSmokeDownloadFails) throw new Error("updateDownloadFailed")
       this.available = [asset]
-      this.download = async () => asset.file
+      this.download = async (_asset, _directory, { progress }) => {
+        progress(45)
+        if (globalThis.updateSmokeHoldDownload) {
+          await new Promise((resolve) => { globalThis.updateSmokeFinishDownload = resolve })
+        }
+        return asset.file
+      }
       return stage.call(this, name)
     }
     const installer = { name: "nixio_" + asset.version + "_amd64.deb", size: 400, downloadUrl: "https://github.com/wiothemilo-lang/Nixio/releases" }
@@ -135,15 +122,13 @@ try {
   }, fixture)
   await page.locator("#update-recheck").click()
   await page.waitForFunction(() => document.getElementById("update-guidance").textContent.includes("chưa hỗ trợ áp dụng"))
-  assert.equal(await page.locator("#update-light").isVisible(), true)
-  assert.equal(await page.locator("#update-light").isDisabled(), true)
+  assert.equal(await page.locator("#update-light").isVisible(), false)
   await app.evaluate((_electron, fixture) => {
     globalThis.updateSmokeResult = { ...fixture, verifiedPackages: [fixture.verifiedPackages[1]] }
   }, fixture)
   await page.locator("#update-recheck").click()
   await page.waitForFunction(() => document.getElementById("update-guidance").textContent.includes("chưa có gói nhẹ tương thích"))
-  assert.equal(await page.locator("#update-light").isVisible(), true)
-  assert.equal(await page.locator("#update-light").isDisabled(), true)
+  assert.equal(await page.locator("#update-light").isVisible(), false)
   assert.equal(await page.locator("#update-installers").getAttribute("open") !== null, true)
 
   await app.evaluate((_electron, fixture) => {
@@ -151,21 +136,66 @@ try {
   }, fixture)
   await page.locator("#update-recheck").click()
   await page.waitForFunction(() => document.getElementById("update-guidance").textContent.includes("chữ ký"))
-  assert.equal(await page.locator("#update-light").isDisabled(), true)
+  assert.equal(await page.locator("#update-light").isVisible(), false)
 
   await app.evaluate((_electron, fixture) => { globalThis.updateSmokeResult = fixture }, fixture)
   await page.locator("#update-recheck").click()
-  await page.waitForFunction(() => !document.getElementById("update-light").disabled)
+  await page.waitForFunction(() => !document.getElementById("update-light").hidden)
   assert.equal(await page.locator("#update-installers").getAttribute("open"), null)
   assert.equal(await page.locator("#update-light-size").textContent() !== "", true)
   await app.evaluate(() => { globalThis.updateSmokeDownloadFails = true })
   await page.locator("#update-light").click()
   await page.waitForFunction(() => document.getElementById("update-progress").textContent.includes("Không thể chuẩn bị"))
   assert.equal(await page.locator("#update-light").isEnabled(), true)
-  await app.evaluate(() => { globalThis.updateSmokeDownloadFails = false })
-  await page.locator("#update-light").click()
+  assert.equal(await page.locator("#update-auto-download").isChecked(), false)
+  await page.locator("#update-auto-download").check()
+  await app.evaluate(() => {
+    globalThis.updateSmokeDownloadFails = false
+    globalThis.updateSmokeHoldDownload = true
+  })
+  // Let the next startup check run immediately rather than waiting out the real cooldown.
+  await page.evaluate(() => {
+    const key = "khung-thoai-update-state"
+    const prefs = JSON.parse(localStorage.getItem(key))
+    localStorage.setItem(key, JSON.stringify({ ...prefs, lastCheckedAt: 0 }))
+  })
+  await page.reload()
+  await waitFor(() => app.evaluate(() => Boolean(globalThis.updateSmokeFinishDownload)), "automatic update download")
+  assert.equal(await page.locator("#update-dialog").isVisible(), false)
+  await page.locator("#menu-help-trigger").click()
+  await page.locator("#check-update").click()
+  await page.waitForFunction(() => document.getElementById("update-progress").textContent.includes("45%"))
+  assert.equal(await page.locator("#update-auto-download").isChecked(), true)
+  assert.equal(await page.locator("#update-cancel-download").isVisible(), true)
+  await page.locator("#update-close").click()
+  assert.equal(await page.locator("#update-dialog").isVisible(), false)
+
+  const settings = await page.evaluate((ids) => Object.fromEntries(ids.map((id) => [id, document.getElementById(id).value])), projectSettingIds)
+  const projectId = randomUUID()
+  const image = await readFile(new URL("../test/fixtures/comic/english.png", import.meta.url))
+  const project = writeProject({
+    projectId, currentPage: 0, fit: false, settings, queue: [], pages: [{
+      file: new File([image], "first.png", { type: "image/png" }), name: "first.png", unplaced: [],
+      boxes: [{
+        x: .1, y: .1, w: .25, h: .25, text: "Draft before update",
+        size: 24, font: "Arial", color: "#111111", align: "center", rotation: 0, fill: false,
+      }],
+    }],
+  })
+  page.on("dialog", (dialog) => dialog.accept())
+  await page.locator("#project-file").setInputFiles({
+    name: "Draft.khungthoai", mimeType: "application/octet-stream",
+    buffer: Buffer.from(await project.arrayBuffer()),
+  })
+  await page.getByText("Draft before update", { exact: true }).first().waitFor({ state: "attached" })
+
+  await app.evaluate(() => globalThis.updateSmokeFinishDownload())
+  await page.locator("#toast-container").getByText("Đã tải xong bản cập nhật", { exact: true }).waitFor({ state: "visible" })
+  assert.equal(manager.state().pending, null)
+  await page.locator("#menu-help-trigger").click()
+  await page.locator("#check-update").click()
   await page.locator("#update-reveal").waitFor({ state: "visible" })
-  assert.match(await page.locator("#update-reveal").textContent(), /Sao lưu và khởi động lại/)
+  assert.match(await page.locator("#update-reveal").textContent(), /Cài đặt và khởi động lại/)
   await assert.rejects(page.evaluate((name) => window.khungThoaiDesktop.applyUpdate(name, null), nextAsset.name),
     { message: /updateBackupFailed/ })
   assert.equal(manager.state().pending, null)
@@ -189,7 +219,7 @@ try {
     }
   })
   await page.locator("#update-reveal").click()
-  await page.waitForFunction(() => document.getElementById("update-progress").textContent.includes("Không xác nhận được bản sao"))
+  await page.locator("#update-progress").filter({ hasText: "Không xác nhận được bản sao" }).waitFor()
   assert.equal(manager.state().pending, null)
   assert.equal(await page.locator("#update-reveal").isEnabled(), true)
   await rm(devtools, { force: true })

@@ -5,6 +5,13 @@ import { readFile } from "node:fs/promises"
 const read = (file) => readFile(new URL("../" + file, import.meta.url))
 const pngMagic = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
 
+test("web icon references resolve relative to the app base path", async () => {
+  const html = await readFile(new URL("../index.html", import.meta.url), "utf8")
+  const references = [...html.matchAll(/(?:href|src)="([^\"]*nixio-icon\.png)"/g)].map((match) => match[1])
+  assert.ok(references.length >= 4)
+  assert.ok(references.every((reference) => reference === "./assets/nixio-icon.png"))
+})
+
 test("Linux and web icons are square PNGs at their published sizes", async () => {
   for (const [file, size] of [["desktop/assets/icon.png", 512], ["public/assets/nixio-icon.png", 256]]) {
     const image = await read(file)

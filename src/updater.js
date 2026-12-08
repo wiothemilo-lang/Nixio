@@ -270,13 +270,13 @@ export function parseReleaseNotesBlocks(markdown) {
 export function readUpdatePrefs(storage = globalThis.localStorage) {
   try {
     const raw = JSON.parse(storage?.getItem(STORAGE_KEY) || "null")
-    if (!raw || typeof raw !== "object") return { lastCheckedAt: 0, dismissedVersion: "" }
     return {
-      lastCheckedAt: Number(raw.lastCheckedAt) || 0,
-      dismissedVersion: typeof raw.dismissedVersion === "string" ? raw.dismissedVersion : "",
+      lastCheckedAt: Number(raw?.lastCheckedAt) || 0,
+      dismissedVersion: typeof raw?.dismissedVersion === "string" ? raw.dismissedVersion : "",
+      autoDownloadCore: raw?.autoDownloadCore === true,
     }
   } catch {
-    return { lastCheckedAt: 0, dismissedVersion: "" }
+    return { lastCheckedAt: 0, dismissedVersion: "", autoDownloadCore: false }
   }
 }
 
@@ -286,7 +286,7 @@ export function writeUpdatePrefs(patch, storage = globalThis.localStorage) {
     storage?.setItem(STORAGE_KEY, JSON.stringify(next))
     return next
   } catch {
-    return { lastCheckedAt: 0, dismissedVersion: "", ...patch }
+    return { lastCheckedAt: 0, dismissedVersion: "", autoDownloadCore: false, ...patch }
   }
 }
 
@@ -401,7 +401,7 @@ export async function checkAppUpdate({
     }
   }
 
-  if (result?.ok) {
+  if (result?.ok && !result.skipped) {
     writeUpdatePrefs({ lastCheckedAt: now }, storage)
   }
 
