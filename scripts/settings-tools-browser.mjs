@@ -134,6 +134,23 @@ try {
   await toolsPage.locator("#images").setInputFiles({ name: "scan.png", mimeType: "image/png", buffer })
   await statusContains("Đã thêm 1 ảnh")
   const canvasSize = () => toolsPage.locator("#page-canvas").evaluate(el => [el.width, el.height])
+  const canvasObservation = await toolsPage.evaluate(async () => {
+    const { createAgentTools } = await import("/src/agent-tools.js")
+    const image = new Image()
+    image.src = document.getElementById("page-canvas").toDataURL()
+    await image.decode()
+    const page = {
+      id: "demo", image,
+      boxes: [{ id: "box", text: "Bong bóng", size: 16, font: "Arial", color: "#000000", align: "center",
+        x: .2, y: .2, w: .3, h: .2, rotation: 0 }],
+    }
+    const tools = createAgentTools({ state: { pages: [page] }, selectedPage: () => page })
+    const observation = await tools.execute("inspect_canvas", { x: .3, y: .3 })
+    return { ...observation.data, mimeType: observation.attachment?.mimeType, bytes: observation.attachment?.base64.length }
+  })
+  assert.equal(canvasObservation.hitBoxId, "box")
+  assert.equal(canvasObservation.mimeType, "image/jpeg")
+  assert.ok(canvasObservation.bytes > 100 && Math.max(canvasObservation.width, canvasObservation.height) <= 1024)
   const originalSize = await canvasSize()
   await menuAction("image", "#open-scan-geometry")
   await toolsPage.locator("#scan-geometry-rotate").click()

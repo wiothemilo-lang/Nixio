@@ -13,10 +13,10 @@ export function geminiEffort(model, value) {
   const name = modelName(model)
   // An unknown model gets no reasoning config at all: a guess the endpoint rejects would fail the
   // whole call.
-  if (!name) return {}
+  if (!/^gemini-(?:2\.5-|3(?:\.\d+)?-)/.test(name)) return {}
   const thinkingConfig = name.startsWith("gemini-2.5-")
     ? { thinkingBudget: geminiThinkingBudgets[effort] }
-    : { thinkingLevel: effort }
+    : { thinkingLevel: /^gemini-3(?:\.\d+)?-pro(?:-|$)/.test(name) && effort === "medium" ? "high" : effort }
   return { generationConfig: { thinkingConfig } }
 }
 
@@ -41,4 +41,20 @@ export function openAiChatOptions(model, value) {
       reasoning_effort: deepSeek ? ({ low: "low", medium: "high", high: "max" })[effort] : effort,
     }),
   }
+}
+
+
+export function anthropicEffort(model, value) {
+  const effort = normalizeEffort(value)
+  const name = modelName(model)
+  if (!effort || !/^claude-(?:(?:opus|sonnet)-(?:4-[67]|5-5)|fable-5-2)(?:-|$)/.test(name)) return {}
+  return { thinking: { type: "adaptive" }, output_config: { effort } }
+}
+
+export function responsesEffort(model, value) {
+  const effort = normalizeEffort(value)
+  const name = modelName(model)
+  if (!effort || !/^(?:gpt-[56](?:[.-]|$)|o[134](?:-|$))/.test(name) ||
+      /-chat(?:-|$)|^o1-(?:mini|preview)(?:-|$)/.test(name)) return {}
+  return { reasoning: { effort: /^gpt-5-pro(?:-|$)/.test(name) ? "high" : effort } }
 }

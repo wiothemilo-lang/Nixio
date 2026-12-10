@@ -60,3 +60,52 @@ test("chat sends effort to supported OpenAI-compatible models and omits it other
   assert.equal("reasoning_effort" in bodies[4], false)
   assert.equal("reasoning_effort" in bodies[5], false)
 })
+
+test("the selected Gemini catalogue model receives its supported effort", async (t) => {
+  const bodies = respondWithCapture(t)
+  await ask({ provider: "gemini", key: "test-key", model: "gemini-3.1-pro-preview", effort: "medium" })
+  assert.deepEqual(bodies[0].generationConfig, { thinkingConfig: { thinkingLevel: "high" } })
+  assert.deepEqual(providerRegistry.resolve("gemini").models.resolve({ model: "gemini-3.1-pro-preview" }), ["gemini-3.1-pro-preview"])
+  assert.deepEqual(geminiEffort("gemini-2.0-flash", "high"), {})
+})
+
+test("Anthropic uses adaptive effort only for supported models", async (t) => {
+  const seen = []
+  const original = globalThis.fetch
+  t.after(() => { globalThis.fetch = original })
+  globalThis.fetch = async (_url, options) => {
+    seen.push(JSON.parse(options.body))
+    return Response.json({ content: [{ type: "text", text: "OK" }], stop_reason: "end_turn" })
+  }
+  const base = { provider: "anthropic", anthropicKey: "test-key" }
+  await ask({ ...base, anthropicModel: "claude-sonnet-5-5", effort: "high" })
+  await ask({ ...base, anthropicModel: "claude-haiku-5-5", effort: "high" })
+  assert.deepEqual(seen[0].thinking, { type: "adaptive" })
+  assert.deepEqual(seen[0].output_config, { effort: "high" })
+  assert.equal(seen[1].output_config, undefined)
+})
+
+test("ChatGPT forwards reasoning effort in the Responses request submitted to desktop", async (t) => {
+  const original = globalThis.khungThoaiDesktop
+  t.after(() => { globalThis.khungThoaiDesktop = original })
+  const requests = []
+  let listener
+  globalThis.khungThoaiDesktop = {
+    providerRequest: async () => assert.fail("Responses must stream"),
+    providerStream: async (envelope) => {
+      requests.push(envelope)
+      return { ok: true, ticket: "effort", status: 200, contentType: "sse" }
+    },
+    onProviderEvent: callback => { listener = callback; return () => {} },
+    providerActivate: async () => {
+      listener({ ticket: "effort", type: "chunk", text: 'data: {"type":"response.completed","response":{}}\n\n' })
+      listener({ ticket: "effort", type: "end" })
+      return { ok: true, active: true }
+    },
+    providerCancel: async () => ({ ok: true }),
+  }
+  await ask({ provider: "chatgpt", chatgptModel: "gpt-6.2-sol", effort: "medium" })
+  await ask({ provider: "chatgpt", chatgptModel: "gpt-4o", effort: "high" })
+  assert.deepEqual(requests[0].payload.reasoning, { effort: "medium" })
+  assert.equal(requests[1].payload.reasoning, undefined)
+})

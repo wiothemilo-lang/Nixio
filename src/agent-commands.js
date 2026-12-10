@@ -9,6 +9,7 @@ export const SLASH_COMMANDS_HELP = [
   "- `/compact [ai]` — Nén lịch sử chat (thêm `ai` để nhờ chính LLM viết tóm tắt thông minh).",
   `- \`/skill <id>\` — Đổi nhanh hồ sơ biên tập (${BUILTIN_SKILLS.map((s) => s.id).join(", ")}).`,
   "- `/replay [id|latest]` — Phát lại một lượt đã ghi trong bảng “Ghi & phát lại”: xem lại đúng chuỗi công cụ, không gọi API và không chạy lại công cụ nào.",
+  "- `/remember <ghi chú>`, `/memory`, `/forget <số|all>` — Lưu, xem và xóa ghi chú của dự án.",
   "- `/clear` — Bắt đầu phiên chat mới.",
 ].join("\n")
 
@@ -30,6 +31,9 @@ export function parseSlashCommand(input) {
   }
   if (name === "clear" || name === "new") {
     return { kind: "clear" }
+  }
+  if (name === "remember" || name === "memory" || name === "forget") {
+    return { kind: "memory", action: name, text: arg }
   }
   if (name === "compact") {
     const mode = flag.toLowerCase()

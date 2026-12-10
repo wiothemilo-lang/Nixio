@@ -1,3 +1,4 @@
+import { canvasAndLayoutTools } from "./agent-canvas-tools.js"
 import { detectImageBubbles } from "./bubble-processing.js"
 import { TOOL_APPROVAL_REJECTED, TOOL_APPROVAL_UNAVAILABLE } from "./agent-pipeline.js"
 import { autoFitBox as defaultAutoFitBox, clamp, makeBox as defaultMakeBox, textOverflows as defaultTextOverflows } from "./canvas.js"
@@ -1907,6 +1908,13 @@ export function createAgentTools({
         }
       },
     },
+    ...canvasAndLayoutTools({
+      resolvePage: (index) => resolvePage(state, selectedPage, index),
+      direction: () => readTranslationSettings?.()?.direction,
+      autoFitBox: autoFitBoxFn,
+      textOverflows: textOverflowsFn,
+      draft,
+    }),
   ]
 
   // The catalog above is the whole of what this module knows about a tool; permissions, timeouts and

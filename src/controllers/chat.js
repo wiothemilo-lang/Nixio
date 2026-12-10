@@ -1,4 +1,5 @@
 import { runAgentTurn, summarizeHistoryWithLlm } from "../agent-harness.js"
+import { loadAgentMemory, memoryNoteChars, updateAgentMemory } from "../agent-memory.js"
 import { compactChatHistory } from "../agent-context.js"
 import {
   appendContextBlock,
@@ -293,11 +294,22 @@ export function setupChat({
     onSkillChange?.()
   }
 
+  function skillCopy(skill, field) {
+    const key = `agent.skill.${skill.id}.${field}`
+    const label = t(key)
+    return label === key ? skill[field] : label
+  }
+
+  function renderSkillOptions(selected) {
+    if (!skillSelect) return
+    skillSelect.replaceChildren(...BUILTIN_SKILLS.map(skill => new Option(skillCopy(skill, "name"), skill.id)))
+    skillSelect.value = selected
+  }
+
   // Populate & persist genre Skills.
   if (skillSelect) {
-    skillSelect.replaceChildren(...BUILTIN_SKILLS.map((skill) => new Option(skill.name, skill.id)))
     const savedSkill = loadSkillPrefs()
-    skillSelect.value = savedSkill.skillId
+    renderSkillOptions(savedSkill.skillId)
     if (skillCustomInput) skillCustomInput.value = savedSkill.customInstructions
     skillSelect.onchange = persistSkill
     if (skillCustomInput) skillCustomInput.onchange = persistSkill
@@ -1884,6 +1896,17 @@ export function setupChat({
 
     const cmd = parseSlashCommand(trimmed)
     if (cmd) {
+      if (cmd.kind === "memory") {
+        if (!state.projectId) renderSystemNotice(t("agent.memory.noProject"))
+        else if (cmd.action === "memory") {
+          const notes = loadAgentMemory(state.projectId)
+          renderSystemNotice(notes.length ? notes.map((note, index) => `${index + 1}. ${note}`).join("\n") : t("agent.memory.empty"))
+        } else {
+          const result = updateAgentMemory(state.projectId, cmd)
+          renderSystemNotice(t("agent.memory." + result, { limit: memoryNoteChars }))
+        }
+        return true
+      }
       if (cmd.kind === "usage" || cmd.kind === "help") {
         renderSystemNotice(cmd.text)
         return true
@@ -1906,7 +1929,7 @@ export function setupChat({
           skillSelect.value = target.id
           persistSkill()
         }
-        renderSystemNotice(t("agent.skill.switched", { name: target.name, description: target.description }))
+        renderSystemNotice(t("agent.skill.switched", { name: skillCopy(target, "name"), description: skillCopy(target, "description") }))
         return true
       }
       if (cmd.kind === "plan") {
@@ -2039,6 +2062,7 @@ export function setupChat({
         planMode,
         confirmBulkEdits,
         skillPrompt: readSkillPrompt(),
+        projectMemory: loadAgentMemory(turnProjectId),
         maxSteps: 10,
         stream: true,
         signal: activeController.signal,
@@ -2127,7 +2151,7 @@ export function setupChat({
         const handle = renderReviewCard(review, turnEl, { onRetry: retry })
         const open = review.changes.filter((change) => !change.blocked).map((change) => change.id)
         // Trusted mode skips the click, never the confirmation a large or destructive batch needs.
-        if (autoApply && !handle?.needsConfirmation(open).required) {
+        if (autoApply && !result.toolTrace.some(entry => entry.ok && entry.name === "canvas_drag_box") && !handle?.needsConfirmation(open).required) {
           handle?.settle(open)
         } else if (reviewCounts.pending) {
           notify?.({
@@ -2292,6 +2316,7 @@ export function setupChat({
     // on a locale switch so a fresh session does not keep the previous language's introduction.
     refreshWelcome: () => {
       if (!chatHistory.length) renderWelcome()
+      renderSkillOptions(skillSelect?.value || "default")
       setMode(mode, { persist: false })
       syncBusyControls()
     },

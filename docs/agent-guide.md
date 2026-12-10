@@ -17,7 +17,7 @@ Màn hình trống của bảng gợi ý sẵn bốn việc: rà soát chương 
 
 ## 2. Agent làm được gì?
 
-Agent không gọi thẳng lõi xử lý ảnh: nó chỉ dùng **35 công cụ** có schema cố định. Công cụ ghi (sửa dự án) không ghi thẳng vào dự án mà tạo **đề xuất** để bạn duyệt (xem mục 4). Danh sách theo mục đích (dấu `*` = cần bạn xác nhận riêng khi bật "Hỏi duyệt thao tác hàng loạt"):
+Agent không gọi thẳng lõi xử lý ảnh: nó chỉ dùng **41 công cụ** có schema cố định. Công cụ ghi (sửa dự án) không ghi thẳng vào dự án mà tạo **đề xuất** để bạn duyệt (xem mục 4). Danh sách theo mục đích (dấu `*` = cần bạn xác nhận riêng khi bật "Hỏi duyệt thao tác hàng loạt"):
 
 ### Đọc ngữ cảnh (chỉ đọc)
 
@@ -25,6 +25,8 @@ Agent không gọi thẳng lõi xử lý ảnh: nó chỉ dùng **35 công cụ*
 |---|---|
 | `get_project_state` | Tổng quan dự án: số trang, tên trang, trang đang mở, ngôn ngữ dịch, ghi chú, bảng thuật ngữ |
 | `inspect_editor_state` | Metadata có giới hạn của canvas, vùng chọn, lớp, mask cleanup, nét retouch (không có điểm ảnh, tệp hay handle native) |
+| `list_dialogue_order` | Đọc bố cục panel và thứ tự thoại gợi ý theo hướng đọc dự án, tối đa 24 khung mỗi lượt |
+| `inspect_canvas` | Xem scan đang dùng và lớp chữ của trang hoặc bản nháp, cạnh tối đa 1024 px. Tọa độ x/y tùy chọn cho biết ID khung trên cùng tại điểm đó |
 | `list_boxes` | Liệt kê khung thoại của một trang kèm cờ tràn khung |
 | `list_chapter_pages` | Duyệt/lọc danh sách trang theo tên, đọc theo nhóm (`offset`) |
 | `read_script_excerpt` | Đọc đoạn lời thoại theo thứ tự khung (kèm câu nguồn nếu đã lưu từ lượt dịch) |
@@ -55,6 +57,8 @@ Agent không gọi thẳng lõi xử lý ảnh: nó chỉ dùng **35 công cụ*
 | `replace_chapter_text` * | Tìm & thay hàng loạt trong cả chương |
 | `align_boxes` | Căn thẳng hàng từ 2 khung trở lên |
 | `distribute_boxes` | Chia đều khoảng cách từ 3 khung trở lên |
+| `fit_dialogue_boxes` | Thu nhỏ các khung tràn được chỉ định, giữ cỡ tối thiểu mặc định 12 px và báo khung cần xem lại |
+| `canvas_drag_box` | Kéo khung đã xác nhận bằng ID và điểm bắt đầu/kết thúc trên canvas (tọa độ 0–1). Thay đổi chờ duyệt kể cả khi tự áp dụng đang bật |
 | `autofit_page` | Chọn cỡ chữ lớn nhất không tràn khung cho cả trang |
 | `apply_style_preset` * | Áp một Mẫu dàn chữ đã lưu lên khung/trang/chương (`*` khi `scope` là cả chương) |
 | `update_glossary` | Thêm/cập nhật thuật ngữ, tên nhân vật (`append` hoặc `replace`) |
@@ -148,11 +152,18 @@ Gõ `/` ở đầu ô nhập (hoặc `/help`):
 | `/qc` | Rà soát cả chương trước khi xuất (`/qc <trọng tâm>` để chỉ thêm trọng tâm) |
 | `/autofit` | Khớp cỡ chữ cho trang đang mở |
 | `/compact [ai]` | Nén lịch sử chat; thêm `ai` để chính LLM viết bản tóm tắt |
-| `/skill <id>` | Đổi hồ sơ biên tập: `default`, `shounen`, `wuxia`, `romance`, `qc` |
+| `/skill <id>` | Đổi hồ sơ biên tập. Có thêm `lettering` (dàn chữ), `webtoon` (nhịp đọc dọc) và `continuity` (nhất quán giữa chương) |
+| `/remember <ghi chú>` | Lưu quyết định về bộ truyện |
+| `/memory` | Xem ghi chú và số thứ tự |
+| `/forget <số>` hoặc `/forget all` | Xóa một ghi chú hoặc toàn bộ ghi chú của dự án |
 | `/replay [id\|latest]` | Phát lại một lượt đã ghi (không gọi API, không chạy lại công cụ) |
 | `/clear` (hoặc `/new`) | Bắt đầu hội thoại mới |
 
 Lệnh sai báo: `Lệnh không hợp lệ: /<tên>. Gõ /help để xem danh sách lệnh.`
+
+Ghi chú lưu trên thiết bị theo ID dự án, dùng lại sau `/clear` và khi mở lại dự án. Nixio giữ tối đa 12 ghi chú, mỗi ghi chú 280 ký tự, cho 12 dự án được cập nhật bộ nhớ gần đây nhất. Ghi chú được đưa vào yêu cầu gửi cho model như dữ liệu tham khảo. Chỉ lệnh do người dùng nhập mới lưu hoặc xóa. Ghi chú nằm trong bộ nhớ trình duyệt hoặc Electron trên thiết bị đang dùng.
+
+Computer use giới hạn trong canvas của Nixio. `inspect_canvas` dùng bản xem trước dành cho dàn chữ, gồm scan và lớp chữ. Bảng duyệt thay đổi hiện có cho phép xem vị trí mới trước khi áp dụng kéo khung.
 
 ## 7. Theo dõi, dừng, thử lại
 

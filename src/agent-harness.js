@@ -1,3 +1,4 @@
+import { formatAgentMemory } from "./agent-memory.js"
 import { executeToolBatch } from "./agent-pipeline.js"
 import {
   SUMMARY_CLOSE_TAG,
@@ -154,6 +155,7 @@ export async function runAgentTurn({
   planMode = false,
   confirmBulkEdits = true,
   skillPrompt = "",
+  projectMemory = [],
   maxSteps = 10,
   maxRetries = 2,
   stream = false,
@@ -228,7 +230,7 @@ export async function runAgentTurn({
     settings,
     history: workingHistory,
     systemPrompt,
-    userText: `${runtimeReminder}\n\n${promptText}`,
+    userText: [runtimeReminder, formatAgentMemory(projectMemory), promptText].filter(Boolean).join("\n\n"),
   })
 
   let finalAnswer = ""
