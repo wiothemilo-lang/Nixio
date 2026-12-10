@@ -140,3 +140,7 @@ Giới hạn hiện tại (bản xem trước của OpenAI):
 | Kênh IPC | `chatgpt-status`, `chatgpt-sign-in`, `chatgpt-cancel`, `chatgpt-sign-out`, `chatgpt-models` (chỉ trả trạng thái và tên model) |
 
 Renderer chỉ gửi `provider` (`gemini`, `openai`, `anthropic`, `chatgpt`), `operation` (`generateContent`/`streamGenerateContent`, `chat.completions`, `messages`, `responses`), payload và — chỉ với `openai` — Base URL. Main tự dựng URL và header, đọc khóa hoặc token và redact mọi dạng phản chiếu trong phản hồi.
+
+### Mức suy luận trong Agent
+
+Trong **Cài đặt → AI → Model & suy luận**, chọn **Theo model**, **Thấp**, **Vừa** hoặc **Cao**. Harness dùng mức này cho lượt chat và nén lịch sử bằng AI. Gemini áp dụng cấu hình theo model thực sự được gọi, kể cả model tùy chọn và fallback tự động. Model Gemini 3 Pro chỉ có Thấp/Cao nên Vừa dùng Cao. Model OpenAI-compatible có hỗ trợ dùng trường `reasoning_effort` theo nhà cung cấp. Claude tương thích dùng adaptive thinking với `output_config.effort`, còn model suy luận trên luồng ChatGPT dùng `reasoning.effort`. Model không nhận trường effort dùng mức mặc định của provider.

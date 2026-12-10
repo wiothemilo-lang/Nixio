@@ -1475,7 +1475,7 @@
                 <span class="settings-item-hint muted" data-i18n="settings.effort.help">Áp dụng cho lượt chat tiếp theo trên model có hỗ trợ. Mức cao có thể tốn thêm token.</span>
               </div>
               <div class="settings-item-control">
-                <select id="chat-effort">
+                <select id="chat-effort" aria-label="Mức suy luận AI" data-i18n-aria-label="settings.effort">
                   <option value="" data-i18n="settings.effort.default">Theo model</option>
                   <option value="low" data-i18n="settings.effort.low">Thấp</option>
                   <option value="medium" data-i18n="settings.effort.medium">Vừa</option>
@@ -1521,6 +1521,7 @@
             </div>
         <details class="chat-search-config">
           <summary data-i18n="agent.settings.profile">Hồ sơ kỹ năng &amp; nguồn tìm kiếm</summary>
+          <p class="muted" data-i18n="agent.memory.hint">NHỚ THEO DỰ ÁN: /remember &lt;ghi chú&gt; để lưu, /memory để xem, /forget &lt;số|all&gt; để xóa.</p>
           <label class="field" for="chat-skill">Hồ sơ biên tập
             <select id="chat-skill"></select>
           </label>

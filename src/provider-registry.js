@@ -23,7 +23,7 @@
 // `resolve` keeps the fallback the harness always had — an absent or unknown provider id is Gemini —
 // so a settings record written before a provider existed keeps working.
 
-import { geminiEffort, isDeepSeekThinkingModel, openAiChatOptions } from "./reasoning-effort.js"
+import { anthropicEffort, geminiEffort, isDeepSeekThinkingModel, openAiChatOptions, responsesEffort } from "./reasoning-effort.js"
 import { callProvider, providerCredentialsInMain, validateEndpointUrl } from "./provider-bridge.js"
 import { parseRetryAfterMs } from "./llm-retry.js"
 import { repairJson } from "./json-repair.js"
@@ -304,6 +304,13 @@ const geminiModels = Object.freeze({
   "gemini-3.5-flash-lite": Object.freeze(["gemini-3.5-flash-lite"]),
 })
 
+function resolveGeminiModels(settings) {
+  const model = String(settings?.model ?? "").trim()
+  if (Object.hasOwn(geminiModels, model)) return geminiModels[model]
+  // A catalogue entry should use the selected Google model, including its own effort dialect.
+  return model.length <= 64 && /^gemini(?:[.-][a-z0-9]+){1,7}$/.test(model) ? [model] : geminiModels.auto
+}
+
 const geminiEndpoint = Object.freeze({ kind: "fixed", host: "generativelanguage.googleapis.com" })
 
 const geminiCredential = Object.freeze({
@@ -350,7 +357,7 @@ async function callGeminiStep({ settings, thread, toolDefs, signal, stream = fal
   // On the desktop the key is read from the OS vault in main, so a missing settings value is not a
   // configuration error there: main answers with a credential error only when nothing is stored.
   if (!key && !providerCredentialsInMain()) throw new Error(geminiCredential.message)
-  const models = geminiModels[settings.model] ?? geminiModels.auto
+  const models = resolveGeminiModels(settings)
   const { systemPrompt, contents } = thread.request()
   const payload = {
     systemInstruction: { parts: [{ text: systemPrompt }] },
@@ -753,7 +760,7 @@ const geminiProvider = {
   credential: geminiCredential,
   models: {
     resolve(settings = {}) {
-      return geminiModels[settings.model] ?? geminiModels.auto
+      return resolveGeminiModels(settings)
     },
   },
   capabilities: geminiCapabilities,
@@ -820,6 +827,7 @@ async function callAnthropicStep({ settings, thread, toolDefs, signal, stream = 
   const body = {
     model,
     max_tokens: ANTHROPIC_MAX_TOKENS,
+    ...anthropicEffort(model, settings.effort),
     ...(system && { system }),
     messages,
     ...(toolDefs.length && { tools: anthropicTools(toolDefs) }),
@@ -878,6 +886,7 @@ async function callChatGptStep({ settings, thread, toolDefs, signal, onDelta }) 
   const { instructions, input } = toResponsesRequest(thread.request().messages)
   const body = {
     model,
+    ...responsesEffort(model, settings.effort),
     ...(instructions && { instructions }),
     input,
     ...(toolDefs.length && { tools: responsesTools(toolDefs), tool_choice: "auto" }),

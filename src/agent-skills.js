@@ -53,6 +53,24 @@ export const BUILTIN_SKILLS = [
       "- Báo cáo rõ theo từng trang (`Trang X · Khung Y`) trước khi sửa hàng loạt.",
     ].join("\n"),
   },
+  {
+    id: "lettering",
+    name: "Dàn chữ và bong bóng",
+    description: "Sắp lời thoại theo hướng đọc, kiểm tra bố cục và giữ cỡ chữ dễ đọc.",
+    prompt: "Dùng list_dialogue_order và inspect_canvas để đối chiếu vị trí, rồi inspect_text_layout. Chỉ dùng fit_dialogue_boxes cho khung bị tràn; báo các khung cần nới hoặc biên tập lại thoại.",
+  },
+  {
+    id: "webtoon",
+    name: "Nhịp đọc Webtoon",
+    description: "Rà thứ tự panel, khoảng nghỉ giữa cảnh và độ đọc được trên màn hình hẹp.",
+    prompt: "Xem lần lượt các trang và panel theo chiều dọc. Dùng list_dialogue_order và inspect_canvas để nhận ra lời thoại ngược thứ tự, chạm mép panel hoặc nằm quá xa nhân vật. Tách các nhận xét theo trang, không suy diễn cảnh chưa xem.",
+  },
+  {
+    id: "continuity",
+    name: "Nhất quán giữa các chương",
+    description: "Theo dõi tên, đại từ và thuật ngữ đã chốt cho bộ truyện.",
+    prompt: "Đối chiếu ghi chú người dùng đã lưu, Bảng thuật ngữ và những lời thoại thực tế bằng query_terminology, search_chapter_text và read_script_excerpt. Tách lỗi chắc chắn khỏi cách dịch có thể phụ thuộc ngữ cảnh. Hỏi người dùng khi có xung đột.",
+  },
 ]
 
 const byId = new Map(BUILTIN_SKILLS.map((s) => [s.id, s]))
