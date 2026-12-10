@@ -4650,22 +4650,67 @@ dialog .form-actions:last-child {
 /* Update Dialog */
 #update-dialog {
   width: min(620px, calc(100vw - 24px));
+  gap: 10px;
+}
+
+.update-version-row {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .update-recommendation {
   flex: 0 0 auto;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
+}
+
+.update-guidance {
+  margin: 0;
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
 }
 
 .update-recommendation .button.primary {
   width: 100%;
   justify-content: space-between;
+  gap: var(--space-2);
+  text-align: start;
+}
+
+.update-recommendation .button.primary > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.update-recommendation .button.primary .muted {
+  flex: 0 0 auto;
+}
+
+.update-progress {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+
+.update-progress progress {
+  flex: 1 1 120px;
+  width: 100%;
+  height: 4px;
+  accent-color: var(--accent);
+}
+
+.update-progress span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#update-dialog .form-actions {
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 
 .update-target-row {
@@ -4674,6 +4719,7 @@ dialog .form-actions:last-child {
   flex-wrap: wrap;
   gap: 8px;
   font-size: var(--fs-sm);
+  margin-bottom: var(--space-2);
 }
 
 .update-badge {
@@ -4690,12 +4736,8 @@ dialog .form-actions:last-child {
 
 .update-notes {
   flex: 0 0 auto;
-  min-height: 72px;
   margin: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
+  padding: var(--space-2) 0 0;
   font-family: var(--font-sans);
   font-size: var(--fs-sm);
   line-height: 1.55;
@@ -5018,6 +5060,13 @@ dialog .form-actions:last-child {
   dialog {
     width: calc(100vw - 16px);
     padding: 14px;
+  }
+  #update-dialog .form-actions {
+    justify-content: flex-start;
+  }
+  .update-progress {
+    flex-direction: column;
+    align-items: stretch;
   }
 }
 

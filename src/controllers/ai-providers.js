@@ -26,6 +26,7 @@ function chatGptApi(desktop) {
 export function setupAiProviders({ byId, t, onChange, desktop = globalThis.khungThoaiDesktop }) {
   const api = chatGptApi(desktop)
   let revision = 0
+  let refreshRevision = 0
 
   // --- Sign in with ChatGPT ----------------------------------------------------------------------
 
@@ -65,15 +66,15 @@ export function setupAiProviders({ byId, t, onChange, desktop = globalThis.khung
     select.value = models.some((model) => model.slug === current) ? current : models[0]?.slug ?? ""
   }
 
-  async function refreshChatGptModels(request) {
+  async function refreshChatGptModels(request, current = () => request === revision) {
     try {
       const models = await api.chatgptModels()
-      if (request !== revision) return
+      if (!current()) return
       renderChatGptModels(models)
       onChange?.()
     } catch (error) {
       const status = await safeStatus()
-      if (request !== revision) return
+      if (!current()) return
       renderChatGptModels([])
       renderChatGpt(status, chatGptError(error))
       onChange?.()
@@ -90,10 +91,12 @@ export function setupAiProviders({ byId, t, onChange, desktop = globalThis.khung
       return null
     }
     const request = revision
+    const refresh = ++refreshRevision
+    const current = () => request === revision && refresh === refreshRevision
     const status = await safeStatus()
-    if (request !== revision) return null
+    if (!current()) return null
     renderChatGpt(status)
-    if (status?.signedIn && status.planUsage) await refreshChatGptModels(request)
+    if (status?.signedIn && status.planUsage) await refreshChatGptModels(request, current)
     else if (!status?.pending && byId("chatgpt-model").value) {
       renderChatGptModels([])
       onChange?.()
@@ -108,16 +111,20 @@ export function setupAiProviders({ byId, t, onChange, desktop = globalThis.khung
     try {
       const status = await api.chatgptSignIn()
       if (request !== revision) return
+      const completed = ++revision
       // The one-time confirmation the SIWC UX guidelines ask for after the first plan sign-in.
       renderChatGpt(status, status.firstPlanUse ? t("providers.chatgpt.welcome") : "")
-      if (status.planUsage) await refreshChatGptModels(request)
+      if (status.planUsage) await refreshChatGptModels(completed)
       else {
         renderChatGptModels([])
         onChange?.()
       }
     } catch (error) {
       const status = await safeStatus()
-      if (request === revision) renderChatGpt(status, chatGptError(error))
+      if (request === revision) {
+        revision++
+        renderChatGpt(status, chatGptError(error))
+      }
     }
   }
 
@@ -127,12 +134,16 @@ export function setupAiProviders({ byId, t, onChange, desktop = globalThis.khung
     try {
       const result = await api.chatgptSignOut()
       if (request !== revision) return
+      revision++
       renderChatGptModels([])
       renderChatGpt(result, result.revoked ? t("providers.chatgpt.signedOutDone") : t("providers.chatgpt.revokeUnconfirmed"))
       onChange?.()
     } catch (error) {
       const status = await safeStatus()
-      if (request === revision) renderChatGpt(status, chatGptError(error))
+      if (request === revision) {
+        revision++
+        renderChatGpt(status, chatGptError(error))
+      }
     }
   }
 

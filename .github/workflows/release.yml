@@ -9,6 +9,10 @@ on:
         description: "Release tag (e.g. v1.0.0). Leave empty to use v<package.json version>."
         required: false
         default: ""
+      previous_tag:
+        description: "Previous stable release tag to test upgrades from. Leave empty to auto-resolve the latest stable release older than this candidate."
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -212,20 +216,31 @@ jobs:
           path: release-verify/reproducibility-report.json
           if-no-files-found: error
 
-  publish:
-    name: Publish GitHub Release
+  stage-release:
+    name: Sign lightweight updates and assemble release bundle
     needs: [meta, build-linux, build-windows, build-macos, verify-linux-repro]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+      previous_tag: ${{ steps.previous.outputs.previous_tag }}
+      previous_version: ${{ steps.previous.outputs.previous_version }}
+      is_prerelease: ${{ steps.previous.outputs.is_prerelease }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Run the exact release tag's signing and verification scripts.
+          ref: ${{ needs.meta.outputs.tag }}
       - uses: actions/setup-node@v7
         with:
           node-version: 24
       - uses: actions/download-artifact@v8
         with:
+          pattern: release-*
           path: release-assets
           merge-multiple: true
-      - name: Sign lightweight update packages
+      - id: sign
+        name: Sign lightweight update packages
         env:
           NXUPDATE_SIGNING_KEY: ${{ secrets.NXUPDATE_SIGNING_KEY }}
         run: |
@@ -233,20 +248,237 @@ jobs:
           # verified by digest but not proven to come from a maintainer-held key.
           if [ -z "$NXUPDATE_SIGNING_KEY" ]; then
             echo "::warning::NXUPDATE_SIGNING_KEY chưa đặt — bản này không có chữ ký cho gói cập nhật nhẹ."
+            echo "signed=no" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           node scripts/sign-release.mjs release-assets
-          echo "SIGNED=yes" >> "$GITHUB_ENV"
+          echo "signed=yes" >> "$GITHUB_OUTPUT"
       - name: Generate SHA256SUMS.txt
         working-directory: release-assets
         run: |
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
+      - id: previous
+        name: Resolve previous stable release and verify staged checksums/signatures
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/verify-release-upgrade.mjs resolve-previous \
+            --candidate-version "${{ needs.meta.outputs.version }}" \
+            --previous-tag "${{ inputs.previous_tag }}" \
+            --github-output "$GITHUB_OUTPUT"
+          SIGNED_FLAG=""
+          if [ "${{ steps.sign.outputs.signed }}" = "yes" ]; then
+            SIGNED_FLAG="--require-signed"
+          fi
+          node scripts/verify-release-upgrade.mjs verify-assets \
+            --assets-dir release-assets \
+            --version "${{ needs.meta.outputs.version }}" \
+            $SIGNED_FLAG \
+            --report artifacts/upgrade-report-assets.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-staged
+          path: release-assets/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: upgrade-report-assets
+          path: artifacts/upgrade-report-assets.json
+          if-no-files-found: warn
+
+  verify-upgrade-fedora-rpm:
+    name: Verify Fedora RPM upgrade (non-root)
+    needs: [meta, stage-release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-staged
+          path: release-assets
+      - name: Upgrade previous stable RPM to candidate in clean Fedora container and launch as non-root
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/verify-release-upgrade.mjs verify-fedora-rpm \
+            --assets-dir release-assets \
+            --candidate-version "${{ needs.meta.outputs.version }}" \
+            --previous-tag "${{ needs.stage-release.outputs.previous_tag }}" \
+            --report artifacts/upgrade-report-fedora-rpm.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: upgrade-report-fedora-rpm
+          path: artifacts/upgrade-report-fedora-rpm.json
+          if-no-files-found: warn
+
+  verify-upgrade-debian-deb:
+    name: Verify Debian .deb & signed lightweight upgrade
+    needs: [meta, stage-release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install Linux desktop runtime for upgrade verification
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libasound2t64
+      - run: npm ci
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-staged
+          path: release-assets
+      - name: Upgrade previous stable .deb to candidate and launch as non-root
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          xvfb-run -a node scripts/verify-release-upgrade.mjs verify-debian-deb \
+            --assets-dir release-assets \
+            --candidate-version "${{ needs.meta.outputs.version }}" \
+            --previous-tag "${{ needs.stage-release.outputs.previous_tag }}" \
+            --report artifacts/upgrade-report-debian-deb.json
+      - name: Verify final signed lightweight .nxupdate apply and rollback with sample data
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! ls release-assets/*.nxupdate >/dev/null 2>&1; then
+            echo "No .nxupdate core package was produced for this candidate; skipping lightweight apply check."
+            exit 0
+          fi
+          SIGNED_FLAG=""
+          if [ "${{ needs.stage-release.outputs.signed }}" = "yes" ]; then
+            SIGNED_FLAG="--require-signed"
+          fi
+          xvfb-run -a node scripts/verify-release-upgrade.mjs verify-lightweight \
+            --assets-dir release-assets \
+            --candidate-tag "${{ needs.meta.outputs.tag }}" \
+            --candidate-version "${{ needs.meta.outputs.version }}" \
+            --previous-tag "${{ needs.stage-release.outputs.previous_tag }}" \
+            $SIGNED_FLAG \
+            --report artifacts/upgrade-report-lightweight.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: upgrade-report-debian-linux
+          path: artifacts/upgrade-report-*.json
+          if-no-files-found: warn
+
+  verify-upgrade-windows:
+    name: Verify Windows Setup .exe upgrade
+    needs: [meta, stage-release]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-staged
+          path: release-assets
+      - name: Upgrade previous stable Windows installer to candidate and verify sample project survival
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/verify-release-upgrade.mjs verify-windows-setup `
+            --assets-dir release-assets `
+            --candidate-version "${{ needs.meta.outputs.version }}" `
+            --previous-tag "${{ needs.stage-release.outputs.previous_tag }}" `
+            --report artifacts/upgrade-report-windows.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: upgrade-report-windows
+          path: artifacts/upgrade-report-windows.json
+          if-no-files-found: warn
+
+  verify-upgrade-macos:
+    name: Verify macOS .dmg upgrade
+    needs: [meta, stage-release]
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-staged
+          path: release-assets
+      - name: Upgrade previous stable macOS .dmg to candidate and verify sample project survival
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/verify-release-upgrade.mjs verify-macos-dmg \
+            --assets-dir release-assets \
+            --candidate-version "${{ needs.meta.outputs.version }}" \
+            --arch arm64 \
+            --previous-tag "${{ needs.stage-release.outputs.previous_tag }}" \
+            --report artifacts/upgrade-report-macos.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: upgrade-report-macos
+          path: artifacts/upgrade-report-macos.json
+          if-no-files-found: warn
+
+  publish:
+    name: Publish GitHub Release
+    needs:
+      - meta
+      - stage-release
+      - verify-upgrade-fedora-rpm
+      - verify-upgrade-debian-deb
+      - verify-upgrade-windows
+      - verify-upgrade-macos
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-staged
+          path: release-assets
+      - name: Verify staged SHA256SUMS.txt before publishing
+        working-directory: release-assets
+        run: sha256sum -c SHA256SUMS.txt
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.meta.outputs.tag }}
           VER: ${{ needs.meta.outputs.version }}
+          SIGNED: ${{ needs.stage-release.outputs.signed }}
         run: |
           # An RPM filename splits a prerelease version into version and release (1.2.0-beta.1 becomes
           # nixio-1.2.0-0.1.beta.1.x86_64.rpm), so the name in the notes is read from the

@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#18181b">
-  <link rel="icon" type="image/png" href="/assets/nixio-icon.png">
-  <link rel="apple-touch-icon" href="/assets/nixio-icon.png">
+  <link rel="icon" type="image/png" href="./assets/nixio-icon.png">
+  <link rel="apple-touch-icon" href="./assets/nixio-icon.png">
   <title data-i18n="app.title">Nixio — Biên tập trang truyện</title>
   <link rel="stylesheet" href="/src/style.css">
   <link rel="stylesheet" href="/src/agent-panel.css">
@@ -16,7 +16,7 @@
   <p id="live-region-alert" class="sr-only" role="alert" aria-atomic="true"></p>
   <header class="app-header titlebar">
     <div class="titlebar-left">
-      <a class="wordmark" href="#editor" data-view="editor"><span class="wordmark-mark" aria-hidden="true"><img src="/assets/nixio-icon.png" alt="" width="20" height="20"></span><span class="wordmark-text">Nixio</span></a>
+      <a class="wordmark" href="#editor" data-view="editor"><span class="wordmark-mark" aria-hidden="true"><img src="./assets/nixio-icon.png" alt="" width="20" height="20"></span><span class="wordmark-text">Nixio</span></a>
       <h1 class="sr-only" data-i18n="app.title">Nixio — Biên tập trang truyện</h1>
       <nav class="menubar" id="menubar" role="menubar" aria-label="Thanh menu" data-i18n-aria-label="ide.menu.label">
       <div class="menubar-menu" data-menu="file">
@@ -666,7 +666,7 @@
           <div id="canvas-empty" class="empty welcome">
             <div class="welcome-inner">
               <div class="welcome-brand">
-                <span class="welcome-mark" aria-hidden="true"><img src="/assets/nixio-icon.png" alt="" width="40" height="40"></span>
+                <span class="welcome-mark" aria-hidden="true"><img src="./assets/nixio-icon.png" alt="" width="40" height="40"></span>
                 <div>
                   <h2 class="welcome-title">Nixio</h2>
                   <p class="welcome-tagline" data-i18n="ide.welcome.tagline">Biên tập, dịch và dàn chữ truyện tranh</p>
@@ -1098,28 +1098,40 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite" aria-relevant="additions"></div>
 
-  <dialog id="update-dialog">
-    <h2 id="update-dialog-title">Cập nhật Nixio</h2>
+  <dialog id="update-dialog" aria-labelledby="update-dialog-title" tabindex="-1">
+    <h2 id="update-dialog-title" data-i18n="update.dialog.offline">Cập nhật Nixio</h2>
     <p id="update-version-row" class="update-version-row muted"></p>
     <div id="update-recommendation" class="update-recommendation" hidden>
+      <p id="update-guidance" class="update-guidance muted" role="status" hidden></p>
+      <button type="button" id="update-light" class="button primary" hidden><span id="update-light-label" data-i18n="update.updateAndRestart">Cập nhật và khởi động lại</span> <span id="update-light-size" class="muted"></span></button>
+      <button type="button" id="update-recommended-installer" class="button primary" hidden><span id="update-recommended-label"></span> <span id="update-recommended-size" class="muted"></span></button>
+      <button type="button" id="update-reveal" class="button primary" data-i18n="update.backupAndOpen" hidden>Sao lưu và mở thư mục cài đặt</button>
+      <div id="update-progress" class="update-progress" hidden>
+        <progress id="update-progress-bar" max="100" aria-hidden="true"></progress>
+        <span id="update-progress-text" class="muted"></span>
+      </div>
+      <button type="button" id="update-cancel-download" class="button" data-i18n="update.cancelDownload" hidden>Hủy tải</button>
+    </div>
+    <label id="update-auto-download-option" class="choice" hidden>
+      <input type="checkbox" id="update-auto-download">
+      <span data-i18n="update.autoDownloadCore">Tự tải bản nhẹ tương thích khi khởi động (không tự khởi động lại)</span>
+    </label>
+    <details id="update-release-notes" hidden>
+      <summary><span data-i18n="update.releaseNotes">Có gì mới</span><span id="update-notes-date" class="muted"></span></summary>
+      <div id="update-notes" class="update-notes"></div>
+    </details>
+    <details id="update-installers" hidden>
+      <summary id="update-installers-summary" data-i18n="update.fullInstallers">Bộ cài đặt đầy đủ</summary>
       <div id="update-target-row" class="update-target-row" hidden>
         <span id="update-target-badge" class="update-badge" data-i18n="update.recommendedBadge">Phù hợp nhất cho máy này</span>
         <span id="update-target-label" class="muted"></span>
       </div>
-      <p id="update-guidance" class="muted" role="status" hidden></p>
-      <button type="button" id="update-light" class="button primary" hidden><span id="update-light-label" data-i18n="update.downloadCore">Tải bản cập nhật nhẹ</span> <span id="update-light-size" class="muted"></span></button>
-      <button type="button" id="update-recommended-installer" class="button primary" hidden><span id="update-recommended-label"></span> <span id="update-recommended-size" class="muted"></span></button>
-    </div>
-    <div id="update-notes" class="update-notes"></div>
-    <details id="update-installers" hidden>
-      <summary id="update-installers-summary" data-i18n="update.fullInstallers">Bộ cài đặt đầy đủ</summary>
       <div id="update-assets" class="update-assets" hidden></div>
       <details id="update-other-installers" class="update-other-installers" hidden>
         <summary data-i18n="update.otherPlatforms">Gói cho hệ điều hành / kiến trúc khác</summary>
         <div id="update-other-assets" class="update-assets"></div>
       </details>
     </details>
-    <p id="update-progress" class="muted" role="status" hidden></p>
     <div id="update-install-command-box" class="update-install-command-box" hidden>
       <p class="muted" data-i18n="update.installCommandHint">Sau khi đóng Nixio, mở terminal trong thư mục vừa tải và chạy:</p>
       <div class="update-install-command-row">
@@ -1128,9 +1140,8 @@
       </div>
     </div>
     <div class="form-actions">
-      <button type="button" id="update-reveal" class="button primary" data-i18n="update.backupAndOpen" hidden>Sao lưu và mở thư mục cài đặt</button>
       <button type="button" id="update-rollback" class="button" data-i18n="update.rollback" hidden>Sao lưu và quay về phiên bản trước</button>
-      <button type="button" id="update-cancel-download" class="button" data-i18n="update.cancelDownload" hidden>Hủy tải</button>
+      <button type="button" id="update-open-installer" class="button" data-i18n="update.openInstallerFolder" hidden>Mở thư mục bộ cài</button>
       <button type="button" id="update-recheck" class="button" data-i18n="update.recheck">Kiểm tra lại</button>
       <button type="button" id="update-open-release" class="button" data-i18n="update.openRelease">Mở trang phát hành</button>
       <button type="button" id="update-dismiss-version" class="button" data-i18n="update.dismiss">Bỏ qua bản này</button>
@@ -1530,6 +1541,7 @@
             </div>
         <details class="chat-search-config">
           <summary data-i18n="agent.settings.profile">Hồ sơ kỹ năng &amp; nguồn tìm kiếm</summary>
+          <p class="muted" data-i18n="agent.memory.hint">NHỚ THEO DỰ ÁN: /remember &lt;ghi chú&gt; để lưu, /memory để xem, /forget &lt;số|all&gt; để xóa.</p>
           <label class="field" for="chat-skill">Hồ sơ biên tập
             <select id="chat-skill"></select>
           </label>

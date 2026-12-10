@@ -10,6 +10,7 @@ const { CheckThrottle } = require("./update-throttle.cjs")
 const { CoreUpdate, acknowledgeRecovery } = require("./core-update.cjs")
 const { UpdateDownload, detectDesktopTarget } = require("./update-download.cjs")
 const { coreAssetName } = require("./core-package.cjs")
+const { hasCoreForOtherElectron } = require("./updater-core.mjs")
 const { version } = require("../package.json")
 const { CredentialStore } = require("./credential-store.cjs")
 const { CREDENTIAL_CHANNELS, CredentialService, sanitizeCredentialError, trustedChannel } = require("./credential-ipc.cjs")
@@ -194,7 +195,7 @@ function startApplication() {
   provider(PROVIDER_CHANNELS.cancel, (senderKey, target) => providerTransport.cancel(senderKey, target))
   handle("khung-thoai:redraw-texture", (input) => imageWorker.available ? imageWorker.redraw(input) : undefined)
   handle("khung-thoai:native", (operation, options, data, taskId) => {
-    if (!["scan_geometry", "spatial_filter", "bubbles", "tone", "wand", "mask_adjust", "capabilities", "mask", "inpaint", "content_aware_cleanup", "seamless_clone", "clean_raw", "preprocess", "ocr", "png", "webtoon"].includes(operation)) throw new Error("Unknown renderer operation.")
+    if (!["rank_filter", "scan_geometry", "spatial_filter", "bubbles", "tone", "wand", "mask_adjust", "capabilities", "mask", "inpaint", "content_aware_cleanup", "seamless_clone", "clean_raw", "preprocess", "ocr", "png", "webtoon"].includes(operation)) throw new Error("Unknown renderer operation.")
     if (["ocr", "preprocess", "png"].includes(operation) && taskId) return tasks.submit(taskId, operation, options, data)
     return imageWorker.call(operation, options, data)
   })
@@ -256,6 +257,7 @@ function startApplication() {
       // The release carries a core package for this runtime that did not survive verification.
       coreUnverified: Boolean(wanted && !verifiedPackages.includes(wanted) &&
         result.release?.assets?.some((asset) => asset.name === wanted)),
+      coreElectronMismatch: hasCoreForOtherElectron(result, boot.manager?.runtime),
     }
   })
   handle("khung-thoai:update-state", () => {

@@ -21,16 +21,37 @@ import {
   parseReleaseNotesBlocks,
   parseSemver,
   rankInstallersForTarget,
+  readUpdatePrefs,
   recommendUpdate,
   updateOptions,
+  writeUpdatePrefs,
 } from "../src/updater.js"
 import { createTranslator } from "../src/i18n.js"
 import { detectWebUpdateTarget } from "../src/updater.js"
+import { hasCoreForOtherElectron } from "../desktop/updater-core.mjs"
 
 const require = createRequire(import.meta.url)
 const desktopUpdater = require("../desktop/updater.cjs")
 const corePackage = require("../desktop/core-package.cjs")
 const { version: packagedVersion } = require("../package.json")
+
+test("a desktop cooldown response preserves the last real check and the automatic download preference", async () => {
+  const storage = memoryStorage()
+  assert.equal(readUpdatePrefs(storage).autoDownloadCore, false)
+  writeUpdatePrefs({ lastCheckedAt: 1000, autoDownloadCore: true }, storage)
+  dismissUpdateVersion("2.0.0", storage)
+  const result = await checkAppUpdate({
+    storage,
+    now: 1000 + 25 * 60 * 60 * 1000,
+    desktopBridge: { checkUpdate: async () => ({ ok: true, skipped: true }) },
+  })
+  assert.equal(result.skipped, true)
+  assert.deepEqual(readUpdatePrefs(storage), {
+    lastCheckedAt: 1000,
+    dismissedVersion: "2.0.0",
+    autoDownloadCore: true,
+  })
+})
 const release = (tag, extra = {}) => ({
   tag_name: "v" + tag,
   name: "Nixio " + tag,
@@ -552,6 +573,39 @@ test("the update dialog exposes one verified lightweight action and only this de
   assert.equal(updateOptions({ ok: false }, bridge).reason, "checkOffline")
   assert.deepEqual(updateOptions({ ...result, hasUpdate: false }, bridge), { core: null, installers: [], reason: null })
   assert.deepEqual(updateOptions(result), { core: null, installers: [foreign, installer], reason: "coreDesktopOnly" })
+})
+
+test("a mixed release keeps the exact core and only a genuine mismatch falls back", () => {
+  const runtime = { platform: "linux", arch: "x64", electron: "45.5.0" }
+  const exact = { name: "Nixio-2.0.0-linux-x64-core-e45.5.0.nxupdate" }
+  const other = { name: "Nixio-2.0.0-linux-x64-core-e46.0.0.nxupdate" }
+  const installer = { name: "nixio_2.0.0_amd64.deb" }
+  const bridge = { stageUpdate() {}, applyUpdate() {} }
+  const mixed = {
+    ok: true, hasUpdate: true, latestVersion: "2.0.0",
+    release: { assets: [exact, other, installer] },
+    verifiedPackages: [exact.name, installer.name],
+    detectedTarget: runtime,
+  }
+  assert.equal(hasCoreForOtherElectron(mixed, runtime), false)
+  assert.deepEqual(updateOptions(mixed, bridge), { core: exact, installers: [installer], reason: "lightweightHint" })
+
+  const mismatched = {
+    ...mixed,
+    release: { assets: [other, installer] },
+    verifiedPackages: [installer.name],
+    coreElectronMismatch: true,
+  }
+  assert.equal(hasCoreForOtherElectron(mismatched, runtime), true)
+  assert.equal(updateOptions(mismatched, bridge).core, null)
+  assert.equal(updateOptions(mismatched, bridge).reason, "coreElectronMismatch")
+
+  // The verified exact core wins even if a stale presentation flag arrives with it.
+  assert.equal(updateOptions({ ...mixed, coreElectronMismatch: true }, bridge).core, exact)
+  assert.equal(updateOptions({ ...mixed, coreElectronMismatch: true }, bridge).reason, "lightweightHint")
+
+  // The unsigned guard still suppresses a core that did not pass verification.
+  assert.equal(updateOptions({ ...mixed, coreUnverified: true }, bridge).core, null)
 })
 
 test("release ordering preserves large numeric prerelease identifiers", () => {

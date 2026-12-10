@@ -1,13 +1,34 @@
+using System.Text.Json.Nodes;
+
 internal static class RankFilter
 {
     internal static byte[] Median(byte[] source, int width, int height, int radius)
+        => Apply(source, width, height, radius, "disc", 50);
+
+    internal static (JsonObject, byte[]) Execute(JsonObject options, byte[] data)
+    {
+        var (width, height) = NativeImaging.Dimensions(options, data.Length);
+        var radius = (double?)options["radius"] ?? 1;
+        var percentile = (double?)options["percentile"] ?? 50;
+        var shape = (string?)options["shape"] ?? "disc";
+        if (!double.IsFinite(radius) || radius < 0 || radius > 16 || radius % 1 != 0 ||
+            !double.IsFinite(percentile) || percentile < 0 || percentile > 100 ||
+            shape is not ("disc" or "square" or "diamond")) throw new InvalidDataException("Invalid rank filter options.");
+        return (new JsonObject { ["width"] = width, ["height"] = height }, Apply(data, width, height, (int)radius, shape, percentile));
+    }
+
+    private static byte[] Apply(byte[] source, int width, int height, int radius, string shape, double percentile)
     {
         if (radius == 0) return source;
         var output = (byte[])source.Clone();
         var spans = new int[2 * radius + 1];
         for (var row = 0; row < spans.Length; row++)
-            spans[row] = (int)Math.Floor(Math.Sqrt(radius * radius + radius - Math.Pow(row - radius, 2)));
-        var target = (spans.Sum(span => 2 * span + 1) - 1) / 2;
+        {
+            var distance = Math.Abs(row - radius);
+            spans[row] = shape == "square" ? radius : shape == "diamond" ? radius - distance
+                : (int)Math.Floor(Math.Sqrt(radius * radius + radius - distance * distance));
+        }
+        var target = (int)Math.Floor((spans.Sum(span => 2 * span + 1) - 1) * percentile / 100);
         void Row(int y)
         {
             var histogram = new int[256];

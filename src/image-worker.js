@@ -21,7 +21,7 @@ self.addEventListener("message", async (event) => {
       self.postMessage({ id, ok: true, page, data: imageData.data.buffer }, [imageData.data.buffer])
       return
     }
-    if (["scan_geometry", "spatial_filter", "tone", "wand", "mask_adjust", "despeckle"].includes(operation)) {
+    if (["rank_filter", "scan_geometry", "spatial_filter", "tone", "wand", "mask_adjust", "despeckle"].includes(operation)) {
       const pixels = transformPixels(operation, { ...options, width, height }, new Uint8ClampedArray(rgba))
       self.postMessage({ id, ok: true, data: pixels.buffer }, [pixels.buffer])
       return

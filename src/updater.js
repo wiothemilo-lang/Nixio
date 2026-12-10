@@ -54,13 +54,18 @@ export function updateOptions(result, desktopBridge) {
   const verified = new Set(result.verifiedPackages ?? [])
   const canStage = typeof desktopBridge?.stageUpdate === "function"
   const canApply = canStage && typeof desktopBridge?.applyUpdate === "function" && result.coreUpdateSupported !== false
-  const core = canApply && !result.coreUpdateFailed && !result.coreUnverified ? assets.find((asset) => isCoreAsset(asset.name) && verified.has(asset.name)) ?? null : null
+  // Main verifies the exact core for this runtime, so a verified core is compatible even when the
+  // release also carries packages for another Electron. The mismatch flag only explains a fallback.
+  const core = canApply && !result.coreUpdateFailed && !result.coreUnverified
+    ? assets.find((asset) => isCoreAsset(asset.name) && verified.has(asset.name)) ?? null
+    : null
   const installers = assets.filter((asset) => isInstallerAsset(asset.name) && (!canStage || verified.has(asset.name)))
   let reason = "lightweightHint"
   if (!desktopBridge) reason = "coreDesktopOnly"
   else if (!canApply) reason = "coreUnsupported"
   else if (result.coreUpdateFailed) reason = "coreUpdateFailed"
   else if (result.coreUnverified) reason = "coreUnverified"
+  else if (!core && result.coreElectronMismatch) reason = "coreElectronMismatch"
   else if (!core) reason = "coreUnavailable"
   return { core, installers, reason }
 }
@@ -270,13 +275,13 @@ export function parseReleaseNotesBlocks(markdown) {
 export function readUpdatePrefs(storage = globalThis.localStorage) {
   try {
     const raw = JSON.parse(storage?.getItem(STORAGE_KEY) || "null")
-    if (!raw || typeof raw !== "object") return { lastCheckedAt: 0, dismissedVersion: "" }
     return {
-      lastCheckedAt: Number(raw.lastCheckedAt) || 0,
-      dismissedVersion: typeof raw.dismissedVersion === "string" ? raw.dismissedVersion : "",
+      lastCheckedAt: Number(raw?.lastCheckedAt) || 0,
+      dismissedVersion: typeof raw?.dismissedVersion === "string" ? raw.dismissedVersion : "",
+      autoDownloadCore: raw?.autoDownloadCore === true,
     }
   } catch {
-    return { lastCheckedAt: 0, dismissedVersion: "" }
+    return { lastCheckedAt: 0, dismissedVersion: "", autoDownloadCore: false }
   }
 }
 
@@ -286,7 +291,7 @@ export function writeUpdatePrefs(patch, storage = globalThis.localStorage) {
     storage?.setItem(STORAGE_KEY, JSON.stringify(next))
     return next
   } catch {
-    return { lastCheckedAt: 0, dismissedVersion: "", ...patch }
+    return { lastCheckedAt: 0, dismissedVersion: "", autoDownloadCore: false, ...patch }
   }
 }
 
@@ -401,7 +406,7 @@ export async function checkAppUpdate({
     }
   }
 
-  if (result?.ok) {
+  if (result?.ok && !result.skipped) {
     writeUpdatePrefs({ lastCheckedAt: now }, storage)
   }
 

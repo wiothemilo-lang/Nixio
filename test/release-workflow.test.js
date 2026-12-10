@@ -25,15 +25,26 @@ async function jobs() {
 
 const joined = (blocks, name) => (blocks.get(name) ?? []).join("\n")
 
-test("every release build job checks out the commit the release tag points at", async () => {
+test("every release build, staging and upgrade-gate job checks out the commit the release tag points at", async () => {
   const blocks = await jobs()
-  for (const name of ["build-linux", "build-windows", "build-macos", "verify-linux-repro"]) {
+  for (const name of [
+    "build-linux",
+    "build-windows",
+    "build-macos",
+    "verify-linux-repro",
+    "stage-release",
+    "verify-upgrade-fedora-rpm",
+    "verify-upgrade-debian-deb",
+    "verify-upgrade-windows",
+    "verify-upgrade-macos",
+    "publish",
+  ]) {
     const job = joined(blocks, name)
     assert.ok(job, `${name} must exist`)
     assert.match(
       job,
       /uses: actions\/checkout@v\d+\n\s+with:\n(?:\s+#[^\n]*\n)?\s+ref: \$\{\{ needs\.meta\.outputs\.tag \}\}/,
-      `${name} must check out needs.meta.outputs.tag, or it packages the dispatching commit with the tag's version`,
+      `${name} must check out needs.meta.outputs.tag, or it packages or verifies the wrong commit`,
     )
   }
 
@@ -68,7 +79,10 @@ test("the lightweight-update sentence only appears when a core package was built
   assert.match(publish, /CORE_NOTE='Trên Windows\/macOS\/Linux/)
   assert.match(publish, /^\s{10}\$CORE_NOTE$/m)
   // The claim about a signature is only made when the package was actually signed.
-  assert.match(publish, /SIGNED=yes/)
+  const stage = joined(blocks, "stage-release")
+  assert.match(stage, /signed=yes/)
+  assert.match(publish, /SIGNED: \$\{\{ needs\.stage-release\.outputs\.signed \}\}/)
+  assert.match(publish, /if \[ "\$SIGNED" = "yes" \]; then/)
   assert.match(publish, /Gói nhẹ của bản này chưa được ký/)
 
   // Both shapes of the guard, run under the same shell options as the publish step.
@@ -98,16 +112,54 @@ test("the lightweight-update sentence only appears when a core package was built
   assert.match(built.stdout, /lightweight update/)
 })
 
-test("core packages are signed with the release key before the checksums are collected", async () => {
+test("core packages are signed with the release key before checksums are collected and upgrade gates run", async () => {
   const blocks = await jobs()
-  const publish = joined(blocks, "publish")
-  assert.match(publish, /NXUPDATE_SIGNING_KEY: \$\{\{ secrets\.NXUPDATE_SIGNING_KEY \}\}/)
-  assert.match(publish, /node scripts\/sign-release\.mjs release-assets/)
-  // Signatures are assets too, so they have to be hashed.
-  assert.ok(publish.indexOf("scripts/sign-release.mjs") < publish.indexOf("sha256sum * > SHA256SUMS.txt"),
+  const stage = joined(blocks, "stage-release")
+  assert.match(stage, /NXUPDATE_SIGNING_KEY: \$\{\{ secrets\.NXUPDATE_SIGNING_KEY \}\}/)
+  assert.match(stage, /node scripts\/sign-release\.mjs release-assets/)
+  // Signatures are assets too, so they have to be hashed before staging.
+  assert.ok(stage.indexOf("scripts/sign-release.mjs") < stage.indexOf("sha256sum * > SHA256SUMS.txt"),
     "signing must run before SHA256SUMS.txt is generated")
+  assert.ok(stage.indexOf("sha256sum * > SHA256SUMS.txt") < stage.indexOf("verify-assets"),
+    "SHA256SUMS.txt must be generated before verify-assets checks it")
+  assert.match(stage, /name: release-staged/)
   // Without the secret the release still ships, and the notes say what that means.
-  assert.match(publish, /if \[ -z "\$NXUPDATE_SIGNING_KEY" \]/)
+  assert.match(stage, /if \[ -z "\$NXUPDATE_SIGNING_KEY" \]/)
+})
+
+test("publish is gated on packaged startup checks plus Fedora, Debian, Windows, macOS and signed lightweight upgrade gates", async () => {
+  const blocks = await jobs()
+  // Keep all existing packaged startup checks in place.
+  for (const buildJob of ["build-linux", "build-windows", "build-macos"]) {
+    assert.match(joined(blocks, buildJob), /npm run test:desktop -- --packaged/, `${buildJob} must keep packaged startup smoke`)
+  }
+
+  const upgradeGates = [
+    ["verify-upgrade-fedora-rpm", /verify-fedora-rpm/],
+    ["verify-upgrade-debian-deb", /verify-debian-deb/],
+    ["verify-upgrade-windows", /verify-windows-setup/],
+    ["verify-upgrade-macos", /verify-macos-dmg/],
+  ]
+  for (const [jobName, commandPattern] of upgradeGates) {
+    const job = joined(blocks, jobName)
+    assert.ok(job, `${jobName} must exist`)
+    assert.match(job, /needs: \[meta, stage-release\]/, `${jobName} must run after stage-release`)
+    assert.match(job, /name: release-staged/, `${jobName} must test the exact staged release assets`)
+    assert.match(job, commandPattern, `${jobName} must run its release upgrade verifier`)
+  }
+
+  // Final signed lightweight artifact apply + rollback must run against the staged release bundle.
+  const debianJob = joined(blocks, "verify-upgrade-debian-deb")
+  assert.match(debianJob, /verify-lightweight/)
+  assert.match(debianJob, /--require-signed/)
+
+  // Publish must wait for stage-release and all upgrade gates, download only release-staged, and verify SHA256SUMS.txt.
+  const publish = joined(blocks, "publish")
+  for (const dep of ["meta", "stage-release", ...upgradeGates.map(([name]) => name)]) {
+    assert.match(publish, new RegExp(`\\b${dep}\\b`), `publish must depend on ${dep}`)
+  }
+  assert.match(publish, /name: release-staged/)
+  assert.match(publish, /sha256sum -c SHA256SUMS\.txt/)
 })
 
 test("a missing RPM artifact still prints why the notes were refused (#review)", { skip: process.platform === "win32" ? "The release publish step runs in bash." : undefined }, async () => {

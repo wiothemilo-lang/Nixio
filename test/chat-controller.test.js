@@ -1260,3 +1260,35 @@ test("review preview uses selected proposals without applying them to the canvas
   assert.equal(harness.checkpoints.length, 0)
   assert.equal(harness.reviewRows()[0].dataset.status, "pending")
 })
+
+test("explicit project memory survives a new conversation and is not sent from another project", async () => {
+  const harness = await createHarness()
+  harness.submit("/remember Call the captain Lan")
+  assert.equal(harness.fetchCalls.length, 0)
+  harness.submit("/clear")
+  harness.submit("/memory")
+  assert.match(textOf(harness.byId("chat-messages")), /Call the captain Lan/)
+  harness.submit("What is the captain called?")
+  await drain()
+  assert.match(harness.fetchCalls.at(-1).init.body, /Call the captain Lan/)
+  harness.state.projectId = "project-2"
+  harness.chat.syncProjectSession()
+  harness.submit("Who is the captain in this series?")
+  await drain()
+  assert.doesNotMatch(harness.fetchCalls.at(-1).init.body, /Call the captain Lan/)
+})
+
+test("canvas drag remains pending for review when the user enables automatic edits", async () => {
+  const page = reviewPage()
+  const harness = await createHarness({ pages: [page] })
+  harness.byId("chat-review-changes").checked = false
+  harness.setFetch((index) => index === 0
+    ? geminiCall("canvas_drag_box", { boxId: "b1", fromX: .2, fromY: .15, toX: .4, toY: .15 })
+    : geminiText("Đã đề xuất kéo khung."))
+  harness.submit("Kéo khung thoại sang phải")
+  await drain()
+  assert.equal(page.boxes[0].x, .1)
+  assert.equal(harness.reviewRows()[0].dataset.status, "pending")
+  byButtonLabel(harness.reviewCard(), "Áp dụng mục đã chọn")[0].click()
+  assert.equal(page.boxes[0].x, .3)
+})

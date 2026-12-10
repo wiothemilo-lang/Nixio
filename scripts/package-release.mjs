@@ -489,6 +489,8 @@ const MANIFEST_INPUT_GLOBS = [
   "scripts/desktop-build.mjs",
   "scripts/package-release.mjs",
   "scripts/verify-release-repro.mjs",
+  "scripts/verify-release-upgrade.mjs",
+  "scripts/lib/release-upgrade.mjs",
   "native/KhungThoai.Redraw.csproj",
   "native/packages.lock.json",
 ]

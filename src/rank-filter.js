@@ -24,16 +24,25 @@ function normalizeRadius(radius) {
   return Math.min(Math.max(Math.round(value), 0), rankRadiusLimit)
 }
 
+export function normalizeRankOptions({ radius = 1, shape = "disc", percentile = 50 } = {}) {
+  const rank = Number(percentile)
+  return {
+    radius: normalizeRadius(radius),
+    shape: rankShapes.includes(shape) ? shape : "disc",
+    percentile: Number.isFinite(rank) ? Math.min(Math.max(rank, 0), 100) : 50,
+  }
+}
+
 export function rankFilter(rgba, width, height, { radius = 1, shape = "disc", percentile = 50 } = {}) {
   const valid = Number.isInteger(width) && Number.isInteger(height) && width > 0 && height > 0 &&
     rgba?.length === width * height * 4
   if (!valid) return new Uint8ClampedArray(0)
   const out = new Uint8ClampedArray(rgba)
-  const reach = normalizeRadius(radius)
+  const normalized = normalizeRankOptions({ radius, shape, percentile })
+  const reach = normalized.radius
   if (!reach) return out
-  const rank = Number(percentile)
-  const quantile = Number.isFinite(rank) ? Math.min(Math.max(rank, 0), 100) : 50
-  const spans = rankRowSpans(reach, rankShapes.includes(shape) ? shape : "disc")
+  const quantile = normalized.percentile
+  const spans = rankRowSpans(reach, normalized.shape)
   const count = spans.reduce((sum, span) => sum + 2 * span + 1, 0)
   const target = Math.min(Math.floor((count - 1) * quantile / 100), count - 1)
   const paddedWidth = width + 2 * reach

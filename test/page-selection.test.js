@@ -77,16 +77,18 @@ test("moveSelectedPages bubbles scattered picks past unselected neighbours (#74)
 
 test("duplicatePage copies content with fresh ids and shares the image assets (#74)", () => {
   const image = { naturalWidth: 10 }
+  const translatedBox = { id: "b1", text: "Xin chào", cleanupRect: { x: 0 }, translationStamp: { hash: "source-hash", source: "こんにちは", output: "Xin chào" } }
   const page = {
     id: "p1",
     name: "01.png",
     image,
     file: { name: "01.png" },
     url: "blob:one",
-    boxes: [{ id: "b1", text: "Xin chào", cleanupRect: { x: 0 } }],
+    boxes: [translatedBox],
     unplaced: [{ source: "s", text: "t" }],
     retouchStrokes: [{ mode: "paint", points: [[0, 0]] }],
-    translationJob: { kind: "translate", state: "done" },
+    translationJob: { kind: "translate", state: "done", signature: "settings-hash" },
+    translationContext: { signature: "settings-hash", lines: [{ source: "s", text: "t" }] },
   }
   let n = 0
   const copy = duplicatePage(page, () => `new-${++n}`)
@@ -98,12 +100,15 @@ test("duplicatePage copies content with fresh ids and shares the image assets (#
   assert.notEqual(copy.boxes, page.boxes)
   assert.equal(copy.boxes[0].id, "new-2")
   assert.equal(copy.boxes[0].text, "Xin chào")
-  assert.notEqual(copy.boxes[0].cleanupRect, page.boxes[0].cleanupRect)
+  assert.equal(copy.boxes[0].translationStamp, undefined, "the duplicate must not inherit the source page fingerprint")
+  assert.equal(copy.translationJob, undefined, "resume must treat the duplicate as untranslated")
+  assert.equal(copy.translationContext, undefined, "page-specific dialogue context must not carry across")
+  assert.ok(page.boxes[0].translationStamp, "the original remains resumable")
+  assert.deepEqual(copy.boxes[0].cleanupRect, page.boxes[0].cleanupRect)
   assert.deepEqual(copy.unplaced, page.unplaced)
   assert.notEqual(copy.unplaced, page.unplaced)
   assert.deepEqual(copy.retouchStrokes, page.retouchStrokes)
   assert.notEqual(copy.retouchStrokes, page.retouchStrokes)
-  assert.deepEqual(copy.translationJob, page.translationJob)
   assert.equal(page.boxes[0].id, "b1", "the original keeps its ids")
 })
 

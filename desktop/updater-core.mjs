@@ -113,6 +113,18 @@ export function classifyReleaseAsset(name) {
   return { kind: "installer", platform, arch, packageKind }
 }
 
+// A core package pins the Electron runtime. Only when the release carries a core for this platform
+// and architecture but none for the running Electron is the installer the only path; a mixed release
+// that also ships an exact match must keep its lightweight update.
+export function hasCoreForOtherElectron(result, runtime) {
+  if (!result?.hasUpdate || !runtime?.platform || !runtime?.arch || !runtime?.electron) return false
+  const assets = Array.isArray(result.release?.assets) ? result.release.assets : []
+  const cores = assets
+    .map((asset) => classifyReleaseAsset(asset?.name))
+    .filter((info) => info.kind === "core" && info.platform === runtime.platform && info.arch === runtime.arch)
+  return cores.length > 0 && !cores.some((info) => info.electron === runtime.electron)
+}
+
 export function parseLinuxOsRelease(text) {
   if (typeof text !== "string" || !text.trim()) {
     return { distroFamily: "portable", packageKind: "tar.gz" }

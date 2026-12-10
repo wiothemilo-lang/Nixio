@@ -56,6 +56,7 @@ test("real compute worker runs tone, wand, mask and median kernels without detac
   for (const [operation, extra] of [
     ["tone", { mode: "auto-threshold" }], ["wand", { seedX: 2, seedY: 3, tolerance: 128 }],
     ["mask_adjust", { expand: 2, feather: 3 }], ["despeckle", { radius: 2 }],
+    ["rank_filter", { radius: 4, shape: "square", percentile: 100 }],
   ]) {
     const options = { width, height, ...extra }
     const result = await processImagePixels(operation, options, input, { native: null, worker: client.run })
@@ -181,4 +182,38 @@ test("real compute worker also runs adaptive threshold and adjustable unsharp", 
   const bubble = await client.run("bubbles", { width, height, mode: "single", clickX: .5, clickY: .5 }, input)
   assert.equal(bubble.ok, true)
   assert.ok(Array.isArray(bubble.rectangles))
+})
+
+test("rank and despeckle use normalized native options and retain Worker fallback and preference", async () => {
+  const input = Uint8Array.from({ length: 4 * 256 * 256 }, (_, i) => i % 256)
+  for (const [operation, extra] of [["rank_filter", { radius: "2.5", shape: "diamond", percentile: "25" }], ["despeckle", { radius: 2 }]]) {
+    const options = { width: 256, height: 256, ...extra }
+    const expected = transformPixels(operation, options, input)
+    let calls = 0
+    const native = async (op, args) => {
+      calls++
+      assert.equal(op, "rank_filter")
+      assert.equal(typeof args.radius, "number")
+      return { data: transformPixels(op, args, input) }
+    }
+    assert.deepEqual(await processImagePixels(operation, options, input, { native, worker: () => { throw Error("Unexpected Worker") } }), expected)
+    assert.equal(calls, 1)
+    const client = async () => ({ ok: true, data: expected })
+    assert.deepEqual(await processImagePixels(operation, options, input, { native: async () => { throw Error("Unknown operation") }, worker: client }), expected)
+    assert.deepEqual(await processImagePixels(operation, options, input, { native, worker: client, preferences: { processingEngine: "worker" } }), expected)
+    assert.equal(calls, 1)
+  }
+})
+
+
+test("small rank patches stay in the Worker to avoid native round trips", async () => {
+  const options = { width: 1, height: 1, radius: 1 }
+  const input = Uint8Array.of(1, 2, 3, 128)
+  let calls = 0
+  const output = await processImagePixels("rank_filter", options, input, {
+    native: () => { calls++; throw Error("Unexpected native call") },
+    worker: async () => ({ ok: true, data: input }),
+  })
+  assert.deepEqual(output, new Uint8ClampedArray(input))
+  assert.equal(calls, 0)
 })

@@ -71,7 +71,12 @@ export function duplicatePage(page, createId = () => crypto.randomUUID()) {
   const { image, file, url, originalImage, originalFile, originalUrl, comicLayout, ...data } = page
   const id = createId()
   const copy = structuredClone(data)
-  for (const box of copy.boxes ?? []) box.id = createId()
+  delete copy.translationJob
+  delete copy.translationContext
+  for (const box of copy.boxes ?? []) {
+    box.id = createId()
+    delete box.translationStamp
+  }
   shareInpaintOrigins(page.retouchStrokes, copy.retouchStrokes)
   return {
     ...copy, id, name: `${page.name} (bản sao)`, image, file, url,

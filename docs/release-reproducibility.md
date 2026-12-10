@@ -55,7 +55,29 @@ node scripts/sign-release.mjs --keygen          # in ra cặp khoá mới
 node scripts/sign-release.mjs release-assets    # đọc NXUPDATE_SIGNING_KEY rồi ghi <gói>.sig
 ```
 
-Chữ ký phủ đúng bộ `{version, platform, arch, electron, sha256}` mà manifest gói cưỡng chế, và được ghi thành asset cạnh gói nên nằm trong `SHA256SUMS.txt`. Job `publish` chạy bước ký trước khi sinh `SHA256SUMS.txt`; thiếu secret thì release vẫn publish nhưng ghi cảnh báo, và app chỉ tải gói cài đặt cho tới khi có bản được ký. Đổi khoá thì commit khoá mới: máy đang chạy bản cũ vẫn dùng khoá cũ trong asar của nó cho tới lần cập nhật kế tiếp.
+Chữ ký phủ đúng bộ `{version, platform, arch, electron, sha256}` mà manifest gói cưỡng chế, và được ghi thành asset cạnh gói nên nằm trong `SHA256SUMS.txt`. Job `stage-release` chạy bước ký trước khi sinh `SHA256SUMS.txt` và đóng băng bộ tệp `release-staged`; thiếu secret thì release vẫn đi qua các cổng nâng cấp bộ cài đặt (đồng thời xác minh app cũ từ chối gói nhẹ chưa ký) và ghi cảnh báo trong release notes. Đổi khoá thì commit khoá mới: máy đang chạy bản cũ vẫn dùng khoá cũ trong asar của nó cho tới lần cập nhật kế tiếp.
+
+## Cổng kiểm chứng nâng cấp trước khi xuất bản
+
+Workflow phát hành (`.github/workflows/release.yml`) tách rõ hai lớp kiểm chứng để không bao giờ xuất bản trước khi bộ cài đặt cuối cùng và gói nhẹ đã ký vượt qua kiểm tra nâng cấp thật:
+
+- **Kiểm tra fixture trong CI (`verify.yml` — `scripts/desktop-update-smoke.mjs`)**: kiểm tra giao diện cập nhật, khôi phục lỗi và quay lui bằng gói `.nxupdate` dựng tổng hợp (synthetic fixture) trên bản đóng gói Linux; không đại diện cho bộ cài đặt hay chữ ký phát hành cuối cùng.
+- **Cổng kiểm chứng artifact cuối cùng trong CD (`release.yml` — `scripts/verify-release-upgrade.mjs`)**: chạy **sau** `stage-release` (khi bộ tệp `release-staged` đã có chữ ký `.sig` và `SHA256SUMS.txt`) và **trước** `publish` (mọi job cổng đều là `needs` của `publish`; `publish` chỉ tải `release-staged` và đối chiếu lại `sha256sum -c SHA256SUMS.txt`):
+  - **Fedora RPM (`verify-upgrade-fedora-rpm`)**: chạy trên container Fedora sạch, cài bản ổn định trước đó bằng `dnf`, tạo dữ liệu dự án mẫu với người dùng thường (`nixiotest`, giữ nguyên `/opt/nixio` kể cả khi bản trước còn lỗi quyền `#191`), nâng cấp bằng `.rpm` ứng viên, kiểm tra quyền `/opt/nixio` & `/usr/bin/nixio` (`checkInstalledLinuxPermissions`), rồi khởi chạy `/usr/bin/nixio` bằng người dùng thường và xác nhận phiên bản, worker C#, `RecoveryCatalog` và tệp `.khungthoai` còn nguyên vẹn.
+  - **Debian `.deb` & gói nhẹ đã ký (`verify-upgrade-debian-deb`)**: nâng cấp bản ổn định trước đó lên `.deb` ứng viên và khởi chạy bằng người dùng thường; sau đó chạy ứng dụng bản ổn định trước đó đối chiếu **đúng tệp `.nxupdate` + `.nxupdate.sig` + `SHA256SUMS.txt` cuối cùng** qua khoá `desktop/release-key.pub` nhúng sẵn, áp dụng cập nhật nhẹ, xác nhận dữ liệu dự án sống sót, rồi quay lui về bản cũ và xác nhận dữ liệu tiếp tục còn nguyên (khi đổi phiên bản Electron, xác nhận bản cũ từ chối gói nhẹ và rơi về bộ cài đầy đủ).
+  - **Windows Setup (`.exe`, `verify-upgrade-windows`)**: cài bản ổn định trước đó ở chế độ im lặng vào thư mục tách biệt, tạo dữ liệu dự án mẫu, nâng cấp tại chỗ bằng bộ cài `.exe` ứng viên và xác nhận khởi chạy, worker C# cùng dữ liệu dự án.
+  - **macOS (`.dmg`, `verify-upgrade-macos`)**: gắn `.dmg` bản ổn định trước đó vào thư mục `Applications` tách biệt, tạo dữ liệu mẫu, thay thế bằng `.dmg` ứng viên và xác nhận khởi chạy, worker C# cùng dữ liệu dự án.
+- Các bước kiểm tra khởi động bản đóng gói hiện có (`npm run test:desktop -- --packaged`) ở `build-linux`, `build-windows` và `build-macos` vẫn được giữ nguyên.
+
+```sh
+# Tra cứu bản ổn định trước đó và kiểm tra chữ ký + SHA256SUMS.txt trên thư mục phát hành cuối
+node scripts/verify-release-upgrade.mjs resolve-previous --candidate-version 1.4.5
+node scripts/verify-release-upgrade.mjs verify-assets --assets-dir release-assets --version 1.4.5 --require-signed
+
+# Chạy từng cổng nâng cấp cục bộ
+node scripts/verify-release-upgrade.mjs verify-fedora-rpm --assets-dir release-assets --candidate-version 1.4.5
+node scripts/verify-release-upgrade.mjs verify-lightweight --assets-dir release-assets --candidate-tag v1.4.5 --candidate-version 1.4.5 --require-signed
+```
 
 ## Icon ứng dụng
 
