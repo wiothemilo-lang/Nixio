@@ -12,6 +12,7 @@ import {
 } from "./layers.js"
 import { validateRetouchStroke } from "./retouch.js"
 import { cleanupRectangle } from "./cleanup.js"
+import { pageShiftLimits } from "./tools.js"
 
 // Every box field a tool may rewrite. Order is the order the review card lists them in.
 export const CHANGE_FIELDS = [
@@ -450,6 +451,20 @@ function reviewConflict(pages, change, glossaryField, addedLayerIds = new Set())
   const box = page.boxes?.find((item) => item.id === change.boxId)
   if (change.kind === "added") return Boolean(box)
   if (!box) return true
+  const canvasMove = change.toolName === "canvas_drag_box" && (change.field === "x" || change.field === "y")
+  if (canvasMove || change.toolName === "fit_dialogue_boxes") {
+    const text = pageLayers(page).find((layer) => layer.kind === "text")
+    if (!text || layerLocked(text)) return true
+    if (canvasMove) {
+      if (!layerVisible(text) || layerOpacity(text) <= 0 || (box.cleanup && !box.cleanupRect && !box.originalBox)) return true
+      const aspect = page.image?.naturalWidth / page.image?.naturalHeight
+      const { minDx, maxDx, minDy, maxDy } = pageShiftLimits(box, { rotation: box.rotation, aspect })
+      const [min, max] = change.field === "x" ? [minDx, maxDx] : [minDy, maxDy]
+      const delta = change.after - box[change.field]
+      // A resize or rotation after staging may shrink the safe range before the user applies.
+      if (!Number.isFinite(delta) || delta < min - 1e-9 || delta > max + 1e-9) return true
+    }
+  }
   // The whole tracked box counts: a box the user edited in any reviewed field after the proposal
   // is not the one that was reviewed.
   if (change.kind === "removed") return !unchanged(snapshotBox(box), change.before)

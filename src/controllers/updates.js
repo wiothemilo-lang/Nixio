@@ -26,6 +26,7 @@ export function setupUpdates({
   const updateDialog = byId("update-dialog")
   let activeUpdateResult = null
   let updatePhase = null
+  let activeDownload = null
   let stagedUpdate = null
   let coreDownloadFailed = false
   let installerBackupFailed = false
@@ -259,7 +260,7 @@ export function setupUpdates({
     updateRollback.hidden = !coreUpdateState?.canRollback
     updateRollback.disabled = busy
     updateCancel.hidden = !downloading
-    updateCancel.disabled = false
+    updateCancel.disabled = Boolean(activeDownload?.cancelRequested)
     updateClose.disabled = finishing
     const closeKey = downloading ? "update.continueInBackground" : "dialog.close"
     updateClose.dataset.i18n = closeKey
@@ -338,6 +339,7 @@ export function setupUpdates({
     installerBackupDone = false
     stagedUpdate = null
     updatePhase = "download"
+    activeDownload = { cancelRequested: false }
     showUpdateProgress("update.downloadProgress", { percent: 0 }, { value: 0 })
     announce(t("update.downloading"))
     syncUpdateDialog()
@@ -368,6 +370,7 @@ export function setupUpdates({
         if (!updateDialog.open) notifyUpdate("update.downloadFailedTitle", "update." + errorKey, "warning")
       }
     } finally {
+      activeDownload = null
       if (!shouldApply) updatePhase = null
       syncUpdateDialog()
     }
@@ -413,14 +416,18 @@ export function setupUpdates({
   }
   updateRecheck.onclick = () => runUpdateCheck({ force: true })
   updateCancel.onclick = async () => {
-    if (updatePhase !== "download") return
+    const download = activeDownload
+    if (updatePhase !== "download" || !download || download.cancelRequested) return
     updateIntent = false
+    download.cancelRequested = true
     updateCancel.disabled = true
     try {
       await updateDesktop.cancelUpdate()
     } catch (error) {
+      if (activeDownload !== download || updatePhase !== "download") return
+      download.cancelRequested = false
       showUpdateError(error)
-      updateCancel.disabled = false
+      syncUpdateDialog()
     }
   }
   autoDownload.checked = autoDownloadCore
@@ -754,8 +761,11 @@ export function setupUpdates({
   function start() {
     setTimeout(runUpdateCheck, 4000)
     updateDesktop?.updateReady?.().then(async (outcome) => {
-      coreUpdateState = await updateDesktop.updateState()
-      syncUpdateDialog()
+      // A failed or slow rollback availability query cannot block startup recovery.
+      void Promise.resolve().then(() => updateDesktop.updateState()).then((next) => {
+        coreUpdateState = next
+        syncUpdateDialog()
+      }).catch(() => {})
       if (outcome?.applied) notify({
         kind: "success",
         title: t("update.appliedTitle"),

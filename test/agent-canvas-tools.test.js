@@ -81,3 +81,16 @@ test("drag rounding cannot move a fractional-width box outside the page", async 
   assert.ok(page.boxes[0].x + page.boxes[0].w <= 1)
   assert.equal(page.boxes[0].x, .666)
 })
+
+test("review cannot move a box after its text layer is locked or its width makes the move invalid", async () => {
+  for (const changed of ["locked", "resized"]) {
+    const { tools, page, state, review } = setup()
+    assert.equal((await tools.execute("canvas_drag_box", drag)).ok, true)
+    if (changed === "locked") ensurePageLayers(page).find(layer => layer.kind === "text").locked = true
+    else page.boxes[0].w = .4
+    const xMove = review.changes.find(change => change.field === "x")
+    const outcome = applyAcceptedChanges({ pages: state.pages, projectId: state.projectId, session: review, ids: [xMove.id] })
+    assert.deepEqual(outcome.conflicted.map(change => change.id), [xMove.id], changed)
+    assert.equal(page.boxes[0].x, .1)
+  }
+})

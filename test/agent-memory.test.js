@@ -34,3 +34,14 @@ test("memory limits reject new notes without losing stored notes and treat marku
     getItem: () => null, setItem() { throw Error("quota") },
   }), "unavailable")
 })
+
+test("memory remains usable as a no-op when obtaining localStorage throws", (t) => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage")
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "localStorage", original)
+    else delete globalThis.localStorage
+  })
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, get() { throw Error("Storage blocked") } })
+  assert.deepEqual(loadAgentMemory("p"), [])
+  assert.equal(updateAgentMemory("p", { action: "remember", text: "Note" }), "unavailable")
+})
