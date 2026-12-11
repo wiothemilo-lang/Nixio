@@ -26,12 +26,15 @@ function installCanvasMock() {
     rotate() {},
     beginPath() {},
     closePath() {},
-    clip() {},
-    rect() {},
+    clip() { ops.push(["clip"]) },
+    rect(...args) { ops.push(["rect", ...args]) },
     moveTo() {},
+    lineTo(...args) { ops.push(["lineTo", ...args]) },
+    quadraticCurveTo(...args) { ops.push(["quadraticCurveTo", ...args]) },
     arcTo() {},
     ellipse(...args) { ops.push(["ellipse", ...args]) },
     fill() { ops.push(["fill", this.fillStyle]) },
+    stroke() {},
     fillRect(...args) { ops.push(["fillRect", this.fillStyle, ...args]) },
     clearRect() {},
     drawImage(image) { images.push(image) },
@@ -189,4 +192,60 @@ test("canvas rendering and PSD text keep graphemes together in vertical dialogue
   box.warpAmount = 20
   drawPage(canvas, page)
   assert.deepEqual(ops.filter(([op]) => op === "fillText").map((op) => op[1]), ["a\u0301", "👩🏽‍🎨"])
+})
+
+test("balloon shapes paint their outlines before the text clip, with tails reaching outside the box", (t) => {
+  const { ops, restore } = installCanvasMock()
+  t.after(restore)
+  const canvas = document.createElement("canvas")
+  const page = { image: { naturalWidth: 400, naturalHeight: 600 }, boxes: [] }
+  const speech = {
+    ...makeBox(page, { x: .1, y: .1, w: .4, h: .2 }, "Chào anh!"),
+    fill: true, fillShape: "speech", fillColor: "#ffffff", tailX: -18, tailY: 95,
+  }
+  page.boxes.push(speech)
+  drawPage(canvas, page)
+  const clipAt = ops.findIndex(([op]) => op === "clip")
+  const fillAt = ops.findIndex(([op]) => op === "fill")
+  assert.ok(fillAt > -1 && fillAt < clipAt, "the balloon body paints before the rect clip")
+  // Box height is 120px, so the tail tip lands 114px below centre: past the 60px box edge, which
+  // is exactly the part the old clip-first order would have cut off.
+  const tip = ops.filter(([op]) => op === "lineTo").at(-1)
+  assert.ok(Math.abs(tip[2]) > 60, "the speech tail tip reaches outside the box rect")
+  assert.ok(ops.some(([op]) => op === "fillText" && ops.findIndex(([o]) => o === "clip") < ops.findIndex(([o, text]) => o === "fillText" && text === "Chào anh!")), "text still paints inside the clip")
+
+  ops.length = 0
+  page.boxes = [{
+    ...makeBox(page, { x: .1, y: .5, w: .4, h: .2 }, "Mơ màng quá…"),
+    fill: true, fillShape: "thought", fillColor: "#ffffff", tailX: -30, tailY: 135,
+  }]
+  drawPage(canvas, page)
+  assert.ok(ops.some(([op]) => op === "quadraticCurveTo"), "a thought cloud is drawn from bump curves")
+  assert.equal(ops.filter(([op]) => op === "ellipse").length, 3, "the thought trail adds its three bubbles")
+
+  ops.length = 0
+  page.boxes = [{
+    ...makeBox(page, { x: .1, y: .5, w: .4, h: .2 }, "HÉT LÊN ĐI!"),
+    fill: true, fillShape: "shout", fillColor: "#ffffff",
+  }]
+  drawPage(canvas, page)
+  const spikes = ops.filter(([op]) => op === "lineTo").length
+  assert.ok(spikes >= 19, `a shout starburst draws many spike segments, got ${spikes}`)
+  assert.ok(ops.some(([op]) => op === "fillText"), "shout text still renders")
+})
+
+test("psdTextLayer keeps balloon box text editable and independent of the painted tail", (t) => {
+  const { restore } = installCanvasMock()
+  t.after(restore)
+  const canvas = document.createElement("canvas")
+  canvas.width = 400
+  canvas.height = 600
+  const page = { image: { naturalWidth: 400, naturalHeight: 600 }, boxes: [] }
+  const box = {
+    ...makeBox(page, { x: .1, y: .1, w: .4, h: .2 }, "Tiếng Việt có dấu"),
+    fill: true, fillShape: "speech", fillColor: "#ffffff", tailX: -18, tailY: 95,
+  }
+  const layer = psdTextLayer(canvas, box)
+  assert.equal(layer.text.text, "Tiếng Việt có dấu")
+  assert.equal(layer.text.style.font.name, "ArialMT")
 })

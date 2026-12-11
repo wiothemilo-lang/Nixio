@@ -224,6 +224,42 @@ test("version 2 persists rich typography styles, shadow, custom font names and r
   assert.deepEqual(opened.pages[0].retouchStrokes, project.pages[0].retouchStrokes)
 })
 
+test("balloon shapes round-trip with their tails and claim manifest version 6", async () => {
+  const project = sampleProject()
+  Object.assign(project.pages[0].boxes[0], {
+    fill: true, fillShape: "speech", tailX: 25, tailY: 110, fillColor: "#fff8e6",
+  })
+  project.pages[1].boxes = [{
+    x: .2, y: .3, w: .4, h: .25, text: "Mơ màng…", size: 20, font: "Georgia", color: "#202020",
+    align: "center", rotation: 0, fill: true, fillShape: "thought", cleanup: false,
+  }]
+  const file = writeProject(project)
+  assert.equal((await readManifest(file)).manifest.version, 6)
+  const opened = await readProject(file)
+  assert.deepEqual(opened.pages[0].boxes[0], project.pages[0].boxes[0])
+  // A thought box saved without explicit tails reopens with the thought defaults written out.
+  assert.equal(opened.pages[1].boxes[0].fillShape, "thought")
+  assert.equal(opened.pages[1].boxes[0].tailX, -30)
+  assert.equal(opened.pages[1].boxes[0].tailY, 135)
+  // A shout balloon carries no tail fields in the manifest.
+  project.pages[0].boxes[0].fillShape = "shout"
+  delete project.pages[0].boxes[0].tailX
+  delete project.pages[0].boxes[0].tailY
+  const shouted = await readProject(writeProject(project))
+  assert.equal(shouted.pages[0].boxes[0].fillShape, "shout")
+  assert.equal("tailX" in shouted.pages[0].boxes[0], false)
+})
+
+test("a renamed-down manifest claiming an older version cannot smuggle in a balloon shape", async () => {
+  const project = sampleProject()
+  Object.assign(project.pages[0].boxes[0], { fill: true, fillShape: "speech", tailX: 0, tailY: 95 })
+  const file = writeProject(project)
+  const downgraded = await rewriteManifest(file, (manifest) => { manifest.version = 5 })
+  await assert.rejects(readProject(downgraded), /không hợp lệ/)
+  const badTail = await rewriteManifest(file, (manifest) => { manifest.pages[0].boxes[0].tailY = 301 })
+  await assert.rejects(readProject(badTail), /không hợp lệ/)
+})
+
 test("portable projects retain their recovery identity while older projects can omit it", async () => {
   const project = sampleProject()
   project.projectId = "d26b25ce-44de-4fcb-a04a-9c63d471527a"

@@ -24,6 +24,7 @@ import {
   termSummary,
 } from "./terminology-graph.js"
 import { normalizeFontName } from "./fonts.js"
+import { BALLOON_SHAPES, BALLOON_TAIL_DEFAULTS, hasBalloonTail, isBalloonShape } from "./balloon.js"
 import { PRESET_RESET_DEFAULTS } from "./presets.js"
 import { lintStyleGuide, normalizeStyleGuide } from "./style-guide.js"
 import { alignBoxes, distributeBoxes, findMatches, replaceMatches } from "./tools.js"
@@ -947,8 +948,10 @@ export function createAgentTools({
           shadowBlur: { type: "number", description: "Độ mờ bóng chữ (0-24)." },
           shadowColor: { type: "string", description: "Màu bóng chữ dạng #rrggbb." },
           fill: { type: "boolean" },
-          fillShape: { type: "string", enum: ["rect", "ellipse", "rounded"] },
+          fillShape: { type: "string", enum: ["rect", "ellipse", "rounded", ...BALLOON_SHAPES], description: "Hình nền: rect/ellipse/rounded hoặc bong bóng speech/thought/shout." },
           fillColor: { type: "string", description: "Màu nền khung dạng #rrggbb." },
+          tailX: { type: "number", description: "Đuôi bong bóng ngang: phần trăm bề rộng khung từ tâm (-300..300), chỉ dùng với speech/thought." },
+          tailY: { type: "number", description: "Đuôi bong bóng dọc: phần trăm chiều cao khung từ tâm (-300..300), chỉ dùng với speech/thought." },
           cleanup: { type: "boolean" },
           cleanupMode: {
             type: "string",
@@ -1009,8 +1012,18 @@ export function createAgentTools({
         if (Number.isFinite(args.shadowBlur)) box.shadowBlur = clamp(args.shadowBlur, 0, 24)
         if (typeof args.shadowColor === "string" && hexColor.test(args.shadowColor)) box.shadowColor = args.shadowColor
         if (typeof args.fill === "boolean") box.fill = args.fill
-        if (["rect", "ellipse", "rounded"].includes(args.fillShape)) box.fillShape = args.fillShape
+        if (["rect", "ellipse", "rounded", ...BALLOON_SHAPES].includes(args.fillShape)) {
+          box.fillShape = args.fillShape
+          // A balloon shape is its background, like the editor: choosing one turns the fill on
+          // unless the caller explicitly turned it off in the same call.
+          if (isBalloonShape(args.fillShape) && args.fill !== false) box.fill = true
+          if (hasBalloonTail(args.fillShape) && args.tailX === undefined && args.tailY === undefined) {
+            Object.assign(box, BALLOON_TAIL_DEFAULTS[args.fillShape])
+          }
+        }
         if (typeof args.fillColor === "string" && hexColor.test(args.fillColor)) box.fillColor = args.fillColor
+        if (Number.isFinite(args.tailX)) box.tailX = clamp(Math.round(args.tailX), -300, 300)
+        if (Number.isFinite(args.tailY)) box.tailY = clamp(Math.round(args.tailY), -300, 300)
         if (typeof args.cleanup === "boolean") box.cleanup = args.cleanup
         if (args.cleanupMode === "content-aware") {
           box.cleanup = true

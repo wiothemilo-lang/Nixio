@@ -1,6 +1,7 @@
 import { citesGlossaryTerm, isPlaceholderText } from "./linter.js"
 import { parseTerminologyGraph } from "./terminology-graph.js"
 import { remainingTranslations, translationNotes, translationSignature } from "./translation.js"
+import { resolveTail } from "./balloon.js"
 
 // Incremental box translation.
 //
@@ -60,6 +61,8 @@ function styleInputs(box) {
     shadowColor: textual(box?.shadowColor, "#000000"),
     fillColor: textual(box?.fillColor, "#ffffff"),
     fillShape: textual(box?.fillShape, "rect"),
+    tailX: resolveTail(box).tailX,
+    tailY: resolveTail(box).tailY,
   }
 }
 

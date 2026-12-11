@@ -390,6 +390,8 @@
                     <select id="box-font">
                       <option value="Arial">Arial</option><option value="Georgia">Georgia</option>
                       <option value="Verdana">Verdana</option><option value="Times New Roman">Times New Roman</option>
+                      <option value="Baloo 2">Baloo 2</option><option value="Patrick Hand">Patrick Hand</option>
+                      <option value="Mali">Mali</option><option value="Be Vietnam Pro">Be Vietnam Pro</option>
                     </select>
                   </label>
                   <label for="font-file" class="button font-upload" title="Nạp font .ttf, .otf, .woff, .woff2">+ Font</label>
@@ -470,9 +472,29 @@
                       <option value="rect">Chữ nhật</option>
                       <option value="ellipse">Bầu dục</option>
                       <option value="rounded">Bo góc</option>
+                      <option value="speech" data-i18n="ui.box.fillShape.speech">Bong bóng thoại</option>
+                      <option value="thought" data-i18n="ui.box.fillShape.thought">Bong bóng suy nghĩ</option>
+                      <option value="shout" data-i18n="ui.box.fillShape.shout">Bong bóng hét</option>
                     </select>
                   </label>
                   <label class="field" for="box-fill-color">Màu nền<input id="box-fill-color" type="color" value="#ffffff"></label>
+                </div>
+                <div id="box-balloon-controls" hidden>
+                  <div class="tail-dir-row" role="group" aria-label="Hướng đuôi bóng" data-i18n-aria-label="ui.box.tail.direction">
+                    <button type="button" class="button tail-dir" data-tail-dir="up-left" aria-label="Đuôi lên trái" data-i18n-aria-label="ui.box.tail.dir.upLeft" title="Đuôi lên trái" data-i18n-title="ui.box.tail.dir.upLeft">↖</button>
+                    <button type="button" class="button tail-dir" data-tail-dir="up" aria-label="Đuôi lên" data-i18n-aria-label="ui.box.tail.dir.up" title="Đuôi lên" data-i18n-title="ui.box.tail.dir.up">↑</button>
+                    <button type="button" class="button tail-dir" data-tail-dir="up-right" aria-label="Đuôi lên phải" data-i18n-aria-label="ui.box.tail.dir.upRight" title="Đuôi lên phải" data-i18n-title="ui.box.tail.dir.upRight">↗</button>
+                    <button type="button" class="button tail-dir" data-tail-dir="left" aria-label="Đuôi sang trái" data-i18n-aria-label="ui.box.tail.dir.left" title="Đuôi sang trái" data-i18n-title="ui.box.tail.dir.left">←</button>
+                    <button type="button" class="button tail-dir" data-tail-dir="right" aria-label="Đuôi sang phải" data-i18n-aria-label="ui.box.tail.dir.right" title="Đuôi sang phải" data-i18n-title="ui.box.tail.dir.right">→</button>
+                    <button type="button" class="button tail-dir" data-tail-dir="down-left" aria-label="Đuôi xuống trái" data-i18n-aria-label="ui.box.tail.dir.downLeft" title="Đuôi xuống trái" data-i18n-title="ui.box.tail.dir.downLeft">↙</button>
+                    <button type="button" class="button tail-dir" data-tail-dir="down" aria-label="Đuôi xuống" data-i18n-aria-label="ui.box.tail.dir.down" title="Đuôi xuống" data-i18n-title="ui.box.tail.dir.down">↓</button>
+                    <button type="button" class="button tail-dir" data-tail-dir="down-right" aria-label="Đuôi xuống phải" data-i18n-aria-label="ui.box.tail.dir.downRight" title="Đuôi xuống phải" data-i18n-title="ui.box.tail.dir.downRight">↘</button>
+                  </div>
+                  <div class="two-fields">
+                    <label class="field" for="box-tail-x"><span data-i18n="ui.box.tail.x">Đuôi ngang (%)</span><input id="box-tail-x" type="number" min="-300" max="300" step="5"></label>
+                    <label class="field" for="box-tail-y"><span data-i18n="ui.box.tail.y">Đuôi dọc (%)</span><input id="box-tail-y" type="number" min="-300" max="300" step="5"></label>
+                  </div>
+                  <p class="muted" data-i18n="ui.box.tail.hint">Kéo tay cầm đuôi trên ảnh, hoặc chọn tay cầm rồi dùng phím mũi tên.</p>
                 </div>
                 <label class="choice"><input id="box-cleanup" type="checkbox"> Xóa chữ gốc trong khung</label>
               </details>

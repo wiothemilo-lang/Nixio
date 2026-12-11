@@ -18,7 +18,7 @@ export const CHANGE_FIELDS = [
   "text", "size", "font", "color", "align",
   "bold", "italic", "uppercase", "vertical", "bubbleFit",
   "warp", "warpAmount", "lineHeight", "strokeWidth", "strokeColor",
-  "shadowBlur", "shadowColor", "fill", "fillShape", "fillColor",
+  "shadowBlur", "shadowColor", "fill", "fillShape", "fillColor", "tailX", "tailY",
   "cleanup", "cleanupMode", "cleanupExpand", "cleanupFeather", "x", "y", "w", "h", "rotation",
 ]
 
@@ -56,6 +56,8 @@ export const FIELD_LABELS = {
   fill: "Nền khung",
   fillShape: "Hình nền",
   fillColor: "Màu nền",
+  tailX: "Đuôi bóng ngang",
+  tailY: "Đuôi bóng dọc",
   cleanup: "Xóa chữ gốc",
   cleanupMode: "Chế độ xóa chữ",
   cleanupExpand: "Nới vùng xóa",
@@ -70,7 +72,7 @@ export const FIELD_LABELS = {
 
 const NUMBER_FIELDS = new Set([
   "x", "y", "w", "h", "rotation", "size", "warpAmount", "lineHeight", "strokeWidth", "shadowBlur",
-  "cleanupExpand", "cleanupFeather", "opacity",
+  "cleanupExpand", "cleanupFeather", "opacity", "tailX", "tailY",
 ])
 
 const CHANGE_STATUSES = ["pending", "accepted", "applied", "rejected"]

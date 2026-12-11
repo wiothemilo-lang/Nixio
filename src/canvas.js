@@ -5,6 +5,10 @@ import { paintRedraw, redrawLayout } from "./redraw.js"
 import { ensureNativeRetouch, paintRetouchStrokes, waitForNativeRetouch } from "./retouch.js"
 import { fitBoxFontSize } from "./tools.js"
 import { textGraphemes, textMeasurer, wrapText, wrapVertical } from "./text-layout.js"
+import {
+  BALLOON_INK, balloonBorderWidth, balloonExtent, balloonTextScale, ellipsePoint,
+  isBalloonShape, tailPoint,
+} from "./balloon.js"
 
 export const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
 
@@ -144,8 +148,12 @@ function geometry(context, box, width, height) {
   const measure = textMeasurer(context)
   const innerW = Math.max(1, w - padding * 2)
   const innerH = Math.max(1, h - padding * 2)
-  if (box.bubbleFit) {
-    const { lines, lineWidths } = wrapEllipse(measure, text, innerW, innerH, lineHeight)
+  // A balloon body is an ellipse (or worse, a star), so its text wraps to the ellipse chords even
+  // when the box's own bubble-fit toggle is off: rect-wrapped text would spill over the curve.
+  const fitsBubble = box.bubbleFit || isBalloonShape(box.fillShape)
+  if (fitsBubble) {
+    const scale = balloonTextScale(box.fillShape)
+    const { lines, lineWidths } = wrapEllipse(measure, text, innerW * scale, innerH * scale, lineHeight)
     return {
       w, h, padding, vertical: false, lines, lineWidths, lineHeight, cx, cy, angle,
       offsetX: { left: -w / 2 + padding, center: 0, right: w / 2 - padding }[box.align],
@@ -161,8 +169,105 @@ function geometry(context, box, width, height) {
   }
 }
 
+function balloonStroke(context, g) {
+  context.strokeStyle = BALLOON_INK
+  context.lineWidth = balloonBorderWidth(g.w, g.h)
+  context.lineJoin = "round"
+}
+
+// A speech balloon is one path: the ellipse arc that runs the long way around from one side of
+// the tail base to the other, closed through the tail tip. Filling and stroking that single path
+// leaves no seam where the tail meets the body.
+function drawSpeechBalloon(context, g, box) {
+  const rx = Math.max(1, g.w / 2)
+  const ry = Math.max(1, g.h / 2)
+  const tip = tailPoint(box, g.w, g.h)
+  const angle = Math.atan2(tip.y / ry, tip.x / rx)
+  const spread = 0.45
+  context.beginPath()
+  context.ellipse(0, 0, rx, ry, 0, angle + spread, angle - spread + Math.PI * 2)
+  context.lineTo(tip.x, tip.y)
+  context.closePath()
+  context.fill()
+  balloonStroke(context, g)
+  context.stroke()
+}
+
+// A thought cloud is a ring of bumps: outer points are curve controls between inner points on the
+// ellipse, which reads as overlapping thought bubbles without inventing a union operation.
+function drawThoughtBalloon(context, g, box) {
+  const rx = Math.max(1, g.w / 2)
+  const ry = Math.max(1, g.h / 2)
+  const bumps = Math.round(clamp(Math.min(g.w, g.h) / 11, 10, 18))
+  const outer = []
+  const inner = []
+  for (let i = 0; i < bumps; i++) {
+    const angle = i * Math.PI * 2 / bumps
+    outer.push(ellipsePoint(rx * 1.09, ry * 1.09, angle))
+    inner.push(ellipsePoint(rx * 0.91, ry * 0.91, angle + Math.PI / bumps))
+  }
+  context.beginPath()
+  context.moveTo(inner[0].x, inner[0].y)
+  for (let i = 0; i < bumps; i++) {
+    const next = inner[(i + 1) % bumps]
+    context.quadraticCurveTo(outer[i].x, outer[i].y, next.x, next.y)
+  }
+  context.closePath()
+  context.fill()
+  balloonStroke(context, g)
+  context.stroke()
+  // The trail: three shrinking bubbles from the cloud edge toward the tail tip. When the tip sits
+  // inside the cloud the trail hides inside it, which keeps a centred tail looking like a plain
+  // thought cloud instead of drawing bubbles over the text.
+  const tip = tailPoint(box, g.w, g.h)
+  const angle = Math.atan2(tip.y / ry, tip.x / rx)
+  const edge = ellipsePoint(rx, ry, angle)
+  const trail = [{ t: 0.38, r: 0.11 }, { t: 0.64, r: 0.082 }, { t: 0.87, r: 0.058 }]
+  for (const { t, r } of trail) {
+    const cx = edge.x + (tip.x - edge.x) * t
+    const cy = edge.y + (tip.y - edge.y) * t
+    const radius = Math.min(g.w, g.h) * r
+    context.beginPath()
+    context.ellipse(cx, cy, Math.max(1, radius * 1.2), Math.max(1, radius), 0, 0, Math.PI * 2)
+    context.fill()
+    context.stroke()
+  }
+}
+
+// A shout balloon is a deterministic starburst: alternating points on the ellipse and a shrunken
+// inner ellipse, so every render and export of the same box draws the identical outline.
+function drawShoutBalloon(context, g, box) {
+  const rx = Math.max(1, g.w / 2)
+  const ry = Math.max(1, g.h / 2)
+  const spikes = Math.round(clamp(Math.min(g.w, g.h) / 14, 10, 18))
+  context.beginPath()
+  for (let i = 0; i < spikes * 2; i++) {
+    const angle = i * Math.PI / spikes
+    const scale = i % 2 === 0 ? 1 : 0.78
+    const point = ellipsePoint(rx * scale, ry * scale, angle)
+    if (i === 0) context.moveTo(point.x, point.y)
+    else context.lineTo(point.x, point.y)
+  }
+  context.closePath()
+  context.fill()
+  balloonStroke(context, g)
+  context.stroke()
+}
+
 function drawFillShape(context, g, box) {
   context.fillStyle = box.fillColor || "#fff"
+  if (box.fillShape === "speech") {
+    drawSpeechBalloon(context, g, box)
+    return
+  }
+  if (box.fillShape === "thought") {
+    drawThoughtBalloon(context, g, box)
+    return
+  }
+  if (box.fillShape === "shout") {
+    drawShoutBalloon(context, g, box)
+    return
+  }
   if (box.fillShape === "ellipse") {
     context.beginPath()
     context.ellipse(0, 0, Math.max(1, g.w / 2), Math.max(1, g.h / 2), 0, 0, Math.PI * 2)
@@ -194,10 +299,13 @@ function drawBox(canvas, box, {
   const g = geometry(context, box, width, height)
   context.translate(g.cx - left, g.cy - top)
   context.rotate(g.angle)
+  // The background paints before the rect clip: every plain shape fits inside the rect so its
+  // pixels are unchanged, but a balloon tail is drawn outside it and must survive. Text keeps the
+  // old rect clip, so letterforms still cannot leave the box the user sized.
+  if (background && box.fill) drawFillShape(context, g, box)
   context.beginPath()
   context.rect(-g.w / 2, -g.h / 2, g.w, g.h)
   context.clip()
-  if (background && box.fill) drawFillShape(context, g, box)
   if (text) {
     const strokeWidth = Math.max(0, box.strokeWidth ?? 0)
     const shadowBlur = Math.max(0, box.shadowBlur ?? 0)
@@ -355,8 +463,27 @@ function hexToRgb(hex) {
 function croppedLayer({ width, height }, box, options) {
   const angle = box.rotation * Math.PI / 180
   const pad = Math.ceil((box.strokeWidth ?? 0) + (box.shadowBlur ?? 0) * 1.5)
-  const halfWidth = (Math.abs(Math.cos(angle)) * box.w * width + Math.abs(Math.sin(angle)) * box.h * height) / 2 + pad
-  const halfHeight = (Math.abs(Math.sin(angle)) * box.w * width + Math.abs(Math.cos(angle)) * box.h * height) / 2 + pad
+  // A balloon tail paints outside the box rect, so the crop follows the balloon extent (rotated
+  // with the box) rather than the rect: cropping to the rect would silently cut the tail off the
+  // exported PSD layer. Plain shapes keep the exact rectangle extents they always had.
+  let halfWidth
+  let halfHeight
+  if (isBalloonShape(box.fillShape)) {
+    const w = box.w * width
+    const h = box.h * height
+    const extent = balloonExtent(box, w, h)
+    const corners = [
+      [extent.minX, extent.minY], [extent.maxX, extent.minY],
+      [extent.minX, extent.maxY], [extent.maxX, extent.maxY],
+    ]
+    const cos = Math.cos(angle)
+    const sin = Math.sin(angle)
+    halfWidth = Math.max(...corners.map(([x, y]) => Math.abs(x * cos - y * sin))) + pad + Math.ceil(balloonBorderWidth(w, h)) + 1
+    halfHeight = Math.max(...corners.map(([x, y]) => Math.abs(x * sin + y * cos))) + pad + Math.ceil(balloonBorderWidth(w, h)) + 1
+  } else {
+    halfWidth = (Math.abs(Math.cos(angle)) * box.w * width + Math.abs(Math.sin(angle)) * box.h * height) / 2 + pad
+    halfHeight = (Math.abs(Math.sin(angle)) * box.w * width + Math.abs(Math.cos(angle)) * box.h * height) / 2 + pad
+  }
   const cx = (box.x + box.w / 2) * width
   const cy = (box.y + box.h / 2) * height
   const left = Math.max(0, Math.floor(cx - halfWidth))

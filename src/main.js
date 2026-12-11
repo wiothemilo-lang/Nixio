@@ -45,6 +45,7 @@ import {
   clampRect, geometryPixels, resizeHandleLabel, resizeHandles, rotationHandleLabel,
 } from "./keyboard-geometry.js"
 import { applyBoxText, boxLabel, boxTextError } from "./box-text.js"
+import { BALLOON_TAIL_LIMIT, hasBalloonTail, isBalloonShape, resolveTail, tailHandleLabel, tailHandlePosition } from "./balloon.js"
 import { createTranslationMemoryStore } from "./translation-memory.js"
 import { createQaReviewStore } from "./qa-review.js"
 
@@ -52,7 +53,7 @@ import { checkUndoToken, copyEditor, EditHistory, HISTORY_HEAD, HISTORY_START } 
 import { cleanupRectangle, paintCleanupMask } from "./cleanup.js"
 import { translationLabel, translationSignature } from "./translation.js"
 import { resumePending } from "./incremental-translation.js"
-import { allFonts, loadCustomFont, registerFontName, restoreCustomFonts } from "./fonts.js"
+import { allFonts, ensureBundledFonts, loadCustomFont, registerFontName, restoreCustomFonts } from "./fonts.js"
 import { alignBoxes, distributeBoxes, duplicateBox, reorderBox } from "./tools.js"
 import { cleanRawPageImage, cleanRawPixels, cleanupStrengthPercent, despeckleRadius } from "./raw-cleanup.js"
 import { createNotificationCenter } from "./notifications.js"
@@ -1251,6 +1252,21 @@ function renderCanvas() {
       rot.setAttribute("aria-label", rotationHandleLabel())
       rot.title = "Kéo để xoay (giữ Shift theo nấc 15°); mũi tên trái/phải khi đang chọn: xoay 15°"
       outline.append(rot)
+      // The tail handle pins the balloon tail tip: it sits outside the outline for a long tail and
+      // is a focusable button so the arrow keys move the tip without a mouse.
+      if (hasBalloonTail(box.fillShape) && box.fill) {
+        const tailDot = document.createElement("span")
+        tailDot.className = "tail-handle"
+        tailDot.dataset.focusKey = `tail:${box.id}`
+        tailDot.setAttribute("role", "button")
+        tailDot.setAttribute("tabindex", "0")
+        tailDot.setAttribute("aria-label", tailHandleLabel())
+        const position = tailHandlePosition(box)
+        tailDot.style.left = position.left + "%"
+        tailDot.style.top = position.top + "%"
+        tailDot.title = "Kéo để đổi hướng đuôi bóng; mũi tên để dịch chuyển 1 px (Shift: 10 px)"
+        outline.append(tailDot)
+      }
     }
     return outline
   }))
@@ -1922,6 +1938,10 @@ function renderInspector() {
     byId("box-fill").checked = box.fill
     byId("box-fill-shape").value = box.fillShape ?? "rect"
     byId("box-fill-color").value = box.fillColor ?? "#ffffff"
+    syncBalloonControls(box.fillShape ?? "rect")
+    const tail = resolveTail(box)
+    byId("box-tail-x").value = tail.tailX
+    byId("box-tail-y").value = tail.tailY
     byId("box-cleanup").checked = Boolean(box.cleanup)
     if (byId("cleanup-mode")) byId("cleanup-mode").value = box.cleanupMode ?? "auto"
     byId("cleanup-expand").value = box.cleanupExpand ?? 0
@@ -2292,6 +2312,12 @@ function setBoxTextError(message) {
   else byId("box-text").removeAttribute("aria-invalid")
 }
 
+// The tail rows only exist for shapes with a tail; a shout balloon points with its spikes alone.
+function syncBalloonControls(shape) {
+  const controls = byId("box-balloon-controls")
+  if (controls) controls.hidden = !hasBalloonTail(shape)
+}
+
 function applyFormToBox(box, { requireText = false } = {}) {
   const text = byId("box-text").value
   if (requireText && boxTextError(text)) return false
@@ -2316,6 +2342,22 @@ function applyFormToBox(box, { requireText = false } = {}) {
   box.fill = byId("box-fill").checked
   box.fillShape = byId("box-fill-shape").value
   box.fillColor = byId("box-fill-color").value
+  // A balloon shape is its background: picking one turns the fill on, or the shape would be
+  // invisible while the inspector insists it is selected.
+  if (isBalloonShape(box.fillShape)) {
+    box.fill = true
+    byId("box-fill").checked = true
+  }
+  const tailNow = resolveTail(box)
+  const readTail = (id, fallback) => {
+    const field = byId(id)
+    const value = Number(field?.value)
+    return field?.value.trim() && Number.isFinite(value)
+      ? clamp(value, -BALLOON_TAIL_LIMIT, BALLOON_TAIL_LIMIT)
+      : fallback
+  }
+  box.tailX = readTail("box-tail-x", tailNow.tailX)
+  box.tailY = readTail("box-tail-y", tailNow.tailY)
   box.cleanup = byId("box-cleanup").checked
   // A geometry field still showing the model is left alone: rounding to whole pixels would
   // otherwise pull the box every time an unrelated field of the form is edited.
@@ -2346,10 +2388,31 @@ function liveUpdateForm() {
   if (!formEditSnapshot) formEditSnapshot = editorSnapshot()
   applyFormToBox(box)
   projects.changed()
+  syncBalloonControls(box.fillShape)
   const outline = overlays.querySelector('[aria-current="true"]')
   if (outline) rectStyle(outline, box)
   paintPreview(page)
 }
+
+// Direction presets move the tail tip to a named compass point; a thought trail reaches further
+// than a speech tail to the same landmark, so its presets scale out by the same factor.
+const TAIL_DIRECTIONS = Object.freeze({
+  "up-left": [-38, -95], up: [0, -110], "up-right": [38, -95],
+  left: [-115, 12], right: [115, 12],
+  "down-left": [-35, 95], down: [0, 110], "down-right": [35, 95],
+})
+document.querySelectorAll("[data-tail-dir]").forEach((button) => {
+  button.onclick = () => {
+    const box = selectedBox()
+    if (!box || projectBusy()) return
+    const direction = TAIL_DIRECTIONS[button.dataset.tailDir]
+    if (!direction) return
+    const factor = box.fillShape === "thought" ? 1.3 : 1
+    byId("box-tail-x").value = Math.round(direction[0] * factor)
+    byId("box-tail-y").value = Math.round(direction[1] * factor)
+    liveUpdateForm()
+  }
+})
 byId("box-warp").addEventListener("change", () => {
   if (byId("box-warp").value !== "none" && Number(byId("box-warp-amount").value) === 0) {
     byId("box-warp-amount").value = "20"
@@ -2836,6 +2899,12 @@ restoreCustomFonts().then((restored) => {
   if (!restored.length) return
   renderFontOptions()
   if (selectedPage()) render()
+})
+
+// Bundled lettering fonts load from local woff2 subsets; repaint once they arrive so text that
+// was measured against the fallback face is redrawn at its real metrics.
+ensureBundledFonts().then((loaded) => {
+  if (loaded.length && selectedPage()) render()
 })
 
 render()

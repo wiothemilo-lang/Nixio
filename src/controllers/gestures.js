@@ -5,6 +5,7 @@ import { addStroke, canPaint, paintTarget } from "../layers.js"
 import { prepareNativeClone, prepareNativeInpaint, samplePixelColor } from "../retouch.js"
 import { pageShiftLimits, resizeBox, rotateBox, snapBox } from "../tools.js"
 import { resizeGroup } from "../selection.js"
+import { resolveTail, tailFromPagePoint, tailHandlePosition } from "../balloon.js"
 
 const zoomSteps = [.25, .5, .75, 1, 1.25, 1.5, 2, 3, 4]
 const MIN_ZOOM = .1
@@ -351,6 +352,23 @@ export function setupGestures({
       return
     }
 
+    // Tail handle on a balloon box: dragging it re-aims the tail, in the box's own rotated frame.
+    const tailEl = event.target.closest?.(".tail-handle")
+    if (tool === "text" && !state.placing && tailEl) {
+      const box = selectedBox()
+      if (!box) return
+      event.preventDefault()
+      stage.setPointerCapture(event.pointerId)
+      gesture = {
+        kind: "tail",
+        pointer: event.pointerId,
+        box,
+        startTail: resolveTail(box),
+        before: editorSnapshot(),
+      }
+      return
+    }
+
     // Resize handle on the primary box; the rest of a multi-selection follows its delta.
     const handleEl = event.target.closest?.(".resize-handle")
     if (tool === "text" && !state.placing && handleEl) {
@@ -477,6 +495,28 @@ export function setupGestures({
       schedulePaint()
       return
     }
+    if (gesture.kind === "tail") {
+      const area = pageCanvas.getBoundingClientRect()
+      if (!area.width || !area.height) return
+      const next = tailFromPagePoint(gesture.box,
+        (event.clientX - area.left) / area.width * pageCanvas.width,
+        (event.clientY - area.top) / area.height * pageCanvas.height,
+        pageCanvas.width, pageCanvas.height)
+      gesture.box.tailX = next.tailX
+      gesture.box.tailY = next.tailY
+      const tailXField = byId("box-tail-x")
+      const tailYField = byId("box-tail-y")
+      if (tailXField) tailXField.value = next.tailX
+      if (tailYField) tailYField.value = next.tailY
+      const dot = overlays.querySelector(".tail-handle")
+      if (dot) {
+        const position = tailHandlePosition(gesture.box)
+        dot.style.left = position.left + "%"
+        dot.style.top = position.top + "%"
+      }
+      schedulePaint()
+      return
+    }
     if (gesture.kind === "resize") {
       const aspect = pageCanvas.width / Math.max(1, pageCanvas.height)
       const next = resizeBox(
@@ -594,6 +634,14 @@ export function setupGestures({
     if (completed.kind === "rotate") {
       if (completed.box.rotation !== completed.startRotation) {
         checkpoint(completed.before, { label: "Xoay khung thoại", kind: "gesture" })
+      }
+      render()
+      return
+    }
+    if (completed.kind === "tail") {
+      const now = resolveTail(completed.box)
+      if (now.tailX !== completed.startTail.tailX || now.tailY !== completed.startTail.tailY) {
+        checkpoint(completed.before, { label: "Đổi đuôi bong bóng", kind: "gesture" })
       }
       render()
       return
