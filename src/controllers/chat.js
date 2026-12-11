@@ -1211,9 +1211,10 @@ export function setupChat({
         checkbox.type = "checkbox"
         checkbox.checked = change.status !== "rejected" && !change.blocked
         checkbox.disabled = change.status === "applied"
-        checkbox.setAttribute("aria-label", t("agent.review.pick", { change: describeChange(change) }))
+        const changeLabel = describeChange(change, t)
+        checkbox.setAttribute("aria-label", t("agent.review.pick", { change: changeLabel }))
         const main = element("div", "agent-review-main")
-        main.append(element("span", "chat-review-label", describeChange(change)))
+        main.append(element("span", "chat-review-label", changeLabel))
         const diff = renderDiff(change)
         if (diff) main.append(diff)
         if (change.blocked) main.append(element("small", "chat-review-note", t("agent.review.blocked")))
@@ -1894,7 +1895,7 @@ export function setupChat({
       return false
     }
 
-    const cmd = parseSlashCommand(trimmed)
+    const cmd = parseSlashCommand(trimmed, t)
     if (cmd) {
       if (cmd.kind === "memory") {
         if (!state.projectId) renderSystemNotice(t("agent.memory.noProject"))
@@ -2151,7 +2152,9 @@ export function setupChat({
         const handle = renderReviewCard(review, turnEl, { onRetry: retry })
         const open = review.changes.filter((change) => !change.blocked).map((change) => change.id)
         // Trusted mode skips the click, never the confirmation a large or destructive batch needs.
-        if (autoApply && !result.toolTrace.some(entry => entry.ok && entry.name === "canvas_drag_box") && !handle?.needsConfirmation(open).required) {
+        const manualReview = review.changes.some(change => change.queuedDialogue)
+          || result.toolTrace.some(entry => entry.ok && entry.name === "canvas_drag_box")
+        if (autoApply && !manualReview && !handle?.needsConfirmation(open).required) {
           handle?.settle(open)
         } else if (reviewCounts.pending) {
           notify?.({

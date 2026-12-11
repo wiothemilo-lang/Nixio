@@ -1161,6 +1161,32 @@ test("a trusted turn still waits when the batch deletes boxes", async () => {
   assert.equal(harness.reviewRows()[0].dataset.status, "pending")
 })
 
+test("the lettering command keeps queue transfers in review even with automatic apply enabled", async () => {
+  const page = reviewPage()
+  page.unplaced = [{ id: "queued", text: "Xin chào", box: null }]
+  const harness = await createHarness({ pages: [page] })
+  const createElement = harness.document.createElement
+  harness.document.createElement = tag => tag === "canvas"
+    ? { getContext: () => ({ measureText: text => ({ width: text.length * 10 }) }) }
+    : createElement(tag)
+  harness.byId("chat-review-changes").checked = false
+  harness.setFetch(index => index === 0
+    ? geminiCall("place_unplaced_dialogue", { placements: [{ lineId: "queued", x: .5, y: .5, w: .3, h: .2 }] })
+    : geminiText("Đã đề xuất dàn chữ."))
+
+  harness.submit("/letter")
+  await drain()
+
+  assert.equal(page.boxes.length, 1)
+  assert.equal(page.unplaced.length, 1)
+  assert.equal(harness.checkpoints.length, 0)
+  assert.match(reviewLabelText(harness.reviewRows()[0]), /Đặt câu từ hàng chờ.*Xin chào/)
+  byButtonLabel(harness.reviewCard(), "Chấp nhận tất cả")[0].click()
+  assert.equal(page.boxes[1].text, "Xin chào")
+  assert.deepEqual(page.unplaced, [])
+  assert.equal(harness.checkpoints.length, 1)
+})
+
 test("a new conversation is archived and can be reopened from the history menu", async () => {
   const harness = await createHarness()
   harness.setFetch(() => geminiText("Trả lời đầu tiên"))

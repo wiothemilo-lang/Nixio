@@ -1131,6 +1131,8 @@ export function createAgentTools({
         }
         commitLiveForm?.()
         checkpoint()
+        const removed = targetPage.boxes.find((box) => box.id === args.boxId)
+        if (draft && removed.queuedDialogue) targetPage.unplaced.push(removed.queuedDialogue)
         targetPage.boxes = targetPage.boxes.filter((b) => b.id !== args.boxId)
         if (state.boxId === args.boxId) state.boxId = null
         state.selectedBoxIds?.delete(args.boxId)
@@ -1800,20 +1802,23 @@ export function createAgentTools({
       name: "list_chapter_pages",
       category: "read",
       isConcurrencySafe: true,
-      description: "Tìm tên trang có chứa một chuỗi và đọc danh sách theo từng nhóm. Có thể bỏ bộ lọc để duyệt cả chương.",
+      description: "Tìm các trang theo tên hoặc các trang còn lời thoại Chưa đặt. Danh sách phân trang và giữ số trang gốc.",
       parameters: {
         type: "object",
         properties: {
           nameContains: { type: "string", description: "Một phần tên tệp, không phân biệt hoa thường." },
+          hasUnplaced: { type: "boolean", description: "Nếu true, chỉ đọc các trang còn lời thoại Chưa đặt." },
           offset: { type: "integer", description: "Số kết quả khớp đã đọc (mặc định 0)." },
         },
         additionalProperties: false,
       },
-      async run({ nameContains, offset }) {
+      async run({ nameContains, hasUnplaced, offset }) {
         const query = String(nameContains ?? "").toLowerCase().trim()
-        const matches = state.pages.flatMap((page, index) => page.name.toLowerCase().includes(query)
-          ? [{ pageIndex: index + 1, name: page.name, boxCount: page.boxes.length }]
-          : [])
+        const matches = state.pages.flatMap((page, index) => {
+          const unplacedCount = page.unplaced?.length ?? 0
+          if (!page.name.toLowerCase().includes(query) || (hasUnplaced && !unplacedCount)) return []
+          return [{ pageIndex: index + 1, name: page.name, boxCount: page.boxes.length, unplacedCount }]
+        })
         const start = clamp(offset ?? 0, 0, matches.length)
         const pages = matches.slice(start, start + 12)
         const end = start + pages.length
@@ -1924,6 +1929,7 @@ export function createAgentTools({
     ...canvasAndLayoutTools({
       resolvePage: (index) => resolvePage(state, selectedPage, index),
       direction: () => readTranslationSettings?.()?.direction,
+      makeBox: (page, rect, text) => makeBoxFn(page, rect, text, state.defaultFont),
       autoFitBox: autoFitBoxFn,
       textOverflows: textOverflowsFn,
       draft,
@@ -2091,6 +2097,7 @@ export function createAgentTools({
     const fresh = changes.filter((change) => !change.blocked)
     const lines = [`Đã đề xuất ${changes.length} thay đổi và CHƯA áp dụng gì:`]
     for (const change of changes.slice(0, 8)) lines.push(`- ${describeChange(change)}`)
+    if (outcome?.modelText) lines.push(outcome.modelText)
     if (blocked.length) {
       lines.push(`${blocked.length} thay đổi trùng với thay đổi người dùng đã từ chối trước đây; chỉ được áp dụng nếu người dùng chọn lại.`)
     }

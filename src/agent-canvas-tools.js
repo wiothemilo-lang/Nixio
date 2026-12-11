@@ -1,13 +1,25 @@
 import { orderBubbleRectangles } from "./bubble.js"
 import { clamp, drawLetteringPreview } from "./canvas.js"
 import { layerLocked, layerOpacity, layerVisible, pageLayers } from "./layers.js"
+import { toRectangle } from "./placement.js"
 import { pageShiftLimits } from "./tools.js"
+import { truncateSafe } from "./web-search.js"
 
 const pageIndex = { type: "integer", description: "Số trang từ 1. Mặc định trang đang mở." }
 const coordinate = { type: "number", minimum: 0, maximum: 1 }
 const unitPoint = (...values) => values.every(value => Number.isFinite(value) && value >= 0 && value <= 1)
 const textLayer = page => pageLayers(page).find(layer => layer.kind === "text")
 const layoutBoxLimit = 24
+const queuedDialogueLimit = 12
+
+function letteringRectangle({ x, y, w, h }) {
+  if (!unitPoint(x, y, w, h) || w < .03 || h < .03 || x + w > 1 + 1e-9 || y + h > 1 + 1e-9) {
+    throw new Error("INVALID_LETTERING_RECTANGLE")
+  }
+  // Round the edges together at the same precision the review stores, so a box at the edge
+  // stays inside the page even when both its offset and width land between grid points.
+  return toRectangle([x, y, x + w, y + h].map(value => Math.round(value * 1000)))
+}
 
 function visibleTextLayer(page) {
   const layer = textLayer(page)
@@ -35,11 +47,17 @@ function dragAxis(start, delta, min, max) {
   return low <= high ? clamp(Math.round((start + delta) * 1000), low, high) / 1000 : start
 }
 
-export function canvasAndLayoutTools({ resolvePage, direction, autoFitBox, textOverflows, draft }) {
-  function target(index) {
+export function canvasAndLayoutTools({ resolvePage, direction, makeBox, autoFitBox, textOverflows, draft }) {
+  function pageTarget(index) {
     if (index != null && (!Number.isSafeInteger(index) || index < 1)) throw new Error("INVALID_PAGE_INDEX")
     const resolved = resolvePage(index)
-    const image = resolved.page?.image
+    if (!resolved.page) throw new Error("CANVAS_PAGE_UNAVAILABLE")
+    return resolved
+  }
+
+  function target(index) {
+    const resolved = pageTarget(index)
+    const image = resolved.page.image
     if (!image?.naturalWidth || !image.naturalHeight) throw new Error("CANVAS_PAGE_UNAVAILABLE")
     return { ...resolved, aspect: image.naturalWidth / image.naturalHeight }
   }
@@ -166,6 +184,84 @@ export function canvasAndLayoutTools({ resolvePage, direction, autoFitBox, textO
         return {
           summary: `Đề xuất kéo khung trên trang ${index + 1}`,
           data: { pageIndex: index + 1, id: box.id, x: box.x, y: box.y },
+        }
+      },
+    },
+    {
+      name: "list_unplaced_dialogue",
+      category: "read",
+      isConcurrencySafe: true,
+      description: "Đọc các câu trong hàng Chưa đặt của một trang, tối đa 12 câu mỗi lượt. Trả ID, lời thoại, câu nguồn và tọa độ nguồn x/y/w/h (0..1) nếu có. Dùng ID khi gọi place_unplaced_dialogue.",
+      parameters: {
+        type: "object",
+        properties: { pageIndex, offset: { type: "integer", minimum: 0 } },
+        additionalProperties: false,
+      },
+      async run({ pageIndex, offset = 0 }) {
+        const { page, index } = pageTarget(pageIndex)
+        if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("INVALID_DIALOGUE_OFFSET")
+        const queue = page.unplaced ?? []
+        const lines = queue.slice(offset, offset + queuedDialogueLimit).map(({ id, text, source, box }) => ({
+          id, text: truncateSafe(text, 500), source: source == null ? null : truncateSafe(source, 500),
+          sourceRectangle: box ? toRectangle(box) : null,
+        }))
+        const end = offset + lines.length
+        return {
+          summary: `Trang ${index + 1} · ${lines.length}/${queue.length} câu chưa đặt`,
+          data: { pageIndex: index + 1, lines, total: queue.length, nextOffset: end < queue.length ? end : null },
+        }
+      },
+    },
+    {
+      name: "place_unplaced_dialogue",
+      category: "write",
+      sandbox: { dom: true },
+      description: "Đề xuất dàn tối đa 12 câu Chưa đặt lên một trang. Dùng list_unplaced_dialogue lấy ID và inspect_canvas kiểm tra vị trí. Mỗi câu trở thành một khung tại hình chữ nhật x/y/w/h (0..1), chỉ rời hàng chờ khi người dùng duyệt. Câu dài được khớp cỡ chữ tối thiểu 12 px hoặc đánh dấu cần xem lại.",
+      parameters: {
+        type: "object",
+        properties: {
+          pageIndex,
+          placements: {
+            type: "array", minItems: 1, maxItems: queuedDialogueLimit,
+            items: {
+              type: "object",
+              properties: { lineId: { type: "string" }, x: coordinate, y: coordinate, w: coordinate, h: coordinate },
+              required: ["lineId", "x", "y", "w", "h"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["placements"],
+        additionalProperties: false,
+      },
+      async run({ pageIndex, placements }) {
+        const { page, index } = target(pageIndex)
+        requireDraft(page, true)
+        if (!Array.isArray(placements) || !placements.length || placements.length > queuedDialogueLimit) {
+          throw new Error("INVALID_LETTERING_BATCH")
+        }
+        const queue = page.unplaced ?? []
+        const used = new Set()
+        const boxes = placements.map(placement => {
+          if (typeof placement?.lineId !== "string" || !placement.lineId || used.has(placement.lineId)) throw new Error("INVALID_LETTERING_LINE_ID")
+          const rectangle = letteringRectangle(placement)
+          const matches = queue.filter(line => line.id === placement.lineId)
+          if (matches.length !== 1 || !matches[0].text?.trim()) throw new Error("LETTERING_LINE_UNAVAILABLE")
+          const line = matches[0]
+          used.add(line.id)
+          const box = makeBox(page, rectangle, line.text)
+          if (line.box) box.originalBox = toRectangle(line.box)
+          if (textOverflows(page, box)) box.size = Math.min(box.size, Math.max(12, autoFitBox(page, box)))
+          // Draft-only link lets review transfer the matching queue entry and add this box together.
+          return { ...box, queuedDialogue: line }
+        })
+        const needsReview = boxes.filter(box => textOverflows(page, box)).map(box => box.id)
+        page.boxes.push(...boxes)
+        page.unplaced = queue.filter(line => !used.has(line.id))
+        return {
+          summary: `Trang ${index + 1} · ${boxes.length} câu đề xuất đặt, ${needsReview.length} khung cần xem lại`,
+          data: { pageIndex: index + 1, placements: boxes.map(box => ({ lineId: box.queuedDialogue.id, boxId: box.id })), needsReview },
+          modelText: needsReview.length ? `Khung còn tràn ở cỡ tối thiểu: ${needsReview.join(", ")}.` : "",
         }
       },
     },
