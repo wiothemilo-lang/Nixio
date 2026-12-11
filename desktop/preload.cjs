@@ -39,6 +39,8 @@ contextBridge.exposeInMainWorld("khungThoaiDesktop", {
   // The model catalogue: one fixed document under userData, edited from the settings screen.
   configRead: () => invoke("config-read"),
   configWrite: (text) => invoke("config-write", text),
+  localAgentScan: () => invoke("local-agent-scan"),
+  localAgentReveal: (id) => invoke("local-agent-reveal", id),
   credentialStatus: (provider, endpoint) => invoke("credential-status", provider, endpoint),
   // Write-only: the key travels in and only a status and an opaque handle come back.
   credentialSave: (provider, endpoint, secret) => invoke("credential-save", provider, endpoint, secret),

@@ -17,6 +17,7 @@ const { CREDENTIAL_CHANNELS, CredentialService, sanitizeCredentialError, trusted
 const { PROVIDER_CHANNELS, ProviderTransport, providerChannel, sanitizeProviderError } = require("./provider-transport.cjs")
 const { MODEL_CONFIG_CHANNELS, ModelConfigStore, sanitizeModelConfigError } = require("./model-config.cjs")
 const { CHATGPT_CHANNELS, ChatGptAuth, sanitizeChatGptError } = require("./chatgpt-auth.cjs")
+const { createLocalAgentTools, LOCAL_AGENT_CHANNELS } = require("./local-agent-tools.cjs")
 
 const origin = "app://khung-thoai"
 const entry = origin + "/index.html"
@@ -176,6 +177,9 @@ function startApplication() {
   const modelConfig = new ModelConfigStore({ userData: app.getPath("userData") })
   handle(MODEL_CONFIG_CHANNELS.read, () => modelConfig.read(), sanitizeModelConfigError)
   handle(MODEL_CONFIG_CHANNELS.write, (text) => modelConfig.write(text), sanitizeModelConfigError)
+  const localAgentTools = createLocalAgentTools({ reveal: file => shell.showItemInFolder(file) })
+  handle(LOCAL_AGENT_CHANNELS.scan, () => localAgentTools.scan(), () => "localAgentScanFailed")
+  handle(LOCAL_AGENT_CHANNELS.reveal, id => localAgentTools.revealLocation(id), () => "localAgentRevealFailed")
   handle(CREDENTIAL_CHANNELS.status, (provider, endpoint) => credentials.status(provider, endpoint), sanitizeCredentialError)
   handle(CREDENTIAL_CHANNELS.save, (provider, endpoint, secret) => credentials.save(provider, endpoint, secret), sanitizeCredentialError)
   handle(CREDENTIAL_CHANNELS.remove, (provider, endpoint) => credentials.remove(provider, endpoint), sanitizeCredentialError)

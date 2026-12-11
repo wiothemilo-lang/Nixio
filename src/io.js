@@ -1,3 +1,5 @@
+import { orderBubbleRectangles } from "./bubble.js"
+
 const mimeByExtension = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp" }
 export const imageTypes = new Set(["image/png", "image/jpeg", "image/webp"])
 const imageExtensions = /\.(png|jpe?g|webp)$/i
@@ -71,16 +73,27 @@ const pageHeadings = ["page", "trang", "ảnh"]
 // space: the script format has no way to address a second line of the same box.
 const oneLine = (cell) => String(cell ?? "").replace(/\r?\n/g, " ").trim()
 
+function pageHeading(line) {
+  const heading = line.match(/^\[(.+)\]$/)?.[1].trim() ?? line
+  const numbered = heading.match(/^(?:trang|page)\s+(\d+)\s*:?$/i)
+  return numbered ? Number(numbered[1]) - 1 : imageExtensions.test(heading) ? heading.toLowerCase() : null
+}
+
+function literalDialogue(text) {
+  return text.startsWith("\\") || pageHeading(text) !== null ? "\\" + text : text
+}
+
 function scriptFromRows(rows) {
   const headings = Array.from(rows[0] ?? [], (cell) => String(cell ?? "").trim().toLowerCase())
-  const script = headings.findIndex((cell) => scriptHeadings.includes(cell))
+  const script = scriptHeadings.map(heading => headings.indexOf(heading)).find(index => index >= 0) ?? -1
   const page = headings.findIndex((cell) => pageHeadings.includes(cell))
   if (script < 0)
     return rows.map((row) => row.map(oneLine).filter(Boolean).join(" ").trim()).filter(Boolean).join("\n")
   let previousPage = ""
   return rows.slice(1).flatMap((row) => {
-    const dialogue = oneLine(row[script])
-    if (!dialogue) return []
+    const text = oneLine(row[script])
+    if (!text) return []
+    const dialogue = literalDialogue(text)
     const currentPage = (page >= 0 ? row[page]?.trim() : "") || previousPage
     const heading = currentPage && currentPage !== previousPage ? ( /^\d+$/.test(currentPage) ? "Trang " + currentPage : "[" + currentPage + "]") : ""
     previousPage = currentPage
@@ -178,12 +191,30 @@ async function spreadsheetText(zip) {
   return scriptFromRows(rows)
 }
 
-export async function readDialogueFile(file) {
+function scriptFromJson(source, direction) {
+  let parsed
+  try { parsed = JSON.parse(source.replace(/^\uFEFF/, "")) } catch { throw new Error("SCRIPT_JSON_INVALID") }
+  if (!Array.isArray(parsed?.pages)) throw new Error("SCRIPT_JSON_INVALID")
+  return parsed.pages.flatMap(page => {
+    if (!Number.isSafeInteger(page?.page) || page.page < 1 || !Array.isArray(page.boxes) ||
+        !page.boxes.every(box => typeof box?.text === "string") ||
+        (page.unplaced !== undefined && (!Array.isArray(page.unplaced) || !page.unplaced.every(text => typeof text === "string")))) {
+      throw new Error("SCRIPT_JSON_INVALID")
+    }
+    const boxes = page.boxes.every(box => [box.x, box.y, box.w, box.h].every(Number.isFinite))
+      ? orderBubbleRectangles([...page.boxes], direction) : page.boxes
+    const lines = [...boxes.map(box => box.text), ...(page.unplaced ?? [])].map(oneLine).filter(Boolean).map(literalDialogue)
+    return lines.length ? [`Trang ${page.page}`, ...lines] : []
+  }).join("\n")
+}
+
+export async function readDialogueFile(file, { direction = "rtl" } = {}) {
   if (file.size > 2 * 1024 * 1024) throw new Error("Tệp kịch bản vượt quá 2 MB.")
   const extension = file.name.split(".").pop()?.toLowerCase()
   if (extension === "txt") return file.text()
   if (extension === "csv") return scriptFromRows(parseCsv(await file.text()))
-  if (extension !== "docx" && extension !== "xlsx") throw new Error("Chọn một tệp TXT, CSV, DOCX hoặc XLSX.")
+  if (extension === "json") return scriptFromJson(await file.text(), direction)
+  if (extension !== "docx" && extension !== "xlsx") throw new Error("Chọn một tệp TXT, CSV, DOCX hoặc XLSX, hoặc chọn JSON kịch bản.")
   const { default: JSZip } = await import("jszip")
   const zip = await JSZip.loadAsync(await file.arrayBuffer())
   if (extension === "xlsx") return spreadsheetText(zip)
@@ -195,10 +226,12 @@ export function groupDialogue(source) {
   for (const line of source.split(/\r?\n/)) {
     const clean = line.trim()
     if (!clean) continue
-    const heading = clean.match(/^\[(.+)\]$/)?.[1].trim() ?? clean
-    const numbered = heading.match(/^(?:trang|page)\s+(\d+)\s*:?$/i)
-    if (numbered || imageExtensions.test(heading)) {
-      groups.push({ reference: numbered ? Number(numbered[1]) - 1 : heading.toLowerCase(), lines: [] })
+    const reference = pageHeading(clean)
+    const literal = clean.slice(1)
+    if (clean.startsWith("\\") && (literal.startsWith("\\") || pageHeading(literal) !== null)) {
+      groups.at(-1).lines.push(literal)
+    } else if (reference !== null) {
+      groups.push({ reference, lines: [] })
     } else {
       groups.at(-1).lines.push(clean)
     }

@@ -1,4 +1,4 @@
-import { cleanupRectangle, maskCleanup, nativeMaskCleanup } from "./cleanup.js"
+import { cleanupRectangle, hasCleanupMask, maskCleanup, nativeMaskCleanup } from "./cleanup.js"
 import { cleanLetteringPixels, localCleanupPixelLimit } from "./content-aware-cleanup.js"
 import { runImageWorker } from "./image-worker-client.js"
 const luma = (pixels, index) => (pixels[index] * 54 + pixels[index + 1] * 183 + pixels[index + 2] * 19) / 256
@@ -155,7 +155,35 @@ function createPatch(result, left, top) {
 
 const cachedRedraw = new Map()
 const emptyLayout = { patches: [], pending: null }
+const rawCleanupPixelLimit = 2_500_000
+const rawCleanupEntryLimit = 24
 let redrawQueue = Promise.resolve()
+
+const patchPixels = (raw) => raw ? raw.patch.width * raw.patch.height : 0
+
+function rememberBase(bases, key, base) {
+  let pixels = patchPixels(base)
+  if (pixels > rawCleanupPixelLimit) return base
+  for (const cached of bases.values()) pixels += patchPixels(cached)
+  while (bases.size >= rawCleanupEntryLimit || pixels > rawCleanupPixelLimit) {
+    const oldest = bases.keys().next().value
+    pixels -= patchPixels(bases.get(oldest))
+    bases.delete(oldest)
+  }
+  bases.set(key, base)
+  return base
+}
+
+function maskInput(base, mask) {
+  if (!base || !hasCleanupMask(mask)) return base
+  // Masks are destructive on their canvas. Keep the expensive background reconstruction intact
+  // so resizing the feather or painting protection starts from the same source pixels.
+  const patch = document.createElement("canvas")
+  patch.width = base.patch.width
+  patch.height = base.patch.height
+  patch.getContext("2d").drawImage(base.patch, 0, 0)
+  return { ...base, patch }
+}
 
 export function releaseRedraw(image) {
   const layout = cachedRedraw.get(image)
@@ -174,8 +202,9 @@ export function redrawLayout(page, { cancellable = true } = {}) {
   const regions = boxes.map((box) => {
     const { x, y, w, h } = cleanupRectangle(box)
     const mode = box.cleanupMode ?? "auto"
-    const key = JSON.stringify([x, y, w, h, mode, box.cleanupStrokes, box.cleanupExpand, box.cleanupFeather])
-    return { key, mode, rectangle: { x, y, w, h }, box }
+    const baseKey = JSON.stringify([x, y, w, h, mode])
+    const key = JSON.stringify([baseKey, box.cleanupStrokes, box.cleanupExpand, box.cleanupFeather])
+    return { key, baseKey, mode, rectangle: { x, y, w, h }, box }
   })
   const orderedKeys = regions.map(({ key }) => key)
   const signature = JSON.stringify(orderedKeys)
@@ -188,26 +217,27 @@ export function redrawLayout(page, { cancellable = true } = {}) {
   }
   const completed = new Map()
   const pending = new Map()
-  for (const { key, mode, rectangle, box } of regions) {
+  const bases = cached?.bases ?? new Map()
+  for (const { key, baseKey, mode, rectangle, box } of regions) {
     if (cached?.completed.has(key)) completed.set(key, cached.completed.get(key))
-    else if (!pending.has(key)) pending.set(key, { mode, rectangle, mask: {
+    else if (!pending.has(key)) pending.set(key, { baseKey, mode, rectangle, mask: {
       cleanupStrokes: structuredClone(box.cleanupStrokes), cleanupExpand: box.cleanupExpand, cleanupFeather: box.cleanupFeather,
     } })
   }
   releaseRedraw(image)
   const orderedPatches = () => orderedKeys.map(key => completed.get(key)).filter(Boolean)
   // Schedule native samples serially and keep the initial canvas paint independent of native I/O.
-  const layout = { signature, completed, patches: orderedPatches(), pending: null, cancellable, superseded: false }
+  const layout = { signature, bases, completed, patches: orderedPatches(), pending: null, cancellable, superseded: false }
   const asynchronous = globalThis.khungThoaiDesktop || (typeof Worker !== "undefined" && [...pending.values()].some(({ mode, mask }) =>
     mode === "content-aware" || mask.cleanupFeather || mask.cleanupStrokes?.some(stroke => stroke.wand)))
   if (pending.size && asynchronous) {
     const task = redrawQueue.then(async () => {
       try {
-        for (const [key, { mode, rectangle, mask }] of pending) {
+        for (const [key, { baseKey, mode, rectangle, mask }] of pending) {
           if (layout.superseded && layout.cancellable) return
-          const patch = await cleanupPatch(image, rectangle, mode)
+          const base = bases.has(baseKey) ? bases.get(baseKey) : rememberBase(bases, baseKey, await cleanupPatch(image, rectangle, mode))
           if (layout.superseded && layout.cancellable) return
-          completed.set(key, patch ? await nativeMaskCleanup(patch, mask, image) : null)
+          completed.set(key, await nativeMaskCleanup(maskInput(base, mask), mask, image))
         }
       } finally {
         layout.patches = orderedPatches()
@@ -217,7 +247,10 @@ export function redrawLayout(page, { cancellable = true } = {}) {
     layout.pending = task
     redrawQueue = task.catch(() => {})
   } else {
-    for (const [key, { mode, rectangle, mask }] of pending) completed.set(key, maskCleanup(cleanupPatch(image, rectangle, mode), mask, image))
+    for (const [key, { baseKey, mode, rectangle, mask }] of pending) {
+      const base = bases.has(baseKey) ? bases.get(baseKey) : rememberBase(bases, baseKey, cleanupPatch(image, rectangle, mode))
+      completed.set(key, maskCleanup(maskInput(base, mask), mask, image))
+    }
     layout.patches = orderedPatches()
   }
   cachedRedraw.set(image, layout)

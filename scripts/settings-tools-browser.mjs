@@ -31,12 +31,18 @@ try {
   assert.equal(await page.locator("#settings-search").evaluate(el => el === document.activeElement), true)
   for (const width of [320, 390, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 })
+    if (width <= 640) {
+      await page.waitForFunction(() => document.getElementById("menubar").getBoundingClientRect().top >=
+        document.querySelector(".titlebar-right").getBoundingClientRect().bottom)
+    }
     for (const tab of ["general", "editor", "processing", "ai", "about"]) {
       await page.locator(`#settings-tab-${tab}`).click()
       assert.ok(await page.locator("#settings-dialog").evaluate(el => el.getBoundingClientRect().width <= innerWidth && el.scrollWidth <= el.clientWidth), "settings overflow at " + width)
       assert.ok(await page.locator(".settings-pages").evaluate(el => el.scrollWidth <= el.clientWidth), `${tab} content overflow at ${width}`)
     }
   }
+  await page.locator("#settings-search").fill("Nạp lại từ tệp")
+  assert.equal(await page.locator("#model-config-reload").isVisible(), true)
   for (const query of ["cap nhat", "cập nhật"]) {
     await page.locator("#settings-search").fill(query)
     assert.equal(await page.locator('#settings-dialog [data-proxy="check-update"]').isVisible(), true)

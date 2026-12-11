@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { matchDialogue, openBubbleSlots, overlapScore, readModelOcrBox, readOcrBox, scriptLetteringSlots } from "../src/placement.js"
+import { importedScriptSlots, matchDialogue, openBubbleSlots, overlapScore, readModelOcrBox, readOcrBox, reusableScriptBoxes, scriptLetteringSlots } from "../src/placement.js"
 
 const area = [100, 100, 300, 300]
 const next = [600, 300, 800, 470]
@@ -87,4 +87,16 @@ test("fallback slots honor reading direction and skip earlier placements on the 
   assert.equal(later.length, 6)
   assert.ok(later.every(slot => slot.y >= right.y + right.h))
   assert.deepEqual(scriptLetteringSlots(Array(24).fill(right), [], 1, "rtl"), [])
+})
+
+test("import fills placeholders in reading order and protects edited boxes unless replacement is enabled", () => {
+  const first = { x: .6, y: .05, w: .25, h: .18, text: "Thoại 1" }
+  const second = { ...first, x: .12, text: "Existing translation" }
+  const third = { ...first, y: .48, text: "Lời thoại mới" }
+  const bubble = { x: .12, y: .48, w: .25, h: .18 }
+  const boxes = [second, third, first]
+  assert.deepEqual(reusableScriptBoxes(boxes, false), [third, first])
+  const slots = importedScriptSlots(boxes, reusableScriptBoxes(boxes, false), [bubble], 3, "rtl")
+  assert.deepEqual(slots.map(slot => slot.box ?? slot.balloon), [first, third, true])
+  assert.deepEqual(importedScriptSlots(boxes, reusableScriptBoxes(boxes, true), [], 3, "rtl").map(slot => slot.box), [first, second, third])
 })
