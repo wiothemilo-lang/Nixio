@@ -1,4 +1,7 @@
 import { BUILTIN_SKILLS } from "./agent-skills.js"
+import { translate } from "./i18n.js"
+
+const defaultTranslate = (key, params) => translate("vi", key, params)
 
 export const SLASH_COMMANDS_HELP = [
   "Các lệnh nhanh trong khung Trợ lý AI:",
@@ -13,7 +16,7 @@ export const SLASH_COMMANDS_HELP = [
   "- `/clear` — Bắt đầu phiên chat mới.",
 ].join("\n")
 
-export function parseSlashCommand(input) {
+export function parseSlashCommand(input, t = defaultTranslate) {
   const trimmed = String(input || "").trim()
   if (!trimmed.startsWith("/")) return null
   const match = /^\/([a-z0-9_-]+)(?:\s+([\s\S]*))?$/i.exec(trimmed)
@@ -27,7 +30,7 @@ export function parseSlashCommand(input) {
   const extra = rest.join(" ")
 
   if (name === "help" || name === "?") {
-    return { kind: "help", text: SLASH_COMMANDS_HELP }
+    return { kind: "help", text: `${SLASH_COMMANDS_HELP}\n- \`/letter\` — ${t("agent.command.letterHelp")}` }
   }
   if (name === "clear" || name === "new") {
     return { kind: "clear" }
@@ -62,6 +65,13 @@ export function parseSlashCommand(input) {
     return {
       kind: "prompt",
       prompt: "Kiểm tra các khung thoại trên trang đang mở và chạy autofit_page để khớp cỡ chữ đẹp nhất không tràn khung.",
+    }
+  }
+  if (name === "letter") {
+    const task = arg ? `Trang hoặc yêu cầu người dùng chỉ định: ${arg}` : "Bắt đầu ở trang đang mở."
+    return {
+      kind: "prompt",
+      prompt: `Dàn lời thoại trong mục Chưa đặt của trang. ${task}\nDùng list_unplaced_dialogue và inspect_canvas để đối chiếu câu với vùng thoại. Chỉ khi có quyền sửa, dùng place_unplaced_dialogue để đề xuất các vị trí chắc chắn rồi kiểm tra lại bản nháp bằng inspect_canvas. Hỏi khi không xác định được vị trí, báo câu còn lại và khung còn tràn.`,
     }
   }
   if (name === "skill") {

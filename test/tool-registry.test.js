@@ -13,6 +13,7 @@ const BUILT_IN_TOOLS = [
   "lint_chapter_qa", "check_style_guide", "inspect_page_image", "navigate_page", "align_boxes",
   "distribute_boxes", "apply_style_preset", "ask_user", "list_chapter_pages", "read_script_excerpt",
   "replace_box_text_exact", "recall_output", "list_dialogue_order", "fit_dialogue_boxes", "inspect_canvas", "canvas_drag_box",
+  "list_unplaced_dialogue", "place_unplaced_dialogue",
 ]
 // Offered only when the host registers OCR or the review undo hook.
 const HOST_GATED_TOOLS = ["run_ocr", "undo_last_ai_apply"]
@@ -51,7 +52,7 @@ test("the registry describes all built-in tools with their categories, timeouts 
 
   assert.deepEqual(BUILT_IN_TOOLS.map((name) => tools.categoryOf(name)), [
     "web", "web", "read", "read", "write", "read", "read", "read", "read", "write", "write", "write", "write", "read", "read", "write", "write", "write", "write", "read",
-    "write", "write", "meta", "plan", "read", "read", "read", "read", "read", "write", "write", "write", "interaction", "read", "read", "write", "read", "read", "write", "read", "write",
+    "write", "write", "meta", "plan", "read", "read", "read", "read", "read", "write", "write", "write", "interaction", "read", "read", "write", "read", "read", "write", "read", "write", "read", "write",
   ])
   assert.equal(tools.timeoutMs("web_search"), 18000)
   assert.equal(tools.timeoutMs("ask_user"), 0)
@@ -68,14 +69,16 @@ test("the registry describes all built-in tools with their categories, timeouts 
 test("permission flags still gate the built-in tools exactly as before", () => {
   const locked = makeTools()
   const readOnly = locked.definitions({ allowEdits: false, allowWebSearch: false }).map(({ name }) => name)
-  for (const name of ["web_search", "fetch_url", "update_box", "create_box", "delete_box"]) {
+  for (const name of ["web_search", "fetch_url", "update_box", "create_box", "delete_box", "place_unplaced_dialogue"]) {
     assert.equal(readOnly.includes(name), false, name)
   }
   assert.ok(readOnly.includes("get_project_state"))
+  assert.ok(readOnly.includes("list_unplaced_dialogue"))
 
   const plan = locked.definitions({ allowEdits: true, planMode: true }).map(({ name }) => name)
   assert.ok(plan.includes("submit_plan"))
   assert.equal(plan.includes("update_box"), false)
+  assert.equal(plan.includes("place_unplaced_dialogue"), false)
 
   // An interaction tool is only offered when the host registered its callback.
   assert.equal(locked.definitions().some(({ name }) => name === "ask_user"), false)
@@ -235,11 +238,14 @@ test("chapter page discovery and script excerpts use bounded offsets and origina
     ...Array.from({ length: 13 }, (_, i) => ({ id: "p-" + i, name: `Page ${i + 1}.png`, boxes })),
   ]
   const tools = makeTools({ pages })
+  pages.at(-1).unplaced = [{ id: "queued", text: "To place" }]
   const first = await tools.execute("list_chapter_pages", { nameContains: "PAGE" })
   assert.equal(first.data.pages[0].pageIndex, 2)
   assert.equal(first.data.nextOffset, 12)
   const last = await tools.execute("list_chapter_pages", { nameContains: "PAGE", offset: first.data.nextOffset })
-  assert.deepEqual(last.data, { total: 13, nextOffset: null, pages: [{ pageIndex: 14, name: "Page 13.png", boxCount: 13 }] })
+  assert.deepEqual(last.data, { total: 13, nextOffset: null, pages: [{ pageIndex: 14, name: "Page 13.png", boxCount: 13, unplacedCount: 1 }] })
+  const pending = await tools.execute("list_chapter_pages", { hasUnplaced: true })
+  assert.deepEqual(pending.data, { ...last.data, total: 1 })
   const read = await tools.execute("read_script_excerpt", { pageIndex: 2 })
   assert.equal(read.data.lines.length, 12)
   assert.equal(read.data.nextOffset, 12)

@@ -57,7 +57,7 @@ export const BUILTIN_SKILLS = [
     id: "lettering",
     name: "Dàn chữ và bong bóng",
     description: "Sắp lời thoại theo hướng đọc, kiểm tra bố cục và giữ cỡ chữ dễ đọc.",
-    prompt: "Dùng list_dialogue_order và inspect_canvas để đối chiếu vị trí, rồi inspect_text_layout. Chỉ dùng fit_dialogue_boxes cho khung bị tràn; báo các khung cần nới hoặc biên tập lại thoại.",
+    prompt: "Dùng list_dialogue_order và inspect_canvas để đối chiếu vị trí, rồi inspect_text_layout. Khi được yêu cầu dàn câu chưa đặt, đọc list_unplaced_dialogue rồi dùng place_unplaced_dialogue cho vị trí đã đối chiếu. Chỉ dùng fit_dialogue_boxes cho khung bị tràn; báo các khung cần nới hoặc biên tập lại thoại.",
   },
   {
     id: "webtoon",
