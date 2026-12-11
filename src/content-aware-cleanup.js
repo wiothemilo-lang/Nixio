@@ -2,7 +2,25 @@ import { inpaintRegion } from "./inpaint.js"
 
 export const localCleanupPixelLimit = 420_000
 const localCleanupInkLimit = 12_000
+const maximumContextRoughness = 32
 const luminance = (rgba, offset) => (rgba[offset] * 54 + rgba[offset + 1] * 183 + rgba[offset + 2] * 19) / 256
+
+function hasBusyBackground(rgba, width, height, { left, top, right, bottom }) {
+  let total = 0, samples = 0
+  for (let y = 0; y < height - 1; y++) {
+    for (let x = 0; x < width - 1; x++) {
+      // Keep context-only samples. Differences spanning the lettering boundary would bias the
+      // check against otherwise usable pages with dark letters close to the edge.
+      if (y >= top - 1 && y < bottom && x >= left - 1 && x < right) continue
+      const offset = (y * width + x) * 4
+      if (rgba[offset + 3] < 240 || rgba[offset + 7] < 240 || rgba[offset + width * 4 + 3] < 240) continue
+      const value = luminance(rgba, offset)
+      total += Math.abs(luminance(rgba, offset + 4) - value) + Math.abs(luminance(rgba, offset + width * 4) - value)
+      samples++
+    }
+  }
+  return samples > 0 && total / samples > maximumContextRoughness
+}
 
 // `rgba` belongs to the caller. Copy only once the region has a usable mask, so the paper
 // fallback can still read the unmodified scan. An empty patch represents an intentional no-op.
@@ -13,6 +31,7 @@ export function cleanLetteringPixels(rgba, width, height, { left, top, right, bo
   if (![width, height, left, top, right, bottom].every(Number.isSafeInteger) ||
       left < 0 || top < 0 || right > width || bottom > height || patchWidth < 2 || patchHeight < 2 ||
       rgba.length !== pixels * 4 || pixels > localCleanupPixelLimit) return null
+  if (hasBusyBackground(rgba, width, height, { left, top, right, bottom })) return new Uint8ClampedArray(0)
 
   const stride = width + 1
   const sums = new Float64Array(stride * (height + 1))

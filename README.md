@@ -412,7 +412,7 @@ Nixio/
 
 ### 3. Xóa chữ tự động & công cụ Retouch thủ công
 - **Thanh công cụ dọc 44px (Tool Rail)**: Bám cạnh trái bàn vẽ với 11 công cụ SVG nét mảnh (Khung chữ, Kéo bàn vẽ, Chấm bong bóng, Khoanh vùng xóa, Giữ nền gốc, Thêm vùng xóa, Cọ vẽ, Sao chép nền, Tẩy chữ thông minh, Tẩy nét redraw, Hút màu), tự ẩn/hiện cỡ cọ theo ngữ cảnh.
-- **Xóa chữ tự động**: Bật **Xóa chữ gốc trong khung** và chọn **Tự động** hoặc **Nền tranh phức tạp**. Desktop dùng PatchMatch C#. Web dùng inpaint cục bộ cho vùng nhỏ, giữ nét vẽ cắt qua mép và xóa cả viền khử răng cưa quanh chữ. Vùng vượt ngân sách của Worker dùng bộ ước lượng nền giấy. Khi sửa một vùng xóa, Nixio dùng lại kết quả của các vùng còn lại. Dùng **Khoanh vùng xóa** để tách vùng xóa khỏi vị trí khung chữ; dùng **Cọ giữ nền gốc** và **Cọ thêm vùng xóa** để tô mặt nạ; bấm **Đặt lại vùng xóa** để quay về mặc định.
+- **Xóa chữ tự động**: Bật **Xóa chữ gốc trong khung** và chọn **Tự động** hoặc **Nền tranh phức tạp**. Desktop dùng PatchMatch C#. Web dùng inpaint cục bộ cho vùng nhỏ, giữ nét vẽ cắt qua mép và xóa cả viền khử răng cưa quanh chữ. Web giữ nguyên nền quá nhiều họa tiết để bạn chọn vùng bằng cọ Inpaint. Vùng vượt ngân sách của Worker dùng bộ ước lượng nền giấy. Khi sửa một vùng xóa, Nixio dùng lại kết quả của các vùng còn lại. Dùng **Khoanh vùng xóa** để tách vùng xóa khỏi vị trí khung chữ; dùng **Cọ giữ nền gốc** và **Cọ thêm vùng xóa** để tô mặt nạ; bấm **Đặt lại vùng xóa** để quay về mặc định.
 - **Vẽ che, sao chép nền & làm sạch raw**:
   - **Hút màu (`eyedropper`)**: Bấm vào ảnh để lấy mã màu RGB chính xác cho cọ vẽ (`Shift + bấm` để đổi màu chữ khung đang chọn).
   - **Cọ vẽ che chữ (`paint`)**: Tô màu và độ đục tùy chỉnh trực tiếp lên lớp redraw.
