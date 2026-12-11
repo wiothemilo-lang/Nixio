@@ -7,6 +7,7 @@ export const cleanupRectangle = (box) => box.cleanupRect ?? box.originalBox ?? b
 // Wand strokes are re-evaluated on the page pixels, so they follow the image instead of storing a bitmap.
 const hasWandStroke = (box) => Boolean(box.cleanupStrokes?.some((stroke) => stroke.wand))
 const hasMaskAdjust = (box) => Boolean(box.cleanupExpand || box.cleanupFeather)
+export const hasCleanupMask = (box) => Boolean(box.cleanupStrokes?.length || hasMaskAdjust(box))
 
 // White RGBA whose alpha is the wand coverage, ready to composite onto the mask canvas.
 export function wandStrokeImage(rgba, width, height, seedX, seedY, { tolerance, contiguous, invert }) {
@@ -30,6 +31,7 @@ function paintWandStroke(context, stroke, image, left, top) {
   const region = wandStrokeImage(pixels, width, height, seedX, seedY, stroke.wand)
   sourceContext.putImageData(new ImageData(region, width, height), 0, 0)
   context.drawImage(source, 0, 0)
+  source.width = source.height = 0
 }
 
 export { applyAlphaExpand } from "./mask-ops.js"
@@ -76,7 +78,7 @@ export function paintCleanupMask(canvas, box, image, left, top) {
 }
 
 export function maskCleanup(patch, box, image) {
-  if (!patch || (!box.cleanupStrokes?.length && !hasMaskAdjust(box))) return patch
+  if (!patch || !hasCleanupMask(box)) return patch
   const mask = document.createElement("canvas")
   mask.width = patch.patch.width
   mask.height = patch.patch.height
@@ -85,13 +87,13 @@ export function maskCleanup(patch, box, image) {
   context.globalCompositeOperation = "destination-in"
   context.drawImage(mask, 0, 0)
   context.globalCompositeOperation = "source-over"
+  mask.width = mask.height = 0
   return patch
 }
 
 export async function nativeMaskCleanup(patch, box, image) {
   const native = globalThis.khungThoaiDesktop?.native
-  if (!patch) return patch
-  if (!box.cleanupStrokes?.length && !hasMaskAdjust(box)) return patch
+  if (!patch || !hasCleanupMask(box)) return patch
   if (box.cleanupFeather || hasWandStroke(box)) return acceleratedMaskCleanup(patch, box, image)
   if (!native) return maskCleanup(patch, box, image)
   const { width, height } = patch.patch
@@ -123,24 +125,26 @@ async function acceleratedMaskCleanup(patch, box, image) {
   context.fillRect(0, 0, width, height)
   context.lineCap = context.lineJoin = "round"
   let source = null
+  let region = null
   for (const stroke of box.cleanupStrokes ?? []) {
     context.globalCompositeOperation = stroke.mode === "erase" ? "destination-out" : "source-over"
     if (!stroke.wand) { paintBrushStroke(context, stroke, image, patch.left, patch.top); continue }
     const seedX = stroke.points[0].x * image.naturalWidth - patch.left
     const seedY = stroke.points[0].y * image.naturalHeight - patch.top
     if (seedX < 0 || seedY < 0 || seedX >= width || seedY >= height) continue
-    const region = document.createElement("canvas")
-    region.width = width
-    region.height = height
-    const regionContext = region.getContext("2d", { willReadFrequently: true })
-    if (!source) {
+    if (!region) {
+      region = document.createElement("canvas")
+      region.width = width
+      region.height = height
+      const regionContext = region.getContext("2d", { willReadFrequently: true })
       regionContext.drawImage(image, patch.left, patch.top, width, height, 0, 0, width, height)
       source = regionContext.getImageData(0, 0, width, height).data
     }
     const coverage = await processImagePixels("wand", { width, height, seedX, seedY, ...stroke.wand }, source)
-    regionContext.putImageData(new ImageData(coverage, width, height), 0, 0)
+    region.getContext("2d").putImageData(new ImageData(coverage, width, height), 0, 0)
     context.drawImage(region, 0, 0)
   }
+  if (region) region.width = region.height = 0
   if (hasMaskAdjust(box)) {
     const pixels = context.getImageData(0, 0, width, height)
     const data = await processImagePixels("mask_adjust", {
@@ -152,5 +156,6 @@ async function acceleratedMaskCleanup(patch, box, image) {
   target.globalCompositeOperation = "destination-in"
   target.drawImage(mask, 0, 0)
   target.globalCompositeOperation = "source-over"
+  mask.width = mask.height = 0
   return patch
 }

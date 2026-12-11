@@ -24,3 +24,12 @@ test("slash command flags only match the first word of the argument", () => {
   assert.equal(parseSlashCommand("/help").kind, "help")
   assert.deepEqual(parseSlashCommand("/skill shounen"), { kind: "skill", skillId: "shounen" })
 })
+
+test("lettering uses the normal prompt flow with an optional page request", () => {
+  const command = parseSlashCommand("/letter trang 2")
+  assert.equal(command.kind, "prompt")
+  assert.match(command.prompt, /trang 2/)
+  assert.match(command.prompt, /list_unplaced_dialogue.*place_unplaced_dialogue/)
+  assert.match(parseSlashCommand("/letter").prompt, /trang đang mở/)
+  assert.match(parseSlashCommand("/help").text, /\/letter/)
+})

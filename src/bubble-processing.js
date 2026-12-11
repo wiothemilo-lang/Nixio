@@ -2,6 +2,22 @@ import { detectAllBubbles, detectBubbleRect, orderBubbleRectangles } from "./bub
 import { runImageWorker } from "./image-worker-client.js"
 import { loadPersonalPreferences, personalPreferenceDefaults } from "./personal-preferences.js"
 
+const letteringCache = new WeakMap()
+
+// Page images are immutable. Retain only their latest batch result, never the sampled pixels.
+export function detectLetteringBubbles(image, direction, { preferences = loadPersonalPreferences(), detect = detectImageBubbles } = {}) {
+  if (!image?.naturalWidth || !image.naturalHeight) return Promise.resolve([])
+  const key = JSON.stringify([direction, preferences.processingEngine, preferences.bubbleTolerance, preferences.bubbleInset])
+  const cached = letteringCache.get(image)
+  if (cached?.key === key) return cached.result
+  const result = detect(image, { direction }, { preferences }).catch(error => {
+    if (letteringCache.get(image)?.result === result) letteringCache.delete(image)
+    throw error
+  })
+  letteringCache.set(image, { key, result })
+  return result
+}
+
 export async function detectImageBubbles(image, options = {}, {
   native = globalThis.khungThoaiDesktop?.native,
   worker = runImageWorker,
@@ -19,6 +35,7 @@ export async function detectImageBubbles(image, options = {}, {
   const context = canvas.getContext("2d", { willReadFrequently: true })
   context.drawImage(image, 0, 0, width, height)
   const pixels = context.getImageData(0, 0, width, height).data
+  canvas.width = canvas.height = 0
   const tolerance = options.mode === "single"
     ? (preferences.bubbleClickTolerance ?? personalPreferenceDefaults.bubbleClickTolerance)
     : (preferences.bubbleTolerance ?? personalPreferenceDefaults.bubbleTolerance)

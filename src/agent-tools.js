@@ -24,6 +24,7 @@ import {
   termSummary,
 } from "./terminology-graph.js"
 import { normalizeFontName } from "./fonts.js"
+import { BALLOON_SHAPES, BALLOON_TAIL_DEFAULTS, hasBalloonTail, isBalloonShape } from "./balloon.js"
 import { PRESET_RESET_DEFAULTS } from "./presets.js"
 import { lintStyleGuide, normalizeStyleGuide } from "./style-guide.js"
 import { alignBoxes, distributeBoxes, findMatches, replaceMatches } from "./tools.js"
@@ -947,8 +948,10 @@ export function createAgentTools({
           shadowBlur: { type: "number", description: "Độ mờ bóng chữ (0-24)." },
           shadowColor: { type: "string", description: "Màu bóng chữ dạng #rrggbb." },
           fill: { type: "boolean" },
-          fillShape: { type: "string", enum: ["rect", "ellipse", "rounded"] },
+          fillShape: { type: "string", enum: ["rect", "ellipse", "rounded", ...BALLOON_SHAPES], description: "Hình nền: rect/ellipse/rounded hoặc bong bóng speech/thought/shout." },
           fillColor: { type: "string", description: "Màu nền khung dạng #rrggbb." },
+          tailX: { type: "number", description: "Đuôi bong bóng ngang: phần trăm bề rộng khung từ tâm (-300..300), chỉ dùng với speech/thought." },
+          tailY: { type: "number", description: "Đuôi bong bóng dọc: phần trăm chiều cao khung từ tâm (-300..300), chỉ dùng với speech/thought." },
           cleanup: { type: "boolean" },
           cleanupMode: {
             type: "string",
@@ -1009,8 +1012,18 @@ export function createAgentTools({
         if (Number.isFinite(args.shadowBlur)) box.shadowBlur = clamp(args.shadowBlur, 0, 24)
         if (typeof args.shadowColor === "string" && hexColor.test(args.shadowColor)) box.shadowColor = args.shadowColor
         if (typeof args.fill === "boolean") box.fill = args.fill
-        if (["rect", "ellipse", "rounded"].includes(args.fillShape)) box.fillShape = args.fillShape
+        if (["rect", "ellipse", "rounded", ...BALLOON_SHAPES].includes(args.fillShape)) {
+          box.fillShape = args.fillShape
+          // A balloon shape is its background, like the editor: choosing one turns the fill on
+          // unless the caller explicitly turned it off in the same call.
+          if (isBalloonShape(args.fillShape) && args.fill !== false) box.fill = true
+          if (hasBalloonTail(args.fillShape) && args.tailX === undefined && args.tailY === undefined) {
+            Object.assign(box, BALLOON_TAIL_DEFAULTS[args.fillShape])
+          }
+        }
         if (typeof args.fillColor === "string" && hexColor.test(args.fillColor)) box.fillColor = args.fillColor
+        if (Number.isFinite(args.tailX)) box.tailX = clamp(Math.round(args.tailX), -300, 300)
+        if (Number.isFinite(args.tailY)) box.tailY = clamp(Math.round(args.tailY), -300, 300)
         if (typeof args.cleanup === "boolean") box.cleanup = args.cleanup
         if (args.cleanupMode === "content-aware") {
           box.cleanup = true
@@ -1118,6 +1131,8 @@ export function createAgentTools({
         }
         commitLiveForm?.()
         checkpoint()
+        const removed = targetPage.boxes.find((box) => box.id === args.boxId)
+        if (draft && removed.queuedDialogue) targetPage.unplaced.push(removed.queuedDialogue)
         targetPage.boxes = targetPage.boxes.filter((b) => b.id !== args.boxId)
         if (state.boxId === args.boxId) state.boxId = null
         state.selectedBoxIds?.delete(args.boxId)
@@ -1787,20 +1802,23 @@ export function createAgentTools({
       name: "list_chapter_pages",
       category: "read",
       isConcurrencySafe: true,
-      description: "Tìm tên trang có chứa một chuỗi và đọc danh sách theo từng nhóm. Có thể bỏ bộ lọc để duyệt cả chương.",
+      description: "Tìm các trang theo tên hoặc các trang còn lời thoại Chưa đặt. Danh sách phân trang và giữ số trang gốc.",
       parameters: {
         type: "object",
         properties: {
           nameContains: { type: "string", description: "Một phần tên tệp, không phân biệt hoa thường." },
+          hasUnplaced: { type: "boolean", description: "Nếu true, chỉ đọc các trang còn lời thoại Chưa đặt." },
           offset: { type: "integer", description: "Số kết quả khớp đã đọc (mặc định 0)." },
         },
         additionalProperties: false,
       },
-      async run({ nameContains, offset }) {
+      async run({ nameContains, hasUnplaced, offset }) {
         const query = String(nameContains ?? "").toLowerCase().trim()
-        const matches = state.pages.flatMap((page, index) => page.name.toLowerCase().includes(query)
-          ? [{ pageIndex: index + 1, name: page.name, boxCount: page.boxes.length }]
-          : [])
+        const matches = state.pages.flatMap((page, index) => {
+          const unplacedCount = page.unplaced?.length ?? 0
+          if (!page.name.toLowerCase().includes(query) || (hasUnplaced && !unplacedCount)) return []
+          return [{ pageIndex: index + 1, name: page.name, boxCount: page.boxes.length, unplacedCount }]
+        })
         const start = clamp(offset ?? 0, 0, matches.length)
         const pages = matches.slice(start, start + 12)
         const end = start + pages.length
@@ -1911,6 +1929,7 @@ export function createAgentTools({
     ...canvasAndLayoutTools({
       resolvePage: (index) => resolvePage(state, selectedPage, index),
       direction: () => readTranslationSettings?.()?.direction,
+      makeBox: (page, rect, text) => makeBoxFn(page, rect, text, state.defaultFont),
       autoFitBox: autoFitBoxFn,
       textOverflows: textOverflowsFn,
       draft,
@@ -2078,6 +2097,7 @@ export function createAgentTools({
     const fresh = changes.filter((change) => !change.blocked)
     const lines = [`Đã đề xuất ${changes.length} thay đổi và CHƯA áp dụng gì:`]
     for (const change of changes.slice(0, 8)) lines.push(`- ${describeChange(change)}`)
+    if (outcome?.modelText) lines.push(outcome.modelText)
     if (blocked.length) {
       lines.push(`${blocked.length} thay đổi trùng với thay đổi người dùng đã từ chối trước đây; chỉ được áp dụng nếu người dùng chọn lại.`)
     }

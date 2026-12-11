@@ -8,7 +8,9 @@ import { filenameStem, groupDialogue, isImageFile, readDialogueFile, saveFile } 
 import { readPsdPageAsync } from "./image-processing.js"
 import { isPsdFile, psdHeader } from "./psd-import.js"
 import { setupLibrary } from "./library.js"
-import { matchDialogue, overlapScore, toCoordinates, toRectangle } from "./placement.js"
+import { importedScriptSlots, localLetteringLimit, matchDialogue, openBubbleSlots, reusableScriptBoxes, toCoordinates, toRectangle } from "./placement.js"
+import { releaseRedraw } from "./redraw.js"
+import { releaseRetouchLayers } from "./retouch.js"
 import { cleanupFeatherLimit, projectPageLimit as pageLimit, projectSettingIds, projectStyle } from "./project.js"
 import {
   exportProfilePresets,
@@ -16,7 +18,7 @@ import {
   rememberExportProfileId,
   resolveExportProfile,
 } from "./export-presets.js"
-import { detectImageBubbles } from "./bubble-processing.js"
+import { detectLetteringBubbles } from "./bubble-processing.js"
 import {
   loadGlobalPresets,
   MAX_GLOBAL_PRESETS,
@@ -45,6 +47,7 @@ import {
   clampRect, geometryPixels, resizeHandleLabel, resizeHandles, rotationHandleLabel,
 } from "./keyboard-geometry.js"
 import { applyBoxText, boxLabel, boxTextError } from "./box-text.js"
+import { BALLOON_TAIL_LIMIT, hasBalloonTail, isBalloonShape, resolveTail, tailHandleLabel, tailHandlePosition } from "./balloon.js"
 import { createTranslationMemoryStore } from "./translation-memory.js"
 import { createQaReviewStore } from "./qa-review.js"
 
@@ -52,13 +55,13 @@ import { checkUndoToken, copyEditor, EditHistory, HISTORY_HEAD, HISTORY_START } 
 import { cleanupRectangle, paintCleanupMask } from "./cleanup.js"
 import { translationLabel, translationSignature } from "./translation.js"
 import { resumePending } from "./incremental-translation.js"
-import { allFonts, loadCustomFont, registerFontName, restoreCustomFonts } from "./fonts.js"
+import { allFonts, ensureBundledFonts, loadCustomFont, registerFontName, restoreCustomFonts } from "./fonts.js"
 import { alignBoxes, distributeBoxes, duplicateBox, reorderBox } from "./tools.js"
 import { cleanRawPageImage, cleanRawPixels, cleanupStrengthPercent, despeckleRadius } from "./raw-cleanup.js"
 import { createNotificationCenter } from "./notifications.js"
 import { setupUpdates } from "./controllers/updates.js"
 
-import { defaultLayers } from "./layers.js"
+import { defaultLayers, layerLocked, pageLayers } from "./layers.js"
 import { setupTasks } from "./controllers/tasks.js"
 import { setupProjects } from "./controllers/project.js"
 import { setupTranslation } from "./controllers/translation.js"
@@ -81,10 +84,11 @@ import { createUsageLedger } from "./token-accounting.js"
 import { setupCommandPalette } from "./controllers/command-palette.js"
 import { setupSettingsModels } from "./controllers/settings-models.js"
 import { setupSettings } from "./controllers/settings.js"
+import { setupLocalAgentSettings } from "./controllers/local-agent-settings.js"
 import { buildNixioCommands, nixioCommandContext } from "./nixio-commands.js"
 
 const history = new EditHistory()
-const ownedUrls = new Set()
+const ownedUrls = new Map()
 // One translation memory per editing session: opening or creating a project replaces it, and the
 // project manifest is where its pairs are saved.
 const translationMemory = createTranslationMemoryStore()
@@ -250,11 +254,15 @@ function commitLiveFormCheckpoint() {
 
 function releaseUnusedImages() {
   const snapshots = [state, ...history.snapshots()]
-  const used = new Set(snapshots.flatMap(({ pages }) => pages.flatMap(({ url, originalUrl }) => [url, originalUrl].filter(Boolean))))
-  for (const url of ownedUrls) {
-    if (used.has(url)) continue
-    URL.revokeObjectURL(url)
-    ownedUrls.delete(url)
+  const used = new Set()
+  for (const { pages } of snapshots) {
+    for (const { url, originalUrl } of pages) {
+      if (url) used.add(url)
+      if (originalUrl) used.add(originalUrl)
+    }
+  }
+  for (const url of ownedUrls.keys()) {
+    if (!used.has(url)) releasePageImage({ url })
   }
 }
 
@@ -654,8 +662,8 @@ window.addEventListener("hashchange", setView)
 if (typeof matchMedia === "function") {
   matchMedia("(max-width: 640px)").addEventListener("change", syncToolControls)
 }
-// The header wraps on narrow screens, so fixed drawers and the shell height track its real
-// measured height through --header-h instead of assuming the desktop 36px.
+// Responsive CSS sizes the titlebar independently. The measured height keeps the shell grid
+// and overlay offsets in sync after switching between one and two rows.
 const appHeader = document.querySelector(".app-header")
 if (appHeader && typeof ResizeObserver === "function") {
   const syncHeaderHeight = () => {
@@ -865,6 +873,7 @@ function syncProjectActions() {
   byId("recent-projects-button").disabled = projectBusy()
   byId("images").disabled = projectBusy()
   byId("script-file").disabled = projectBusy()
+  byId("open-script-file").disabled = byId("script-file").disabled
   syncHistoryPanel()
   syncLayers()
 }
@@ -882,6 +891,7 @@ function refreshModelUi() {
 let settingsModels = null
 // The settings view shell (src/controllers/settings.js): tabs, filter, About version.
 let settingsView = null
+let localAgentSettings = null
 function syncTranslationActions() {
   const settings = translation.settings()
   byId("resume-translation").disabled = projectBusy() || !resumePending(state.pages, settings)
@@ -1098,13 +1108,18 @@ function paintPreview(page) {
   // Compare mode hides every layer; otherwise the layer stack decides what shows and in what order.
   const showLayers = !state.compareOriginal
   const pending = drawPage(pageCanvas, page, { showCleanup: showLayers, showText: showLayers })
-  if (!pending || previewRedraw === pending) return
+  if (!pending) {
+    previewRedraw = null
+    return
+  }
+  if (previewRedraw === pending) return
   previewRedraw = pending
-  pending.then(() => {
+  const complete = () => {
     if (previewRedraw !== pending) return
     previewRedraw = null
     if (selectedPage() === page) paintPreview(page)
-  })
+  }
+  pending.then(complete, complete)
 }
 
 function syncSplitCompare(page) {
@@ -1197,6 +1212,8 @@ function renderCanvas() {
   stage.classList.toggle("bubble", tool === "bubble")
   stage.classList.toggle("cleaning", tool !== "text" && tool !== "pan" && tool !== "eyedropper" && tool !== "bubble")
   if (!page) {
+    previewRedraw = null
+    releaseRetouchLayers()
     overlays.replaceChildren()
     pageCanvas.width = 1
     pageCanvas.height = 1
@@ -1251,6 +1268,21 @@ function renderCanvas() {
       rot.setAttribute("aria-label", rotationHandleLabel())
       rot.title = "Kéo để xoay (giữ Shift theo nấc 15°); mũi tên trái/phải khi đang chọn: xoay 15°"
       outline.append(rot)
+      // The tail handle pins the balloon tail tip: it sits outside the outline for a long tail and
+      // is a focusable button so the arrow keys move the tip without a mouse.
+      if (hasBalloonTail(box.fillShape) && box.fill) {
+        const tailDot = document.createElement("span")
+        tailDot.className = "tail-handle"
+        tailDot.dataset.focusKey = `tail:${box.id}`
+        tailDot.setAttribute("role", "button")
+        tailDot.setAttribute("tabindex", "0")
+        tailDot.setAttribute("aria-label", tailHandleLabel())
+        const position = tailHandlePosition(box)
+        tailDot.style.left = position.left + "%"
+        tailDot.style.top = position.top + "%"
+        tailDot.title = "Kéo để đổi hướng đuôi bóng; mũi tên để dịch chuyển 1 px (Shift: 10 px)"
+        outline.append(tailDot)
+      }
     }
     return outline
   }))
@@ -1747,46 +1779,41 @@ byId("webtoon-slice-run")?.addEventListener("click", async () => {
 byId("detect-bubbles")?.addEventListener("click", async () => {
   const page = selectedPage()
   if (!page || projectBusy()) return
+  if (textLayerLocked(page)) return status(msg("status.lettering.locked"), true)
   const direction = byId("direction").value
   const image = page.image
   const projectId = state.projectId
   state.processingNative = true
   renderPages()
   try {
-    const detected = await detectImageBubbles(image, { direction })
-    if (selectedPage() !== page || page.image !== image || state.projectId !== projectId) return
+    const detected = await detectLetteringBubbles(image, direction)
+    if (selectedPage() !== page || page.image !== image || state.projectId !== projectId || textLayerLocked(page)) return
     if (!detected.length) {
       return status(msg("status.bubble.none"), true)
     }
-    const fresh = detected.filter((cand) => {
-      const coords = toCoordinates(cand)
-      return !page.boxes.some((box) => overlapScore(coords, toCoordinates(box)) > 0.4)
-    })
-    const capacity = Math.max(0, 24 - page.boxes.length)
-    const chosen = fresh.slice(0, capacity)
+    const chosen = openBubbleSlots(page.boxes, detected)
     if (!chosen.length) {
       return status(msg("status.bubble.alreadyFramed"))
     }
     commitLiveFormCheckpoint()
     checkpoint(undefined, { label: `Quét bong bóng trang ${page.name} (${chosen.length} khung)`, kind: "ocr" })
-    let lastBox = null
-    for (let i = 0; i < chosen.length; i++) {
-      const queuedText = page.unplaced.length
-        ? page.unplaced.shift().text
-        : state.queue.length
-          ? state.queue.shift()
-          : `Thoại ${page.boxes.length + 1}`
-      const box = makeBox(page, chosen[i], queuedText, state.defaultFont)
-      box.fill = false
-      box.bubbleFit = true
+    const regions = chosen.map(rectangle => ({ box: toCoordinates(rectangle), rectangle }))
+    const anchored = matchDialogue(page.unplaced, regions).placed
+    const byRectangle = new Map(anchored.map(({ line, region }) => [region.rectangle, line]))
+    const loose = page.unplaced.filter(line => !line.box)
+    const consumed = new Set()
+    for (const rectangle of chosen) {
+      const line = byRectangle.get(rectangle) ?? loose.shift()
+      const text = line?.text ?? state.queue.shift() ?? `Thoại ${page.boxes.length + 1}`
+      const box = makeLetteredBox(page, rectangle, text, true)
+      if (line?.box) box.originalBox = toRectangle(line.box)
+      if (line) consumed.add(line)
       page.boxes.push(box)
-      lastBox = box
     }
-    if (lastBox) {
-      state.boxId = lastBox.id
-      state.selectedBoxIds.clear()
-      state.selectedBoxIds.add(lastBox.id)
-    }
+    page.unplaced = page.unplaced.filter(line => !consumed.has(line))
+    state.boxId = page.boxes.at(-1).id
+    state.selectedBoxIds.clear()
+    state.selectedBoxIds.add(state.boxId)
     render()
     status(msg("status.bubble.created", { count: chosen.length }))
   } catch { status(msg("status.bubble.failed"), true) }
@@ -1922,6 +1949,10 @@ function renderInspector() {
     byId("box-fill").checked = box.fill
     byId("box-fill-shape").value = box.fillShape ?? "rect"
     byId("box-fill-color").value = box.fillColor ?? "#ffffff"
+    syncBalloonControls(box.fillShape ?? "rect")
+    const tail = resolveTail(box)
+    byId("box-tail-x").value = tail.tailX
+    byId("box-tail-y").value = tail.tailY
     byId("box-cleanup").checked = Boolean(box.cleanup)
     if (byId("cleanup-mode")) byId("cleanup-mode").value = box.cleanupMode ?? "auto"
     byId("cleanup-expand").value = box.cleanupExpand ?? 0
@@ -2003,16 +2034,15 @@ function render() {
 
 async function openImage(file) {
   const url = URL.createObjectURL(file)
-  ownedUrls.add(url)
   const image = new Image()
+  ownedUrls.set(url, image)
   image.src = url
   try {
     await image.decode()
     if (image.naturalWidth * image.naturalHeight > 28000000) throw new Error("Ảnh vượt giới hạn kích thước.")
     return { id: crypto.randomUUID(), name: file.name, file, image, url, boxes: [], unplaced: [], retouchStrokes: [], layers: defaultLayers() }
   } catch (error) {
-    URL.revokeObjectURL(url)
-    ownedUrls.delete(url)
+    releasePageImage({ url })
     throw error
   }
 }
@@ -2094,6 +2124,11 @@ async function canvasPageFile(canvas, name) {
 }
 
 function releasePageImage({ url }) {
+  const image = ownedUrls.get(url)
+  if (image) {
+    releaseRedraw(image)
+    releaseRetouchLayers(image)
+  }
   URL.revokeObjectURL(url)
   ownedUrls.delete(url)
 }
@@ -2192,32 +2227,33 @@ byId("script-file").onchange = async (event) => {
   state.importingScript = true
   syncProjectActions()
   try {
-    const script = await readDialogueFile(file)
+    const script = await readDialogueFile(file, { direction: byId("direction").value })
     commitLiveFormCheckpoint()
     checkpoint(undefined, { label: `Nhập kịch bản ${file.name}`, kind: "script" })
     byId("script-text").value = script
     status(msg("status.script.read", { name: file.name }))
   } catch (error) {
-    status(msg("status.script.failed", { error: error.message }), true)
+    status(error.message === "SCRIPT_JSON_INVALID" ? msg("status.script.invalidJson") : msg("status.script.failed", { error: error.message }), true)
   } finally {
     state.importingScript = false
     renderPages()
   }
 }
 
-function distribute(page, lines, direction) {
-  const columns = lines.length > 4 ? 2 : 1
-  const rows = Math.ceil(lines.length / columns)
-  const width = columns === 1 ? .48 : .4
-  const height = Math.min(.16, .79 / rows)
-  return lines.map((line, index) => {
-    const column = index % columns
-    const x = columns === 1 ? .26 : direction === "rtl" ? .55 - column * .49 : .06 + column * .49
-    const y = .07 + Math.floor(index / columns) * (.86 / rows)
-    const box = makeBox(page, { x, y, w: width, h: height }, line, state.defaultFont)
-    box.size = clamp(Math.round(Math.min(box.size, height * page.image.naturalHeight * .44)), 8, 400)
-    return box
-  })
+function makeLetteredBox(page, rectangle, text, bubble) {
+  const box = makeBox(page, rectangle, text, state.defaultFont)
+  box.fill = !bubble
+  box.bubbleFit = bubble
+  box.size = importedFontSize(page, box)
+  return box
+}
+
+function importedFontSize(page, box) {
+  return textOverflows(page, box) ? autoFitBox(page, box, { max: Math.floor(box.size) }) : box.size
+}
+
+function textLayerLocked(page) {
+  return layerLocked(pageLayers(page).find(layer => layer.kind === "text"))
 }
 
 function pageForScript(reference, current) {
@@ -2226,31 +2262,75 @@ function pageForScript(reference, current) {
   return state.pages.find((page) => page.name.toLowerCase() === reference)
 }
 
-byId("apply-script").onclick = () => {
+byId("apply-script").onclick = async () => {
+  if (projectBusy()) return
   const current = selectedPage()
   const groups = groupDialogue(byId("script-text").value)
-  if (projectBusy()) return
   if (!current || !groups.length) return status(msg("status.script.needInput"), true)
   commitLiveFormCheckpoint()
-  checkpoint(undefined, { label: `Dàn kịch bản (${groups.length} nhóm thoại)`, kind: "script" })
-  const unplaced = []
-  let placed = 0
-  for (const { reference, lines } of groups) {
-    const page = pageForScript(reference, current)
-    if (!page) {
-      unplaced.push(...lines)
-      continue
+  const replaceOption = byId("script-replace-existing")
+  const replaceExisting = replaceOption.checked
+  replaceOption.checked = false
+  const targets = groups.map(({ reference, lines }) => ({ page: pageForScript(reference, current), lines }))
+  const captured = new Map()
+  for (const { page, lines } of targets) {
+    if (!page || textLayerLocked(page)) continue
+    let entry = captured.get(page)
+    if (!entry) {
+      entry = { image: page.image, reusable: reusableScriptBoxes(page.boxes, replaceExisting), count: 0 }
+      captured.set(page, entry)
     }
-    const available = Math.max(0, 24 - page.boxes.length)
-    const chosen = lines.slice(0, available)
-    page.boxes.push(...distribute(page, chosen, byId("direction").value))
-    placed += chosen.length
-    unplaced.push(...lines.slice(available))
+    entry.count += lines.length
   }
-  state.queue.push(...unplaced)
-  render()
-  status(msg("status.script.placed", { placed: placed, unplaced: unplaced.length }))
-  notifyOverflowIfAny(current, "sau khi dàn kịch bản")
+  const projectId = state.projectId
+  const direction = byId("direction").value
+  state.processingNative = true
+  renderPages()
+  status(msg("status.script.scanning"))
+  try {
+    const placements = new Map()
+    for (const [page, { image, reusable, count }] of captured) {
+      const detected = count > reusable.length && page.boxes.length < localLetteringLimit
+        ? await detectLetteringBubbles(image, direction).catch(() => []) : []
+      placements.set(page, { next: 0, slots: importedScriptSlots(page.boxes, reusable, detected, count, direction) })
+    }
+    if (state.projectId !== projectId || [...captured].some(([page, { image }]) => page.image !== image || !state.pages.includes(page) || textLayerLocked(page))) return
+
+    const staged = new Map()
+    const unplaced = []
+    const updates = []
+    let created = 0
+    for (const { page, lines } of targets) {
+      const placement = placements.get(page)
+      if (!placement) {
+        for (const line of lines) unplaced.push(line)
+        continue
+      }
+      const added = staged.get(page) ?? []
+      for (const text of lines) {
+        const slot = placement.slots[placement.next++]
+        if (!slot) unplaced.push(text)
+        else if (slot.box) updates.push({ box: slot.box, text, size: importedFontSize(page, { ...slot.box, text }) })
+        else {
+          const { x, y, w, h } = slot
+          added.push(makeLetteredBox(page, { x, y, w, h }, text, slot.balloon))
+          created++
+        }
+      }
+      if (added.length) staged.set(page, added)
+    }
+    checkpoint(undefined, { label: `Dàn kịch bản (${groups.length} nhóm thoại)`, kind: "script" })
+    for (const [page, boxes] of staged) page.boxes.push(...boxes)
+    for (const { box, text, size } of updates) Object.assign(box, { text, size })
+    state.queue = state.queue.concat(unplaced)
+    status(msg("status.script.importTypeset", { reused: updates.length, created, unplaced: unplaced.length }))
+    notifyOverflowIfAny(current, "sau khi dàn kịch bản")
+  } catch (error) {
+    status(msg("status.script.layoutFailed", { error: error.message }), true)
+  } finally {
+    state.processingNative = false
+    render()
+  }
 }
 
 function addBox(rectangle, line, record = true) {
@@ -2292,6 +2372,12 @@ function setBoxTextError(message) {
   else byId("box-text").removeAttribute("aria-invalid")
 }
 
+// The tail rows only exist for shapes with a tail; a shout balloon points with its spikes alone.
+function syncBalloonControls(shape) {
+  const controls = byId("box-balloon-controls")
+  if (controls) controls.hidden = !hasBalloonTail(shape)
+}
+
 function applyFormToBox(box, { requireText = false } = {}) {
   const text = byId("box-text").value
   if (requireText && boxTextError(text)) return false
@@ -2316,6 +2402,22 @@ function applyFormToBox(box, { requireText = false } = {}) {
   box.fill = byId("box-fill").checked
   box.fillShape = byId("box-fill-shape").value
   box.fillColor = byId("box-fill-color").value
+  // A balloon shape is its background: picking one turns the fill on, or the shape would be
+  // invisible while the inspector insists it is selected.
+  if (isBalloonShape(box.fillShape)) {
+    box.fill = true
+    byId("box-fill").checked = true
+  }
+  const tailNow = resolveTail(box)
+  const readTail = (id, fallback) => {
+    const field = byId(id)
+    const value = Number(field?.value)
+    return field?.value.trim() && Number.isFinite(value)
+      ? clamp(value, -BALLOON_TAIL_LIMIT, BALLOON_TAIL_LIMIT)
+      : fallback
+  }
+  box.tailX = readTail("box-tail-x", tailNow.tailX)
+  box.tailY = readTail("box-tail-y", tailNow.tailY)
   box.cleanup = byId("box-cleanup").checked
   // A geometry field still showing the model is left alone: rounding to whole pixels would
   // otherwise pull the box every time an unrelated field of the form is edited.
@@ -2346,10 +2448,31 @@ function liveUpdateForm() {
   if (!formEditSnapshot) formEditSnapshot = editorSnapshot()
   applyFormToBox(box)
   projects.changed()
+  syncBalloonControls(box.fillShape)
   const outline = overlays.querySelector('[aria-current="true"]')
   if (outline) rectStyle(outline, box)
   paintPreview(page)
 }
+
+// Direction presets move the tail tip to a named compass point; a thought trail reaches further
+// than a speech tail to the same landmark, so its presets scale out by the same factor.
+const TAIL_DIRECTIONS = Object.freeze({
+  "up-left": [-38, -95], up: [0, -110], "up-right": [38, -95],
+  left: [-115, 12], right: [115, 12],
+  "down-left": [-35, 95], down: [0, 110], "down-right": [35, 95],
+})
+document.querySelectorAll("[data-tail-dir]").forEach((button) => {
+  button.onclick = () => {
+    const box = selectedBox()
+    if (!box || projectBusy()) return
+    const direction = TAIL_DIRECTIONS[button.dataset.tailDir]
+    if (!direction) return
+    const factor = box.fillShape === "thought" ? 1.3 : 1
+    byId("box-tail-x").value = Math.round(direction[0] * factor)
+    byId("box-tail-y").value = Math.round(direction[1] * factor)
+    liveUpdateForm()
+  }
+})
 byId("box-warp").addEventListener("change", () => {
   if (byId("box-warp").value !== "none" && Number(byId("box-warp-amount").value) === 0) {
     byId("box-warp-amount").value = "20"
@@ -2558,6 +2681,7 @@ refreshLocaleViews = () => {
   dialogs?.renderFindResults()
   chat?.refreshWelcome?.()
   settingsModels?.render()
+  localAgentSettings?.render()
   settingsView?.applyFilter()
 }
 const notify = (options) => notifications.notify(options)
@@ -2777,7 +2901,8 @@ settingsModels = setupSettingsModels({
 
 // Settings view shell: category tabs, live filter and the About version line. The controls inside
 // stay owned by their own controllers (locale, theme, credentials, model catalogue).
-settingsView = setupSettings({ byId })
+localAgentSettings = setupLocalAgentSettings({ byId, t })
+settingsView = setupSettings({ byId, onViewChange: localAgentSettings.refreshIfVisible })
 const personalization = setupPersonalization({ byId, t })
 
 // The bulk bar's five actions reuse the single-page/chapter paths: translation goes through the
@@ -2835,6 +2960,12 @@ restoreCustomFonts().then((restored) => {
   if (!restored.length) return
   renderFontOptions()
   if (selectedPage()) render()
+})
+
+// Bundled lettering fonts load from local woff2 subsets; repaint once they arrive so text that
+// was measured against the fallback face is redrawn at its real metrics.
+ensureBundledFonts().then((loaded) => {
+  if (loaded.length && selectedPage()) render()
 })
 
 render()

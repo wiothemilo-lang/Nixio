@@ -273,8 +273,8 @@
         <details class="view-section" open>
           <summary class="view-section-title" data-i18n="ide.translate.script">Kịch bản</summary>
           <div class="view-section-body">
-            <label for="script-file" class="file-label">Nhập TXT, CSV, DOCX hoặc XLSX</label>
-            <input id="script-file" class="sr-only" type="file" accept=".txt,.csv,.docx,.xlsx">
+            <button type="button" id="open-script-file" class="button" data-proxy="script-file" data-i18n="ui.script.import">Nhập bản dịch</button>
+            <input id="script-file" class="sr-only" type="file" accept=".txt,.csv,.docx,.xlsx,.json" tabindex="-1" aria-labelledby="open-script-file">
             <label for="script-text">Lời thoại</label>
             <textarea id="script-text" rows="4" placeholder="Trang 1&#10;Mỗi câu thoại một dòng"></textarea>
             <label class="field" for="direction">Hướng đọc
@@ -282,7 +282,11 @@
                 <option value="rtl">Phải sang trái</option><option value="ltr">Trái sang phải</option>
               </select>
             </label>
-            <button type="button" id="apply-script" class="button full">Dàn thoại lên ảnh</button>
+            <label class="choice script-replace-choice">
+              <input type="checkbox" id="script-replace-existing">
+              <span data-i18n="ui.script.replaceExisting">Thay lời thoại trong khung đã có chữ</span>
+            </label>
+            <button type="button" id="apply-script" class="button primary full" data-i18n="ide.tools.applyScript">Dàn thoại lên ảnh</button>
             <div class="script-export-row">
               <select id="export-script-format" aria-label="Định dạng xuất kịch bản">
                 <option value="txt">TXT</option>
@@ -390,6 +394,8 @@
                     <select id="box-font">
                       <option value="Arial">Arial</option><option value="Georgia">Georgia</option>
                       <option value="Verdana">Verdana</option><option value="Times New Roman">Times New Roman</option>
+                      <option value="Baloo 2">Baloo 2</option><option value="Patrick Hand">Patrick Hand</option>
+                      <option value="Mali">Mali</option><option value="Be Vietnam Pro">Be Vietnam Pro</option>
                     </select>
                   </label>
                   <label for="font-file" class="button font-upload" title="Nạp font .ttf, .otf, .woff, .woff2">+ Font</label>
@@ -470,9 +476,29 @@
                       <option value="rect">Chữ nhật</option>
                       <option value="ellipse">Bầu dục</option>
                       <option value="rounded">Bo góc</option>
+                      <option value="speech" data-i18n="ui.box.fillShape.speech">Bong bóng thoại</option>
+                      <option value="thought" data-i18n="ui.box.fillShape.thought">Bong bóng suy nghĩ</option>
+                      <option value="shout" data-i18n="ui.box.fillShape.shout">Bong bóng hét</option>
                     </select>
                   </label>
                   <label class="field" for="box-fill-color">Màu nền<input id="box-fill-color" type="color" value="#ffffff"></label>
+                </div>
+                <div id="box-balloon-controls" hidden>
+                  <div class="tail-dir-row" role="group" aria-label="Hướng đuôi bóng" data-i18n-aria-label="ui.box.tail.direction">
+                    <button type="button" class="button tail-dir" data-tail-dir="up-left" aria-label="Đuôi lên trái" data-i18n-aria-label="ui.box.tail.dir.upLeft" title="Đuôi lên trái" data-i18n-title="ui.box.tail.dir.upLeft">↖</button>
+                    <button type="button" class="button tail-dir" data-tail-dir="up" aria-label="Đuôi lên" data-i18n-aria-label="ui.box.tail.dir.up" title="Đuôi lên" data-i18n-title="ui.box.tail.dir.up">↑</button>
+                    <button type="button" class="button tail-dir" data-tail-dir="up-right" aria-label="Đuôi lên phải" data-i18n-aria-label="ui.box.tail.dir.upRight" title="Đuôi lên phải" data-i18n-title="ui.box.tail.dir.upRight">↗</button>
+                    <button type="button" class="button tail-dir" data-tail-dir="left" aria-label="Đuôi sang trái" data-i18n-aria-label="ui.box.tail.dir.left" title="Đuôi sang trái" data-i18n-title="ui.box.tail.dir.left">←</button>
+                    <button type="button" class="button tail-dir" data-tail-dir="right" aria-label="Đuôi sang phải" data-i18n-aria-label="ui.box.tail.dir.right" title="Đuôi sang phải" data-i18n-title="ui.box.tail.dir.right">→</button>
+                    <button type="button" class="button tail-dir" data-tail-dir="down-left" aria-label="Đuôi xuống trái" data-i18n-aria-label="ui.box.tail.dir.downLeft" title="Đuôi xuống trái" data-i18n-title="ui.box.tail.dir.downLeft">↙</button>
+                    <button type="button" class="button tail-dir" data-tail-dir="down" aria-label="Đuôi xuống" data-i18n-aria-label="ui.box.tail.dir.down" title="Đuôi xuống" data-i18n-title="ui.box.tail.dir.down">↓</button>
+                    <button type="button" class="button tail-dir" data-tail-dir="down-right" aria-label="Đuôi xuống phải" data-i18n-aria-label="ui.box.tail.dir.downRight" title="Đuôi xuống phải" data-i18n-title="ui.box.tail.dir.downRight">↘</button>
+                  </div>
+                  <div class="two-fields">
+                    <label class="field" for="box-tail-x"><span data-i18n="ui.box.tail.x">Đuôi ngang (%)</span><input id="box-tail-x" type="number" min="-300" max="300" step="5"></label>
+                    <label class="field" for="box-tail-y"><span data-i18n="ui.box.tail.y">Đuôi dọc (%)</span><input id="box-tail-y" type="number" min="-300" max="300" step="5"></label>
+                  </div>
+                  <p class="muted" data-i18n="ui.box.tail.hint">Kéo tay cầm đuôi trên ảnh, hoặc chọn tay cầm rồi dùng phím mũi tên.</p>
                 </div>
                 <label class="choice"><input id="box-cleanup" type="checkbox"> Xóa chữ gốc trong khung</label>
               </details>
@@ -512,7 +538,7 @@
             <label class="field" for="cleanup-mode">Chế độ xóa chữ
               <select id="cleanup-mode">
                 <option value="auto">Tự động (Nền trơn / Screentone)</option>
-                <option value="content-aware">Nền tranh phức tạp (PatchMatch C#)</option>
+                <option value="content-aware" data-i18n="ui.cleanup.contentAware">Nền tranh phức tạp</option>
               </select>
             </label>
             <label class="field" id="native-mask-control" for="cleanup-expand" hidden>Nới / thu mặt nạ (px)
@@ -1504,6 +1530,44 @@
               <p id="chatgpt-usage" class="field-hint" hidden><span data-i18n="providers.chatgpt.usingPlan">Đang dùng gói ChatGPT</span> · <button type="button" id="chatgpt-manage-usage" class="link-button" data-i18n="providers.chatgpt.manageUsage">Quản lý mức dùng</button></p>
             </div>
           </div>
+          <section id="local-agent-settings" class="settings-group" aria-labelledby="local-agent-heading">
+            <div class="settings-item local-agent-panel" data-settings-item>
+              <div class="local-agent-header">
+                <div>
+                  <h3 id="local-agent-heading" data-i18n="settings.localAgent.title">CLI cục bộ</h3>
+                  <p class="muted" data-i18n="settings.localAgent.hint">Tìm CLI đã cài trên máy. Đăng nhập và chạy lệnh trong công cụ chính thức.</p>
+                </div>
+                <button type="button" id="local-agent-scan" class="button" data-i18n="settings.localAgent.scan">Quét lại</button>
+              </div>
+              <ul class="local-agent-list">
+                <li class="local-agent-row" data-local-agent="codex">
+                  <div class="local-agent-identity"><strong>Codex</strong><code>codex</code></div>
+                  <span class="local-agent-status" data-local-agent-status></span>
+                  <div class="local-agent-actions">
+                    <button type="button" class="button" data-local-agent-reveal hidden data-i18n="settings.localAgent.reveal">Hiện vị trí</button>
+                    <a class="button" href="https://learn.chatgpt.com/docs/codex/cli" target="_blank" rel="noopener noreferrer" data-i18n="settings.localAgent.guide">Hướng dẫn</a>
+                  </div>
+                </li>
+                <li class="local-agent-row" data-local-agent="claude">
+                  <div class="local-agent-identity"><strong>Claude Code</strong><code>claude</code></div>
+                  <span class="local-agent-status" data-local-agent-status></span>
+                  <div class="local-agent-actions">
+                    <button type="button" class="button" data-local-agent-reveal hidden data-i18n="settings.localAgent.reveal">Hiện vị trí</button>
+                    <a class="button" href="https://code.claude.com/docs/en/setup" target="_blank" rel="noopener noreferrer" data-i18n="settings.localAgent.guide">Hướng dẫn</a>
+                  </div>
+                </li>
+                <li class="local-agent-row" data-local-agent="antigravity">
+                  <div class="local-agent-identity"><strong>Google Antigravity</strong><code>agy</code></div>
+                  <span class="local-agent-status" data-local-agent-status></span>
+                  <div class="local-agent-actions">
+                    <button type="button" class="button" data-local-agent-reveal hidden data-i18n="settings.localAgent.reveal">Hiện vị trí</button>
+                    <a class="button" href="https://antigravity.google/docs/getting-started/" target="_blank" rel="noopener noreferrer" data-i18n="settings.localAgent.guide">Hướng dẫn</a>
+                  </div>
+                </li>
+              </ul>
+              <p id="local-agent-notice" class="muted local-agent-notice" role="status" aria-live="polite"></p>
+            </div>
+          </section>
           <details class="view-section settings-catalogue" data-settings-item>
             <summary class="view-section-title" data-i18n="settings.model.title">Model &amp; nhà cung cấp tùy chỉnh</summary>
             <div class="view-section-body">

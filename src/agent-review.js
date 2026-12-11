@@ -12,13 +12,16 @@ import {
 } from "./layers.js"
 import { validateRetouchStroke } from "./retouch.js"
 import { cleanupRectangle } from "./cleanup.js"
+import { translate } from "./i18n.js"
+import { toRectangle } from "./placement.js"
+import { pageShiftLimits } from "./tools.js"
 
 // Every box field a tool may rewrite. Order is the order the review card lists them in.
 export const CHANGE_FIELDS = [
   "text", "size", "font", "color", "align",
   "bold", "italic", "uppercase", "vertical", "bubbleFit",
   "warp", "warpAmount", "lineHeight", "strokeWidth", "strokeColor",
-  "shadowBlur", "shadowColor", "fill", "fillShape", "fillColor",
+  "shadowBlur", "shadowColor", "fill", "fillShape", "fillColor", "tailX", "tailY",
   "cleanup", "cleanupMode", "cleanupExpand", "cleanupFeather", "x", "y", "w", "h", "rotation",
 ]
 
@@ -56,6 +59,8 @@ export const FIELD_LABELS = {
   fill: "Nền khung",
   fillShape: "Hình nền",
   fillColor: "Màu nền",
+  tailX: "Đuôi bóng ngang",
+  tailY: "Đuôi bóng dọc",
   cleanup: "Xóa chữ gốc",
   cleanupMode: "Chế độ xóa chữ",
   cleanupExpand: "Nới vùng xóa",
@@ -70,7 +75,7 @@ export const FIELD_LABELS = {
 
 const NUMBER_FIELDS = new Set([
   "x", "y", "w", "h", "rotation", "size", "warpAmount", "lineHeight", "strokeWidth", "shadowBlur",
-  "cleanupExpand", "cleanupFeather", "opacity",
+  "cleanupExpand", "cleanupFeather", "opacity", "tailX", "tailY",
 ])
 
 const CHANGE_STATUSES = ["pending", "accepted", "applied", "rejected"]
@@ -160,7 +165,9 @@ export function diffPages(beforePages = [], afterPages = [], { toolName = "", to
     for (const box of afterPage.boxes ?? []) {
       const liveBox = liveBoxes.get(box.id)
       if (!liveBox) {
-        push({ ...base, kind: "added", field: "", boxId: box.id, boxText: box.text, before: null, after: snapshotBox(box) })
+        push({ ...base, kind: "added", field: "", boxId: box.id, boxText: box.text, before: null, after: snapshotBox(box),
+          ...(box.queuedDialogue && { queuedDialogue: structuredClone(box.queuedDialogue) }),
+        })
         continue
       }
       for (const field of CHANGE_FIELDS) {
@@ -285,12 +292,13 @@ function countLines(text) {
 }
 
 /** One-line Vietnamese description of a change for the review card and the tool result. */
-export function describeChange(change) {
+export function describeChange(change, t = (key, params) => translate("vi", key, params)) {
   if (!change) return ""
   const page = change.pageIndex ? `Tr.${change.pageIndex}` : "Dự án"
   if (change.kind === "glossary") {
     return `${page} · ${FIELD_LABELS.glossary}: ${countLines(change.before)} → ${countLines(change.after)} dòng`
   }
+  if (change.queuedDialogue) return `${page} · ${t("agent.review.placeDialogue", { text: clip(change.boxText) })}`
   if (change.kind === "added") return `${page} · Thêm khung "${clip(change.boxText)}"`
   if (change.kind === "removed") return `${page} · Xóa khung "${clip(change.before?.text ?? change.boxText)}"`
   if (change.kind === "layer") {
@@ -416,6 +424,13 @@ function unchanged(left, right) {
   return [...keys].every((key) => unchanged(left[key], right[key]))
 }
 
+function queuedDialogueIndex(page, reviewedLine) {
+  const queue = page.unplaced ?? []
+  const index = queue.findIndex(line => line.id === reviewedLine.id)
+  if (index < 0 || queue.some((line, i) => i !== index && line.id === reviewedLine.id)) return -1
+  return unchanged(queue[index], reviewedLine) ? index : -1
+}
+
 function reviewConflict(pages, change, glossaryField, addedLayerIds = new Set()) {
   if (change.kind === "glossary") return !glossaryField || !sameValue(glossaryField.value, change.before)
   const page = pageOf(pages, change.pageId)
@@ -448,8 +463,28 @@ function reviewConflict(pages, change, glossaryField, addedLayerIds = new Set())
       || !(pageLayers(page).some((item) => item.id === target && item.kind === "retouch") || addedLayerIds.has(target))
   }
   const box = page.boxes?.find((item) => item.id === change.boxId)
-  if (change.kind === "added") return Boolean(box)
+  if (change.kind === "added") {
+    if (box) return true
+    if (!change.queuedDialogue) return false
+    const textLayer = pageLayers(page).find(layer => layer.kind === "text")
+    return !textLayer || layerLocked(textLayer) || !layerVisible(textLayer) || layerOpacity(textLayer) <= 0
+      || queuedDialogueIndex(page, change.queuedDialogue) < 0
+  }
   if (!box) return true
+  const canvasMove = change.toolName === "canvas_drag_box" && (change.field === "x" || change.field === "y")
+  if (canvasMove || change.toolName === "fit_dialogue_boxes") {
+    const text = pageLayers(page).find((layer) => layer.kind === "text")
+    if (!text || layerLocked(text)) return true
+    if (canvasMove) {
+      if (!layerVisible(text) || layerOpacity(text) <= 0 || (box.cleanup && !box.cleanupRect && !box.originalBox)) return true
+      const aspect = page.image?.naturalWidth / page.image?.naturalHeight
+      const { minDx, maxDx, minDy, maxDy } = pageShiftLimits(box, { rotation: box.rotation, aspect })
+      const [min, max] = change.field === "x" ? [minDx, maxDx] : [minDy, maxDy]
+      const delta = change.after - box[change.field]
+      // A resize or rotation after staging may shrink the safe range before the user applies.
+      if (!Number.isFinite(delta) || delta < min - 1e-9 || delta > max + 1e-9) return true
+    }
+  }
   // The whole tracked box counts: a box the user edited in any reviewed field after the proposal
   // is not the one that was reviewed.
   if (change.kind === "removed") return !unchanged(snapshotBox(box), change.before)
@@ -509,6 +544,12 @@ function applyOne(pages, change, glossaryField) {
     // and a missing one (rotation used to be left out of the snapshot) made the whole project
     // unsavable.
     const box = { rotation: 0, ...change.after }
+    if (change.queuedDialogue) {
+      const index = queuedDialogueIndex(page, change.queuedDialogue)
+      if (index < 0 || !box.text?.trim()) return false
+      if (change.queuedDialogue.box) box.originalBox = toRectangle(change.queuedDialogue.box)
+      page.unplaced.splice(index, 1)
+    }
     page.boxes = [...(page.boxes ?? []), box]
     return true
   }
@@ -597,10 +638,15 @@ export function buildReviewPreview({ pages = [], session, pageId, ids = null, pr
 // staged as if it were new.
 
 export function rejectionKey(change) {
+  if (change?.queuedDialogue) return JSON.stringify([change.pageId, "placeDialogue", change.queuedDialogue.id])
   return changeKey(change)
 }
 
 function rejectionValue(change) {
+  if (change?.queuedDialogue) {
+    const { id, ...placement } = change.after ?? {}
+    return JSON.stringify([change.queuedDialogue, placement])
+  }
   try {
     return JSON.stringify(change?.after ?? null)
   } catch {

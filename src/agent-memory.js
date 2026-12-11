@@ -20,9 +20,10 @@ function readProjects(storage) {
   }
 }
 
-export function loadAgentMemory(projectId, storage = globalThis.localStorage) {
+export function loadAgentMemory(projectId, storage) {
   if (!projectId) return []
   try {
+    if (storage === undefined) storage = globalThis.localStorage
     return cleanNotes(readProjects(storage).get(projectId))
   } catch {
     return []
@@ -30,10 +31,11 @@ export function loadAgentMemory(projectId, storage = globalThis.localStorage) {
 }
 
 // Only the chat controller calls this, after a command explicitly entered by the user.
-export function updateAgentMemory(projectId, { action, text }, storage = globalThis.localStorage) {
+export function updateAgentMemory(projectId, { action, text }, storage) {
   if (!projectId) return "noProject"
   const note = String(text ?? "").trim()
   try {
+    if (storage === undefined) storage = globalThis.localStorage
     if (!storage) return "unavailable"
     const projects = readProjects(storage)
     const notes = cleanNotes(projects.get(projectId))

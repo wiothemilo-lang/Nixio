@@ -426,3 +426,56 @@ test("a recheck that changes the release drops the staged package", async () => 
   assert.equal(h.byId("update-reveal").hidden, true)
   assert.equal(h.byId("update-light").hidden, false)
 })
+
+test("startup recovery resumes the project even when checking rollback availability fails", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const h = makeSetup({ result: coreResult() })
+  const recovery = { version: "9.0.0", backup: "backup-id" }
+  h.updateDesktop.updateReady = async () => ({ applied: "9.0.0", version: "9.0.0", recovery })
+  h.updateDesktop.updateState = async () => { throw Error("Unavailable") }
+  h.projects.resumeAfterUpdate = async (value) => h.calls.push(["resume", value])
+  h.updateDesktop.updateRecovered = async (value) => { h.calls.push(["acknowledge", value]); return true }
+  h.controller.start()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(h.calls, [["resume", recovery], ["acknowledge", recovery]])
+  assert.ok(h.notices.some(notice => notice.key === "app-update-applied"))
+})
+
+test("refreshing while a cancel request is pending cannot issue a second cancel", async () => {
+  const h = makeSetup({ result: coreResult() })
+  let finishDownload, finishCancel
+  h.updateDesktop.stageUpdate = () => new Promise((_resolve, reject) => { finishDownload = reject })
+  h.updateDesktop.cancelUpdate = () => {
+    h.calls.push(["cancel"])
+    return new Promise(resolve => { finishCancel = resolve })
+  }
+  await h.byId("check-update").onclick()
+  const download = h.byId("update-light").onclick()
+  const cancelButton = h.byId("update-cancel-download")
+  const cancel = cancelButton.onclick()
+  h.controller.refreshLocale()
+  assert.equal(cancelButton.disabled, true)
+  await cancelButton.onclick()
+  assert.equal(h.calls.filter(([action]) => action === "cancel").length, 1)
+  finishCancel()
+  finishDownload(Error("updateCanceled"))
+  await Promise.all([cancel, download])
+})
+
+test("a late cancellation error cannot replace the verified package status", async () => {
+  const h = makeSetup({ result: coreResult() })
+  let finishDownload, failCancel
+  h.updateDesktop.stageUpdate = () => new Promise(resolve => { finishDownload = resolve })
+  h.updateDesktop.cancelUpdate = () => new Promise((_resolve, reject) => { failCancel = reject })
+  await h.byId("check-update").onclick()
+  const download = h.byId("update-light").onclick()
+  const cancel = h.byId("update-cancel-download").onclick()
+  finishDownload()
+  await download
+  assert.equal(h.byId("update-reveal").hidden, false)
+  const status = h.byId("update-progress-text").textContent
+  failCancel(Error("updateBusy"))
+  await cancel
+  assert.equal(h.byId("update-progress-text").textContent, status)
+  assert.ok(!h.calls.some(([action]) => action === "apply"))
+})

@@ -1,17 +1,55 @@
 import { listCustomFonts, saveCustomFont } from "./web-storage.js"
 
 export const builtInFonts = ["Arial", "Georgia", "Verdana", "Times New Roman"]
+// Lettering families bundled as woff2 subsets (latin + latin-ext + vietnamese) from Google Fonts
+// under OFL 1.1; the @font-face rules live in style.css and the license texts in
+// src/assets/fonts/. Each family was glyph-checked for the full Vietnamese precomposed range
+// (U+1EA0-U+1EF9) before inclusion; families without a Vietnamese subset (e.g. Caveat) are out.
+export const bundledFonts = ["Baloo 2", "Patrick Hand", "Mali", "Be Vietnam Pro"]
+// The faces bundledFonts ships, as CSS font shorthand fragments for document.fonts.load.
+const bundledFontLoads = [
+  '600 16px "Baloo 2"', '800 16px "Baloo 2"',
+  '16px "Patrick Hand"',
+  '16px "Mali"', '600 16px "Mali"',
+  '16px "Be Vietnam Pro"', '700 16px "Be Vietnam Pro"',
+]
 const psdFontMap = {
   Arial: "ArialMT",
   Georgia: "Georgia",
   Verdana: "Verdana",
   "Times New Roman": "TimesNewRomanPSMT",
+  "Baloo 2": "Baloo2",
+  "Patrick Hand": "PatrickHand",
+  Mali: "Mali",
+  "Be Vietnam Pro": "BeVietnamPro",
 }
 const customFonts = new Set()
 const fontExtensions = /\.(ttf|otf|woff2?)$/i
 
 export function allFonts() {
-  return [...builtInFonts, ...customFonts]
+  return [...builtInFonts, ...bundledFonts, ...customFonts]
+}
+
+// Loads the bundled faces so the first canvas paint measures real lettering metrics instead of
+// the sans-serif fallback. The sample text matters: the faces ship as unicode-range subsets, and
+// load() with empty text matches no subset, loads nothing and reports success. Failures are
+// swallowed per face: a missing file degrades to the same fallback a system font miss always
+// has, never to a broken editor.
+const bundledFontSample =
+  "AaBbCcEeGgHhIiKkMmNnOoPpRrSsTtUuXxYyĐđƠơƯưĂăÂâÊêÔôếềểễệộợứừự0123456789"
+
+export async function ensureBundledFonts() {
+  if (typeof document === "undefined" || !document?.fonts?.load) return []
+  const loaded = []
+  for (const face of bundledFontLoads) {
+    try {
+      const faces = await document.fonts.load(face, bundledFontSample)
+      if (faces.length) loaded.push(face)
+    } catch {
+      // A face that cannot load falls back silently, exactly like an absent system font.
+    }
+  }
+  return loaded
 }
 
 // The one place a font name is cleaned. Shared so a name can be validated without teaching the
@@ -25,7 +63,7 @@ export function normalizeFontName(name) {
 export function registerFontName(name) {
   const clean = normalizeFontName(name)
   if (!clean) return null
-  if (!builtInFonts.includes(clean)) customFonts.add(clean)
+  if (!builtInFonts.includes(clean) && !bundledFonts.includes(clean)) customFonts.add(clean)
   return clean
 }
 

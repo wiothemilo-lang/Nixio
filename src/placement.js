@@ -1,3 +1,6 @@
+import { orderBubbleRectangles } from "./bubble.js"
+import { isPlaceholderText } from "./linter.js"
+
 const minimumCoverage = 0.45
 const minimumIoU = 0.08
 const requiredLead = 0.05
@@ -93,4 +96,53 @@ export function matchDialogue(lines, regions) {
     }
   })
   return { placed, unplaced }
+}
+
+export const localLetteringLimit = 24
+
+function intersects(a, b) {
+  return Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > .001 &&
+    Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) > .001
+}
+
+export function openBubbleSlots(boxes, detected, limit = localLetteringLimit - boxes.length) {
+  const slots = []
+  for (const rectangle of detected) {
+    if (slots.length >= limit) break
+    if (boxes.some(box => intersects(rectangle, box)) || slots.some(slot => intersects(rectangle, slot))) continue
+    slots.push(rectangle)
+  }
+  return slots
+}
+
+export function scriptLetteringSlots(boxes, detected, lineCount, direction) {
+  const limit = Math.min(lineCount, Math.max(0, localLetteringLimit - boxes.length))
+  // A detected page gives us actual targets. Leave extra lines in the queue rather than
+  // filling unrelated artwork because all real balloons were used.
+  if (detected.length) return openBubbleSlots(boxes, detected, limit)
+  if (!limit) return []
+
+  const columns = limit > 4 || boxes.length ? 2 : 1
+  const rows = Math.ceil((limit + boxes.length) / columns)
+  const width = columns === 1 ? .48 : .4
+  const height = Math.min(.16, .79 / rows)
+  const grid = Array.from({ length: rows * columns }, (_, index) => {
+    const column = index % columns
+    const x = columns === 1 ? .26 : (direction === "rtl" ? column === 0 : column === 1) ? .55 : .06
+    return { x, y: .07 + Math.floor(index / columns) * (.86 / rows), w: width, h: height }
+  })
+  return openBubbleSlots(boxes, grid, limit)
+}
+
+export function reusableScriptBoxes(boxes, replaceExisting) {
+  return boxes.filter(box => replaceExisting || !box.text?.trim() || box.text === "Lời thoại mới" || isPlaceholderText(box.text))
+}
+
+export function importedScriptSlots(boxes, reusable, detected, lineCount, direction) {
+  const fresh = scriptLetteringSlots(boxes, detected, Math.max(0, lineCount - reusable.length), direction)
+  const slots = [
+    ...reusable.map(box => ({ x: box.x, y: box.y, w: box.w, h: box.h, box })),
+    ...fresh.map(rectangle => ({ ...rectangle, balloon: detected.length > 0 })),
+  ]
+  return orderBubbleRectangles(slots, direction).slice(0, lineCount)
 }

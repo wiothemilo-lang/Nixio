@@ -4,6 +4,7 @@ import {
   arrowDelta, geometryMessage, moveSelection, resizeSelection, rotateSelection,
   rotationStep, stepPixels,
 } from "../keyboard-geometry.js"
+import { nudgeTail } from "../balloon.js"
 
 const arrowKeys = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]
 // A held arrow repeats faster than this, so the idle commit closes a gesture whose keyup never
@@ -197,13 +198,27 @@ export function setupShortcuts({
     }
     const handle = event.target.closest?.(".resize-handle")?.dataset.handle
     const rotating = Boolean(event.target.closest?.(".rotate-handle"))
-    if ((handle || rotating) && arrowKeys.includes(event.key)) {
+    const tailing = Boolean(event.target.closest?.(".tail-handle"))
+    if ((handle || rotating || tailing) && arrowKeys.includes(event.key)) {
       const context = geometryContext()
       if (!context || projectBusy()) return
       event.preventDefault()
       if (formEditing()) commitLiveForm()
       const ids = selectionIds()
-      if (rotating) {
+      if (tailing) {
+        // The focused tail handle turns the arrows into tail steps: one press moves the tip one
+        // image pixel (Shift ten), un-rotated into the box frame so a tilted balloon still
+        // follows the arrow on screen.
+        startGesture("tail", `tail:${context.box.id}`)
+        const delta = arrowDelta(event.key, stepPixels(event.shiftKey), context.size)
+        const next = nudgeTail(context.box, delta.x, delta.y, context.size.width, context.size.height)
+        context.box.tailX = next.tailX
+        context.box.tailY = next.tailY
+        const tailXField = byId("box-tail-x")
+        const tailYField = byId("box-tail-y")
+        if (tailXField) tailXField.value = next.tailX
+        if (tailYField) tailYField.value = next.tailY
+      } else if (rotating) {
         startGesture("rotate", `rotate:${context.box.id}`)
         for (const [id, rotation] of rotateSelection(context.page.boxes, ids, rotationStep(event.key, event.shiftKey))) {
           const item = context.page.boxes.find((box) => box.id === id)

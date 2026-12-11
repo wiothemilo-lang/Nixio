@@ -4,10 +4,203 @@
    values, so the light and dark themes are two calibrated token sets over one set of rules.
    ========================================================================== */
 
+/* Bundled lettering fonts (OFL 1.1, Vietnamese-verified subsets): Baloo 2, Patrick Hand, Mali,
+   Be Vietnam Pro. License texts sit beside the woff2 files in src/assets/fonts/. */
+/* Baloo 2 600 vietnamese (Google Fonts, OFL 1.1) */
+@font-face {
+  font-family: "Baloo 2";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("./assets/fonts/baloo-2-600-vietnamese.woff2") format("woff2");
+  unicode-range: U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+0329, U+1EA0-1EF9, U+20AB;
+}
+/* Baloo 2 600 latin-ext (Google Fonts, OFL 1.1) */
+@font-face {
+  font-family: "Baloo 2";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("./assets/fonts/baloo-2-600-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+/* Baloo 2 600 latin (Google Fonts, OFL 1.1) */
+@font-face {
+  font-family: "Baloo 2";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("./assets/fonts/baloo-2-600-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+/* Baloo 2 800 vietnamese (Google Fonts, OFL 1.1) */
+@font-face {
+  font-family: "Baloo 2";
+  font-style: normal;
+  font-weight: 800;
+  font-display: swap;
+  src: url("./assets/fonts/baloo-2-800-vietnamese.woff2") format("woff2");
+  unicode-range: U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+0329, U+1EA0-1EF9, U+20AB;
+}
+/* Baloo 2 800 latin-ext (Google Fonts, OFL 1.1) */
+@font-face {
+  font-family: "Baloo 2";
+  font-style: normal;
+  font-weight: 800;
+  font-display: swap;
+  src: url("./assets/fonts/baloo-2-800-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+/* Baloo 2 800 latin (Google Fonts, OFL 1.1) */
+@font-face {
+  font-family: "Baloo 2";
+  font-style: normal;
+  font-weight: 800;
+  font-display: swap;
+  src: url("./assets/fonts/baloo-2-800-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+/* Be Vietnam Pro 400 vietnamese (Google Fonts, OFL 1.1) */
+@font-face {
+  font-family: "Be Vietnam Pro";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./assets/fonts/be-vietnam-pro-400-vietnamese.woff2") format("woff2");
+  unicode-range: U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+0329, U+1EA0-1EF9, U+20AB;
+}
+/* Be Vietnam Pro 400 latin-ext (Google Fonts, OFL 1.1) */
+@font-face {
+  font-family: "Be Vietnam Pro";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./assets/fonts/be-vietnam-pro-400-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+/* Be Vietnam Pro 400 latin (Google Fonts, OFL 1.1) */
+@font-face {
+  font-family: "Be Vietnam Pro";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./assets/fonts/be-vietnam-pro-400-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+/* Be Vietnam Pro 700 vietnamese (Google Fonts, OFL 1.1) */
+@font-face {
+  font-family: "Be Vietnam Pro";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("./assets/fonts/be-vietnam-pro-700-vietnamese.woff2") format("woff2");
+  unicode-range: U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+0329, U+1EA0-1EF9, U+20AB;
+}
+/* Be Vietnam Pro 700 latin-ext (Google Fonts, OFL 1.1) */
+@font-face {
+  font-family: "Be Vietnam Pro";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("./assets/fonts/be-vietnam-pro-700-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+/* Be Vietnam Pro 700 latin (Google Fonts, OFL 1.1) */
+@font-face {
+  font-family: "Be Vietnam Pro";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("./assets/fonts/be-vietnam-pro-700-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+/* Mali 400 vietnamese (Google Fonts, OFL 1.1) */
+@font-face {
+  font-family: "Mali";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./assets/fonts/mali-400-vietnamese.woff2") format("woff2");
+  unicode-range: U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+0329, U+1EA0-1EF9, U+20AB;
+}
+/* Mali 400 latin-ext (Google Fonts, OFL 1.1) */
+@font-face {
+  font-family: "Mali";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./assets/fonts/mali-400-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+/* Mali 400 latin (Google Fonts, OFL 1.1) */
+@font-face {
+  font-family: "Mali";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./assets/fonts/mali-400-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+/* Mali 600 vietnamese (Google Fonts, OFL 1.1) */
+@font-face {
+  font-family: "Mali";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("./assets/fonts/mali-600-vietnamese.woff2") format("woff2");
+  unicode-range: U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+0329, U+1EA0-1EF9, U+20AB;
+}
+/* Mali 600 latin-ext (Google Fonts, OFL 1.1) */
+@font-face {
+  font-family: "Mali";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("./assets/fonts/mali-600-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+/* Mali 600 latin (Google Fonts, OFL 1.1) */
+@font-face {
+  font-family: "Mali";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("./assets/fonts/mali-600-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+/* Patrick Hand 400 vietnamese (Google Fonts, OFL 1.1) */
+@font-face {
+  font-family: "Patrick Hand";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./assets/fonts/patrick-hand-400-vietnamese.woff2") format("woff2");
+  unicode-range: U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+0329, U+1EA0-1EF9, U+20AB;
+}
+/* Patrick Hand 400 latin-ext (Google Fonts, OFL 1.1) */
+@font-face {
+  font-family: "Patrick Hand";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./assets/fonts/patrick-hand-400-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+/* Patrick Hand 400 latin (Google Fonts, OFL 1.1) */
+@font-face {
+  font-family: "Patrick Hand";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./assets/fonts/patrick-hand-400-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
 :root {
   color-scheme: light;
 
   /* Shell geometry */
+  --titlebar-h: 36px;
   --header-h: 36px;
   --activity-w: 40px;
   --status-h: 24px;
@@ -716,7 +909,7 @@ kbd {
   grid-template-columns: minmax(0, 1fr) minmax(180px, 480px) minmax(0, 1fr);
   align-items: center;
   gap: var(--space-3);
-  height: var(--header-h);
+  height: var(--titlebar-h);
   padding: 0 var(--space-2) 0 0;
   background: var(--bg);
   border-bottom: 1px solid var(--border);
@@ -1849,6 +2042,10 @@ details.tree-node[open] > summary .icon:first-child {
   gap: var(--space-2);
 }
 
+.script-replace-choice {
+  align-items: start;
+}
+
 #openai-fields,
 #gemini-fields {
   display: flex;
@@ -2662,6 +2859,38 @@ details.tree-node[open] > summary .icon:first-child {
 
 .rotate-handle:active {
   cursor: grabbing;
+}
+
+/* The balloon tail handle sits wherever the tail tip is, often outside the outline, and is a
+   round dot so it reads as a pin at the tail end rather than a resize square. */
+.tail-handle {
+  position: absolute;
+  width: 11px;
+  height: 11px;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  border: 1.5px solid var(--handle-ink);
+  box-shadow: var(--handle-shadow);
+  transform: translate(-50%, -50%);
+  cursor: grab;
+  z-index: 8;
+}
+
+.tail-handle:active {
+  cursor: grabbing;
+}
+
+.tail-dir-row {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: var(--space-1);
+  margin-bottom: var(--space-2);
+}
+
+.tail-dir-row .tail-dir {
+  padding-inline: 0;
+  font-size: var(--fs-sm);
+  line-height: 1.4;
 }
 
 .draft-rect {
@@ -4982,12 +5211,25 @@ dialog .form-actions:last-child {
 }
 
 @media (max-width: 640px) {
+  :root {
+    --titlebar-h: 64px;
+    --header-h: 64px;
+  }
   .titlebar-center {
     display: none;
   }
   .app-header {
     grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: 32px minmax(0, 1fr);
+    gap: 0 var(--space-2);
   }
+  .titlebar-left { display: contents; }
+  .app-header .wordmark { grid-area: 1 / 1; }
+  .app-header .titlebar-right { grid-area: 1 / 2; }
+  .menubar { grid-area: 2 / 1 / 3 / -1; padding-inline: var(--space-2); }
+  .menubar-menu { position: static; }
+  .menubar .menu-popup { top: 100%; inset-inline: var(--space-2); min-width: 0; }
+  .menubar-item { padding-inline: var(--space-1); }
   .header-actions {
     flex-wrap: nowrap;
     overflow-x: auto;
@@ -5150,6 +5392,46 @@ dialog .form-actions:last-child {
 #settings-dialog .settings-group { max-width: 720px; }
 #settings-dialog .settings-item-control { max-width: 480px; }
 #settings-dialog .field > input, #settings-dialog .field > select { min-height: 32px; }
+.local-agent-header,
+.local-agent-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+.local-agent-header {
+  justify-content: space-between;
+  align-items: start;
+}
+.local-agent-header > div { flex: 1 1 245px; }
+.local-agent-header h3 { margin: 0; font-size: var(--fs-md); }
+.local-agent-header p,
+.local-agent-notice { margin: var(--space-1) 0 0; }
+.local-agent-list { list-style: none; padding: 0; margin: var(--space-2) 0 0; }
+.local-agent-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "identity actions" "status actions";
+  gap: var(--space-1) var(--space-3);
+  align-items: center;
+  border-top: 1px solid var(--border-subtle);
+  padding-block: var(--space-3);
+}
+.local-agent-identity { grid-area: identity; display: flex; gap: var(--space-2); flex-wrap: wrap; align-items: baseline; }
+.local-agent-identity code,
+.local-agent-status { font-size: var(--fs-xs); color: var(--muted); }
+.local-agent-status { grid-area: status; }
+.local-agent-status:is([data-source="path"], [data-source="install"]) { color: var(--success); }
+.local-agent-actions { grid-area: actions; justify-content: end; }
+.local-agent-actions a { text-decoration: none; }
+.local-agent-row:last-child { border-bottom: 1px solid var(--border-subtle); }
+@media (max-width: 680px) {
+  .local-agent-row {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "identity" "status" "actions";
+  }
+  .local-agent-actions { justify-content: start; }
+}
 .settings-dialog-footer {
   display: flex;
   justify-content: space-between;

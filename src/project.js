@@ -10,6 +10,7 @@ import {
 } from "./translation-memory.js"
 import { normalizeStyleGuide } from "./style-guide.js"
 import { DEFAULT_EXPORT_PROFILE_ID } from "./export-presets.js"
+import { BALLOON_SHAPES, hasBalloonTail, isBalloonShape, resolveTail } from "./balloon.js"
 
 export const projectExtension = ".khungthoai"
 export const projectPageLimit = 50
@@ -40,7 +41,7 @@ export function projectStyle(style) {
     bubbleFit = false, warp = "none", warpAmount = 0,
     lineHeight = 1.15, strokeWidth = 0, strokeColor = "#ffffff",
     shadowBlur = 0, shadowColor = "#000000",
-    fillColor = "#ffffff", fillShape = "rect",
+    fillColor = "#ffffff", fillShape = "rect", tailX, tailY,
   } = style ?? {}
   if (!inRange(size, 8, 400) || !isText(font) || !font.trim() || font.length > 80 || /[\u0000-\u001f"\\]/.test(font) ||
       !isText(color) || !/^#[\da-f]{6}$/i.test(color) || !["left", "center", "right"].includes(align) ||
@@ -51,7 +52,9 @@ export function projectStyle(style) {
       !isText(strokeColor) || !/^#[\da-f]{6}$/i.test(strokeColor) ||
       !inRange(shadowBlur, 0, 24) || !isText(shadowColor) || !/^#[\da-f]{6}$/i.test(shadowColor) ||
       !isText(fillColor) || !/^#[\da-f]{6}$/i.test(fillColor) ||
-      !["rect", "ellipse", "rounded"].includes(fillShape)) {
+      !["rect", "ellipse", "rounded", ...BALLOON_SHAPES].includes(fillShape) ||
+      (tailX !== undefined && !inRange(tailX, -300, 300)) ||
+      (tailY !== undefined && !inRange(tailY, -300, 300))) {
     throw invalidProject()
   }
   return {
@@ -69,6 +72,10 @@ export function projectStyle(style) {
     ...(shadowBlur > 0 && { shadowBlur, shadowColor }),
     ...(fillColor.toLowerCase() !== "#ffffff" && { fillColor }),
     ...(fillShape !== "rect" && { fillShape }),
+    // A balloon tail is always written once the shape needs one (with its default when unset), so
+    // reopening the file never depends on which build first drew the shape. Shapes without a tail
+    // drop the pair, the same way a plain rect drops fillShape.
+    ...(hasBalloonTail(fillShape) && resolveTail({ fillShape, tailX, tailY })),
   }
 }
 
@@ -294,10 +301,13 @@ export function writeProject(project) {
     const stack = layers && serializeLayers(layers)
     return stack ? { ...page, layers: stack } : page
   })
-  // A file only claims the version it needs: triage decisions and layer stacks share version 4,
-  // remembered pairs claim 3, and a project that used neither stays readable by builds predating both.
+  // A file only claims the version it needs: balloon shapes claim 6 (older builds reject the shape
+  // names outright), layouts claim 5, triage decisions and layer stacks share version 4, remembered
+  // pairs claim 3, and a project that used none of them stays readable by builds predating all.
+  const hasBalloon = written.some((page) => page.boxes.some((box) => isBalloonShape(box.fillShape)))
   const manifest = encoder.encode(JSON.stringify({
-    version: written.some(page => page.comicLayout) ? 5
+    version: hasBalloon ? 6
+      : written.some(page => page.comicLayout) ? 5
       : data.qaReview?.entries.length || written.some((page) => page.layers?.length) ? 4
       : data.translationMemory?.entries.length || data.templateId ? 3 : 2,
     ...data,
@@ -349,9 +359,10 @@ export async function readProject(file) {
     throw invalidProject()
   }
   if (!Number.isInteger(manifest?.version) || manifest.version < 1) throw invalidProject()
-  if (![1, 2, 3, 4, 5].includes(manifest.version)) throw new Error("Phiên bản tệp dự án này chưa được hỗ trợ.")
+  if (![1, 2, 3, 4, 5, 6].includes(manifest.version)) throw new Error("Phiên bản tệp dự án này chưa được hỗ trợ.")
   const project = projectData(manifest)
   if (manifest.version < 5 && project.pages.some(page => page.comicLayout)) throw invalidProject()
+  if (manifest.version < 6 && project.pages.some((page) => page.boxes.some((box) => isBalloonShape(box.fillShape)))) throw invalidProject()
   const expectedSize = project.pages.reduce((total, page) => total + page.size +
     (page.comicLayout?.panels.reduce((sum, panel) => sum + (panel.artwork?.size ?? 0), 0) ?? 0), offset)
   if (expectedSize !== file.size) throw invalidProject()

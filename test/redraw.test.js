@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { redrawLayout } from "../src/redraw.js"
+import { redrawLayout, releaseRedraw } from "../src/redraw.js"
 import { EditHistory } from "../src/history.js"
 
 function installCanvasMocks(redrawTexture, { native, paperSpeckles = false, drawImage = () => {} } = {}) {
@@ -131,6 +131,60 @@ test("moving text keeps a separately selected cleanup region and its cached nati
   page.boxes[0].y = .7
   assert.equal(redrawLayout(page), first)
   assert.equal(samples.length, 1)
+})
+
+test("editing one cleanup region reuses the other patches and releasing the image drops them", async (t) => {
+  let requests = 0
+  t.after(installCanvasMocks(async ({ inner }) => {
+    requests++
+    return new Uint8Array((inner.right - inner.left) * (inner.bottom - inner.top) * 4).fill(255)
+  }))
+  const image = { naturalWidth: 800, naturalHeight: 1200 }
+  const boxes = Array.from({ length: 6 }, (_, i) => ({ x: .1, y: .05 + i * .12, w: .2, h: .1, cleanup: true }))
+  const page = { image, boxes }
+  const first = redrawLayout(page)
+  await first.pending
+  assert.equal(requests, 6)
+  boxes[5].x = .5
+  const updated = redrawLayout(page)
+  assert.equal(updated.patches.length, 5, "unchanged regions remain visible while the new region is rendered")
+  await updated.pending
+  assert.equal(requests, 7)
+  assert.deepEqual(updated.patches.slice(0, 5), first.patches.slice(0, 5))
+  assert.notEqual(updated.patches[5], first.patches[5])
+  releaseRedraw(image)
+  await redrawLayout(page).pending
+  assert.equal(requests, 13)
+})
+
+test("cleanup mask edits rerasterize only the mask and preserve the unmasked source patch", async (t) => {
+  let redraws = 0, masks = 0
+  t.after(installCanvasMocks(async ({ inner }) => {
+    redraws++
+    return patchBytes(inner)
+  }, { native: async (operation, _options, data) => {
+    assert.equal(operation, "mask")
+    masks++
+    return { data }
+  } }))
+  const page = cleanupPage(freshImage(), "auto")
+  const unmasked = redrawLayout(page)
+  await unmasked.pending
+  page.boxes[0].cleanupExpand = 2
+  const firstMask = redrawLayout(page)
+  await firstMask.pending
+  page.boxes[0].cleanupExpand = 4
+  const secondMask = redrawLayout(page)
+  await secondMask.pending
+  assert.equal(redraws, 1)
+  assert.equal(masks, 2)
+  assert.notEqual(firstMask.patches[0].patch, unmasked.patches[0].patch)
+  assert.notEqual(secondMask.patches[0].patch, firstMask.patches[0].patch)
+  delete page.boxes[0].cleanupExpand
+  const restored = redrawLayout(page)
+  await restored.pending
+  assert.equal(restored.patches[0].patch, unmasked.patches[0].patch)
+  assert.equal(redraws, 1)
 })
 
 const cleanupPage = (image, cleanupMode = "content-aware") => ({

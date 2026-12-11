@@ -12,6 +12,8 @@ export const PRESET_RESET_DEFAULTS = Object.freeze({
   lineHeight: 1.15, strokeWidth: 0, strokeColor: "#ffffff",
   shadowBlur: 0, shadowColor: "#000000",
   fillColor: "#ffffff", fillShape: "rect",
+  // A speech tail is the reset point; a thought preset carries its own longer trail in its style.
+  tailX: -18, tailY: 95,
 })
 
 export const DEFAULT_STARTER_PRESETS = [
