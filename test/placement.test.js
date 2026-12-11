@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { matchDialogue, overlapScore, readModelOcrBox, readOcrBox } from "../src/placement.js"
+import { matchDialogue, openBubbleSlots, overlapScore, readModelOcrBox, readOcrBox, scriptLetteringSlots } from "../src/placement.js"
 
 const area = [100, 100, 300, 300]
 const next = [600, 300, 800, 470]
@@ -67,4 +67,24 @@ test("keeps a clear leader even when a weaker line overlaps that region", () => 
   assert.deepEqual(matchDialogue(lines, [box]), {
     placed: [{ line: lines[0], region: box }], unplaced: [lines[1]],
   })
+})
+
+test("script layout uses the available balloon in detector order and leaves surplus lines queued", () => {
+  const first = { x: .65, y: .12, w: .2, h: .1 }
+  const second = { x: .2, y: .18, w: .2, h: .14 }
+  const duplicate = { ...second, x: .21 }
+  const existing = { ...first, x: .8 }
+  assert.deepEqual(openBubbleSlots([], [first, second]), [first, second])
+  assert.deepEqual(scriptLetteringSlots([existing], [first, second, duplicate], 5, "rtl"), [second])
+})
+
+test("fallback slots honor reading direction and skip earlier placements on the same page", () => {
+  const [right, left] = scriptLetteringSlots([], [], 8, "rtl")
+  assert.ok(right.x > left.x)
+  const [ltr] = scriptLetteringSlots([], [], 8, "ltr")
+  assert.equal(left.x, ltr.x)
+  const later = scriptLetteringSlots([right, left], [], 6, "rtl")
+  assert.equal(later.length, 6)
+  assert.ok(later.every(slot => slot.y >= right.y + right.h))
+  assert.deepEqual(scriptLetteringSlots(Array(24).fill(right), [], 1, "rtl"), [])
 })

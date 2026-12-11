@@ -35,10 +35,10 @@ const nativeAttempts = new WeakMap()
 // Strokes restored from a saved project or applied from an AI review never went through a brush
 // gesture, so their native patch is requested here. Each origin is tried once per image and
 // geometry, so a stroke the worker cannot patch is not resent on every repaint.
-export function ensureNativeRetouch(page) {
+export function ensureNativeRetouch(page, strokes = page?.retouchStrokes ?? []) {
   if (!(globalThis.khungThoaiDesktop ?? desktop)?.native || !page?.image) return null
   const pending = []
-  for (const stroke of page.retouchStrokes ?? []) {
+  for (const stroke of strokes) {
     if (!strokeVisible(stroke) || !(stroke.mode === "inpaint" || (stroke.mode === "clone" && stroke.seamless))) continue
     const existing = inpaintEntry(page, stroke)
     if (existing) {
@@ -116,10 +116,24 @@ function drawStrokePath(context, points, width, height, left = 0, top = 0) {
   context.stroke()
 }
 
-const retouchCache = new WeakMap()
+const retouchCache = new Map()
+const retouchCachePixelLimit = 12_000_000
+const retouchCacheLayerLimit = 8
+let retouchCacheImage = null
+let retouchCachePixels = 0
 
-function retouchSignature(strokes, width, height, opacity = 1) {
-  return JSON.stringify([width, height, opacity, strokes])
+function dropRetouchLayer(key) {
+  const entry = retouchCache.get(key)
+  if (!entry) return
+  retouchCache.delete(key)
+  retouchCachePixels -= entry.layer.width * entry.layer.height
+  entry.layer.width = entry.layer.height = 0
+}
+
+export function releaseRetouchLayers(image = retouchCacheImage) {
+  if (image !== retouchCacheImage) return
+  for (const key of retouchCache.keys()) dropRetouchLayer(key)
+  retouchCacheImage = null
 }
 
 function renderRetouchStrokes(context, page, width, height) {
@@ -202,6 +216,7 @@ function renderRetouchStrokes(context, page, width, height) {
       context.globalAlpha = opacity
       context.drawImage(stamp, left, top)
       context.restore()
+      stamp.width = stamp.height = 0
       painted = true
       continue
     }
@@ -308,7 +323,7 @@ export async function prepareNativeInpaint(page, stroke) {
   nativeInpaintCache.set(origin, entry)
   entry.pending = buildNativeInpaintPatch(page, stroke).then((patch) => {
     entry.patch = patch
-    if (patch) retouchCache.delete(entry.image)
+    if (patch) releaseRetouchLayers(entry.image)
     return Boolean(patch)
   }).catch(() => false).finally(() => {
     entry.pending = null
@@ -376,7 +391,7 @@ export async function prepareNativeClone(page, stroke) {
   nativeInpaintCache.set(origin, entry)
   entry.pending = buildNativeSeamlessClonePatch(page, stroke, bridge).then((patch) => {
     entry.patch = patch
-    if (patch) retouchCache.delete(entry.image)
+    if (patch) releaseRetouchLayers(entry.image)
     return Boolean(patch)
   }).catch(() => false).finally(() => {
     entry.pending = null
@@ -460,29 +475,40 @@ async function buildNativeSeamlessClonePatch(page, stroke, bridge) {
   return { canvas: dstCanvas, left, top, width, height }
 }
 
-// One cache entry per layer key, so a page that paints three retouch layers keeps three rendered
-// layers instead of rebuilding the whole stack on every stroke of every layer.
+// Keep a bounded working set for the image being painted. Older history snapshots still own
+// their vector strokes, but never keep a raster surface per layer alive on every page.
 export function paintRetouchStrokes(canvas, page, { strokes, opacity = 1, key = "page" } = {}) {
   const list = (strokes ?? page.retouchStrokes)?.filter(strokeVisible)
-  if (!list?.length || opacity <= 0) return false
+  if (!list?.length || opacity <= 0) {
+    if (page.image === retouchCacheImage) dropRetouchLayer(key)
+    return false
+  }
   const width = canvas.width
   const height = canvas.height
   if (typeof document !== "undefined" && page.image && typeof page.image === "object") {
-    const signature = retouchSignature(list, width, height, opacity)
-    let cache = retouchCache.get(page.image)
-    if (!cache) {
-      cache = new Map()
-      retouchCache.set(page.image, cache)
+    const signature = JSON.stringify([width, height, list])
+    if (retouchCacheImage !== page.image) {
+      releaseRetouchLayers()
+      retouchCacheImage = page.image
     }
-    let entry = cache.get(key)
+    let entry = retouchCache.get(key)
+    const pixels = width * height
+    const cacheable = pixels <= retouchCachePixelLimit
     if (!entry || entry.signature !== signature) {
+      dropRetouchLayer(key)
+      while (retouchCache.size && (retouchCache.size >= retouchCacheLayerLimit || retouchCachePixels + pixels > retouchCachePixelLimit)) {
+        dropRetouchLayer(retouchCache.keys().next().value)
+      }
       const layer = document.createElement("canvas")
       layer.width = width
       layer.height = height
       const painted = renderRetouchStrokes(layer.getContext("2d"), { ...page, retouchStrokes: list }, width, height)
       entry = { signature, layer, painted }
-      cache.set(key, entry)
+      if (cacheable) retouchCachePixels += pixels
+    } else {
+      retouchCache.delete(key)
     }
+    if (cacheable) retouchCache.set(key, entry)
     if (entry.painted) {
       const context = canvas.getContext("2d")
       if (opacity < 1) {
@@ -494,6 +520,7 @@ export function paintRetouchStrokes(canvas, page, { strokes, opacity = 1, key = 
         context.drawImage(entry.layer, 0, 0)
       }
     }
+    if (!cacheable) entry.layer.width = entry.layer.height = 0
     return entry.painted
   }
   return renderRetouchStrokes(canvas.getContext("2d"), { ...page, retouchStrokes: list }, width, height)

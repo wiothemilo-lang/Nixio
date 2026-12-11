@@ -1,4 +1,6 @@
 import { cleanupRectangle, maskCleanup, nativeMaskCleanup } from "./cleanup.js"
+import { cleanLetteringPixels, localCleanupPixelLimit } from "./content-aware-cleanup.js"
+import { runImageWorker } from "./image-worker-client.js"
 const luma = (pixels, index) => (pixels[index] * 54 + pixels[index + 1] * 183 + pixels[index + 2] * 19) / 256
 
 function estimatePaper(pixels, width, height, inner) {
@@ -68,23 +70,38 @@ function cleanupPatch(image, rect, mode = "auto") {
   const context = source.getContext("2d", { willReadFrequently: true })
   context.drawImage(image, -sampleX, -sampleY)
   const { data } = context.getImageData(0, 0, sampleWidth, sampleHeight)
+  source.width = source.height = 0
   const inner = { left: left - sampleX, top: top - sampleY, right: right - sampleX, bottom: bottom - sampleY }
   const useCanvas = () => {
-    const result = cleanupPaper(context, data, sampleWidth, sampleHeight, inner)
+    const result = cleanupPaper(data, sampleWidth, sampleHeight, inner)
     return result ? createPatch(result, left, top) : null
+  }
+  const localFallback = () => {
+    if (mode !== "content-aware" || sampleWidth * sampleHeight > localCleanupPixelLimit) return useCanvas()
+    const paintLocal = (bytes) => {
+      if (!bytes) return useCanvas()
+      return bytes.byteLength ? createPatch(new ImageData(bytes, width, height), left, top) : null
+    }
+    const compute = () => paintLocal(cleanLetteringPixels(data, sampleWidth, sampleHeight, inner))
+    if (typeof Worker === "undefined") return compute()
+    return runImageWorker("content_aware_cleanup", { width: sampleWidth, height: sampleHeight, inner }, data)
+      .then(reply => {
+        const length = reply?.data?.byteLength
+        if (!reply?.ok || (length !== 0 && length !== width * height * 4)) return useCanvas()
+        return paintLocal(new Uint8ClampedArray(reply.data))
+      })
   }
   const redrawFallback = () => {
     const redraw = globalThis.khungThoaiDesktop?.redrawTexture
-    if (!redraw || sampleWidth * sampleHeight > 1_600_000) return useCanvas()
+    if (!redraw || sampleWidth * sampleHeight > 1_600_000) return localFallback()
     return redraw({ width: sampleWidth, height: sampleHeight, inner, pixels: data })
       .then((bytes) => {
         // A missing or malformed reply means the worker is unavailable or failed;
         // either way the local canvas estimate is the last resort.
-        if (bytes == null) return useCanvas()
-        if (!ArrayBuffer.isView(bytes) || bytes.BYTES_PER_ELEMENT !== 1 || bytes.byteLength !== width * height * 4) return useCanvas()
+        if (!ArrayBuffer.isView(bytes) || bytes.BYTES_PER_ELEMENT !== 1 || bytes.byteLength !== width * height * 4) return localFallback()
         return createPatch(new ImageData(new Uint8ClampedArray(bytes), width, height), left, top)
       })
-      .catch(() => useCanvas())
+      .catch(() => localFallback())
   }
   if (mode === "content-aware" && globalThis.khungThoaiDesktop?.native && sampleWidth * sampleHeight <= 1_600_000) {
     return globalThis.khungThoaiDesktop
@@ -106,13 +123,13 @@ function cleanupPatch(image, rect, mode = "auto") {
   return redrawFallback()
 }
 
-function cleanupPaper(context, data, sampleWidth, sampleHeight, inner) {
+function cleanupPaper(data, sampleWidth, sampleHeight, inner) {
   const paper = estimatePaper(data, sampleWidth, sampleHeight, inner)
   if (!paper) return null
   const width = inner.right - inner.left
   const height = inner.bottom - inner.top
   const background = luma(paper, 0)
-  const result = context.createImageData(width, height)
+  const result = new ImageData(new Uint8ClampedArray(width * height * 4), width, height)
   let changed = 0
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
@@ -138,62 +155,77 @@ function createPatch(result, left, top) {
 
 const cachedRedraw = new Map()
 const emptyLayout = { patches: [], pending: null }
-let desktopQueue = Promise.resolve()
+let redrawQueue = Promise.resolve()
+
+export function releaseRedraw(image) {
+  const layout = cachedRedraw.get(image)
+  if (layout?.cancellable && layout.pending) layout.superseded = true
+  cachedRedraw.delete(image)
+}
 
 export function redrawLayout(page, { cancellable = true } = {}) {
   // Queued work must use the same image and geometry as its cache key.
   const image = page.image
   const boxes = page.boxes.filter((box) => box.cleanup)
-  const rectangles = boxes.map((box) => {
+  if (!boxes.length) {
+    releaseRedraw(image)
+    return emptyLayout
+  }
+  const regions = boxes.map((box) => {
     const { x, y, w, h } = cleanupRectangle(box)
-    return { x, y, w, h }
+    const mode = box.cleanupMode ?? "auto"
+    const key = JSON.stringify([x, y, w, h, mode, box.cleanupStrokes, box.cleanupExpand, box.cleanupFeather])
+    return { key, mode, rectangle: { x, y, w, h }, box }
   })
-  if (!rectangles.length) return emptyLayout
-  const signature = JSON.stringify(
-    rectangles.map(({ x, y, w, h }, index) => [
-      x, y, w, h, boxes[index].cleanupMode ?? "auto", boxes[index].cleanupStrokes, boxes[index].cleanupExpand, boxes[index].cleanupFeather,
-    ]),
-  )
+  const orderedKeys = regions.map(({ key }) => key)
+  const signature = JSON.stringify(orderedKeys)
   const cached = cachedRedraw.get(image)
   if (cached?.signature === signature) {
     if (!cancellable) cached.cancellable = false
+    cachedRedraw.delete(image)
+    cachedRedraw.set(image, cached)
     return cached
   }
-  const modes = boxes.map((box) => box.cleanupMode ?? "auto")
-  const masks = boxes.map((box) => ({ cleanupStrokes: structuredClone(box.cleanupStrokes), cleanupExpand: box.cleanupExpand, cleanupFeather: box.cleanupFeather }))
-  if (cached?.cancellable && cached.pending) cached.superseded = true
+  const completed = new Map()
+  const pending = new Map()
+  for (const { key, mode, rectangle, box } of regions) {
+    if (cached?.completed.has(key)) completed.set(key, cached.completed.get(key))
+    else if (!pending.has(key)) pending.set(key, { mode, rectangle, mask: {
+      cleanupStrokes: structuredClone(box.cleanupStrokes), cleanupExpand: box.cleanupExpand, cleanupFeather: box.cleanupFeather,
+    } })
+  }
+  releaseRedraw(image)
+  const orderedPatches = () => orderedKeys.map(key => completed.get(key)).filter(Boolean)
   // Schedule native samples serially and keep the initial canvas paint independent of native I/O.
-  const layout = { signature, patches: [], pending: null, cancellable, superseded: false }
-  if (globalThis.khungThoaiDesktop || (typeof Worker !== "undefined" && masks.some((mask) => mask.cleanupFeather || mask.cleanupStrokes?.some((stroke) => stroke.wand)))) {
-    const task = desktopQueue.then(async () => {
+  const layout = { signature, completed, patches: orderedPatches(), pending: null, cancellable, superseded: false }
+  const asynchronous = globalThis.khungThoaiDesktop || (typeof Worker !== "undefined" && [...pending.values()].some(({ mode, mask }) =>
+    mode === "content-aware" || mask.cleanupFeather || mask.cleanupStrokes?.some(stroke => stroke.wand)))
+  if (pending.size && asynchronous) {
+    const task = redrawQueue.then(async () => {
       try {
-        for (const [index, rectangle] of rectangles.entries()) {
+        for (const [key, { mode, rectangle, mask }] of pending) {
           if (layout.superseded && layout.cancellable) return
-          const patch = await cleanupPatch(image, rectangle, modes[index])
+          const patch = await cleanupPatch(image, rectangle, mode)
           if (layout.superseded && layout.cancellable) return
-          if (patch) layout.patches.push(await nativeMaskCleanup(patch, masks[index], image))
+          completed.set(key, patch ? await nativeMaskCleanup(patch, mask, image) : null)
         }
       } finally {
+        layout.patches = orderedPatches()
         layout.pending = null
       }
     })
     layout.pending = task
-    desktopQueue = task.catch(() => {})
+    redrawQueue = task.catch(() => {})
   } else {
-    layout.patches = rectangles.map((rect, index) => maskCleanup(cleanupPatch(image, rect, modes[index]), masks[index], image)).filter(Boolean)
+    for (const [key, { mode, rectangle, mask }] of pending) completed.set(key, maskCleanup(cleanupPatch(image, rectangle, mode), mask, image))
+    layout.patches = orderedPatches()
   }
-  cachedRedraw.delete(image)
   cachedRedraw.set(image, layout)
-  if (cachedRedraw.size > 2) {
-    const oldestKey = cachedRedraw.keys().next().value
-    const oldest = cachedRedraw.get(oldestKey)
-    if (oldest?.cancellable && oldest.pending) oldest.superseded = true
-    cachedRedraw.delete(oldestKey)
-  }
+  if (cachedRedraw.size > 2) releaseRedraw(cachedRedraw.keys().next().value)
   return layout
 }
 
-export function paintRedraw(canvas, patches) {
+export function paintRedraw(canvas, patches, offset = { left: 0, top: 0 }) {
   const context = canvas.getContext("2d")
-  patches.forEach(({ patch, left, top }) => context.drawImage(patch, left, top))
+  patches.forEach(({ patch, left, top }) => context.drawImage(patch, left - offset.left, top - offset.top))
 }

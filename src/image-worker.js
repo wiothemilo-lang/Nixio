@@ -4,6 +4,7 @@ import { readPsdPage } from "./psd-import.js"
 import { colorToAlpha } from "./color-to-alpha.js"
 import { inpaintRegion } from "./inpaint.js"
 import { cleanRawPixels } from "./raw-cleanup.js"
+import { cleanLetteringPixels } from "./content-aware-cleanup.js"
 
 self.addEventListener("message", async (event) => {
   const { id, operation, width, height, options, rgba, mask, key } = event.data ?? {}
@@ -42,6 +43,12 @@ self.addEventListener("message", async (event) => {
         },
         [buf],
       )
+      return
+    }
+    if (operation === "content_aware_cleanup") {
+      const patch = cleanLetteringPixels(new Uint8ClampedArray(rgba), width, height, options.inner)
+      if (!patch) self.postMessage({ id, ok: true, data: null })
+      else self.postMessage({ id, ok: true, data: patch.buffer }, [patch.buffer])
       return
     }
     if (operation === "inpaint") {
