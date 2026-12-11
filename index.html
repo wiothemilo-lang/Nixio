@@ -273,8 +273,8 @@
         <details class="view-section" open>
           <summary class="view-section-title" data-i18n="ide.translate.script">Kịch bản</summary>
           <div class="view-section-body">
-            <label for="script-file" class="file-label">Nhập TXT, CSV, DOCX hoặc XLSX</label>
-            <input id="script-file" class="sr-only" type="file" accept=".txt,.csv,.docx,.xlsx">
+            <button type="button" id="open-script-file" class="button" data-proxy="script-file" data-i18n="ui.script.import">Nhập bản dịch</button>
+            <input id="script-file" class="sr-only" type="file" accept=".txt,.csv,.docx,.xlsx,.json" tabindex="-1" aria-labelledby="open-script-file">
             <label for="script-text">Lời thoại</label>
             <textarea id="script-text" rows="4" placeholder="Trang 1&#10;Mỗi câu thoại một dòng"></textarea>
             <label class="field" for="direction">Hướng đọc
@@ -282,7 +282,11 @@
                 <option value="rtl">Phải sang trái</option><option value="ltr">Trái sang phải</option>
               </select>
             </label>
-            <button type="button" id="apply-script" class="button full">Dàn thoại lên ảnh</button>
+            <label class="choice script-replace-choice">
+              <input type="checkbox" id="script-replace-existing">
+              <span data-i18n="ui.script.replaceExisting">Thay lời thoại trong khung đã có chữ</span>
+            </label>
+            <button type="button" id="apply-script" class="button primary full" data-i18n="ide.tools.applyScript">Dàn thoại lên ảnh</button>
             <div class="script-export-row">
               <select id="export-script-format" aria-label="Định dạng xuất kịch bản">
                 <option value="txt">TXT</option>
@@ -1489,6 +1493,44 @@
               <p id="chatgpt-usage" class="field-hint" hidden><span data-i18n="providers.chatgpt.usingPlan">Đang dùng gói ChatGPT</span> · <button type="button" id="chatgpt-manage-usage" class="link-button" data-i18n="providers.chatgpt.manageUsage">Quản lý mức dùng</button></p>
             </div>
           </div>
+          <section id="local-agent-settings" class="settings-group" aria-labelledby="local-agent-heading">
+            <div class="settings-item local-agent-panel" data-settings-item>
+              <div class="local-agent-header">
+                <div>
+                  <h3 id="local-agent-heading" data-i18n="settings.localAgent.title">CLI cục bộ</h3>
+                  <p class="muted" data-i18n="settings.localAgent.hint">Tìm CLI đã cài trên máy. Đăng nhập và chạy lệnh trong công cụ chính thức.</p>
+                </div>
+                <button type="button" id="local-agent-scan" class="button" data-i18n="settings.localAgent.scan">Quét lại</button>
+              </div>
+              <ul class="local-agent-list">
+                <li class="local-agent-row" data-local-agent="codex">
+                  <div class="local-agent-identity"><strong>Codex</strong><code>codex</code></div>
+                  <span class="local-agent-status" data-local-agent-status></span>
+                  <div class="local-agent-actions">
+                    <button type="button" class="button" data-local-agent-reveal hidden data-i18n="settings.localAgent.reveal">Hiện vị trí</button>
+                    <a class="button" href="https://learn.chatgpt.com/docs/codex/cli" target="_blank" rel="noopener noreferrer" data-i18n="settings.localAgent.guide">Hướng dẫn</a>
+                  </div>
+                </li>
+                <li class="local-agent-row" data-local-agent="claude">
+                  <div class="local-agent-identity"><strong>Claude Code</strong><code>claude</code></div>
+                  <span class="local-agent-status" data-local-agent-status></span>
+                  <div class="local-agent-actions">
+                    <button type="button" class="button" data-local-agent-reveal hidden data-i18n="settings.localAgent.reveal">Hiện vị trí</button>
+                    <a class="button" href="https://code.claude.com/docs/en/setup" target="_blank" rel="noopener noreferrer" data-i18n="settings.localAgent.guide">Hướng dẫn</a>
+                  </div>
+                </li>
+                <li class="local-agent-row" data-local-agent="antigravity">
+                  <div class="local-agent-identity"><strong>Google Antigravity</strong><code>agy</code></div>
+                  <span class="local-agent-status" data-local-agent-status></span>
+                  <div class="local-agent-actions">
+                    <button type="button" class="button" data-local-agent-reveal hidden data-i18n="settings.localAgent.reveal">Hiện vị trí</button>
+                    <a class="button" href="https://antigravity.google/docs/getting-started/" target="_blank" rel="noopener noreferrer" data-i18n="settings.localAgent.guide">Hướng dẫn</a>
+                  </div>
+                </li>
+              </ul>
+              <p id="local-agent-notice" class="muted local-agent-notice" role="status" aria-live="polite"></p>
+            </div>
+          </section>
           <div class="settings-group">
             <h3 class="settings-group-title" data-i18n="settings.group.model">Model &amp; suy luận</h3>
             <div class="settings-item" data-settings-item>

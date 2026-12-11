@@ -238,6 +238,8 @@ stateDiagram-v2
 
 ## 5. Ranh giới tin cậy IPC
 
+Hai kênh `local-agent-scan` và `local-agent-reveal` đi qua `trusted()`. Main dò đúng tên `codex`, `claude` và `agy` trong `PATH` và các thư mục cài sẵn của hệ điều hành, kiểm tra tệp có thể chạy và giữ đường dẫn trong bộ nhớ main. Renderer chỉ nhận ID cố định và mã trạng thái. Hiện vị trí yêu cầu một ID đã tìm thấy và dùng trình quản lý tệp của hệ điều hành. Cơ chế này không thực thi lệnh, gọi API hoặc đọc thông tin đăng nhập. Điều kiện tích hợp của từng dịch vụ được nêu trong tài liệu chính thức. [Codex CLI](https://learn.chatgpt.com/docs/codex/cli) · [Claude Code Legal and Compliance](https://code.claude.com/docs/en/legal-and-compliance#can-customers-offer-claude-code-in-their-products) · [Antigravity Terms](https://antigravity.google/terms)
+
 Mô tả theo hướng phòng thủ: mỗi hàng là một điểm mà dữ liệu vượt ranh giới, kèm kiểm soát thực tế trong mã.
 
 | Ranh giới | Kiểm soát thực tế |

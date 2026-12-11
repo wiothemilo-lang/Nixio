@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { detectImageBubbles } from "../src/bubble-processing.js"
+import { detectImageBubbles, detectLetteringBubbles } from "../src/bubble-processing.js"
 import { detectAllBubbles } from "../src/bubble.js"
 
 function probe() {
@@ -60,4 +60,22 @@ test("single click keeps the brighter seed and slightly shaded bubble together b
     assert.equal(options.tolerance, 40)
     return null
   } })
+})
+test("lettering shares the pending and completed scan, invalidating on direction, preferences or image changes", async () => {
+  const image = { naturalWidth: 300, naturalHeight: 450 }
+  const preferences = { processingEngine: "worker", bubbleTolerance: 40, bubbleInset: .08 }
+  let detections = 0
+  const detect = async () => {
+    detections++
+    return [{ x: .1, y: .2, w: .25, h: .15 }]
+  }
+  const options = { detect, preferences }
+  const first = detectLetteringBubbles(image, "rtl", options)
+  assert.equal(detectLetteringBubbles(image, "rtl", options), first)
+  await first
+  assert.equal(detectLetteringBubbles(image, "rtl", options), first)
+  await detectLetteringBubbles(image, "ltr", options)
+  await detectLetteringBubbles(image, "ltr", { detect, preferences: { ...preferences, bubbleInset: .09 } })
+  await detectLetteringBubbles({ ...image }, "ltr", options)
+  assert.equal(detections, 4)
 })

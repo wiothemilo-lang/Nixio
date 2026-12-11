@@ -1,3 +1,6 @@
+import { orderBubbleRectangles } from "./bubble.js"
+import { isPlaceholderText } from "./linter.js"
+
 const minimumCoverage = 0.45
 const minimumIoU = 0.08
 const requiredLead = 0.05
@@ -129,4 +132,17 @@ export function scriptLetteringSlots(boxes, detected, lineCount, direction) {
     return { x, y: .07 + Math.floor(index / columns) * (.86 / rows), w: width, h: height }
   })
   return openBubbleSlots(boxes, grid, limit)
+}
+
+export function reusableScriptBoxes(boxes, replaceExisting) {
+  return boxes.filter(box => replaceExisting || !box.text?.trim() || box.text === "Lời thoại mới" || isPlaceholderText(box.text))
+}
+
+export function importedScriptSlots(boxes, reusable, detected, lineCount, direction) {
+  const fresh = scriptLetteringSlots(boxes, detected, Math.max(0, lineCount - reusable.length), direction)
+  const slots = [
+    ...reusable.map(box => ({ x: box.x, y: box.y, w: box.w, h: box.h, box })),
+    ...fresh.map(rectangle => ({ ...rectangle, balloon: detected.length > 0 })),
+  ]
+  return orderBubbleRectangles(slots, direction).slice(0, lineCount)
 }

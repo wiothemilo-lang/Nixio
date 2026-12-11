@@ -664,7 +664,7 @@ export function textOverflows(page, box, context = measureContext()) {
     })
 }
 
-export function autoFitBox(page, box) {
+export function autoFitBox(page, box, bounds) {
   const context = measureContext()
-  return fitBoxFontSize(page, box, (currentPage, candidate) => textOverflows(currentPage, candidate, context))
+  return fitBoxFontSize(page, box, (currentPage, candidate) => textOverflows(currentPage, candidate, context), bounds)
 }

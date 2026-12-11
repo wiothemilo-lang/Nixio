@@ -157,6 +157,36 @@ test("editing one cleanup region reuses the other patches and releasing the imag
   assert.equal(requests, 13)
 })
 
+test("cleanup mask edits rerasterize only the mask and preserve the unmasked source patch", async (t) => {
+  let redraws = 0, masks = 0
+  t.after(installCanvasMocks(async ({ inner }) => {
+    redraws++
+    return patchBytes(inner)
+  }, { native: async (operation, _options, data) => {
+    assert.equal(operation, "mask")
+    masks++
+    return { data }
+  } }))
+  const page = cleanupPage(freshImage(), "auto")
+  const unmasked = redrawLayout(page)
+  await unmasked.pending
+  page.boxes[0].cleanupExpand = 2
+  const firstMask = redrawLayout(page)
+  await firstMask.pending
+  page.boxes[0].cleanupExpand = 4
+  const secondMask = redrawLayout(page)
+  await secondMask.pending
+  assert.equal(redraws, 1)
+  assert.equal(masks, 2)
+  assert.notEqual(firstMask.patches[0].patch, unmasked.patches[0].patch)
+  assert.notEqual(secondMask.patches[0].patch, firstMask.patches[0].patch)
+  delete page.boxes[0].cleanupExpand
+  const restored = redrawLayout(page)
+  await restored.pending
+  assert.equal(restored.patches[0].patch, unmasked.patches[0].patch)
+  assert.equal(redraws, 1)
+})
+
 const cleanupPage = (image, cleanupMode = "content-aware") => ({
   image,
   boxes: [{ x: .1, y: .1, w: .2, h: .2, cleanup: true, cleanupMode }],

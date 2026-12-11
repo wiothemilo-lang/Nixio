@@ -2,6 +2,22 @@ import { detectAllBubbles, detectBubbleRect, orderBubbleRectangles } from "./bub
 import { runImageWorker } from "./image-worker-client.js"
 import { loadPersonalPreferences, personalPreferenceDefaults } from "./personal-preferences.js"
 
+const letteringCache = new WeakMap()
+
+// Page images are immutable. Retain only their latest batch result, never the sampled pixels.
+export function detectLetteringBubbles(image, direction, { preferences = loadPersonalPreferences(), detect = detectImageBubbles } = {}) {
+  if (!image?.naturalWidth || !image.naturalHeight) return Promise.resolve([])
+  const key = JSON.stringify([direction, preferences.processingEngine, preferences.bubbleTolerance, preferences.bubbleInset])
+  const cached = letteringCache.get(image)
+  if (cached?.key === key) return cached.result
+  const result = detect(image, { direction }, { preferences }).catch(error => {
+    if (letteringCache.get(image)?.result === result) letteringCache.delete(image)
+    throw error
+  })
+  letteringCache.set(image, { key, result })
+  return result
+}
+
 export async function detectImageBubbles(image, options = {}, {
   native = globalThis.khungThoaiDesktop?.native,
   worker = runImageWorker,

@@ -41,6 +41,7 @@ export function setupSettings({
   doc = globalThis.document,
   storage = globalThis.localStorage,
   version = APP_VERSION,
+  onViewChange = () => {},
 } = {}) {
   const root = byId("settings-dialog") ?? doc.querySelector?.('[data-sidebar-view="settings"]') ?? null
   const scope = root ?? doc
@@ -52,6 +53,8 @@ export function setupSettings({
   const pages = [...(scope.querySelectorAll?.("[data-settings-page]") ?? [])]
   const groups = [...(scope.querySelectorAll?.(".settings-group") ?? [])]
   const items = [...(scope.querySelectorAll?.("[data-settings-item]") ?? [])]
+  const readingPane = scope.querySelector?.(".settings-pages")
+  const openedDisclosures = new Set()
 
   if (versionEl) versionEl.textContent = String(version)
 
@@ -68,6 +71,7 @@ export function setupSettings({
 
   function selectTab(tab, { persist = true } = {}) {
     if (!SETTINGS_TABS.includes(tab)) return activeTab
+    if (tab !== activeTab && readingPane) readingPane.scrollTop = 0
     activeTab = tab
     for (const el of tabs) {
       const on = el.dataset.settingsTab === tab
@@ -84,6 +88,7 @@ export function setupSettings({
         // Storage can be unavailable (private mode); the choice still holds for this session.
       }
     }
+    onViewChange()
     return activeTab
   }
 
@@ -108,11 +113,14 @@ export function setupSettings({
   function applyFilter() {
     const query = normalizeSettingsSearch(searchInput?.value ?? "")
     if (!query) {
+      for (const details of openedDisclosures) details.open = false
+      openedDisclosures.clear()
       if (tablist) tablist.hidden = false
       if (emptyNote) emptyNote.hidden = true
       for (const item of items) item.hidden = false
       for (const group of groups) group.hidden = false
       for (const page of pages) page.hidden = page.dataset.settingsPage !== activeTab
+      onViewChange()
       return
     }
     if (tablist) tablist.hidden = true
@@ -123,11 +131,18 @@ export function setupSettings({
     for (const item of items) {
       const match = searchableText(item).includes(query)
       item.hidden = !match
-      if (match && isShown(item)) anyMatch = true
+      if (match && isShown(item)) {
+        anyMatch = true
+        if (item.tagName === "DETAILS" && !item.open) {
+          item.open = true
+          openedDisclosures.add(item)
+        }
+      } else if (openedDisclosures.delete(item)) item.open = false
     }
     for (const group of groups) group.hidden = !hasShownItem(group)
     for (const page of pages) page.hidden = !hasShownItem(page)
     if (emptyNote) emptyNote.hidden = anyMatch
+    onViewChange()
   }
 
   for (const tab of tabs) {
@@ -146,7 +161,10 @@ export function setupSettings({
       tabs.find((el) => el.dataset.settingsTab === order[next])?.focus?.()
     })
   }
-  searchInput?.addEventListener("input", applyFilter)
+  searchInput?.addEventListener("input", () => {
+    if (readingPane) readingPane.scrollTop = 0
+    applyFilter()
+  })
 
   selectTab(activeTab, { persist: false })
   applyFilter()

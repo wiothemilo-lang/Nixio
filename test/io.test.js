@@ -172,3 +172,16 @@ test("filenameStem strips a real file extension and keeps dots inside a title", 
   // A name that is nothing but an extension falls back to the generic stem.
   assert.equal(filenameStem(".png"), "trang")
 })
+test("an imported bilingual CSV prioritizes Translation over the earlier Text column", async () => {
+  const file = new File(["Page,Text,Translation\n2,Original dialogue,Trang 5\n2,Do not copy,"], "translated.csv")
+  assert.deepEqual(groupDialogue(await readDialogueFile(file)), [{ reference: 1, lines: ["Trang 5"] }])
+})
+
+test("opening exported JSON uses page numbers and reading order instead of paint order", async () => {
+  const file = new File([JSON.stringify({ pages: [{ page: 2, name: "duplicate.png", boxes: [
+    { text: "Left", x: .1, y: .1, w: .2, h: .3 },
+    { text: "Right", x: .6, y: .1, w: .2, h: .3 },
+  ], unplaced: ["cover.png"] }] })], "translations.json")
+  assert.deepEqual(groupDialogue(await readDialogueFile(file)), [{ reference: 1, lines: ["Right", "Left", "cover.png"] }])
+  await assert.rejects(readDialogueFile(new File(["{}"], "bad.json")), /SCRIPT_JSON_INVALID/)
+})

@@ -8,7 +8,7 @@ import { filenameStem, groupDialogue, isImageFile, readDialogueFile, saveFile } 
 import { readPsdPageAsync } from "./image-processing.js"
 import { isPsdFile, psdHeader } from "./psd-import.js"
 import { setupLibrary } from "./library.js"
-import { localLetteringLimit, matchDialogue, openBubbleSlots, scriptLetteringSlots, toCoordinates, toRectangle } from "./placement.js"
+import { importedScriptSlots, localLetteringLimit, matchDialogue, openBubbleSlots, reusableScriptBoxes, toCoordinates, toRectangle } from "./placement.js"
 import { releaseRedraw } from "./redraw.js"
 import { releaseRetouchLayers } from "./retouch.js"
 import { cleanupFeatherLimit, projectPageLimit as pageLimit, projectSettingIds, projectStyle } from "./project.js"
@@ -18,7 +18,7 @@ import {
   rememberExportProfileId,
   resolveExportProfile,
 } from "./export-presets.js"
-import { detectImageBubbles } from "./bubble-processing.js"
+import { detectLetteringBubbles } from "./bubble-processing.js"
 import {
   loadGlobalPresets,
   MAX_GLOBAL_PRESETS,
@@ -83,6 +83,7 @@ import { createUsageLedger } from "./token-accounting.js"
 import { setupCommandPalette } from "./controllers/command-palette.js"
 import { setupSettingsModels } from "./controllers/settings-models.js"
 import { setupSettings } from "./controllers/settings.js"
+import { setupLocalAgentSettings } from "./controllers/local-agent-settings.js"
 import { buildNixioCommands, nixioCommandContext } from "./nixio-commands.js"
 
 const history = new EditHistory()
@@ -668,8 +669,8 @@ window.addEventListener("hashchange", setView)
 if (typeof matchMedia === "function") {
   matchMedia("(max-width: 640px)").addEventListener("change", syncToolControls)
 }
-// The header wraps on narrow screens, so fixed drawers and the shell height track its real
-// measured height through --header-h instead of assuming the desktop 48px.
+// Responsive CSS sizes the titlebar independently. The measured height keeps the shell grid
+// and overlay offsets in sync after switching between one and two rows.
 const appHeader = document.querySelector(".app-header")
 if (appHeader && typeof ResizeObserver === "function") {
   const syncHeaderHeight = () => {
@@ -879,6 +880,7 @@ function syncProjectActions() {
   byId("recent-projects-button").disabled = projectBusy()
   byId("images").disabled = projectBusy()
   byId("script-file").disabled = projectBusy()
+  byId("open-script-file").disabled = byId("script-file").disabled
   syncHistoryPanel()
   syncLayers()
 }
@@ -889,6 +891,7 @@ let chat
 let settingsModels = null
 // The settings view shell (src/controllers/settings.js): tabs, filter, About version.
 let settingsView = null
+let localAgentSettings = null
 function syncTranslationActions() {
   const settings = translation.settings()
   byId("resume-translation").disabled = projectBusy() || !resumePending(state.pages, settings)
@@ -1783,7 +1786,7 @@ byId("detect-bubbles")?.addEventListener("click", async () => {
   state.processingNative = true
   renderPages()
   try {
-    const detected = await detectImageBubbles(image, { direction })
+    const detected = await detectLetteringBubbles(image, direction)
     if (selectedPage() !== page || page.image !== image || state.projectId !== projectId || textLayerLocked(page)) return
     if (!detected.length) {
       return status(msg("status.bubble.none"), true)
@@ -2224,13 +2227,13 @@ byId("script-file").onchange = async (event) => {
   state.importingScript = true
   syncProjectActions()
   try {
-    const script = await readDialogueFile(file)
+    const script = await readDialogueFile(file, { direction: byId("direction").value })
     commitLiveFormCheckpoint()
     checkpoint(undefined, { label: `Nhập kịch bản ${file.name}`, kind: "script" })
     byId("script-text").value = script
     status(msg("status.script.read", { name: file.name }))
   } catch (error) {
-    status(msg("status.script.failed", { error: error.message }), true)
+    status(error.message === "SCRIPT_JSON_INVALID" ? msg("status.script.invalidJson") : msg("status.script.failed", { error: error.message }), true)
   } finally {
     state.importingScript = false
     renderPages()
@@ -2241,8 +2244,12 @@ function makeLetteredBox(page, rectangle, text, bubble) {
   const box = makeBox(page, rectangle, text, state.defaultFont)
   box.fill = !bubble
   box.bubbleFit = bubble
-  if (textOverflows(page, box)) box.size = Math.min(box.size, autoFitBox(page, box))
+  box.size = importedFontSize(page, box)
   return box
+}
+
+function importedFontSize(page, box) {
+  return textOverflows(page, box) ? autoFitBox(page, box, { max: Math.floor(box.size) }) : box.size
 }
 
 function textLayerLocked(page) {
@@ -2256,46 +2263,67 @@ function pageForScript(reference, current) {
 }
 
 byId("apply-script").onclick = async () => {
+  if (projectBusy()) return
   const current = selectedPage()
   const groups = groupDialogue(byId("script-text").value)
-  if (projectBusy()) return
   if (!current || !groups.length) return status(msg("status.script.needInput"), true)
   commitLiveFormCheckpoint()
+  const replaceOption = byId("script-replace-existing")
+  const replaceExisting = replaceOption.checked
+  replaceOption.checked = false
   const targets = groups.map(({ reference, lines }) => ({ page: pageForScript(reference, current), lines }))
-  const captured = new Map(targets.filter(({ page }) => page).map(({ page }) => [page, page.image]))
+  const captured = new Map()
+  for (const { page, lines } of targets) {
+    if (!page || textLayerLocked(page)) continue
+    let entry = captured.get(page)
+    if (!entry) {
+      entry = { image: page.image, reusable: reusableScriptBoxes(page.boxes, replaceExisting), count: 0 }
+      captured.set(page, entry)
+    }
+    entry.count += lines.length
+  }
   const projectId = state.projectId
   const direction = byId("direction").value
   state.processingNative = true
   renderPages()
   status(msg("status.script.scanning"))
   try {
-    const detected = new Map()
-    for (const [page, image] of captured) {
-      if (page.boxes.length >= localLetteringLimit || textLayerLocked(page)) continue
-      detected.set(page, await detectImageBubbles(image, { direction }).catch(() => []))
+    const placements = new Map()
+    for (const [page, { image, reusable, count }] of captured) {
+      const detected = count > reusable.length && page.boxes.length < localLetteringLimit
+        ? await detectLetteringBubbles(image, direction).catch(() => []) : []
+      placements.set(page, { next: 0, slots: importedScriptSlots(page.boxes, reusable, detected, count, direction) })
     }
-    if (state.projectId !== projectId || [...captured].some(([page, image]) => page.image !== image || !state.pages.includes(page))) return
+    if (state.projectId !== projectId || [...captured].some(([page, { image }]) => page.image !== image || !state.pages.includes(page) || textLayerLocked(page))) return
 
     const staged = new Map()
     const unplaced = []
-    let placed = 0
+    const updates = []
+    let created = 0
     for (const { page, lines } of targets) {
-      const bubbles = detected.get(page)
-      if (!bubbles || textLayerLocked(page)) {
+      const placement = placements.get(page)
+      if (!placement) {
         for (const line of lines) unplaced.push(line)
         continue
       }
       const added = staged.get(page) ?? []
-      const slots = scriptLetteringSlots([...page.boxes, ...added], bubbles, lines.length, direction)
-      for (const [index, rectangle] of slots.entries()) added.push(makeLetteredBox(page, rectangle, lines[index], bubbles.length > 0))
+      for (const text of lines) {
+        const slot = placement.slots[placement.next++]
+        if (!slot) unplaced.push(text)
+        else if (slot.box) updates.push({ box: slot.box, text, size: importedFontSize(page, { ...slot.box, text }) })
+        else {
+          const { x, y, w, h } = slot
+          added.push(makeLetteredBox(page, { x, y, w, h }, text, slot.balloon))
+          created++
+        }
+      }
       if (added.length) staged.set(page, added)
-      placed += slots.length
-      for (let index = slots.length; index < lines.length; index++) unplaced.push(lines[index])
     }
     checkpoint(undefined, { label: `Dàn kịch bản (${groups.length} nhóm thoại)`, kind: "script" })
     for (const [page, boxes] of staged) page.boxes.push(...boxes)
+    for (const { box, text, size } of updates) Object.assign(box, { text, size })
     state.queue = state.queue.concat(unplaced)
-    status(msg("status.script.placed", { placed, unplaced: unplaced.length }))
+    status(msg("status.script.importTypeset", { reused: updates.length, created, unplaced: unplaced.length }))
     notifyOverflowIfAny(current, "sau khi dàn kịch bản")
   } catch (error) {
     status(msg("status.script.layoutFailed", { error: error.message }), true)
@@ -2653,6 +2681,7 @@ refreshLocaleViews = () => {
   dialogs?.renderFindResults()
   chat?.refreshWelcome?.()
   settingsModels?.render()
+  localAgentSettings?.render()
   settingsView?.applyFilter()
 }
 const notify = (options) => notifications.notify(options)
@@ -2873,7 +2902,8 @@ settingsModels = setupSettingsModels({
 
 // Settings view shell: category tabs, live filter and the About version line. The controls inside
 // stay owned by their own controllers (locale, theme, credentials, model catalogue).
-settingsView = setupSettings({ byId })
+localAgentSettings = setupLocalAgentSettings({ byId, t })
+settingsView = setupSettings({ byId, onViewChange: localAgentSettings.refreshIfVisible })
 const personalization = setupPersonalization({ byId, t })
 
 // The bulk bar's five actions reuse the single-page/chapter paths: translation goes through the
