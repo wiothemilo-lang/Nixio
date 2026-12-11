@@ -8,7 +8,9 @@ import { filenameStem, groupDialogue, isImageFile, readDialogueFile, saveFile } 
 import { readPsdPageAsync } from "./image-processing.js"
 import { isPsdFile, psdHeader } from "./psd-import.js"
 import { setupLibrary } from "./library.js"
-import { matchDialogue, overlapScore, toCoordinates, toRectangle } from "./placement.js"
+import { localLetteringLimit, matchDialogue, openBubbleSlots, scriptLetteringSlots, toCoordinates, toRectangle } from "./placement.js"
+import { releaseRedraw } from "./redraw.js"
+import { releaseRetouchLayers } from "./retouch.js"
 import { cleanupFeatherLimit, projectPageLimit as pageLimit, projectSettingIds, projectStyle } from "./project.js"
 import {
   exportProfilePresets,
@@ -59,7 +61,7 @@ import { cleanRawPageImage, cleanRawPixels, cleanupStrengthPercent, despeckleRad
 import { createNotificationCenter } from "./notifications.js"
 import { setupUpdates } from "./controllers/updates.js"
 
-import { defaultLayers } from "./layers.js"
+import { defaultLayers, layerLocked, pageLayers } from "./layers.js"
 import { setupTasks } from "./controllers/tasks.js"
 import { setupProjects } from "./controllers/project.js"
 import { setupTranslation } from "./controllers/translation.js"
@@ -84,7 +86,7 @@ import { setupSettings } from "./controllers/settings.js"
 import { buildNixioCommands, nixioCommandContext } from "./nixio-commands.js"
 
 const history = new EditHistory()
-const ownedUrls = new Set()
+const ownedUrls = new Map()
 // One translation memory per editing session: opening or creating a project replaces it, and the
 // project manifest is where its pairs are saved.
 const translationMemory = createTranslationMemoryStore()
@@ -258,11 +260,15 @@ function commitLiveFormCheckpoint() {
 
 function releaseUnusedImages() {
   const snapshots = [state, ...history.snapshots()]
-  const used = new Set(snapshots.flatMap(({ pages }) => pages.flatMap(({ url, originalUrl }) => [url, originalUrl].filter(Boolean))))
-  for (const url of ownedUrls) {
-    if (used.has(url)) continue
-    URL.revokeObjectURL(url)
-    ownedUrls.delete(url)
+  const used = new Set()
+  for (const { pages } of snapshots) {
+    for (const { url, originalUrl } of pages) {
+      if (url) used.add(url)
+      if (originalUrl) used.add(originalUrl)
+    }
+  }
+  for (const url of ownedUrls.keys()) {
+    if (!used.has(url)) releasePageImage({ url })
   }
 }
 
@@ -1099,13 +1105,18 @@ function paintPreview(page) {
   // Compare mode hides every layer; otherwise the layer stack decides what shows and in what order.
   const showLayers = !state.compareOriginal
   const pending = drawPage(pageCanvas, page, { showCleanup: showLayers, showText: showLayers })
-  if (!pending || previewRedraw === pending) return
+  if (!pending) {
+    previewRedraw = null
+    return
+  }
+  if (previewRedraw === pending) return
   previewRedraw = pending
-  pending.then(() => {
+  const complete = () => {
     if (previewRedraw !== pending) return
     previewRedraw = null
     if (selectedPage() === page) paintPreview(page)
-  })
+  }
+  pending.then(complete, complete)
 }
 
 function syncSplitCompare(page) {
@@ -1198,6 +1209,8 @@ function renderCanvas() {
   stage.classList.toggle("bubble", tool === "bubble")
   stage.classList.toggle("cleaning", tool !== "text" && tool !== "pan" && tool !== "eyedropper" && tool !== "bubble")
   if (!page) {
+    previewRedraw = null
+    releaseRetouchLayers()
     overlays.replaceChildren()
     pageCanvas.width = 1
     pageCanvas.height = 1
@@ -1763,6 +1776,7 @@ byId("webtoon-slice-run")?.addEventListener("click", async () => {
 byId("detect-bubbles")?.addEventListener("click", async () => {
   const page = selectedPage()
   if (!page || projectBusy()) return
+  if (textLayerLocked(page)) return status(msg("status.lettering.locked"), true)
   const direction = byId("direction").value
   const image = page.image
   const projectId = state.projectId
@@ -1770,39 +1784,33 @@ byId("detect-bubbles")?.addEventListener("click", async () => {
   renderPages()
   try {
     const detected = await detectImageBubbles(image, { direction })
-    if (selectedPage() !== page || page.image !== image || state.projectId !== projectId) return
+    if (selectedPage() !== page || page.image !== image || state.projectId !== projectId || textLayerLocked(page)) return
     if (!detected.length) {
       return status(msg("status.bubble.none"), true)
     }
-    const fresh = detected.filter((cand) => {
-      const coords = toCoordinates(cand)
-      return !page.boxes.some((box) => overlapScore(coords, toCoordinates(box)) > 0.4)
-    })
-    const capacity = Math.max(0, 24 - page.boxes.length)
-    const chosen = fresh.slice(0, capacity)
+    const chosen = openBubbleSlots(page.boxes, detected)
     if (!chosen.length) {
       return status(msg("status.bubble.alreadyFramed"))
     }
     commitLiveFormCheckpoint()
     checkpoint(undefined, { label: `Quét bong bóng trang ${page.name} (${chosen.length} khung)`, kind: "ocr" })
-    let lastBox = null
-    for (let i = 0; i < chosen.length; i++) {
-      const queuedText = page.unplaced.length
-        ? page.unplaced.shift().text
-        : state.queue.length
-          ? state.queue.shift()
-          : `Thoại ${page.boxes.length + 1}`
-      const box = makeBox(page, chosen[i], queuedText, state.defaultFont)
-      box.fill = false
-      box.bubbleFit = true
+    const regions = chosen.map(rectangle => ({ box: toCoordinates(rectangle), rectangle }))
+    const anchored = matchDialogue(page.unplaced, regions).placed
+    const byRectangle = new Map(anchored.map(({ line, region }) => [region.rectangle, line]))
+    const loose = page.unplaced.filter(line => !line.box)
+    const consumed = new Set()
+    for (const rectangle of chosen) {
+      const line = byRectangle.get(rectangle) ?? loose.shift()
+      const text = line?.text ?? state.queue.shift() ?? `Thoại ${page.boxes.length + 1}`
+      const box = makeLetteredBox(page, rectangle, text, true)
+      if (line?.box) box.originalBox = toRectangle(line.box)
+      if (line) consumed.add(line)
       page.boxes.push(box)
-      lastBox = box
     }
-    if (lastBox) {
-      state.boxId = lastBox.id
-      state.selectedBoxIds.clear()
-      state.selectedBoxIds.add(lastBox.id)
-    }
+    page.unplaced = page.unplaced.filter(line => !consumed.has(line))
+    state.boxId = page.boxes.at(-1).id
+    state.selectedBoxIds.clear()
+    state.selectedBoxIds.add(state.boxId)
     render()
     status(msg("status.bubble.created", { count: chosen.length }))
   } catch { status(msg("status.bubble.failed"), true) }
@@ -2023,16 +2031,15 @@ function render() {
 
 async function openImage(file) {
   const url = URL.createObjectURL(file)
-  ownedUrls.add(url)
   const image = new Image()
+  ownedUrls.set(url, image)
   image.src = url
   try {
     await image.decode()
     if (image.naturalWidth * image.naturalHeight > 28000000) throw new Error("Ảnh vượt giới hạn kích thước.")
     return { id: crypto.randomUUID(), name: file.name, file, image, url, boxes: [], unplaced: [], retouchStrokes: [], layers: defaultLayers() }
   } catch (error) {
-    URL.revokeObjectURL(url)
-    ownedUrls.delete(url)
+    releasePageImage({ url })
     throw error
   }
 }
@@ -2114,6 +2121,11 @@ async function canvasPageFile(canvas, name) {
 }
 
 function releasePageImage({ url }) {
+  const image = ownedUrls.get(url)
+  if (image) {
+    releaseRedraw(image)
+    releaseRetouchLayers(image)
+  }
   URL.revokeObjectURL(url)
   ownedUrls.delete(url)
 }
@@ -2225,19 +2237,16 @@ byId("script-file").onchange = async (event) => {
   }
 }
 
-function distribute(page, lines, direction) {
-  const columns = lines.length > 4 ? 2 : 1
-  const rows = Math.ceil(lines.length / columns)
-  const width = columns === 1 ? .48 : .4
-  const height = Math.min(.16, .79 / rows)
-  return lines.map((line, index) => {
-    const column = index % columns
-    const x = columns === 1 ? .26 : direction === "rtl" ? .55 - column * .49 : .06 + column * .49
-    const y = .07 + Math.floor(index / columns) * (.86 / rows)
-    const box = makeBox(page, { x, y, w: width, h: height }, line, state.defaultFont)
-    box.size = clamp(Math.round(Math.min(box.size, height * page.image.naturalHeight * .44)), 8, 400)
-    return box
-  })
+function makeLetteredBox(page, rectangle, text, bubble) {
+  const box = makeBox(page, rectangle, text, state.defaultFont)
+  box.fill = !bubble
+  box.bubbleFit = bubble
+  if (textOverflows(page, box)) box.size = Math.min(box.size, autoFitBox(page, box))
+  return box
+}
+
+function textLayerLocked(page) {
+  return layerLocked(pageLayers(page).find(layer => layer.kind === "text"))
 }
 
 function pageForScript(reference, current) {
@@ -2246,31 +2255,54 @@ function pageForScript(reference, current) {
   return state.pages.find((page) => page.name.toLowerCase() === reference)
 }
 
-byId("apply-script").onclick = () => {
+byId("apply-script").onclick = async () => {
   const current = selectedPage()
   const groups = groupDialogue(byId("script-text").value)
   if (projectBusy()) return
   if (!current || !groups.length) return status(msg("status.script.needInput"), true)
   commitLiveFormCheckpoint()
-  checkpoint(undefined, { label: `Dàn kịch bản (${groups.length} nhóm thoại)`, kind: "script" })
-  const unplaced = []
-  let placed = 0
-  for (const { reference, lines } of groups) {
-    const page = pageForScript(reference, current)
-    if (!page) {
-      unplaced.push(...lines)
-      continue
+  const targets = groups.map(({ reference, lines }) => ({ page: pageForScript(reference, current), lines }))
+  const captured = new Map(targets.filter(({ page }) => page).map(({ page }) => [page, page.image]))
+  const projectId = state.projectId
+  const direction = byId("direction").value
+  state.processingNative = true
+  renderPages()
+  status(msg("status.script.scanning"))
+  try {
+    const detected = new Map()
+    for (const [page, image] of captured) {
+      if (page.boxes.length >= localLetteringLimit || textLayerLocked(page)) continue
+      detected.set(page, await detectImageBubbles(image, { direction }).catch(() => []))
     }
-    const available = Math.max(0, 24 - page.boxes.length)
-    const chosen = lines.slice(0, available)
-    page.boxes.push(...distribute(page, chosen, byId("direction").value))
-    placed += chosen.length
-    unplaced.push(...lines.slice(available))
+    if (state.projectId !== projectId || [...captured].some(([page, image]) => page.image !== image || !state.pages.includes(page))) return
+
+    const staged = new Map()
+    const unplaced = []
+    let placed = 0
+    for (const { page, lines } of targets) {
+      const bubbles = detected.get(page)
+      if (!bubbles || textLayerLocked(page)) {
+        for (const line of lines) unplaced.push(line)
+        continue
+      }
+      const added = staged.get(page) ?? []
+      const slots = scriptLetteringSlots([...page.boxes, ...added], bubbles, lines.length, direction)
+      for (const [index, rectangle] of slots.entries()) added.push(makeLetteredBox(page, rectangle, lines[index], bubbles.length > 0))
+      if (added.length) staged.set(page, added)
+      placed += slots.length
+      for (let index = slots.length; index < lines.length; index++) unplaced.push(lines[index])
+    }
+    checkpoint(undefined, { label: `Dàn kịch bản (${groups.length} nhóm thoại)`, kind: "script" })
+    for (const [page, boxes] of staged) page.boxes.push(...boxes)
+    state.queue = state.queue.concat(unplaced)
+    status(msg("status.script.placed", { placed, unplaced: unplaced.length }))
+    notifyOverflowIfAny(current, "sau khi dàn kịch bản")
+  } catch (error) {
+    status(msg("status.script.layoutFailed", { error: error.message }), true)
+  } finally {
+    state.processingNative = false
+    render()
   }
-  state.queue.push(...unplaced)
-  render()
-  status(msg("status.script.placed", { placed: placed, unplaced: unplaced.length }))
-  notifyOverflowIfAny(current, "sau khi dàn kịch bản")
 }
 
 function addBox(rectangle, line, record = true) {

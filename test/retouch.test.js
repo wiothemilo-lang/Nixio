@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { paintRetouchStrokes, samplePixelColor, validateRetouchStroke } from "../src/retouch.js"
+import { paintRetouchStrokes, releaseRetouchLayers, samplePixelColor, validateRetouchStroke } from "../src/retouch.js"
 
 test("validateRetouchStroke validates paint and clone strokes and rejects malformed inputs", () => {
   assert.deepEqual(
@@ -150,4 +150,30 @@ test("an inpainted patch is written opaquely so no rim of the old letters surviv
   const edge = maskAlpha.findIndex((alpha) => alpha === 8)
   assert.ok(edge >= 0)
   assert.equal(written[edge * 4 + 3], 255)
+})
+
+test("retouch evicts bitmaps under a shared pixel budget and releases the prior page", (t) => {
+  const created = []
+  const originalDocument = globalThis.document
+  globalThis.document = { createElement: () => {
+    const canvas = { getContext: () => ({ save() {}, restore() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {} }) }
+    created.push(canvas)
+    return canvas
+  } }
+  t.after(() => {
+    releaseRetouchLayers()
+    globalThis.document = originalDocument
+  })
+  const width = 1500, height = 4000
+  const canvas = { width, height, getContext: () => ({ drawImage() {}, save() {}, restore() {} }) }
+  const page = { image: { naturalWidth: width, naturalHeight: height }, retouchStrokes: [
+    { mode: "paint", size: .02, color: "#fff", points: [{ x: .3, y: .3 }] },
+  ] }
+  for (const key of ["one", "two", "three"]) paintRetouchStrokes(canvas, page, { key })
+  assert.deepEqual(created.map(surface => surface.width * surface.height), [0, 6_000_000, 6_000_000])
+  paintRetouchStrokes(canvas, page, { key: "two", opacity: .5 })
+  assert.equal(created.length, 3, "changing opacity never re-rasterizes the same strokes")
+  const next = { ...page, image: { ...page.image } }
+  paintRetouchStrokes(canvas, next)
+  assert.deepEqual(created.map(surface => surface.width * surface.height), [0, 0, 0, 6_000_000])
 })

@@ -2,7 +2,7 @@ import { psdFontName } from "./fonts.js"
 import { compositedLayers, hasVisibleLayer, layersNativeFriendly, strokeVisible } from "./layers.js"
 import { nativeCapabilities, runNativeTask } from "./native.js"
 import { paintRedraw, redrawLayout } from "./redraw.js"
-import { ensureNativeRetouch, paintRetouchStrokes, waitForNativeRetouch } from "./retouch.js"
+import { ensureNativeRetouch, paintRetouchStrokes, releaseRetouchLayers, waitForNativeRetouch } from "./retouch.js"
 import { fitBoxFontSize } from "./tools.js"
 import { textGraphemes, textMeasurer, wrapText, wrapVertical } from "./text-layout.js"
 import {
@@ -378,13 +378,21 @@ function paintCleanupLayer(canvas, patches, opacity) {
     paintRedraw(canvas, patches)
     return true
   }
-  const layer = makeCanvas(canvas.width, canvas.height)
-  paintRedraw(layer, patches)
+  let left = canvas.width, top = canvas.height, right = 0, bottom = 0
+  for (const { patch, left: x, top: y } of patches) {
+    left = Math.min(left, x)
+    top = Math.min(top, y)
+    right = Math.max(right, x + patch.width)
+    bottom = Math.max(bottom, y + patch.height)
+  }
+  const layer = makeCanvas(right - left, bottom - top)
+  paintRedraw(layer, patches, { left, top })
   const context = canvas.getContext("2d")
   context.save()
   context.globalAlpha = opacity
-  context.drawImage(layer, 0, 0)
+  context.drawImage(layer, left, top)
   context.restore()
+  layer.width = layer.height = 0
   return true
 }
 
@@ -422,7 +430,7 @@ function visibleRetouchStrokes(page) {
 
 // Paints the stack bottom to top. `showCleanup` and `showText` stay as the master switches compare
 // mode uses; per-layer visibility and opacity are applied on top of them.
-function paintPage(canvas, page, patches, { showCleanup = true, showText = true } = {}) {
+function paintPage(canvas, page, patches, { showCleanup = true, showText = true, layers = compositedLayers(page) } = {}) {
   const width = page.image.naturalWidth
   const height = page.image.naturalHeight
   if (canvas.width !== width || canvas.height !== height) {
@@ -432,7 +440,7 @@ function paintPage(canvas, page, patches, { showCleanup = true, showText = true 
   const context = canvas.getContext("2d")
   context.clearRect(0, 0, width, height)
   context.drawImage(scanSourceImage(page, { showCleanup }), 0, 0)
-  for (const { layer, opacity, strokes } of compositedLayers(page)) {
+  for (const { layer, opacity, strokes } of layers) {
     if (layer.kind === "cleanup") {
       if (showCleanup) paintCleanupLayer(canvas, patches, opacity)
     } else if (layer.kind === "retouch") {
@@ -444,15 +452,16 @@ function paintPage(canvas, page, patches, { showCleanup = true, showText = true 
 }
 
 export function drawPage(canvas, page, options) {
-  if (options?.showCleanup === false) {
-    paintPage(canvas, page, [], options)
-    return null
-  }
-  const redraw = redrawLayout(page)
-  const native = ensureNativeRetouch(page)
-  paintPage(canvas, page, redraw.patches, options)
+  const layers = compositedLayers(page)
+  const showCleanup = options?.showCleanup !== false
+  const cleanup = showCleanup && layers.some(({ layer, opacity }) => layer.kind === "cleanup" && opacity > 0)
+  const strokes = showCleanup ? layers.flatMap(({ opacity, strokes }) => opacity > 0 ? strokes : []) : []
+  if (!strokes.length) releaseRetouchLayers()
+  const redraw = cleanup ? redrawLayout(page) : null
+  const native = strokes.length ? ensureNativeRetouch(page, strokes) : null
+  paintPage(canvas, page, redraw?.patches ?? [], { ...options, layers })
   // Callers repaint once this settles, which is when a missing native retouch patch arrives.
-  return native ? Promise.all([redraw.pending, native]) : redraw.pending
+  return native && redraw?.pending ? Promise.all([redraw.pending, native]) : native ?? redraw?.pending ?? null
 }
 
 function hexToRgb(hex) {

@@ -19,6 +19,7 @@ export async function detectImageBubbles(image, options = {}, {
   const context = canvas.getContext("2d", { willReadFrequently: true })
   context.drawImage(image, 0, 0, width, height)
   const pixels = context.getImageData(0, 0, width, height).data
+  canvas.width = canvas.height = 0
   const tolerance = options.mode === "single"
     ? (preferences.bubbleClickTolerance ?? personalPreferenceDefaults.bubbleClickTolerance)
     : (preferences.bubbleTolerance ?? personalPreferenceDefaults.bubbleTolerance)
