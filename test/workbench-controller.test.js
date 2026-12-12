@@ -700,3 +700,30 @@ test("unplaced issues use the script queue; other issues return to the canvas", 
   assert.equal(calls.revealed.at(-1).text, "Overflowing frame")
   assert.equal(doc.activeElement, byId("stage"))
 })
+
+test("problems panel renders a reload action for missing fonts while keeping row click jumping to the box", () => {
+  const reloaded = []
+  const { workbench, byId, calls, doc } = setup({ deps: {
+    reloadFont: (family) => reloaded.push(family),
+    collectProblems: () => ({ pageIssues: [
+      { kind: "font-missing", severity: "warning", family: "Chapter Hand", reloadable: true, text: 'Missing "Chapter Hand" · 2 pages, 3 boxes' },
+      { kind: "font-loading", severity: "info", family: "Baloo 2", reloadable: false, text: 'Loading "Baloo 2"' },
+    ], findings: [] }),
+  } })
+  workbench.revealBottom("problems")
+  const [missingRow, loadingRow] = byId("problems-list").children
+  assert.equal(missingRow.className, "problem-item-with-action")
+  assert.equal(missingRow.children.length, 2)
+  assert.equal(missingRow.children[0].dataset.severity, "warning")
+  assert.equal(missingRow.children[1].dataset.fontReload, "Chapter Hand")
+
+  missingRow.children[0].click()
+  assert.equal(calls.revealed.at(-1).family, "Chapter Hand")
+  assert.equal(doc.activeElement, byId("stage"))
+
+  missingRow.children[1].click()
+  assert.deepEqual(reloaded, ["Chapter Hand"])
+
+  assert.equal(loadingRow.children.length, 1)
+  assert.equal(loadingRow.children[0].dataset.severity, "info")
+})

@@ -1486,3 +1486,134 @@ test("a box translation books its usage per page, and a spent budget refuses the
     globalThis.FileReader = originalFileReader
   }
 })
+
+test("export preflight audits fonts only on selected pages, offers fix-or-continue, and explains PSD text-layer font requirements", async () => {
+  const { resetFontTrackingForTests, registerFontName, ensureBundledFonts } = await import("../src/fonts.js")
+  resetFontTrackingForTests()
+  registerFontName("Chapter Hand")
+  const { byId } = createById()
+  const box = (id, font, text = "Xin chào") => ({
+    id, text, x: .1, y: .1, w: .6, h: .25,
+    size: 20, font, color: "#171717", align: "center", rotation: 0, fill: true,
+  })
+  const pageWithMissing = {
+    id: "p1", name: "01.png",
+    image: { naturalWidth: 800, naturalHeight: 1200 },
+    boxes: [box("b1", "Chapter Hand"), box("b2", "Chapter Hand")],
+    unplaced: [],
+  }
+  const pageClean = {
+    id: "p2", name: "02.png",
+    image: { naturalWidth: 800, naturalHeight: 1200 },
+    boxes: [box("b3", "Arial")],
+    unplaced: [],
+  }
+  const state = { pages: [pageWithMissing, pageClean], queue: [], exporting: false, openingProject: false }
+  const pngButton = fakeElement("button")
+  pngButton.dataset.export = "png"
+  const psdButton = fakeElement("button")
+  psdButton.dataset.export = "psd"
+  const prevQuerySelectorAll = globalThis.document.querySelectorAll
+  globalThis.document.querySelectorAll = (selector) => (selector === "[data-export]" ? [pngButton, psdButton] : [])
+  let activePage = pageWithMissing
+  const fixCalls = []
+  const reloadCalls = []
+  const { setupExports } = await controllers("export")
+  try {
+    const api = setupExports({
+      ...baseArguments(byId, state),
+      selectedPage: () => activePage,
+      reloadFont: (family) => reloadCalls.push(family),
+      onFixFonts: () => fixCalls.push("fix"),
+      qaReview: createQaReviewStore(),
+    })
+
+    // Problems panel groups the missing font across boxes and links to the first affected box.
+    const problems = api.collectProblems()
+    const fontIssue = problems.pageIssues.find((issue) => issue.family === "Chapter Hand")
+    assert.ok(fontIssue)
+    assert.equal(fontIssue.kind, "font-missing")
+    assert.equal(fontIssue.pageCount, 1)
+    assert.equal(fontIssue.boxCount, 2)
+    assert.equal(fontIssue.page, pageWithMissing)
+    assert.equal(fontIssue.box, pageWithMissing.boxes[0])
+    assert.equal(fontIssue.reloadable, true)
+    assert.equal(api.openIssues(pageWithMissing), 1)
+    assert.equal(api.openIssues(pageClean), 0)
+
+    // Single-page PSD export on the missing-font page opens preflight with two clear choices and PSD note.
+    psdButton.onclick()
+    assert.equal(byId("preflight-dialog").open, true)
+    assert.equal(byId("close-preflight").textContent, "Quay lại xử lý font")
+    assert.equal(byId("continue-export").textContent, "Tiếp tục xuất")
+    assert.equal(byId("preflight-font-note").hidden, false)
+    assert.match(byId("preflight-font-note").textContent, /PSD có lớp chữ chỉnh sửa được/)
+    assert.match(byId("preflight-font-note").textContent, /Chapter Hand/)
+
+    // Clicking the inline reload button inside preflight delegates to reloadFont(family).
+    const reloadBtn = byId("preflight-issues").children[0].children[1]
+    assert.equal(reloadBtn.dataset.fontReload, "Chapter Hand")
+    reloadBtn.onclick()
+    assert.deepEqual(reloadCalls, ["Chapter Hand"])
+
+    // Choosing "Quay lại xử lý font" closes preflight without exporting and routes to the Problems panel.
+    byId("close-preflight").onclick()
+    assert.equal(byId("preflight-dialog").open, false)
+    assert.deepEqual(fixCalls, ["fix"])
+
+    // Single-page PNG export on the page WITHOUT the missing font does NOT open preflight for missing fonts.
+    activePage = pageClean
+    pngButton.onclick()
+    assert.equal(byId("preflight-dialog").open, false, "unaffected page skips missing-font preflight")
+
+    // ZIP dialog shows the PSD font hint only when PSD with text layers is selected.
+    api.openZipExport([pageClean])
+    byId("zip-format").value = "psd"
+    byId("zip-format").dispatch("change")
+    assert.equal(byId("zip-psd-font-note").hidden, false)
+    byId("zip-format").value = "png"
+    byId("zip-format").dispatch("change")
+    assert.equal(byId("zip-psd-font-note").hidden, true)
+
+    // Exporting ZIP of only the unaffected page skips missing-font warning, while exporting both opens preflight.
+    api.openZipExport([pageWithMissing, pageClean])
+    byId("zip-format").value = "psd"
+    byId("zip-dialog").returnValue = "export"
+    byId("zip-dialog").dispatch("close")
+    assert.equal(byId("preflight-dialog").open, true)
+    assert.equal(byId("preflight-font-note").hidden, false)
+    assert.equal(byId("close-preflight").textContent, "Quay lại xử lý font")
+    assert.equal(byId("continue-export").textContent, "Tiếp tục xuất")
+    byId("close-preflight").onclick()
+
+    // While startup bundled fonts are still loading, export waits before concluding.
+    let releaseBundled
+    const gate = new Promise((resolve) => { releaseBundled = resolve })
+    const prevFonts = globalThis.document.fonts
+    globalThis.document.fonts = {
+      load: async (face) => {
+        await gate
+        return [{ family: face, status: "loaded" }]
+      },
+    }
+    const bundledPage = {
+      id: "p3", name: "03.png",
+      image: { naturalWidth: 800, naturalHeight: 1200 },
+      boxes: [box("b4", "Baloo 2")],
+      unplaced: [],
+    }
+    state.pages = [bundledPage]
+    activePage = bundledPage
+    const startup = ensureBundledFonts()
+    const exportWait = pngButton.onclick()
+    assert.equal(byId("preflight-dialog").open, false, "preflight waits for startup font load")
+    releaseBundled()
+    await startup
+    await exportWait
+    assert.equal(byId("preflight-dialog").open, false, "bundled font loaded cleanly so no warning is shown")
+    globalThis.document.fonts = prevFonts
+  } finally {
+    globalThis.document.querySelectorAll = prevQuerySelectorAll
+    resetFontTrackingForTests()
+  }
+})

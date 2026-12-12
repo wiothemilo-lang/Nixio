@@ -251,6 +251,7 @@ export function setupProjects({
         loaded.push(page)
       }
       for (const preset of project.presets) registerFontName?.(preset.style.font)
+      if (project.defaultFont) registerFontName?.(project.defaultFont)
       renderFontOptions?.()
       const hasContent =
         state.pages.length ||
@@ -311,7 +312,7 @@ export function setupProjects({
       // catalogue wins over the file name; autosave would otherwise rename the project to a UUID.
       projectName = file.projectTitle || filenameStem(file.name)
       selectPage(loaded[project.currentPage])
-      onProjectSwitch?.()
+      onProjectSwitch?.({ reason: "open" })
       status(`Đã mở dự án với ${loaded.length} trang.`)
       return true
     } catch (error) {
@@ -535,7 +536,7 @@ export function setupProjects({
     }
     state.templateId = template.id ?? null
     ;(render ?? renderPages)?.()
-    onProjectSwitch?.()
+    onProjectSwitch?.({ reason: "template" })
     status(`Đã áp dụng mẫu dự án "${template.name}".`)
     return true
   }
@@ -574,7 +575,7 @@ export function setupProjects({
     selectPage()
     releaseUnusedImages()
     refreshDirty()
-    onProjectSwitch?.()
+    onProjectSwitch?.({ reason: "new" })
     if (template) applyTemplate(template)
   }
   byId("new-project").onclick = () => startNewProject()

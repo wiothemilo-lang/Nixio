@@ -3153,6 +3153,24 @@ details.tree-node[open] > summary .icon:first-child {
   padding: 0;
 }
 
+.problem-item-with-action {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.problem-item-with-action .problem-row {
+  flex: 1;
+  min-width: 0;
+}
+
+.problem-action {
+  flex-shrink: 0;
+  height: var(--control-h-sm);
+  padding: 0 var(--space-2);
+  font-size: var(--fs-xs);
+}
+
 .problem-row {
   display: flex;
   align-items: center;
@@ -4732,6 +4750,32 @@ dialog .form-actions:last-child {
 /* Preflight & QA Findings */
 #preflight-dialog {
   width: min(640px, calc(100vw - 24px));
+}
+
+.preflight-note {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--info);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+}
+
+.preflight-font-issue {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.preflight-font-issue > button:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.preflight-font-issue .problem-action {
+  white-space: nowrap;
 }
 
 #qa-filters {

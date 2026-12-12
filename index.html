@@ -394,6 +394,7 @@
                 </label>
                 <label for="font-file" class="button font-upload" title=".ttf, .otf, .woff, .woff2" data-i18n="ide.properties.fontUpload">+ Phông</label>
                 <input id="font-file" type="file" accept=".ttf,.otf,.woff,.woff2" class="sr-only">
+                <input id="font-reload-file" type="file" accept=".ttf,.otf,.woff,.woff2" hidden>
               </div>
               <div class="box-type-row">
                 <label class="field" for="box-size"><span data-i18n="ide.properties.size">Cỡ chữ (px)</span><input id="box-size" type="number" min="8" max="400" required></label>
@@ -915,6 +916,7 @@
   <dialog id="preflight-dialog">
     <h2 data-i18n="preflight.title">Rà trước khi xuất</h2>
     <p id="preflight-summary" class="muted"></p>
+    <p id="preflight-font-note" class="preflight-note" hidden></p>
     <div id="qa-filters">
       <label class="field" for="qa-filter-state">Trạng thái<select id="qa-filter-state"></select></label>
       <label class="field" for="qa-filter-severity">Mức độ<select id="qa-filter-severity"></select></label>
@@ -1020,6 +1022,7 @@
       <label class="field" for="zip-format">Định dạng
         <select id="zip-format"><option value="profile">ZIP ảnh theo hồ sơ (chia mảnh)</option><option value="png">ZIP ảnh PNG</option><option value="psd">ZIP PSD có lớp chữ</option><option value="raster">ZIP PSD lớp ảnh</option></select>
       </label>
+      <p id="zip-psd-font-note" class="preflight-note" hidden data-i18n="export.psdFontHint">PSD có lớp chữ chỉnh sửa được cần máy mở PSD có sẵn các font đã dùng để giữ nguyên cách dàn chữ.</p>
       <p class="muted">Gói ảnh chia mảnh kèm <code>manifest.json</code> ghi thứ tự từng mảnh.</p>
       <label class="field" for="zip-name">Tên tệp ZIP (không bắt buộc)
         <input id="zip-name" type="text" placeholder="nixio" autocomplete="off" spellcheck="false">

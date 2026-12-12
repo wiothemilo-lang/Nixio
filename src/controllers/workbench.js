@@ -92,6 +92,7 @@ export function setupWorkbench({
   setHistoryOpen = () => {},
   collectProblems = () => ({ pageIssues: [], findings: [] }),
   revealProblem = () => {},
+  reloadFont = null,
   openAgent = () => byId("open-chat")?.click(),
   importFiles = null,
   openSettings = null,
@@ -300,7 +301,7 @@ export function setupWorkbench({
     renderProblems()
   }
 
-  function problemRow(severity, text, onClick) {
+  function problemRow(severity, text, onClick, action = null) {
     const li = doc.createElement("li")
     const button = doc.createElement("button")
     button.type = "button"
@@ -313,6 +314,17 @@ export function setupWorkbench({
     button.title = text
     button.onclick = () => onClick(button)
     li.append(button)
+    if (action) {
+      li.className = "problem-item-with-action"
+      const actionButton = doc.createElement("button")
+      actionButton.type = "button"
+      actionButton.className = "button problem-action"
+      if (action.fontFamily) actionButton.dataset.fontReload = action.fontFamily
+      actionButton.textContent = action.label
+      if (action.ariaLabel) actionButton.setAttribute("aria-label", action.ariaLabel)
+      actionButton.onclick = () => action.onClick()
+      li.append(actionButton)
+    }
     return li
   }
 
@@ -345,8 +357,17 @@ export function setupWorkbench({
     const counts = { error: 0, warning: 0, info: 0 }
     const rows = []
     for (const issue of problems.pageIssues) {
-      counts.warning++
-      rows.push(problemRow("warning", issue.text, (origin) => openProblem(issue, origin)))
+      const severity = ["error", "warning", "info"].includes(issue.severity) ? issue.severity : "warning"
+      counts[severity]++
+      const action = issue.reloadable && issue.family && reloadFont
+        ? {
+            label: t("fonts.action.reload"),
+            ariaLabel: t("fonts.action.reloadFor", { family: issue.family }),
+            fontFamily: issue.family,
+            onClick: () => reloadFont(issue.family),
+          }
+        : null
+      rows.push(problemRow(severity, issue.text, (origin) => openProblem(issue, origin), action))
     }
     for (const finding of problems.findings) {
       const severity = ["error", "warning", "info"].includes(finding.severity) ? finding.severity : "info"
@@ -1117,12 +1138,14 @@ export function setupWorkbench({
       syncProxies()
     },
     refreshUnplaced,
+    refreshProblems: runProblems,
     refreshLocale() {
       syncThemeControls()
       refreshUnplaced()
       tabsSignature = ""
       renderTabs()
-      renderProblems()
+      if (problems) runProblems()
+      else renderProblems()
       refreshStatusBar()
     },
     renderTabs,
