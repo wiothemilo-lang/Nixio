@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { readFileSync } from "node:fs"
 import { setupSettingsModels } from "../src/controllers/settings-models.js"
 import { modelConfigStorageKey, serializeModelConfig } from "../src/model-config.js"
 
@@ -28,13 +29,14 @@ function element(tag = "div") {
     remove() { node.removed = true },
     dispatchEvent(event) { events.push(event.type); return true },
     click() { },
+    focus() { events.push("focused") },
   }
   return node
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
 
-function setup({ storage = memoryStorage(), desktop = null, t = (key, params) => (params ? key + " " + JSON.stringify(params) : key) } = {}) {
+function setup({ saveModelKey, onChange, storage = memoryStorage(), desktop = null, t = (key, params) => (params ? key + " " + JSON.stringify(params) : key) } = {}) {
   const ids = new Map()
   for (const id of [
     "model-config-provider", "model-config-model", "model-config-model-list", "model-config-json",
@@ -42,6 +44,11 @@ function setup({ storage = memoryStorage(), desktop = null, t = (key, params) =>
     "llm-model-list", "gemini-model", "model-config-apply", "model-config-save", "model-config-export",
     "model-config-import", "model-config-reload", "model-config-reset", "model-config-file",
   ]) ids.set(id, element())
+  const markup = readFileSync(new URL("../index.html", import.meta.url), "utf8")
+  for (const [, id] of markup.matchAll(/id="(model-(?:form|config|catalogue)[^"]*)"/g)) {
+    if (!ids.has(id)) ids.set(id, element())
+  }
+  ids.get("model-form").hidden = true
   const byId = (id) => ids.get(id) ?? null
   byId("gemini-model").options = [
     Object.assign(element("option"), { value: "auto", textContent: "Tự động" }),
@@ -51,8 +58,13 @@ function setup({ storage = memoryStorage(), desktop = null, t = (key, params) =>
   byId("llm-base-url").value = "http://localhost:11434/v1"
   const doc = { createElement: (tag) => element(tag), activeElement: null }
   const applied = []
-  const controller = setupSettingsModels({ byId, t, doc, storage, desktop, onApply: () => applied.push(true) })
-  return { byId, controller, storage, applied, doc }
+  const choices = []
+  const controller = setupSettingsModels({
+    byId, t, doc, storage, desktop, saveModelKey, onChange,
+    onApply: choice => { applied.push(true); choices.push(choice) },
+  })
+  const submit = () => byId("model-form").onsubmit({ preventDefault() {} })
+  return { byId, controller, storage, applied, doc, choices, submit }
 }
 
 const configText = (extra = []) => JSON.stringify({
@@ -96,7 +108,7 @@ test("applying a provider writes the sidebar fields the translation controller a
   assert.equal(byId("translation-provider").value, "openai")
   assert.equal(byId("llm-base-url").value, "http://localhost:11434/v1")
   assert.equal(byId("llm-model").value, "llama3")
-  assert.equal(byId("model-config-status").textContent, "settings.model.notice.applied {\"provider\":\"Ollama (localhost)\",\"model\":\"llama3\"}")
+  assert.equal(byId("model-config-status").textContent, "modelForm.applied {\"provider\":\"Ollama (localhost)\",\"model\":\"llama3\"}")
   assert.deepEqual(applied, [true])
 })
 
@@ -245,4 +257,130 @@ test("OpenCode import selects the requested model and never saves rejected crede
   assert.equal(storage.getItem(modelConfigStorageKey), saved)
   assert.equal(json.value, saved)
   assert.match(byId("model-config-status").textContent, /^providers\.config\.error\.secret-in-config.*options\.apiKey/)
+})
+
+test("the form adds an alias, persists metadata without a key and applies only its API ID to Translation", async () => {
+  const keys = []
+  const { controller, byId, storage, submit, choices } = setup({
+    saveModelKey: async (provider, key) => {
+      assert.equal(byId("model-form-key").value, "")
+      keys.push([provider.type, provider.baseUrl, key])
+      return { ok: true }
+    },
+    onChange: () => {},
+  })
+  controller.openModelForm()
+  assert.equal(byId("model-catalogue").open, true)
+  assert.equal(byId("model-form").hidden, false)
+  assert.deepEqual(byId("model-form-url").events, ["focused"])
+  byId("model-form-url").value = "https://gateway.example/v1"
+  byId("model-form-url").onchange()
+  byId("model-form-provider-id").value = "gateway"
+  byId("model-form-label").value = "My Gateway"
+  byId("model-form-id").value = "local/name"
+  byId("model-form-apiId").value = "vendor/model-name"
+  byId("model-form-name").value = "My alias"
+  byId("model-form-toolCalling").value = "false"
+  byId("model-form-vision").value = "false"
+  byId("model-form-streaming").value = "true"
+  byId("model-form-context").value = "8000"
+  byId("model-form-output").value = "1500"
+  byId("model-form-key").value = "fixture-only"
+  byId("model-form-custom").checked = true
+  byId("model-form-low").checked = true
+  byId("model-form-high").checked = true
+  byId("model-form-high").onchange()
+  assert.deepEqual(byId("model-form-defaultVariant").options.map(item => item.value), ["", "low", "high"])
+  byId("model-form-defaultVariant").value = "low"
+  await submit()
+
+  assert.deepEqual(keys, [["openai", "https://gateway.example/v1", "fixture-only"]])
+  assert.equal(byId("model-form").hidden, true)
+  assert.equal(byId("translation-provider").value, "gemini")
+  const saved = storage.getItem(modelConfigStorageKey)
+  assert.doesNotMatch(saved, /fixture-only/)
+  assert.equal(byId("model-config-json").value, saved)
+  const entry = setup({ storage }).controller.readConfig().providers.at(-1)
+  assert.equal(entry.defaultModel, "local/name")
+  assert.deepEqual(entry.models, [{
+    id: "local/name", apiId: "vendor/model-name", name: "My alias",
+    toolCalling: false, vision: false, streaming: true, context: 8000, output: 1500,
+    variants: ["low", "high"], defaultVariant: "low",
+  }])
+  byId("model-config-apply").onclick()
+  assert.equal(byId("llm-model").value, "vendor/model-name")
+  assert.equal(choices.at(-1).providerId, "gateway")
+  controller.refresh()
+  assert.equal(byId("model-config-model").value, "local/name")
+  byId("model-config-edit").onclick()
+  assert.equal(byId("model-form-name").value, "My alias")
+  assert.equal(byId("model-form-defaultVariant").value, "low")
+  byId("model-form-label").value = "Renamed"
+  byId("model-form-id").value = "new/alias"
+  byId("model-form-low").checked = false
+  byId("model-form-high").checked = false
+  byId("model-form-low").onchange()
+  assert.equal(byId("model-form-defaultVariant").value, "")
+  await submit()
+  const edited = controller.readConfig().providers.at(-1)
+  assert.equal(edited.label, "Renamed")
+  assert.equal(edited.defaultModel, "new/alias")
+  assert.deepEqual(edited.models[0].variants, [])
+  assert.equal(edited.models[0].apiId, "vendor/model-name")
+  assert.equal(keys.length, 1)
+})
+
+test("adding to an existing provider preserves its other models and clears a draft key on endpoint changes", async () => {
+  const { controller, byId, submit } = setup()
+  byId("model-config-add").onclick()
+  byId("model-form-key").value = "fixture-only"
+  byId("model-form-provider").value = "ollama"
+  byId("model-form-provider").onchange()
+  assert.equal(byId("model-form-key").value, "")
+  byId("model-form-key").value = "fixture-only"
+  byId("model-form-url").oninput()
+  assert.equal(byId("model-form-key").value, "")
+  byId("model-form-id").value = "qwen2.5:7b"
+  await submit()
+  assert.equal(byId("model-config-status").textContent, "modelForm.duplicateModel")
+  byId("model-form-id").value = "vendor/second"
+  await submit()
+  const provider = controller.readConfig().providers.find(entry => entry.id === "ollama")
+  assert.equal(provider.defaultModel, "qwen2.5:7b")
+  assert.deepEqual(controller.choicesForEndpoint(provider.baseUrl), ["qwen2.5:7b", "vendor/second"])
+})
+
+test("a rejected form write never saves the key and a rejected reload keeps the last good catalogue", async () => {
+  let text = configText()
+  const keys = []
+  const desktop = { configRead: async () => ({ text }), configWrite: async () => { throw new Error("disk") } }
+  const { controller, byId, submit } = setup({ desktop, saveModelKey: async (...args) => keys.push(args) })
+  await settle()
+  const before = controller.readConfig()
+  controller.openModelForm()
+  byId("model-form-id").value = "alias"
+  byId("model-form-provider-id").value = "other"
+  byId("model-form-url").value = "https://example.com/v1"
+  byId("model-form-key").value = "fixture-only"
+  await submit()
+  assert.equal(byId("model-config-status").textContent, "settings.model.error.storage")
+  assert.deepEqual(keys, [])
+  assert.equal(byId("model-form-key").value, "")
+  byId("model-form-cancel").onclick()
+  text = "{ broken"
+  await controller.reload()
+  assert.equal(byId("model-config-status").textContent, "settings.model.error.syntax")
+  assert.equal(controller.readConfig(), before)
+})
+
+test("invalid JSON stays editable across locale changes and cannot be silently overwritten by the form", async () => {
+  const { controller, byId } = setup()
+  const json = byId("model-config-json")
+  json.value = "{ draft"
+  controller.render()
+  controller.openModelForm()
+  assert.equal(json.value, "{ draft")
+  assert.equal(byId("model-config-status").textContent, "modelForm.dirty")
+  assert.equal(byId("model-form").hidden, true)
+  assert.equal(byId("model-config-advanced").open, true)
 })

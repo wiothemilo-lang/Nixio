@@ -98,6 +98,16 @@ test("compactChatHistory folds older messages into a structured checkpoint", () 
   assert.equal(res.history.at(-1).text, history.at(-1).text)
 })
 
+test("compaction reserves room for the prompt and configured output on a small context model", () => {
+  const history = Array.from({ length: 6 }, (_, i) => ({ role: "user", text: String(i).repeat(500) }))
+  assert.equal(compactChatHistory(history).compacted, false)
+  const options = { modelMetadata: { context: 1500, output: 500 } }
+  assert.equal(compactChatHistory(history, options).compacted, false)
+  const result = compactChatHistory(history, { ...options, fixedChars: 1000 })
+  assert.equal(result.compacted, true)
+  assert.deepEqual(result.history.slice(-2), history.slice(-2))
+})
+
 test("compactChatHistory never grows the history it folds", () => {
   const tiny = Array.from({ length: 20 }, (_, i) => ({
     role: i % 2 === 0 ? "user" : "assistant",
