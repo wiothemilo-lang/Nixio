@@ -82,6 +82,7 @@ function installBrowserGlobals() {
     getElementById: (id) => (id === "live-region" || id === "live-region-alert" ? liveRegion(id) : null),
   }
   globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} }
+  globalThis.location = { hash: "" }
   globalThis.window = {
     addEventListener() {},
     confirm: () => true,
@@ -1614,6 +1615,227 @@ test("export preflight audits fonts only on selected pages, offers fix-or-contin
     globalThis.document.fonts = prevFonts
   } finally {
     globalThis.document.querySelectorAll = prevQuerySelectorAll
+    resetFontTrackingForTests()
+  }
+})
+
+test("partial export of page 5 and disjoint ZIP (pages 2 and 5) preserve chapter coordinates, jumps, and out-of-scope QA decisions", async () => {
+  const { resetFontTrackingForTests } = await import("../src/fonts.js")
+  resetFontTrackingForTests()
+  const { byId } = createById()
+  const makeBox = (id, text) => ({
+    id, text, x: .1, y: .1, w: .6, h: .25,
+    size: 20, font: "Arial", color: "#171717", align: "center", rotation: 0, fill: true,
+  })
+  const makePage = (num, boxes) => ({
+    id: `p${num}`,
+    name: `0${num}.png`,
+    image: { naturalWidth: 800, naturalHeight: 1200 },
+    boxes,
+    unplaced: [],
+  })
+  // 5-page chapter: same warning type (empty box + casing) on page 1 and page 5, plus untranslated text on page 2.
+  const pages = [
+    makePage(1, [makeBox("b1", ""), makeBox("b1b", "ĐỪNG ĐI!")]),
+    makePage(2, [makeBox("b2", "こんにちは bạn")]),
+    makePage(3, [makeBox("b3", "Trang ba ổn.")]),
+    makePage(4, [makeBox("b4", "Trang bốn ổn.")]),
+    makePage(5, [makeBox("b5", ""), makeBox("b5b", "Chào bạn  , đi thôi....")]),
+  ]
+  const state = { projectId: "proj-5", pages, queue: [], exporting: false, openingProject: false }
+  const pngButton = fakeElement("button")
+  pngButton.dataset.export = "png"
+  const prevQuerySelectorAll = globalThis.document.querySelectorAll
+  globalThis.document.querySelectorAll = (selector) => (selector === "[data-export]" ? [pngButton] : [])
+  const jumps = []
+  let activePage = pages[4]
+  const store = createQaReviewStore()
+  const { setupExports } = await controllers("export")
+  try {
+    const api = setupExports({
+      ...baseArguments(byId, state),
+      selectedPage: () => activePage,
+      selectPage: (page) => jumps.push(["page", page.id]),
+      selectBox: (box) => jumps.push(["box", box.id]),
+      readTranslationSettings: () => ({
+        glossary: "", source: "Japanese", target: "Vietnamese",
+        styleGuide: { casing: "sentence" },
+      }),
+      qaReview: store,
+    })
+
+    // Record QA decisions on page 1 and page 2 from a full-chapter check first.
+    byId("check-export").onclick()
+    assert.equal(byId("preflight-dialog").open, true)
+    const p1EmptySelect = qaRowControls(byId, "1:0:empty_or_placeholder", "SELECT")
+    const p1EmptyNote = qaRowControls(byId, "1:0:empty_or_placeholder", "INPUT")
+    assert.ok(p1EmptySelect && p1EmptyNote)
+    p1EmptySelect.value = "ignored"
+    p1EmptyNote.value = "Trang bìa không cần chữ"
+    p1EmptyNote.onchange()
+    byId("close-preflight").onclick()
+    assert.equal(store.entry("1:0:empty_or_placeholder")?.state, "ignored")
+
+    // Export ONLY page 5: finding must keep ID 5:0:empty_or_placeholder (not 1:0), page 1's decision must stay untouched!
+    activePage = pages[4]
+    pngButton.onclick()
+    assert.equal(byId("preflight-dialog").open, true)
+    const page5EmptySelect = qaRowControls(byId, "5:0:empty_or_placeholder", "SELECT")
+    assert.ok(page5EmptySelect, "page 5 empty box keeps real chapter id 5:0:empty_or_placeholder")
+    assert.equal(qaRowControls(byId, "1:0:empty_or_placeholder", "SELECT"), null, "page 1 is not in page-5 export scope")
+    assert.equal(store.entry("1:0:empty_or_placeholder")?.state, "ignored", "page 1 decision is preserved")
+    assert.deepEqual(
+      byId("qa-filter-page").children.map((o) => o.value),
+      ["all", "5"],
+      "page filter shows real chapter page 5",
+    )
+
+    // Clicking the finding row jumps to page 5 / box b5 (not page 1 / b1!).
+    const page5Row = byId("preflight-issues").children.find((row) =>
+      row.children[0]?.textContent?.startsWith("05.png · Cảnh báo"),
+    )
+    assert.ok(page5Row)
+    page5Row.children[0].onclick()
+    assert.deepEqual(jumps.slice(-2), [["page", "p5"], ["box", "b5"]])
+
+    // Re-open page 5 export, apply punctuation suggestion on page 5, and verify page 1 decision still survives.
+    pngButton.onclick()
+    const fixBtn = qaButton(byId, "Áp dụng & tiếp")
+    assert.ok(fixBtn)
+    fixBtn.onclick()
+    assert.equal(pages[4].boxes[1].text, "Chào bạn, đi thôi...")
+    assert.equal(store.entry("1:0:empty_or_placeholder")?.state, "ignored", "applying suggestion on page 5 keeps page 1 decision")
+
+    // Continuing page-5 export records accepted ONLY for page 5's open warning, leaving page 1's ignored decision intact.
+    byId("continue-export").onclick()
+    assert.equal(store.entry("5:0:empty_or_placeholder")?.state, "accepted")
+    assert.equal(store.entry("1:0:empty_or_placeholder")?.state, "ignored")
+    assert.equal(store.entry("2:0:untranslated_source"), null, "page 2 was outside scope and was not accepted")
+
+    // Disjoint ZIP export of pages 2 and 5: page 2 keeps index 2 (not 1), jumps to page 2 / b2, and keeps page 1's decision.
+    jumps.length = 0
+    api.openZipExport([pages[1], pages[4]])
+    byId("zip-format").value = "png"
+    byId("zip-dialog").returnValue = "export"
+    byId("zip-dialog").dispatch("close")
+    assert.equal(byId("preflight-dialog").open, true)
+    assert.ok(qaRowControls(byId, "2:0:untranslated_source", "SELECT"), "page 2 keeps real chapter id 2:0:untranslated_source")
+    assert.equal(store.entry("1:0:empty_or_placeholder")?.state, "ignored")
+    assert.equal(store.entry("5:0:empty_or_placeholder")?.state, "accepted")
+    const page2Row = byId("preflight-issues").children.find((row) =>
+      row.children[0]?.textContent?.startsWith("02.png · Cảnh báo"),
+    )
+    assert.ok(page2Row)
+    page2Row.children[0].onclick()
+    assert.deepEqual(jumps.slice(-2), [["page", "p2"], ["box", "b2"]])
+  } finally {
+    globalThis.document.querySelectorAll = prevQuerySelectorAll
+    resetFontTrackingForTests()
+  }
+})
+
+test("export lifecycle drops stale requests when project switches, closes, or is superseded while waiting for fonts", async () => {
+  const { resetFontTrackingForTests, registerFontName, ensureBundledFonts } = await import("../src/fonts.js")
+  resetFontTrackingForTests()
+  registerFontName("Missing Hand")
+  const { byId } = createById()
+  const makeBox = (id, text, font = "Arial") => ({
+    id, text, x: .1, y: .1, w: .6, h: .25,
+    size: 20, font, color: "#171717", align: "center", rotation: 0, fill: true,
+  })
+  const pageA = {
+    id: "pa1", name: "a1.png",
+    image: { naturalWidth: 800, naturalHeight: 1200 },
+    boxes: [makeBox("ba1", "", "Missing Hand")],
+    unplaced: [],
+  }
+  const pageB = {
+    id: "pb1", name: "b1.png",
+    image: { naturalWidth: 800, naturalHeight: 1200 },
+    boxes: [makeBox("bb1", "Dự án B sạch.")],
+    unplaced: [],
+  }
+  const state = { projectId: "proj-a", pages: [pageA], queue: [], exporting: false, openingProject: false }
+  const pngButton = fakeElement("button")
+  pngButton.dataset.export = "png"
+  const prevQuerySelectorAll = globalThis.document.querySelectorAll
+  const prevFonts = globalThis.document.fonts
+  globalThis.document.querySelectorAll = (selector) => (selector === "[data-export]" ? [pngButton] : [])
+  let activePage = pageA
+  let changedCalls = 0
+  const store = createQaReviewStore()
+  const { setupExports } = await controllers("export")
+
+  try {
+    const api = setupExports({
+      ...baseArguments(byId, state),
+      selectedPage: () => activePage,
+      qaReview: store,
+      changed: () => { changedCalls++ },
+    })
+
+    // Hold bundled startup font load pending while Project A requests export.
+    let releaseFonts
+    let gate = new Promise((resolve) => { releaseFonts = resolve })
+    globalThis.document.fonts = {
+      load: async (face) => {
+        await gate
+        return [{ family: face, status: "loaded" }]
+      },
+    }
+    const startup1 = ensureBundledFonts()
+    const staleExportPromise = pngButton.onclick()
+
+    // Switch to Project B (with its own QA decision) before fonts finish loading!
+    state.projectId = "proj-b"
+    state.pages = [pageB]
+    activePage = pageB
+    store.replace({ version: 1, entries: [{ id: "1:0:empty_or_placeholder", state: "ignored", note: "Quyết định dự án B", updatedAt: 10 }] })
+    api.cancelPending()
+
+    releaseFonts()
+    await startup1
+    await staleExportPromise
+    assert.equal(byId("preflight-dialog").open, false, "stale Project A export never opens dialog over Project B")
+    assert.equal(store.entry("1:0:empty_or_placeholder")?.note, "Quyết định dự án B", "Project B QA decisions stay untouched")
+    assert.equal(changedCalls, 0, "stale export never marks Project B dirty")
+
+    // Superseded request while waiting for fonts: request 1 (pageA) is replaced by request 2 (pageA2).
+    resetFontTrackingForTests()
+    registerFontName("Missing Hand")
+    const pageA2 = {
+      id: "pa2", name: "a2.png",
+      image: { naturalWidth: 800, naturalHeight: 1200 },
+      boxes: [makeBox("ba2", "", "Arial")],
+      unplaced: [],
+    }
+    state.projectId = "proj-a"
+    state.pages = [pageA, pageA2]
+    store.clear()
+    gate = new Promise((resolve) => { releaseFonts = resolve })
+    const startup2 = ensureBundledFonts()
+
+    activePage = pageA
+    const firstReq = pngButton.onclick()
+    activePage = pageA2
+    const secondReq = pngButton.onclick()
+    releaseFonts()
+    await startup2
+    await Promise.all([firstReq, secondReq])
+    assert.equal(byId("preflight-dialog").open, true, "second request opens preflight for page 2")
+    assert.ok(qaRowControls(byId, "2:0:empty_or_placeholder", "SELECT"), "preflight shows superseded winner (page 2)")
+    assert.equal(qaRowControls(byId, "1:0:empty_or_placeholder", "SELECT"), null, "superseded page 1 request was dropped")
+
+    // If project closes while preflight dialog is already open, clicking continue-export writes nothing and closes.
+    state.projectId = "proj-closed"
+    state.pages = []
+    byId("continue-export").onclick()
+    assert.equal(byId("preflight-dialog").open, false)
+    assert.equal(store.size, 0, "stale continue-export never records QA decisions after project switch/close")
+    assert.equal(changedCalls, 0)
+  } finally {
+    globalThis.document.querySelectorAll = prevQuerySelectorAll
+    globalThis.document.fonts = prevFonts
     resetFontTrackingForTests()
   }
 })

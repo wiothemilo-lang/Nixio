@@ -279,14 +279,19 @@ export function setupExports({
   // still said the chapter was ready.
   function lintPages(pages) {
     const settings = readTranslationSettings()
+    const chapterPages = Array.isArray(state.pages) ? state.pages : pages
     return mergeQaRuns([
       lintChapter(pages, {
+        chapterPages,
         glossaryText: settings.glossary ?? "",
         sourceLanguage: settings.source ?? "Japanese",
         targetLanguage: settings.target ?? "Vietnamese",
         maxIssues: 200,
       }),
-      lintStyleGuide(pages, settings.styleGuide, { maxIssues: 200 }),
+      lintStyleGuide(pages, settings.styleGuide, {
+        chapterPages,
+        maxIssues: 200,
+      }),
     ])
   }
 
@@ -298,6 +303,22 @@ export function setupExports({
   let board = buildQaBoard(boardLint)
   let boardPages = []
   let pageIssues = []
+  let exportRequestToken = 0
+  let boardSession = null
+
+  function isSessionValid(session, { checkToken = true } = {}) {
+    if (!session) return false
+    if (checkToken && session.token !== exportRequestToken) return false
+    if (session.projectId !== state.projectId) return false
+    if (!Array.isArray(state.pages)) return false
+    if (!session.pages.length) return state.pages.length === 0
+    return session.pages.every((page) => state.pages.includes(page))
+  }
+
+  function findingPage(finding) {
+    const page = state.pages?.[(finding?.pageIndex ?? 0) - 1] ?? null
+    return page && boardPages.includes(page) ? page : null
+  }
 
   function prepareBoard(pages, { format = null } = {}) {
     commitLiveForm?.()
@@ -449,11 +470,13 @@ export function setupExports({
   }
 
   function revealFinding(finding) {
+    const valid = isSessionValid(boardSession)
+    const page = valid ? findingPage(finding) : null
+    const box = page ? qaFindingBox(state.pages, finding) : null
     preflightDialog.close()
+    if (!valid) return
     location.hash = "editor"
-    const page = boardPages[finding.pageIndex - 1]
     if (page) selectPage(page)
-    const box = qaFindingBox(boardPages, finding)
     if (box) selectBox(box)
     status(finding.message)
   }
@@ -492,6 +515,7 @@ export function setupExports({
     error.className = "qa-error"
     error.setAttribute("role", "alert")
     const save = () => {
+      if (!isSessionValid(boardSession)) return
       const result = qaReview?.set?.(finding.id, {
         state: stateSelect.value,
         note: noteInput.value,
@@ -530,7 +554,9 @@ export function setupExports({
 
   function applySuggestion(finding) {
     if (projectBusy()) return status("Hãy chờ tác vụ hiện tại hoàn tất.", true)
-    const box = qaFindingBox(boardPages, finding)
+    if (!isSessionValid(boardSession)) return
+    const page = findingPage(finding)
+    const box = page ? qaFindingBox(state.pages, finding) : null
     if (!box || typeof finding.suggestion !== "string" || finding.suggestion === box.text) return
     commitLiveForm?.()
     checkpoint(undefined, { label: "Áp gợi ý QA", kind: "qa" })
@@ -546,8 +572,9 @@ export function setupExports({
     status("Đã sửa khung và đánh dấu mục QA là đã xử lý.")
   }
 
-  function showBoard(pages, prepared, action) {
-    boardPages = pages
+  function showBoard(session, prepared, action) {
+    boardSession = session
+    boardPages = session.pages
     pageIssues = prepared.issues
     boardLint = prepared.lint
     boardFormat = prepared.format ?? null
@@ -560,7 +587,11 @@ export function setupExports({
   }
 
   function refreshOpenPreflight() {
-    if (!preflightDialog?.open || !boardPages.length) return
+    if (!preflightDialog?.open) return
+    if (!boardSession || !isSessionValid(boardSession)) {
+      preflightDialog.close()
+      return
+    }
     const prepared = prepareBoard(boardPages, { format: boardFormat })
     pageIssues = prepared.issues
     boardLint = prepared.lint
@@ -572,21 +603,36 @@ export function setupExports({
 
   function requestExport(pages, action, options = {}) {
     if (projectBusy()) return
+    const requestedPages = Array.isArray(pages) ? [...pages] : []
+    if (!requestedPages.length) return
+    const session = {
+      token: ++exportRequestToken,
+      projectId: state.projectId,
+      pages: requestedPages,
+    }
     const check = () => {
-      if (projectBusy()) return
-      const prepared = prepareBoard(pages, options)
+      if (projectBusy() || !isSessionValid(session)) return
+      const prepared = prepareBoard(session.pages, options)
       const blocked = options.fontsOnly
         ? prepared.hasFontAlert
         : Boolean(prepared.issues.length || prepared.board.blocking.length)
-      if (blocked) showBoard(pages, prepared, action)
-      else action()
+      if (blocked) showBoard(session, prepared, action)
+      else if (isSessionValid(session)) action()
     }
     // Wait for local font restore and bundled font load before deciding whether a font is missing.
     if (fontsStartupPending()) return waitForStartupFonts().then(check)
     check()
   }
   byId("check-export").onclick = () => {
-    const open = () => showBoard(state.pages, prepareBoard(state.pages), null)
+    const session = {
+      token: ++exportRequestToken,
+      projectId: state.projectId,
+      pages: [...state.pages],
+    }
+    const open = () => {
+      if (projectBusy() || !isSessionValid(session)) return
+      showBoard(session, prepareBoard(session.pages), null)
+    }
     if (fontsStartupPending()) return waitForStartupFonts().then(open)
     open()
   }
@@ -596,11 +642,22 @@ export function setupExports({
     if (fixFonts) onFixFonts?.()
   }
   byId("continue-export").onclick = () => {
+    const session = boardSession
     const action = pendingExport
-    // An export that goes ahead with open warnings records the decision on those rows, so the
-    // override is a note on the board and not a dismissed dialog.
+    if (!session || !isSessionValid(session)) {
+      preflightDialog.close()
+      return
+    }
+    // An export that goes ahead with open warnings records the decision only for warnings inside
+    // this review run's audited pages and active project, never for another project or outside pages.
+    const scopedPageIndices = new Set(
+      session.pages
+        .map((page) => state.pages.indexOf(page) + 1)
+        .filter((index) => index >= 1),
+    )
     let recorded = false
     for (const finding of qaBlockingFindings(board.findings)) {
+      if (scopedPageIndices.size && !scopedPageIndices.has(finding.pageIndex)) continue
       const result = qaReview?.set?.(finding.id, { state: "accepted", note: qaExportOverrideNote, boxStamp: finding.boxStamp })
       if (result && !result.error) recorded = true
     }
@@ -612,6 +669,7 @@ export function setupExports({
   }
   preflightDialog.addEventListener("close", () => {
     pendingExport = null
+    boardSession = null
   })
 
   for (const button of exportButtons) {
@@ -619,7 +677,7 @@ export function setupExports({
       const page = selectedPage()
       const format = button.dataset.export
       if (!page) return
-      requestExport(
+      return requestExport(
         [page],
         () =>
           performExport(
@@ -653,8 +711,10 @@ export function setupExports({
   // the selection changes while the user picks a format, and "Xuất tất cả" keeps meaning the whole
   // chapter at close time.
   let zipPages = null
+  let zipProjectId = undefined
   function openZipExport(pages = null) {
     zipPages = pages ? [...pages] : null
+    zipProjectId = state.projectId
     byId("zip-name").value = ""
     byId("zip-dialog-title").textContent = pages?.length
       ? `Xuất ${pages.length} trang đã chọn`
@@ -668,11 +728,16 @@ export function setupExports({
   zipDialog.addEventListener("close", () => {
     if (zipDialog.returnValue !== "export") {
       zipPages = null
+      zipProjectId = undefined
       return
     }
     const format = byId("zip-format").value
+    const requestedProjectId = zipProjectId
     const pages = zipPages ?? state.pages
     zipPages = null
+    zipProjectId = undefined
+    if (requestedProjectId !== state.projectId) return
+    if (!pages.length || !pages.every((page) => state.pages.includes(page))) return
     const customName = byId("zip-name").value.trim()
     const zipName = `${customName ? filenameStem(customName) : "nixio"}-${format}.zip`
     let profile
@@ -799,12 +864,34 @@ export function setupExports({
     return openIssueCache.counts
   }
 
+  function cancelPending() {
+    exportRequestToken++
+    pendingExport = null
+    boardSession = null
+    boardPages = []
+    boardLint = { total: 0, byType: {}, issues: [] }
+    board = buildQaBoard(boardLint)
+    pageIssues = []
+    boardFormat = null
+    boardFontAudit = null
+    boardHasFontAlert = false
+    boardPsdFontNote = ""
+    zipPages = null
+    zipProjectId = undefined
+    if (preflightDialog?.open) preflightDialog.close()
+    if (zipDialog?.open) {
+      zipDialog.returnValue = ""
+      zipDialog.close()
+    }
+  }
+
   return {
     openZipExport,
     syncProfileSummary,
     collectProblems,
     revealProblem,
     refreshOpenPreflight,
+    cancelPending,
     openIssues: (page) => (page ? openIssueCounts().get(page) ?? 0 : 0),
   }
 }

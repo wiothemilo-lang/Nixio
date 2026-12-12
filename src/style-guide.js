@@ -4,7 +4,7 @@
 // that reports violations with page/box coordinates.
 
 import { boxTextStamp } from "./qa-review.js"
-import { findingId } from "./linter.js"
+import { findingId, resolveLintPages } from "./linter.js"
 
 export const styleGuideFieldIds = ["register", "pronouns", "quotes", "casing", "sfx", "notes"]
 
@@ -189,11 +189,19 @@ function looksLikeSfx(text) {
   return !HAS_LOWER.test(value) || /[!！?？]{2,}|[〜~]{2,}/.test(value)
 }
 
-export function lintStyleGuide(pages = [], input, { maxIssues = 80 } = {}) {
+export function lintStyleGuide(
+  pages = [],
+  input,
+  { maxIssues = 80, chapterPages = null, pageIndices = null } = {},
+) {
+  const { entries: pageEntries, pageIndices: scopedIndices, partial } = resolveLintPages(pages, {
+    chapterPages,
+    pageIndices,
+  })
   const guide = normalizeStyleGuide(input)
   const issues = []
   const byType = { quote_style: 0, casing: 0, sfx: 0 }
-  if (!guide) return { total: 0, byType, issues }
+  if (!guide) return { total: 0, byType, issues, ...(partial && { scopedPages: scopedIndices }) }
 
   // Each finding carries the same identity a linter finding has (page, box position, check and
   // the text of its box), so the triage board can store a decision against it and the row can
@@ -207,9 +215,7 @@ export function lintStyleGuide(pages = [], input, { maxIssues = 80 } = {}) {
   const quoteStyle = guide.quotes ? QUOTE_STYLES[guide.quotes] : null
   const sfxPolicy = guide.sfx && guide.sfx !== "keep" ? guide.sfx : null
 
-  for (let p = 0; p < pages.length; p++) {
-    const page = pages[p]
-    const pageIndex = p + 1
+  for (const { page, pageIndex } of pageEntries) {
     for (const [boxIndex, box] of (page.boxes ?? []).entries()) {
       const trimmed = String(box.text ?? "").trim()
       if (!trimmed) continue
@@ -257,5 +263,5 @@ export function lintStyleGuide(pages = [], input, { maxIssues = 80 } = {}) {
   }
 
   const total = Object.values(byType).reduce((sum, n) => sum + n, 0)
-  return { total, byType, issues }
+  return { total, byType, issues, ...(partial && { scopedPages: scopedIndices }) }
 }

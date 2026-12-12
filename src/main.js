@@ -165,6 +165,7 @@ function pageThumbnailSrc(page) {
 // The export summary describes the selected profile; a project switch can change that selection
 // without a change event, so onProjectSwitch runs the summary refresh once the export UI exists.
 let syncExportProfileSummary = () => {}
+let cancelPendingExports = () => {}
 
 // #79: the interface locale is applied before any text is rendered. `t` is the only way a message
 // reaches the screen, and a switch re-renders the status line and the theme label in place.
@@ -2905,6 +2906,7 @@ const projects = setupProjects({
   translationMemory,
   qaReview,
   onProjectSwitch: ({ reason } = {}) => {
+    cancelPendingExports()
     chat?.syncProjectSession()
     translation.refreshGlossaryStatus()
     syncExportProfileSummary()
@@ -2966,6 +2968,7 @@ const exportUi = setupExports({
   },
 })
 syncExportProfileSummary = exportUi.syncProfileSummary
+cancelPendingExports = exportUi.cancelPending
 const agentPreview = setupAgentPreview({ byId, t, drawPage, projectBusy, currentProjectId: () => state.projectId })
 chat = setupChat({
   ...shared,
