@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { translate } from "../src/i18n.js"
 
 function fakeElement(tag = "div") {
   const listeners = new Map()
@@ -25,6 +26,10 @@ function fakeElement(tag = "div") {
     focused: false,
     onclick: null,
     append(...nodes) { element.children.push(...nodes) },
+    insertBefore(node, before) {
+      const index = element.children.indexOf(before)
+      element.children.splice(index < 0 ? element.children.length : index, 0, node)
+    },
     replaceChildren(...nodes) { element.children = nodes },
     appendChild(node) { element.children.push(node); return node },
     addEventListener(type, handler) { listeners.set(type, handler) },
@@ -129,7 +134,9 @@ function sessionHistory() {
   ]
 }
 
-async function createHarness({ prepareStorage, pages = [], replay = null, t = null, undoAction = null, previewReview = null } = {}) {
+async function createHarness({
+  prepareStorage, pages = [], replay = null, t = null, undoAction = null, previewReview = null, commitLiveForm = () => {},
+} = {}) {
   installBrowserGlobals()
   prepareStorage?.()
   const elements = new Map()
@@ -173,7 +180,7 @@ async function createHarness({ prepareStorage, pages = [], replay = null, t = nu
     selectedIndex: () => 0,
     selectPage(page) { selectedPages.push(page?.id) },
     projectBusy: () => busy,
-    commitLiveForm() {},
+    commitLiveForm,
     readTranslationSettings: () => ({
       provider: "gemini",
       model: "gemini-2.5-flash",
@@ -1285,6 +1292,101 @@ test("review preview uses selected proposals without applying them to the canvas
   assert.equal(page.boxes[0].text, "Cũ")
   assert.equal(harness.checkpoints.length, 0)
   assert.equal(harness.reviewRows()[0].dataset.status, "pending")
+})
+
+test("the Agent strip follows real frame and layer selection, without changing an earlier turn's context", async () => {
+  const page = reviewPage()
+  page.layers = [{ id: "patch", kind: "retouch", name: "背景修正" }]
+  const t = (key, params) => translate("ja", key, params)
+  const harness = await createHarness({ pages: [page], t })
+  const [context] = byClass(harness.panel, "agent-context-target")
+  assert.equal(context.getAttribute("aria-label"), t("agent.target.label"))
+  harness.state.boxId = "b1"
+  harness.state.selectedBoxIds.add("b1")
+  harness.state.layerId = "patch"
+  harness.chat.refreshContext()
+  assert.deepEqual(context.children.map((part) => part.textContent), [
+    t("agent.review.pageGroup", { index: 1, name: page.name }),
+    t("agent.target.frame", { index: 1, text: "Cũ" }),
+    t("agent.target.layer", { name: "背景修正" }),
+  ])
+  harness.submit("Check this frame")
+  await drain()
+  const [turnTarget] = byClass(harness.byId("chat-messages"), "agent-turn-target")
+  harness.state.boxId = null
+  harness.state.selectedBoxIds.clear()
+  harness.state.layerId = "no-longer-exists"
+  harness.chat.refreshContext()
+  assert.equal(context.children.length, 1)
+  assert.equal(turnTarget.children[1].textContent, t("agent.target.frame", { index: 1, text: "Cũ" }))
+})
+
+test("queued placements preview independently, apply atomically and undo without deciding other rows", async () => {
+  const page = reviewPage()
+  page.unplaced = [{ id: "first", text: "Xin chào" }, { id: "second", text: "Tạm biệt" }]
+  const before = structuredClone(page)
+  const previews = []
+  let commits = 0
+  const harness = await createHarness({
+    pages: [page],
+    previewReview: (preview) => previews.push(preview),
+    commitLiveForm: () => { commits++ },
+    undoAction: (token) => {
+      assert.equal(token.id, "edit-1")
+      Object.assign(page, structuredClone(before))
+      return true
+    },
+  })
+  const createElement = harness.document.createElement
+  harness.document.createElement = tag => tag === "canvas"
+    ? { getContext: () => ({ measureText: text => ({ width: text.length * 10 }) }) }
+    : createElement(tag)
+  harness.setFetch(index => index === 0
+    ? geminiCall("place_unplaced_dialogue", {
+      pageIndex: 1,
+      placements: [
+        { lineId: "first", x: .1, y: .4, w: .3, h: .15 },
+        { lineId: "second", x: .55, y: .6, w: .3, h: .15 },
+      ],
+    })
+    : geminiText("Đã đề xuất dàn chữ."))
+
+  harness.submit("/letter")
+  await drain()
+  const rows = harness.reviewRows()
+  assert.equal(rows.length, 2, "frame creation and dequeue are one row per line")
+  assert.equal(byClass(rows[0], "agent-review-target")[0].textContent, "Chưa đặt → Khung mới")
+  assert.match(reviewLabelText(rows[0]), /Xin chào/)
+  assert.equal(byClass(rows[0], "agent-diff").length, 0, "the placement label already shows the line")
+  assert.match(byClass(rows[0], "chat-review-check")[0].getAttribute("aria-label"), /01\.png.*Chưa đặt → Khung mới.*Xin chào/)
+  const [details] = byClass(harness.byId("chat-messages"), "agent-tool-details")
+  assert.equal(details.hidden, false)
+  assert.equal(details.open, false)
+
+  const commitsBeforePreview = commits
+  byAriaLabel(rows[0], "Xem trước mục này")[0].click()
+  const [preview] = previews
+  assert.match(preview.target, /01\.png.*Chưa đặt → Khung mới/)
+  assert.notEqual(preview.page, page, "the current renderer surface is also detached")
+  assert.equal(preview.page.image, page.image, "decoding and image assets remain shared")
+  assert.deepEqual(preview.page.unplaced, before.unplaced)
+  assert.deepEqual(preview.proposedPage.boxes.map((box) => box.text), ["Cũ", "Xin chào"])
+  assert.deepEqual(preview.proposedPage.unplaced.map((line) => line.id), ["second"])
+  assert.deepEqual(page, before)
+  assert.equal(commits, commitsBeforePreview, "preview does not finalize the live text checkpoint")
+  assert.equal(harness.checkpoints.length, 0)
+
+  byAriaLabel(rows[0], "Chấp nhận thay đổi này")[0].click()
+  assert.deepEqual(page.boxes.map((box) => box.text), ["Cũ", "Xin chào"])
+  assert.deepEqual(page.unplaced.map((line) => line.id), ["second"])
+  assert.deepEqual(rows.map((row) => row.dataset.status), ["applied", "pending"])
+  assert.equal(harness.checkpoints.length, 1)
+  byButtonLabel(harness.reviewCard(), "Hoàn tác")[0].click()
+  assert.deepEqual(page, before)
+  assert.deepEqual(rows.map((row) => row.dataset.status), ["pending", "pending"])
+  byAriaLabel(rows[1], "Từ chối thay đổi này")[0].click()
+  assert.deepEqual(page, before)
+  assert.deepEqual(rows.map((row) => row.dataset.status), ["pending", "rejected"])
 })
 
 test("explicit project memory survives a new conversation and is not sent from another project", async () => {

@@ -105,16 +105,22 @@ export function setupAgentPreview({
     dialog.className = "agent-preview-dialog"
     dialog.setAttribute("aria-labelledby", "agent-preview-title")
     dialog.setAttribute("aria-modal", "true")
+    const header = doc.createElement("div")
+    header.className = "agent-preview-header"
     const heading = doc.createElement("h2")
     heading.id = "agent-preview-title"
     heading.className = "agent-preview-heading"
     label(heading, "agent.preview.title")
+    const target = doc.createElement("p")
+    target.id = "agent-preview-target"
+    target.className = "agent-preview-target"
     const controls = doc.createElement("div")
     controls.className = "agent-preview-controls"
     const currentButton = doc.createElement("button")
     const proposedButton = doc.createElement("button")
     for (const [button, name] of [[currentButton, "current"], [proposedButton, "proposed"]]) {
       button.type = "button"
+      button.className = "button"
       label(button, `agent.preview.${name}`)
       button.addEventListener("click", () => select(name))
     }
@@ -130,23 +136,24 @@ export function setupAgentPreview({
     status.setAttribute("aria-live", "polite")
     const closeButton = doc.createElement("button")
     closeButton.type = "button"
-    closeButton.className = "agent-preview-close"
+    closeButton.className = "button agent-preview-close"
     label(closeButton, "agent.preview.close")
     closeButton.addEventListener("click", close)
     dialog.addEventListener("cancel", (event) => {
       event.preventDefault()
       close()
     })
-    const current = { dialog, canvas, status, currentButton, proposedButton }
+    const current = { dialog, canvas, status, currentButton, proposedButton, target }
     dialog.addEventListener("close", () => {
       if (view === current) close()
     })
-    dialog.append(heading, controls, status, canvas, closeButton)
+    header.append(heading, closeButton)
+    dialog.append(header, target, controls, status, canvas)
     doc.body.append(dialog)
     return current
   }
 
-  function open({ projectId: id, page, proposedPage }) {
+  function open({ projectId: id, page, proposedPage, target = page?.name }) {
     if (!allowed(id) || !page || !proposedPage) {
       close()
       return false
@@ -157,6 +164,9 @@ export function setupAgentPreview({
     projectId = id
     selected = "proposed"
     view = createView()
+    view.target.textContent = target ?? ""
+    view.target.hidden = !target
+    if (target) view.dialog.setAttribute("aria-describedby", view.target.id)
     view.dialog.showModal()
     view.proposedButton.focus()
     void render()

@@ -73,6 +73,6 @@ test("the editor saves the emptied text and explains a rejected save next to the
   assert.match(main, /const error = boxTextError\(byId\("box-text"\)\.value\)/)
   assert.match(main, /byId\("box-text"\)\.focus\(\)/)
   assert.match(markup, /id="box-text-error" class="field-error" role="alert"/)
-  assert.match(markup, /<textarea id="box-text" rows="3"><\/textarea>/)
+  assert.match(markup, /<textarea id="box-text" rows="3" aria-describedby="box-text-error"><\/textarea>/)
   assert.match(css, /\.field-error:empty \{ display: none; \}/)
 })

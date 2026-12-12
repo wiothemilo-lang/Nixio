@@ -2321,6 +2321,36 @@ details.tree-node[open] > summary .icon:first-child {
   border-left: 1px solid var(--border);
 }
 
+.editor-nav .page-unplaced {
+  gap: var(--space-1);
+  margin-inline-end: var(--space-1);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+.page-unplaced-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.script-queue .view-section-title {
+  margin: 0;
+  padding: var(--space-2) var(--space-4) 0;
+  font-size: var(--fs-sm);
+}
+
+.script-queue .box-list {
+  max-height: 12rem;
+  overflow-y: auto;
+}
+
+@container (max-width: 500px) {
+  .page-unplaced .page-unplaced-count {
+    max-width: 7em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
 #page-indicator {
   padding: 0 var(--space-1);
   color: var(--muted);
@@ -2330,34 +2360,25 @@ details.tree-node[open] > summary .icon:first-child {
   white-space: nowrap;
 }
 
-/* Contextual toolbar: one row, the tool options appear only for the active tool. */
-.canvas-toolbar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  height: var(--toolbar-h);
-  flex: 0 0 auto;
-  padding: 0 var(--space-3);
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
-}
-
-.canvas-toolbar::-webkit-scrollbar {
-  display: none;
-}
-
-/* With the agent docked on a laptop screen the row is narrower than its content; the labelled row
-   needs 1136px in every shipped locale, so it drops to icons (label kept for screen readers, full
-   text in the tooltip) below 1140px instead of scrolling actions out behind a hidden scrollbar. */
 .canvas-toolbar {
   container: canvas-toolbar / inline-size;
+  flex: 0 0 auto;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
 }
 
-@container canvas-toolbar (max-width: 1140px) {
-  .tb-label {
+.canvas-toolbar-row,
+.cleanup-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  min-height: var(--toolbar-h);
+  padding: var(--space-1) var(--space-3);
+}
+
+@container canvas-toolbar (max-width: 560px) {
+  .canvas-toolbar-row .tb-label {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -2366,9 +2387,8 @@ details.tree-node[open] > summary .icon:first-child {
     white-space: nowrap;
   }
 
-  .tb-text,
-  .cleanup-quick-actions .button {
-    padding: 0 5px;
+  .canvas-toolbar-row .tb-text {
+    padding-inline: var(--space-2);
   }
 }
 
@@ -2379,13 +2399,22 @@ details.tree-node[open] > summary .icon:first-child {
   flex: 0 0 auto;
 }
 
+.toolbar-group + .toolbar-group {
+  padding-inline-start: var(--space-1);
+  border-inline-start: 1px solid var(--border);
+}
+
+.canvas-toolbar-row .canvas-actions {
+  margin-inline-start: auto;
+}
+
 .tb-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
   min-width: 26px;
-  height: 26px;
+  height: var(--control-h);
   padding: 0 5px;
   border: 1px solid transparent;
   border-radius: var(--radius-xs);
@@ -2416,6 +2445,16 @@ details.tree-node[open] > summary .icon:first-child {
   padding: 0 var(--space-3);
 }
 
+.canvas-add-box:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.canvas-add-box:hover:not(:disabled),
+.canvas-add-box[aria-pressed="true"]:not(:disabled) {
+  border-color: var(--accent-text);
+}
+
 #zoom-level {
   min-width: 42px;
   color: var(--ink-2);
@@ -2425,36 +2464,37 @@ details.tree-node[open] > summary .icon:first-child {
   text-align: center;
 }
 
-.toolbar-sep {
-  width: 1px;
-  height: 16px;
-  margin: 0 var(--space-1);
-  flex: 0 0 auto;
-  background: var(--border);
+.cleanup-toolbar {
+  display: none;
+  gap: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
 }
 
-.cleanup-toolbar {
+.cleanup-toolbar:has(#cleanup-sep-brush:not([hidden])),
+.main-panel:has(#tool-rail [data-tool="bubble"][aria-pressed="true"]) .cleanup-toolbar {
   display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  flex: 1 0 auto;
-  min-width: 0;
+}
+
+.tool-options-marker,
+.main-panel:not(:has(#tool-rail [data-tool="bubble"][aria-pressed="true"])) #detect-bubbles {
+  display: none;
 }
 
 .tool-pill {
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
+  max-width: 100%;
+  overflow: hidden;
   padding: 0 var(--space-3);
   border-radius: var(--radius-xs);
   background: var(--surface-2);
   color: var(--ink-2);
   font-size: var(--fs-xs);
+  line-height: var(--control-h-sm);
   font-weight: 500;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.cleanup-toolbar label:not(.sr-only) {
+.cleanup-toolbar label {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -2465,51 +2505,14 @@ details.tree-node[open] > summary .icon:first-child {
 
 .cleanup-toolbar input[type="number"] {
   width: 54px;
-  height: 22px;
+  height: var(--control-h-sm);
   padding: 0 var(--space-2);
 }
 
 .cleanup-toolbar input[type="color"] {
-  width: 26px;
-  height: 22px;
+  width: var(--control-h);
+  height: var(--control-h-sm);
   padding: 1px;
-}
-
-.cleanup-quick-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  margin-left: auto;
-}
-
-.cleanup-quick-actions .button {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  height: 26px;
-  padding: 0 var(--space-3);
-  border-color: transparent;
-  background: transparent;
-  color: var(--muted);
-  font-size: var(--fs-sm);
-  font-weight: 400;
-}
-
-.cleanup-quick-actions .button:hover:not(:disabled) {
-  border-color: transparent;
-  background: var(--surface-hover);
-  color: var(--ink);
-}
-
-.cleanup-quick-actions .button.danger {
-  color: var(--danger);
-}
-
-/* The active tool is already named in the status bar and the rail; its label returns in the
-   toolbar only when that tool brings its own options. */
-.cleanup-toolbar:not(:has(#cleanup-sep-brush:not([hidden]))) .tool-pill,
-.cleanup-toolbar:not(:has(#cleanup-sep-brush:not([hidden]))) #cleanup-sep-actions {
-  display: none;
 }
 
 .workspace-body {
@@ -3581,19 +3584,24 @@ button.status-item:hover {
 }
 
 #inspector-empty {
-  padding: 14px 12px;
-  border: 1px dashed var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
-  text-align: center;
-  font-size: var(--fs-sm);
-  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+
+#box-selection:has(> #box-form[hidden]):has(> #multi-select-panel[hidden]) {
+  display: none;
 }
 
 #box-form {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
+}
+
+#box-form > h2 {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  font-weight: 600;
 }
 
 .prop-group {
@@ -3620,23 +3628,24 @@ button.status-item:hover {
 }
 
 .font-upload {
-  height: 30px;
-  padding: 0 9px;
+  height: var(--control-h);
+  padding-inline: var(--space-3);
 }
 
-/* Segmented Alignment Control */
+.box-type-row {
+  display: grid;
+  grid-template-columns: minmax(5.25rem, 2fr) minmax(0, 3fr);
+  align-items: end;
+  gap: var(--space-2);
+}
+
 .align-field-row {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-}
-
-.align-field-row > .field > select {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
+  gap: var(--space-1);
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-weight: 500;
 }
 
 .segmented-control {
@@ -3650,7 +3659,7 @@ button.status-item:hover {
 }
 
 .segmented-btn {
-  height: 26px;
+  height: calc(var(--control-h) - 6px);
   border: none;
   border-radius: var(--radius-xs);
   background: transparent;
@@ -3674,17 +3683,14 @@ button.status-item:hover {
 }
 
 .segmented-btn[aria-pressed="true"] {
-  background: var(--surface);
-  color: var(--ink);
-  box-shadow: var(--shadow-xs);
+  background: var(--accent-soft);
+  color: var(--accent-text);
 }
 
 .box-submit-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 6px;
-  padding-top: 6px;
-  border-top: 1px solid var(--border);
+  gap: var(--space-2);
 }
 
 /* Presets Accordion */

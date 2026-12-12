@@ -36,7 +36,7 @@ function element(tag = "div", attributes = {}) {
       listeners.get(type).push(handler)
     },
     dispatch(type, event = {}) {
-      const full = { type, target: node, preventDefault() { full.defaultPrevented = true }, stopPropagation() {}, ...event }
+      const full = { type, target: node, currentTarget: node, preventDefault() { full.defaultPrevented = true }, stopPropagation() {}, ...event }
       for (const handler of listeners.get(type) ?? []) handler(full)
       if (type === "click") node.onclick?.(full)
       return full
@@ -117,6 +117,11 @@ function buildShell({ height = 1080, width = 1600, storage = memoryStorage() } =
     "editor-tabs", "zoom-level", "open-chat", "fit-page", "open-project", "save-project", "stage", "canvas-empty", "empty-add-images",
     "sidebar-sash", "agent-sash", "properties-sash", "local-processing", "run-local-ocr", "open-find", "source-language",
     "target-language", "bottom-pane-tasks", "bottom-pane-problems", "bottom-pane-history"]) add("div", { id })
+  add("button", { id: "open-unplaced" })
+  add("span", { id: "page-unplaced-count" })
+  const queueSection = add("section", { id: "queue-section" }, ids.get("primary-sidebar"))
+  add("h3", { id: "queue-heading" }, queueSection)
+  add("ol", { id: "queue" }, queueSection)
   const chat = add("aside", { id: "chat-panel" })
   chat.hidden = true
   for (const view of ["explorer", "translate", "glossary", "settings"]) add("section", { "data-sidebar-view": view })
@@ -656,4 +661,42 @@ test("the explorer filter hides rows that do not match and reports an empty resu
   assert.equal(byId("page-filter-empty").hidden, false)
   byId("explorer-mode").dispatch("click")
   assert.equal(list.dataset.mode, "thumbs")
+})
+
+
+test("the current page's queue opens from the editor and Escape returns focus", () => {
+  const { workbench, pages, state, byId, doc } = setup({ width: 1100 })
+  const shortcut = byId("open-unplaced")
+  shortcut.isConnected = true
+  workbench.refreshUnplaced()
+  assert.equal(shortcut.hidden, true)
+  pages[0].unplaced = [{ text: "Page dialogue" }]
+  state.queue = ["Chapter dialogue"]
+  workbench.refreshUnplaced()
+  assert.equal(shortcut.hidden, false)
+  assert.match(shortcut.getAttribute("aria-label"), /"count":2/)
+  shortcut.click()
+  assert.equal(doc.documentElement.dataset.sidebarView, "translate")
+  assert.equal(doc.activeElement, byId("queue-heading"))
+  doc.fire("keydown", { key: "Escape", target: doc.activeElement })
+  assert.equal(doc.documentElement.dataset.sidebarView, "explorer")
+  assert.equal(doc.documentElement.dataset.sidebarCollapsed, "false")
+  assert.equal(doc.activeElement, shortcut)
+})
+
+test("unplaced issues use the script queue; other issues return to the canvas", () => {
+  const { workbench, byId, calls, doc } = setup({ deps: {
+    collectProblems: () => ({ pageIssues: [
+      { kind: "unplaced", text: "Unplaced line" },
+      { text: "Overflowing frame" },
+    ], findings: [] }),
+  } })
+  workbench.revealBottom("problems")
+  const [unplaced, overflow] = byId("problems-list").children.map((row) => row.children[0])
+  unplaced.click()
+  assert.equal(calls.revealed.at(-1).kind, "unplaced")
+  assert.equal(doc.activeElement, byId("queue-heading"))
+  overflow.click()
+  assert.equal(calls.revealed.at(-1).text, "Overflowing frame")
+  assert.equal(doc.activeElement, byId("stage"))
 })

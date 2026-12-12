@@ -168,13 +168,14 @@ export function setupExports({
     const signature = translationSignature(settings)
     const context = document.createElement("canvas").getContext("2d")
     if (state.queue.length)
-      issues.push({ text: `${state.queue.length} câu chưa đặt trong chương.` })
+      issues.push({ kind: "unplaced", text: t("ide.problems.chapterUnplaced", { count: state.queue.length }) })
     for (const page of pages) {
       const prefix = page.name + " · "
       if (page.unplaced.length)
         issues.push({
           page,
-          text: prefix + `${page.unplaced.length} câu chưa đặt.`,
+          kind: "unplaced",
+          text: prefix + t("ide.script.unplacedCount", { count: page.unplaced.length }),
         })
       if (page.translationJob?.state === "error")
         issues.push({
