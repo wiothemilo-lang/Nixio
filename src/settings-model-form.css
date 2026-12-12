@@ -1,0 +1,47 @@
+.model-form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.model-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: var(--space-3);
+}
+
+.model-form-disclosure {
+  border-top: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
+.model-form-disclosure > summary {
+  padding-block: var(--space-3);
+  color: var(--ink-2);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+#model-catalogue .button {
+  height: auto;
+  min-height: var(--control-h);
+  white-space: normal;
+}
+
+#model-form > .form-actions {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: var(--space-3);
+  justify-content: flex-end;
+}
+
+#model-config-json {
+  font-family: var(--font-mono);
+  white-space: pre;
+  overflow: auto;
+  resize: vertical;
+}
+
+#model-config-status {
+  overflow-wrap: anywhere;
+}
