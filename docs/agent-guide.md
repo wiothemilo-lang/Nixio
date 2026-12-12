@@ -150,6 +150,7 @@ Gõ `/` ở đầu ô nhập (hoặc `/help`):
 | Lệnh | Tác dụng |
 |---|---|
 | `/help` (hoặc `/?`) | Hiện danh sách lệnh |
+| `/models` | Mở bộ chọn model cho hội thoại, không gửi yêu cầu đến model |
 | `/plan [yêu cầu \| off]` | Bật/tắt Chế độ Kế hoạch; kèm yêu cầu thì bật và chạy ngay |
 | `/qc` | Rà soát cả chương trước khi xuất (`/qc <trọng tâm>` để chỉ thêm trọng tâm) |
 | `/autofit` | Khớp cỡ chữ cho trang đang mở |
@@ -196,12 +197,21 @@ Gõ `/letter` trong chế độ **Agent** để dàn các câu Chưa đặt củ
 
 ## 10. Chọn model và nhà cung cấp
 
-Trợ lý AI dùng cùng nhà cung cấp với tính năng dịch (huy hiệu ở đầu bảng cho biết đang dùng nhà cung cấp nào). Ô chọn **Model** ngay trong ô nhập hiện khi nhà cung cấp là Gemini và có nhiều model để chọn; với endpoint tương thích OpenAI/local LLM, nhập tên model trong Cài đặt. Cách khai báo model riêng của nhà cung cấp bên ngoài, khóa API Anthropic và đăng nhập ChatGPT: xem [providers.md](providers.md). Agent cần model hỗ trợ gọi công cụ (tool calling); khóa API được giữ trong kho bảo mật của hệ điều hành và không bao giờ đưa vào lời nhắc, log hay bản ghi phát lại.
+**Theo cấu hình dịch** là lựa chọn mặc định. Muốn dùng một model khác cho Agent mà không đổi Dịch, bấm tên model trong ô chat hoặc gõ `/models`. Tìm theo tên nhà cung cấp, tên model, ID hoặc ID gửi tới API. Dùng ↑/↓ và Enter để chọn, Esc để đóng. **Thêm model** mở [biểu mẫu cấu hình](providers.md). Để đồng bộ lại với Dịch, chọn **Theo cấu hình dịch**.
+
+- **Lựa chọn theo hội thoại.** Agent lưu cặp ID nhà cung cấp và ID model, nên hai gateway có model trùng tên vẫn tách biệt. Đổi mức suy luận khi đang theo Dịch sẽ chọn riêng model hiện tại cho chat. Khi quay lại một model, Agent nhớ mức đã chọn trong hội thoại nếu mức đó còn hợp lệ. Nếu model bị xóa, chọn lại bằng `/models`; Agent không âm thầm gửi yêu cầu đến gateway khác.
+- **Mức suy luận** áp dụng cho lượt tiếp theo. Chọn **Theo model** để dùng `defaultVariant` nếu có, nếu không để nhà cung cấp quyết định. Mức cao có thể tốn thêm token. Khi bỏ qua `variants`, Nixio suy ra mức từ loại API và tên model gửi đi; ví dụ Gemini 3 Pro có Thấp/Cao, GPT-5 Pro chỉ có Cao. Khai báo danh sách để giới hạn các mức; `[]` tắt suy luận tùy chỉnh và vô hiệu hóa ô chọn. Xem [cú pháp JSON](model-config.md).
+- **Khả năng thực thi.** Với `toolCalling: false`, Agent chỉ trả lời văn bản, không gọi công cụ, tra web hay chỉnh trang. Với `vision: false`, Agent bỏ công cụ xem ảnh nhưng vẫn có thể đọc dữ liệu khung chữ nếu có công cụ. Với `streaming: false`, câu trả lời hiện sau khi nhận đủ. Để **Tự động** không có nghĩa là Nixio đã kiểm tra máy chủ.
+- **Ngân sách ngữ cảnh.** `context` là cửa sổ token; Agent chừa chỗ cho `output` khi tính ngân sách đầu vào. Giới hạn khai báo cần khớp với máy chủ. Chúng không thay đổi hạn mức thanh toán.
+- **Model thực thi.** Dòng **Đã dùng** ghi nhà cung cấp, model và mức suy luận khi có; mũi tên phân cách các lựa chọn thực thi khác nhau trong lượt. Gemini **Tự động** thử `gemini-3.1-flash-lite` trước, rồi `gemini-2.5-flash-lite` khi gặp HTTP 404, 429, 500, 502, 503 hoặc 504. Mỗi lần thử dùng khả năng, giới hạn và mức hợp lệ của model đó, không sao chép cấu hình của model trước. Đây không phải cơ chế đổi sang nhà cung cấp khác.
 
 ## 11. Xử lý sự cố
 
 | Thông báo / hiện tượng | Nguyên nhân & cách xử lý |
 |---|---|
+| Model không còn trong danh mục | Gõ `/models` để chọn lại hoặc trở về **Theo cấu hình dịch** |
+| Không gọi công cụ hoặc không xem được ảnh | Kiểm tra khả năng của model thực thi trong **Đã dùng** và [cấu hình model](model-config.md) |
+| HTTP 400, 401/403, 404, 429 hay lỗi kết nối | Xem [bảng xử lý lỗi kết nối](providers.md#5-xử-lý-sự-cố) |
 | `Chưa có khóa API … trong kho bảo mật` / `Hãy nhập khóa API Gemini ở mục Dịch ảnh & LLM.` | Chưa lưu khóa; lưu ở cấu hình nhà cung cấp ([providers.md](providers.md)) |
 | `Gemini trả lỗi <mã>. Kiểm tra khóa API và hạn mức.` | Khóa sai/hết hạn, hết quota hoặc model không được phép |
 | `LLM trả lỗi <mã>. Kiểm tra Base URL, tên model và API key.` | Sai Base URL, tên model hoặc khóa của endpoint OpenAI-compatible |

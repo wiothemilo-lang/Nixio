@@ -48,3 +48,20 @@ test("restoring a conversation returns its history and removes it from the archi
   assert.deepEqual(listProjectConversations("proj-1", storage), [])
   assert.equal(takeProjectConversation("proj-1", id, storage), null)
 })
+
+test("conversation selection and per-model effort survive switching without persisting credentials", async () => {
+  const { loadProjectChatSession, saveProjectChatSession, takeProjectSession } = await import("../src/chat-storage.js")
+  const storage = memoryStorage()
+  const selection = { providerId: "one", id: "vendor/model-name", effort: "high" }
+  const efforts = [selection, { ...selection, providerId: "two", effort: "low" }]
+  const choice = { ...selection, apiKey: "not-for-storage", baseUrl: "https://gateway.invalid" }
+  saveProjectChatSession("p", { selection: choice, efforts }, storage)
+  const saved = loadProjectChatSession("p", storage)
+  assert.deepEqual(saved.selection, selection)
+  assert.deepEqual(saved.efforts, efforts)
+  const transcript = history("Test")
+  const id = archiveProjectConversation("p", transcript, storage, { selection: choice, efforts })
+  saveProjectChatSession("p", { history: transcript }, storage)
+  assert.equal(loadProjectChatSession("p", storage).selection, undefined)
+  assert.deepEqual(takeProjectSession("p", id, storage), { history: transcript, selection, efforts })
+})

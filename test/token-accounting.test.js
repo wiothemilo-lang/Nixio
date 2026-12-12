@@ -163,6 +163,20 @@ test("recordCall aggregates one call into totals, session, page and model bucket
   assert.equal(ledger.totals.calls, 0)
 })
 
+test("the same wire model on different gateways retains separate charges and rates after reload", () => {
+  const options = { storage: fakeStorage(), projectKey: () => "p" }
+  const ledger = createUsageLedger(options)
+  const model = "vendor/model-name"
+  ledger.setPrice("first", model, priced())
+  const entry = ledger.record({ provider: "first", model, effort: "high", tokens: { promptTokens: 1000 } })
+  ledger.record({ provider: "second", model, tokens: { promptTokens: 100 } })
+  assert.equal(entry.effort, "high")
+  const { models, totals } = createUsageLedger(options).snapshot()
+  assert.deepEqual(models.map(row => [row.provider, row.model]), [["first", model], ["second", model]])
+  assert.equal(totals.unpricedCalls, 1)
+  assert.equal(totals.costUsd, 0.001)
+})
+
 test("a price entered for a long model id survives a reload and still gates spend", () => {
   const storage = fakeStorage()
   const options = { storage, projectKey: () => "p", sessionId: "s1", now: () => 1000 }
