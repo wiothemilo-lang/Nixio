@@ -274,6 +274,7 @@ test("editor inspection caps selected boxes and cleanup details while retaining 
   const { tools, state } = setup()
   state.pages[0].boxes = Array.from({ length: 30 }, (_, index) => ({ ...box(`b${index}`), cleanup: true }))
   state.selectedBoxIds = new Set(state.pages[0].boxes.map((item) => item.id))
+  tools.beginReview(createReviewSession())
   const { data } = await tools.execute("inspect_editor_state", {})
   assert.equal(data.selection.total, 30)
   assert.equal(data.selection.boxes.length, 12)
@@ -690,4 +691,132 @@ test("harness image inspection previews a tone effect without editing the source
   assert.deepEqual([...Buffer.from(plain.attachment.base64, "base64")], [...original])
   assert.equal(state.pages[0].image, source)
   assert.equal(session.changes.length, 0)
+})
+
+test("Ask, Plan and targetless Edit cannot advertise or dispatch writes, including direct undo", async () => {
+  let approvals = 0
+  const { tools, session } = setup({
+    onApproveTool: () => { approvals++; return { approved: true } },
+    undoLastAiApply: () => ({ ok: true, count: 1 }),
+  })
+  for (const mode of ["ask", "plan", "edit"]) {
+    tools.beginReview(session, { mode })
+    assert.ok(tools.definitions().every(tool => tools.categoryOf(tool.name) !== "write"))
+    for (const name of ["undo_last_ai_apply", "delete_box"]) {
+      assert.equal((await tools.execute(name, { boxId: "b1" }, { allowEdits: true })).ok, false)
+    }
+  }
+  assert.equal(approvals, 0)
+  assert.equal(session.changes.length, 0)
+})
+
+test("the review freezes page and selection defaults before the first tool runs", async () => {
+  const { tools, state } = setup()
+  state.pages.push(page("p2"))
+  state.pageId = "p2"
+  state.boxId = null
+  state.selectedBoxIds.clear()
+  const result = await tools.execute("inspect_editor_state", {})
+  assert.equal(result.data.selection.total, 1)
+  assert.equal(tools.getRuntimeSnapshot().currentPageIndex, 1)
+  assert.equal(state.pageId, "p2")
+})
+
+test("scoped definitions and dispatch reject stale targets and do not follow external scope mutations", async () => {
+  const { tools, state, session } = setup()
+  const scope = { pages: { p1: ["b1"] } }
+  tools.beginReview(session, { scope })
+  scope.pages.p1 = null
+  const names = () => tools.definitions().map(tool => tool.name)
+  assert.ok(names().includes("update_box"))
+  for (const name of ["create_box", "add_layer", "replace_chapter_text", "update_glossary"]) {
+    assert.equal(names().includes(name), false)
+    assert.equal((await tools.execute(name, {})).ok, false)
+  }
+  tools.getRuntimeSnapshot()
+  state.pages[0].boxes = []
+  assert.equal(names().includes("update_box"), false)
+  assert.equal((await tools.execute("update_box", { boxId: "b1", text: "bad" })).ok, false)
+  assert.equal(session.changes.length, 0)
+  switchProject(state)
+  assert.deepEqual(names(), [])
+})
+
+test("scoped undo needs an in-scope batch both before and after the approval wait", async () => {
+  let allowed = false
+  let approvals = 0
+  let undos = 0
+  const scope = { pages: { p1: ["b1"] } }
+  const { tools, session } = setup({
+    canUndoAiApply: target => { assert.deepEqual(target, scope); return allowed },
+    undoLastAiApply: () => { undos++; return { ok: true, count: 1 } },
+    onApproveTool: () => { approvals++; allowed = approvals > 1; return { approved: true } },
+  })
+  tools.beginReview(session, { scope })
+  const name = "undo_last_ai_apply"
+  const advertised = () => tools.definitions().some(tool => tool.name === name)
+  assert.equal(advertised(), false)
+  assert.equal((await tools.execute(name, {})).ok, false)
+  assert.equal(approvals, 0)
+  allowed = true
+  assert.equal(advertised(), true)
+  assert.equal(tools.needsApproval(name, {}), true)
+  assert.equal((await tools.execute(name, {})).ok, false)
+  assert.equal(undos, 0)
+  allowed = true
+  assert.equal((await tools.execute(name, {})).ok, true)
+  assert.equal(undos, 1)
+})
+
+test("a queued turn keeps its captured selection instead of the live selection at dispatch", async () => {
+  const { tools, state, session } = setup()
+  state.pages.push(page("p2"))
+  state.pages[1].boxes.push(box("b2"))
+  state.presets.push({ name: "Large", style: { size: 40 } })
+  const selection = { pageId: "p2", boxId: "b2", selectedBoxIds: ["b1", "b2"], layerId: "layer-retouch" }
+  const scope = { pages: { p2: ["b1", "b2"] } }
+  tools.beginReview(session, { mode: "edit", selection, scope })
+  Object.assign(selection, { pageId: "p1", boxId: "b1", layerId: null })
+  selection.selectedBoxIds.length = 0
+  state.layerId = null
+  assert.equal(tools.getRuntimeSnapshot().currentPageIndex, 2)
+  const { data } = await tools.execute("inspect_editor_state", {})
+  assert.equal(data.pageId, "p2")
+  assert.equal(data.selection.total, 2)
+  assert.equal(data.layers.find(layer => layer.active)?.id, "layer-retouch")
+  const result = await tools.execute("apply_style_preset", { presetName: "Large", scope: "box" })
+  assert.equal(result.ok, true)
+  assert.ok(session.changes.some(change => change.field === "size" && change.after === 40))
+  assert.ok(session.changes.every(change => change.pageId === "p2" && change.boxId === "b2"))
+  assert.equal(state.pageId, "p1")
+})
+
+test("scoped undo is hidden without a host check and a switched project invalidates approval", async () => {
+  let undos = 0
+  const { tools, session, state } = setup({
+    undoLastAiApply: () => { undos++; return { ok: true, count: 1 } },
+    onApproveTool: () => { switchProject(state); return { approved: true } },
+  })
+  const name = "undo_last_ai_apply"
+  tools.beginReview(session, { scope: { pages: { p1: null } } })
+  assert.equal(tools.definitions().some(tool => tool.name === name), false)
+  assert.equal((await tools.execute(name, {})).ok, false)
+  tools.endReview()
+  assert.equal((await tools.execute(name, {})).error, changedProject)
+  assert.equal(undos, 0)
+})
+
+test("chapter tools require explicit chapter scope even on a one-page project", async () => {
+  const { tools, state, session } = setup()
+  const name = "replace_chapter_text"
+  const scope = { pages: { p1: null } }
+  const advertised = () => tools.definitions().some(tool => tool.name === name)
+  tools.beginReview(session, { scope })
+  assert.equal(advertised(), false)
+  assert.equal((await tools.execute(name, { query: "Original", replacement: "New" })).ok, false)
+  tools.beginReview(session, { scope: { ...scope, chapter: true } })
+  assert.equal(advertised(), true)
+  assert.equal((await tools.execute(name, { query: "Original", replacement: "New" })).ok, true)
+  state.pages.push(page("p2"))
+  assert.equal(advertised(), false)
 })

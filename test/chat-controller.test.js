@@ -135,7 +135,7 @@ function sessionHistory() {
 }
 
 async function createHarness({
-  prepareStorage, pages = [], replay = null, t = null, undoAction = null, previewReview = null, commitLiveForm = () => {},
+  prepareStorage, readModelChoices, readWebKey, pages = [], replay = null, t = null, undoAction = null, previewReview = null, commitLiveForm = () => {},
 } = {}) {
   installBrowserGlobals()
   prepareStorage?.()
@@ -171,6 +171,7 @@ async function createHarness({
   const state = { pages, projectId: "project-1", selectedBoxIds: new Set(), boxId: null }
   const { setupChat } = await import("../src/controllers/chat.js")
   const chat = setupChat({
+    readModelChoices, readWebKey,
     state,
     byId,
     checkpoint(snapshot, meta) { checkpoints.push({ snapshot, meta }); return { id: `edit-${checkpoints.length}` } },
@@ -242,8 +243,7 @@ function planCardControls(harness) {
   const card = harness.planCard()
   assert.ok(card, "plan card should be rendered")
   const badge = byClass(card, "chat-badge")[0]
-  const execBtn = byButtonLabel(card, "Thực thi kế hoạch")[0]
-    || byButtonLabel(card, "Thử lại thực thi")[0]
+  const execBtn = byClass(card, "button primary")[0]
   assert.ok(badge && execBtn, "plan card should expose a badge and an execute button")
   return { card, badge, execBtn }
 }
@@ -274,10 +274,16 @@ test("the mode selector maps onto the harness permissions and persists", async (
   assert.equal(harness.mode(), "agent", "a fresh install starts in Agent mode")
   harness.setMode("ask")
   assert.equal(globalThis.localStorage.getItem("khung-thoai-agent-mode"), "ask")
-  assert.equal(harness.byId("chat-mode-ask").tabIndex, 0, "only the checked radio is in the tab order")
+  harness.byId("chat-mode-trigger").click()
+  assert.equal(harness.document.activeElement, harness.byId("chat-mode-ask"))
   assert.equal(harness.byId("chat-mode-agent").tabIndex, -1)
-  harness.byId("chat-mode-ask").dispatch("keydown", { key: "ArrowRight", preventDefault() {} })
-  assert.equal(harness.mode(), "edit", "arrow keys move the radiogroup selection")
+  const menu = harness.byId("chat-mode")
+  const key = key => menu.dispatch("keydown", { key, target: harness.document.activeElement, preventDefault() {} })
+  key("ArrowDown")
+  assert.equal(harness.mode(), "ask", "navigating the menu does not grant write permissions")
+  key("Enter")
+  assert.equal(harness.mode(), "edit")
+  assert.equal(harness.byId("chat-mode-trigger").textContent, "Chế độ: Sửa")
 
   const { agentModeOptions } = await import("../src/controllers/chat.js")
   assert.deepEqual(agentModeOptions("ask"), { allowEdits: false, planMode: false, scoped: false })
@@ -334,7 +340,7 @@ test("failed plan execution reports failure and offers a working retry", async (
   await drain()
   assert.equal(badge.textContent, "Thất bại")
   assert.equal(execBtn.disabled, false)
-  assert.equal(execBtn.textContent, "Thử lại thực thi")
+  assert.equal(execBtn.textContent, "Thử lại · Agent · Cả chương")
   assert.equal(harness.mode(), "agent")
 
   execBtn.click()
@@ -342,7 +348,7 @@ test("failed plan execution reports failure and offers a working retry", async (
   await drain()
   assert.equal(badge.textContent, "Hoàn tất")
   assert.equal(execBtn.disabled, true)
-  assert.equal(execBtn.textContent, "Thực thi kế hoạch")
+  assert.equal(execBtn.textContent, "Chạy kế hoạch · Agent · Cả chương")
 })
 
 test("cancelled plan execution releases the badge and allows another attempt", async () => {
@@ -365,7 +371,7 @@ test("cancelled plan execution releases the badge and allows another attempt", a
   await drain()
   assert.equal(badge.textContent, "Đã dừng")
   assert.equal(execBtn.disabled, false)
-  assert.equal(execBtn.textContent, "Thử lại thực thi")
+  assert.equal(execBtn.textContent, "Thử lại · Agent · Cả chương")
   assert.equal(harness.byId("chat-send").disabled, false)
   assert.equal(harness.byId("chat-stop").hidden, true)
 })
@@ -1071,7 +1077,7 @@ test("an @ mention becomes a chip and an Edit turn is held to the selection", as
   assert.equal(input.value, "Sửa lỗi ", "the typed token is replaced by the chip")
   const chips = findAll(harness.byId("chat-attachments"), (node) => node.className === "agent-chip")
   assert.equal(chips.length, 1)
-  assert.equal(findAll(harness.byId("chat-attachments"), (node) => node.className === "agent-scope")[0].textContent, "Phạm vi: 1 khung")
+  assert.equal(findAll(harness.byId("chat-attachments"), (node) => node.className === "agent-scope")[0].textContent, "1 khung · Trang 1")
 
   harness.setFetch((index) => {
     if (index === 0) return geminiCall("update_box", { boxId: "b2", text: "Ngoài phạm vi" })
@@ -1419,4 +1425,220 @@ test("canvas drag remains pending for review when the user enables automatic edi
   assert.equal(harness.reviewRows()[0].dataset.status, "pending")
   byButtonLabel(harness.reviewCard(), "Áp dụng mục đã chọn")[0].click()
   assert.equal(page.boxes[0].x, .3)
+})
+
+test("a custom picker selection drives a real edit tool and stays fixed while the next model is selected", async () => {
+  const { catalogueChoices } = await import("../src/model-catalogue.js")
+  const { loadProjectChatSession } = await import("../src/chat-storage.js")
+  const page = reviewPage()
+  const config = { providers: ["first", "second"].map(id => ({
+    id, label: id, type: "openai", baseUrl: "https://" + id + ".example/v1",
+    models: [{ id: "shared", name: "Lettering", apiId: "vendor/model", variants: ["high"], streaming: false }],
+  })) }
+  const harness = await createHarness({
+    pages: [page],
+    readModelChoices: () => catalogueChoices(config, () => null),
+    readWebKey: (_, endpoint) => endpoint === config.providers[0].baseUrl ? "first-session-key" : "",
+  })
+  const { byId } = harness
+  function choose(name) {
+    harness.submit("/models")
+    const search = byId("chat-model-search")
+    assert.equal(harness.document.activeElement, search)
+    search.value = name
+    search.oninput()
+    const options = findAll(byId("chat-model-list"), item => item.role === "option")
+    assert.equal(options.length, 1)
+    options[0].click()
+  }
+  choose("first")
+  const effort = byId("chat-effort")
+  assert.deepEqual(effort.children.map(el => el.value), ["", "high"])
+  effort.value = "high"
+  effort.onchange()
+  const start = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  harness.setFetch(async index => {
+    if (index === 0) {
+      start.resolve()
+      await resume.promise
+    }
+    const message = index ? { role: "assistant", content: "Đã đề xuất." } : {
+      role: "assistant", content: null, tool_calls: [{
+        id: "call-1", type: "function",
+        function: { name: "update_box", arguments: JSON.stringify({ boxId: "b1", text: "Mới" }) },
+      }],
+    }
+    return { ok: true, status: 200, headers: { get: () => "application/json" },
+      json: async () => ({ model: "upstream/actual", choices: [{ message }] }) }
+  })
+  harness.submit("Đổi lời thoại")
+  await start.promise
+  byId("chat-model").click()
+  byId("chat-model-search").value = "second"
+  byId("chat-model-search").oninput()
+  findAll(byId("chat-model-list"), item => item.role === "option")[0].click()
+  assert.equal(effort.value, "")
+  resume.resolve()
+  await drain()
+  assert.equal(harness.fetchCalls.length, 2)
+  for (const { url, init } of harness.fetchCalls) {
+    assert.equal(url, "https://first.example/v1/chat/completions")
+    const payload = JSON.parse(init.body)
+    assert.equal(payload.model, "vendor/model")
+    assert.equal(payload.reasoning_effort, "high")
+    assert.ok(payload.tools.some(tool => tool.function.name === "update_box"))
+    assert.equal(new Headers(init.headers).get("authorization"), "Bearer first-session-key")
+  }
+  assert.ok(byClass(byId("chat-messages"), "agent-turn-target").some(row => row.textContent.includes("upstream/actual")))
+  assert.equal(page.boxes[0].text, "Cũ")
+  assert.match(reviewLabelText(harness.reviewRows()[0]), /Cũ → Mới/)
+  assert.equal(loadProjectChatSession("project-1").selection.providerId, "second")
+  choose("first")
+  assert.equal(effort.value, "high")
+  harness.chat.syncProjectSession()
+  assert.equal(effort.value, "high")
+  config.providers.shift()
+  harness.chat.refreshModelBadge()
+  harness.submit("Không được gửi")
+  assert.match(byId("chat-status").textContent, /\/models/)
+  assert.equal(harness.fetchCalls.length, 2)
+})
+
+test("running a plan from Edit keeps the selected box and never switches to Agent", async () => {
+  const page = twoBoxPage()
+  const h = await createHarness({ pages: [page] })
+  h.setFetch(index => {
+    if (index === 0) return geminiPlan(planMarkdown)
+    if (index === 2) return geminiCall("update_box", { boxId: "b2", text: "Outside" })
+    if (index === 3) return geminiCall("update_box", { boxId: "b1", text: "Inside" })
+    return geminiText("OK")
+  })
+  h.submit("/plan Kiểm tra")
+  await drain()
+  h.state.selectedBoxIds.add("b1")
+  h.setMode("edit")
+  const { execBtn } = planCardControls(h)
+  assert.match(execBtn.textContent, /Sửa · 1 khung · Trang 1/)
+  execBtn.click()
+  await drain()
+  assert.equal(h.mode(), "edit")
+  assert.match(h.fetchCalls[2].init.body, /edit_scope: only modify boxes b1/)
+  assert.equal(h.reviewRows().length, 1)
+  assert.match(reviewLabelText(h.reviewRows()[0]), /Inside/)
+})
+
+test("retry uses the original Edit scope after a selection change, and refuses a missing target", async () => {
+  const page = twoBoxPage()
+  const h = await createHarness({ pages: [page] })
+  h.state.selectedBoxIds.add("b1")
+  h.setMode("edit")
+  h.setFetch(index => index === 0 ? geminiStatus(400) : geminiText("OK"))
+  h.submit("Sửa khung này")
+  await drain()
+  const retry = byButtonLabel(h.byId("chat-messages"), "Thử lại")[0]
+  h.state.selectedBoxIds = new Set(["b2"])
+  retry.click()
+  await drain()
+  assert.match(h.fetchCalls[1].init.body, /edit_scope: only modify boxes b1/)
+  page.boxes.shift()
+  retry.click()
+  assert.equal(h.fetchCalls.length, 2)
+  assert.match(h.status(), /Chọn lại phạm vi/)
+  h.state.projectId = "other"
+  retry.click()
+  assert.equal(h.fetchCalls.length, 2)
+})
+
+test("switching to Agent mid-request cannot turn a read-only Ask call into an edit", async () => {
+  const page = reviewPage()
+  const h = await createHarness({ pages: [page] })
+  const wait = Promise.withResolvers()
+  h.setMode("ask")
+  h.setFetch(index => index === 0 ? wait.promise : geminiText("Done"))
+  h.submit("Kiểm tra")
+  h.setMode("agent")
+  wait.resolve(geminiCall("update_box", { boxId: "b1", text: "Forbidden" }))
+  await drain()
+  assert.equal(h.mode(), "agent")
+  assert.equal(h.reviewRows().length, 0)
+  assert.equal(page.boxes[0].text, "Cũ")
+  assert.doesNotMatch(h.fetchCalls[0].init.body, /"name":"update_box"/)
+})
+
+test("Edit cannot undo an AI batch affecting a different box, even through a forged call", async () => {
+  const page = twoBoxPage()
+  const h = await createHarness({ pages: [page] })
+  h.setFetch(index => index === 0 ? geminiCall("update_box", { boxId: "b2", text: "Mới" })
+    : index === 2 ? geminiCall("undo_last_ai_apply", {}) : geminiText("OK"))
+  h.submit("Sửa khung 2")
+  await drain()
+  byButtonLabel(h.reviewCard(), "Áp dụng mục đã chọn")[0].click()
+  h.state.selectedBoxIds.add("b1")
+  h.setMode("edit")
+  h.submit("Hoàn tác")
+  await drain()
+  const defs = JSON.parse(h.fetchCalls[2].init.body).tools.flatMap(group => group.functionDeclarations)
+  assert.ok(!defs.some(def => def.name === "undo_last_ai_apply"))
+  assert.equal(page.boxes[1].text, "Mới")
+  assert.deepEqual(h.restores, [])
+  assert.equal(byClass(h.byId("chat-messages"), "chat-approval-card").length, 0)
+})
+
+test("IME confirmation does not pick a mention, close the panel or submit a turn", async () => {
+  const h = await createHarness({ pages: [reviewPage()] })
+  h.chat.open()
+  const input = h.byId("chat-input")
+  input.value = "日本語 @Cur"
+  input.dispatch("input")
+  for (const event of [{ key: "Enter", isComposing: true }, { key: "Enter", keyCode: 229 }]) {
+    input.dispatch("keydown", event)
+  }
+  assert.equal(input.value, "日本語 @Cur")
+  assert.equal(input.submitted, undefined)
+  assert.equal(h.fetchCalls.length, 0)
+  assert.equal(h.panel.hidden, false)
+})
+
+test("the plan shortcut cannot bypass Ask or permanently elevate Edit", async () => {
+  for (const mode of ["ask", "edit"]) {
+    const h = await createHarness({ pages: [reviewPage()] })
+    h.setMode(mode)
+    h.setFetch(i => i === 0 ? geminiPlan(planMarkdown) : geminiText("OK"))
+    h.submit("/plan Rà lỗi")
+    await drain()
+    assert.equal(h.mode(), mode)
+    const { execBtn } = planCardControls(h)
+    execBtn.click()
+    await drain()
+    assert.equal(h.fetchCalls.length, mode === "ask" ? 2 : 3)
+    assert.equal(h.mode(), mode)
+    h.submit("/plan")
+    h.submit("/plan off")
+    assert.equal(h.mode(), mode)
+  }
+})
+
+test("review menu actions reject a project switch and cannot overwrite a conflicting edit", async () => {
+  const page = reviewPage()
+  const h = await createHarness({ pages: [page] })
+  h.setFetch(i => i ? geminiText("OK") : geminiCall("update_box", { boxId: "b1", text: "New" }))
+  h.submit("Edit")
+  await drain()
+  const card = h.reviewCard()
+  const menu = byClass(card, "agent-review-menu").at(-1)
+  const accept = byButtonLabel(menu, "Chấp nhận tất cả")[0]
+  const retry = byButtonLabel(menu, "Thử lại")[0]
+  h.state.projectId = "elsewhere"
+  accept.click()
+  retry.click()
+  assert.equal(h.fetchCalls.length, 2)
+  assert.equal(h.reviewRows()[0].dataset.status, "pending")
+  assert.equal(page.boxes[0].text, "Cũ")
+  h.state.projectId = "project-1"
+  page.boxes[0].text = "User edit"
+  accept.click()
+  assert.equal(page.boxes[0].text, "User edit")
+  assert.equal(byClass(card, "chat-review-conflict")[0].hidden, false)
+  assert.equal(h.checkpoints.length, 0)
 })

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { parseTextToolCalls, runAgentTurn, stripReasoning } from "../src/agent-harness.js"
+import { parseTextToolCalls, runAgentTurn, stripReasoning, summarizeHistoryWithLlm } from "../src/agent-harness.js"
+import { createTurnRecorder, replayTurnRecord, serializeTurnRecord } from "../src/agent-replay.js"
 import { executeToolBatch, TOOL_ABORTED_BEFORE_DISPATCH } from "../src/agent-pipeline.js"
 import { createAgentTools } from "../src/agent-tools.js"
 import { EXTERNAL_WEB_CONTENT_NOTICE } from "../src/web-search.js"
@@ -57,6 +58,204 @@ function makeHarnessContext({ approve } = {}) {
     getApprovals: () => approvals,
   }
 }
+
+test("a running turn snapshots the gateway, model and variant across retry and tool steps", async (t) => {
+  const { tools } = makeHarnessContext()
+  const settings = {
+    provider: "openai", baseUrl: "http://localhost:11434/v1", apiKey: "test-secret", effort: "high",
+    modelMetadata: {
+      providerId: "local", id: "alias", apiId: "vendor/chat", vision: false, streaming: false,
+      context: 8192, output: 1024, variants: ["high"],
+    },
+  }
+  const requests = []
+  const events = []
+  const charges = []
+  const originalFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = originalFetch })
+  globalThis.fetch = async (url, init) => {
+    requests.push({ url, body: JSON.parse(init.body) })
+    if (requests.length === 1) {
+      settings.baseUrl = "https://another.example/v1"
+      settings.effort = ""
+      settings.modelMetadata.apiId = "new"
+      settings.modelMetadata.variants.length = 0
+      return new Response(null, { status: 429, headers: { "retry-after": "0.001" } })
+    }
+    const content = requests.length === 2 ? '<tool_call>{"name":"list_boxes","arguments":{}}</tool_call>' : "OK"
+    return Response.json({
+      model: "vendor/actual-" + requests.length, choices: [{ message: { content } }],
+      usage: { prompt_tokens: 3584, completion_tokens: 10 },
+    })
+  }
+  const result = await runAgentTurn({
+    userMessage: "List boxes", tools, settings, stream: true, recorder: createTurnRecorder(),
+    onEvent: event => events.push(event),
+    accounting: { record: call => { charges.push(call) } },
+  })
+  assert.equal(result.retriesUsed, 1)
+  assert.equal(result.toolTrace[0].name, "list_boxes")
+  assert.equal(requests.length, 3)
+  for (const { url, body } of requests) {
+    assert.match(String(url), /^http:\/\/localhost:11434\/v1\//)
+    assert.equal(body.model, "vendor/chat")
+    assert.equal(body.reasoning_effort, "high")
+    assert.equal(body.max_tokens, 1024)
+    assert.equal(body.stream, undefined)
+    assert.ok(body.tools.every(tool => !["inspect_page_image", "inspect_canvas"].includes(tool.function.name)))
+  }
+  assert.equal(result.contextBudget.percent, 50)
+  assert.equal(events.find(e => e.type === "capabilities").vision, false)
+  const identity = ({ provider, model, effort }) => [provider, model, effort]
+  const expected = [2, 3].map(i => ["local", "vendor/actual-" + i, "high"])
+  assert.deepEqual(charges.map(identity), expected)
+  assert.deepEqual(events.filter(e => e.type === "usage").map(identity), expected)
+  assert.deepEqual(identity(result), expected[1])
+  const serialized = serializeTurnRecord(result.turnRecord)
+  assert.doesNotMatch(serialized, /test-secret|localhost:11434/)
+  const replay = await replayTurnRecord(serialized)
+  assert.equal(replay.identical, true)
+  assert.deepEqual(replay.entries.filter(e => e.kind === "step").map(identity), expected)
+  assert.deepEqual(identity(replay.entries[0]), expected[1])
+})
+
+test("a text-only model answers without tools, even when it emits a textual write call", async (t) => {
+  const { tools, getCheckpoints } = makeHarnessContext()
+  const originalFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = originalFetch })
+  const events = []
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body)
+    assert.equal(body.tools, undefined)
+    assert.equal(body.reasoning_effort, undefined)
+    assert.doesNotMatch(body.messages[0].content, /update_box|submit_plan/)
+    const content = 'Answer <tool_call>{"name":"update_box","arguments":{"boxId":"b1","text":"bad"}}</tool_call>'
+    return Response.json({ choices: [{ message: { content } }] })
+  }
+  const result = await runAgentTurn({
+    userMessage: "hello", tools, onEvent: event => events.push(event),
+    settings: {
+      provider: "openai", baseUrl: "http://localhost:11434/v1", effort: "high",
+      modelMetadata: { providerId: "local", apiId: "gpt-5", variants: [], toolCalling: false, vision: false },
+    },
+  })
+  assert.match(result.answer, /Answer/)
+  assert.equal(result.effort, "")
+  assert.deepEqual(result.toolTrace, [])
+  assert.equal(getCheckpoints(), 0)
+  assert.equal(events.find(event => event.type === "capabilities").toolCalling, false)
+})
+
+test("the fallback model controls the reported limits, capabilities, effort and paid identity", async (t) => {
+  const originalFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = originalFetch })
+  const { tools } = makeHarnessContext()
+  const events = []
+  const charges = []
+  let calls = 0
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body)
+    if (++calls === 1) {
+      assert.ok(body.tools.length)
+      return new Response(null, { status: 404 })
+    }
+    assert.equal(body.tools, undefined)
+    assert.doesNotMatch(body.systemInstruction.parts[0].text, /update_box|submit_plan/)
+    return Response.json({
+      candidates: [{ content: { parts: [{ text: "Fallback" }] } }],
+      usageMetadata: { promptTokenCount: 3200, candidatesTokenCount: 8 },
+    })
+  }
+  const result = await runAgentTurn({
+    userMessage: "hello", tools, recorder: createTurnRecorder(),
+    onEvent: event => events.push(event),
+    accounting: { record: call => { charges.push(call) } },
+    settings: {
+      provider: "gemini", model: "auto", key: "test-key", effort: "high",
+      modelMetadataById: {
+        "gemini-3.1-flash-lite": { context: 128000, output: 2048, variants: ["high"] },
+        "gemini-2.5-flash-lite": { context: 5000, output: 1000, toolCalling: false, variants: ["low"], defaultVariant: "low" },
+      },
+    },
+  })
+  assert.equal(result.turnRecord.flags.allowEdits, false)
+  assert.equal(result.contextBudget.percent, 80)
+  assert.equal(result.contextBudget.limitTokens, 4000)
+  assert.equal(events.find(e => e.type === "capabilities").toolCalling, false)
+  for (const entry of [result, charges[0], events.find(e => e.type === "usage"), result.turnRecord.steps[0]]) {
+    assert.equal(entry.model, "gemini-2.5-flash-lite")
+    assert.equal(entry.effort, "low")
+  }
+  assert.equal(result.turnRecord.model.name, "gemini-2.5-flash-lite")
+})
+
+test("a capable Gemini fallback can stream and offer tools even when the first candidate cannot", async t => {
+  const original = globalThis.fetch
+  t.after(() => { globalThis.fetch = original })
+  const { tools } = makeHarnessContext()
+  const requests = []
+  const events = []
+  globalThis.fetch = async (url, init) => {
+    requests.push({ url: String(url), body: JSON.parse(init.body) })
+    if (requests.length === 1) return new Response(null, { status: 503 })
+    return Response.json({
+      modelVersion: "gemini-2.5-flash-lite-001",
+      candidates: [{ content: { parts: [{ text: "OK" }] } }],
+    })
+  }
+  const result = await runAgentTurn({
+    tools, userMessage: "hello", stream: true, onEvent: event => events.push(event),
+    settings: {
+      provider: "gemini", model: "auto", key: "test-key",
+      modelMetadataById: {
+        "gemini-3.1-flash-lite": { toolCalling: false, vision: false, streaming: false },
+        "gemini-2.5-flash-lite": { providerId: "google", vision: false, context: 4096 },
+      },
+    },
+  })
+  assert.equal(requests[0].body.tools, undefined)
+  assert.match(requests[1].url, /streamGenerateContent/)
+  const names = requests[1].body.tools[0].functionDeclarations.map(tool => tool.name)
+  assert.ok(names.includes("update_box"))
+  assert.ok(!names.includes("inspect_page_image") && !names.includes("inspect_canvas"))
+  assert.ok(events.some(event => event.type === "delta" && event.text === "OK"))
+  assert.equal(result.contextBudget.limitTokens, 4096)
+  assert.equal(result.provider, "google")
+  assert.equal(result.model, "gemini-2.5-flash-lite-001")
+})
+
+test("AI compaction retries the same model and books the responder's identity", async (t) => {
+  const originalFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = originalFetch })
+  const settings = {
+    provider: "openai", baseUrl: "http://localhost:11434/v1",
+    modelMetadata: { providerId: "gateway", apiId: "vendor/summary", variants: ["low"], defaultVariant: "low" },
+  }
+  let attempts = 0
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body)
+    assert.equal(body.model, "vendor/summary")
+    assert.equal(body.reasoning_effort, "low")
+    assert.equal(body.tools, undefined)
+    if (++attempts === 1) {
+      settings.modelMetadata.apiId = "other"
+      settings.modelMetadata.defaultVariant = ""
+      return new Response(null, { status: 503, headers: { "retry-after": "0.001" } })
+    }
+    return Response.json({ model: "vendor/responder", choices: [{ message: { content: "Summary" } }] })
+  }
+  const result = await summarizeHistoryWithLlm({
+    history: Array.from({ length: 8 }, () => ({ role: "user", text: "hello" })),
+    settings, accounting: { record: call => call },
+  })
+  assert.equal(attempts, 2)
+  assert.equal(result.usage.kind, "summary")
+  for (const entry of [result, result.usage]) {
+    assert.equal(entry.provider, "gateway")
+    assert.equal(entry.model, "vendor/responder")
+    assert.equal(entry.effort, "low")
+  }
+})
 
 test("createAgentTools enforces read-only / web-search permissions and checkpoints every mutation", async () => {
   const { state, glossaryField, tools, getCheckpoints } = makeHarnessContext()
@@ -741,3 +940,17 @@ for (const stream of [false, true]) {
     assert.ok(!JSON.stringify(requests).includes("Private earlier turn."))
   })
 }
+
+test("a live tool batch cannot gain write access after its definitions were sent", async () => {
+  let calls = 0
+  const tools = {
+    categoryOf: () => "write",
+    execute: async () => { calls++; return { ok: true } },
+  }
+  for (const mode of ["ask", "plan", "agent"]) {
+    const offeredTools = new Set(mode === "agent" ? [] : ["delete_box"])
+    const [outcome] = await executeToolBatch([{ name: "delete_box", args: { boxId: "b1" } }], { tools, mode, offeredTools })
+    assert.equal(outcome.ok, false)
+  }
+  assert.equal(calls, 0)
+})

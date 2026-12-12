@@ -4,7 +4,7 @@ Tài liệu này hướng dẫn chọn nhà cung cấp model cho **Dịch ảnh 
 
 Hướng dẫn này mô tả mã nguồn hiện tại. Bản phát hành v1.4.4 chưa hỗ trợ Anthropic, đăng nhập ChatGPT hoặc nhập cấu hình kiểu OpenCode.
 
-Mọi cấu hình nằm ở menu **AI → Cấu hình nhà cung cấp AI** (hoặc **Cài đặt → Nhà cung cấp AI & khóa API**). Dịch và Agent dùng chung một lựa chọn.
+Mọi cấu hình nằm ở menu **AI → Cấu hình nhà cung cấp AI** (hoặc **Cài đặt → Nhà cung cấp AI & khóa API**). Dịch và Agent dùng chung danh mục. Agent mặc định theo Dịch, nhưng bạn có thể chọn riêng cho từng hội thoại.
 
 ## 1. Bốn nguồn có sẵn
 
@@ -19,53 +19,15 @@ Trên bản **Desktop**, khóa API và token đăng nhập được mã hóa b�
 
 ## 2. Thêm model riêng (kiểu OpenCode)
 
-Trong **Cài đặt → AI → Model & nhà cung cấp tùy chỉnh**, dán JSON kiểu OpenCode vào ô cấu hình rồi bấm **Lưu cấu hình**, hoặc dùng **Nhập JSON**. Nixio chuyển dữ liệu sang định dạng danh mục của ứng dụng và thay thế danh mục hiện tại; dùng **Xuất JSON** trước nếu muốn giữ bản cũ.
+### Bắt đầu nhanh, không cần JSON
 
-Định dạng là tập con của khối `provider` trong [`opencode.json`](https://opencode.ai/docs/providers/), nên có thể dán lại khối bạn đang dùng với OpenCode:
+1. Mở **Cài đặt → AI → Model & nhà cung cấp tùy chỉnh → Thêm model**. Chọn nhà cung cấp đã có hoặc **Gateway mới**.
+2. Với gateway công ty, nhập Base URL do quản trị viên cấp (ví dụ `https://gateway.example.com/v1`), ID nhà cung cấp `studio` và ID model `editor`. Nếu máy chủ chỉ biết tên `vendor/model-name`, điền tên đó vào **ID gửi tới API**. Với Ollama đã chạy trên máy, dùng `http://localhost:11434/v1` và đúng tên model đã cài, chẳng hạn `qwen2.5:7b`.
+3. Điền khóa ở **Khóa API** nếu cần. Để trống để giữ khóa hiện có tại địa chỉ đó. Chỉ bật khả năng mà máy chủ hỗ trợ; nếu chưa rõ, giữ **Tự động**. Bấm **Lưu model**. Nếu danh mục đã lưu nhưng lưu khóa thất bại, nhập lại khóa cho đúng địa chỉ, không cần tạo lại model.
+4. Chọn **Dùng cho Dịch** để đổi cấu hình dịch. Để thử riêng trong Agent, mở `Ctrl/Cmd+I`, gõ `/models` và chọn model vừa thêm.
+5. Chọn **mức suy luận** cạnh tên model (ví dụ **Cao** nếu được hỗ trợ), hoặc giữ **Theo model**. Nhắn “Chỉ trả lời OK” và kiểm tra dòng **Đã dùng**. Nhãn xác thực trong danh sách không phải phép thử kết nối; một lượt chat có thể tính phí.
 
-```json
-{
-  "provider": {
-    "openrouter": {
-      "npm": "@ai-sdk/openai-compatible",
-      "name": "OpenRouter",
-      "options": { "baseURL": "https://openrouter.ai/api/v1" },
-      "models": {
-        "deepseek/deepseek-v4.1-flash": { "name": "DeepSeek V4.1 Flash" },
-        "moonshotai/kimi-k3": { "name": "Kimi K3" }
-      }
-    },
-    "ollama": {
-      "npm": "@ai-sdk/openai-compatible",
-      "name": "Ollama",
-      "options": { "baseURL": "http://localhost:11434/v1" },
-      "models": { "qwen2.5:7b": { "name": "Qwen 2.5 7B" } }
-    }
-  },
-  "model": "openrouter/deepseek/deepseek-v4.1-flash"
-}
-```
-
-Sau khi lưu, chọn nhà cung cấp và model trong danh mục rồi bấm **Áp dụng cho Dịch & Trợ lý AI** để điền **Base URL** và **Tên Model**. Nếu có trường `model` ở cấp gốc, danh mục điền sẵn lựa chọn đó khi lưu; kết nối đang dùng chỉ đổi sau khi bạn bấm áp dụng.
-
-### Các trường được đọc
-
-| Trường | Bắt buộc | Quy tắc |
-|---|---|---|
-| `provider.<id>` | có | `<id>` gồm chữ thường, số, `-`, `_`, tối đa 32 ký tự; tối đa **16** nhà cung cấp |
-| `npm` | không | Chỉ `@ai-sdk/openai-compatible` hoặc `@ai-sdk/openai` (API kiểu Chat Completions). Với Claude hãy dùng nguồn **Anthropic API** |
-| `name` | không | Tên hiển thị, tối đa 48 ký tự; mặc định là `<id>` |
-| `options.baseURL` | có | HTTPS, hoặc HTTP chỉ với `localhost` / `127.0.0.1` / `[::1]`; không kèm query, fragment hay user:pass. Nixio gọi `<baseURL>/chat/completions` |
-| `models.<model-id>` | có (≥ 1) | Model ID gửi nguyên văn tới nhà cung cấp, 1–128 ký tự; tối đa **40** model mỗi nhà cung cấp |
-| `model` | không | `"<provider-id>/<model-id>"`, phải khớp một model đã khai báo |
-
-Các trường khác của OpenCode (`models.<model-id>.name`, `limit`, `modalities`, `$schema`…) được bỏ qua. Cả tệp tối đa 64 KiB.
-
-### Khóa API không bao giờ nằm trong cấu hình
-
-Danh mục được lưu dạng văn bản thường (tệp `model-config.json` trên Desktop, bộ nhớ cục bộ trên Web), nên khi nhập JSON kiểu OpenCode, Nixio **từ chối** cấu hình có trường trông như bí mật ở bất kỳ cấp nào: `apiKey`, `api_key`, `key`, `token`, `secret`, `password`, `authorization`, `headers`. Cú pháp `{env:...}` của OpenCode cũng bị từ chối. Thông báo lỗi chỉ nêu đường dẫn trường, không lặp lại giá trị.
-
-Để thêm khóa: áp dụng model từ danh mục, nhập khóa ở ô **API Key**, bấm **Lưu khóa**. Khóa gắn với đúng Base URL đó; đổi sang Base URL khác thì khóa cũ không được gửi đi.
+Muốn cấu hình nhiều model? **Xuất JSON** trước khi nhập vì thao tác nhập sẽ thay thế toàn bộ danh mục. Xem [bảng ánh xạ v1/OpenCode và ví dụ](model-config.md) hoặc tải [tệp mẫu](../model-config.example.json). Tệp chỉ chứa danh mục, không chứa khóa. Đừng dán tệp có khóa, header xác thực hoặc tham chiếu biến môi trường. Kiểm tra cả tên miền và đường dẫn trước khi gửi dữ liệu dự án. Khóa OpenAI-compatible gắn với Base URL, không tự chuyển sang endpoint khác.
 
 ### Mẹo cho nhà cung cấp phổ biến
 
@@ -77,7 +39,7 @@ Danh mục được lưu dạng văn bản thường (tệp `model-config.json` 
 | LM Studio | `http://localhost:1234/v1` | Không cần khóa |
 | vLLM / máy chủ riêng | `https://<máy-chủ>/v1` | Cần hỗ trợ `/chat/completions` |
 
-Agent cần model hỗ trợ **gọi công cụ (tool calling)**; model không hỗ trợ vẫn dịch được nhưng Agent sẽ trả lời mà không sửa được trang. Agent có đọc ảnh trang khi model hỗ trợ ảnh đầu vào.
+Để Agent thao tác trên trang, chọn model hỗ trợ **gọi công cụ**. Để Agent xem ảnh bằng công cụ, model còn phải nhận ảnh. Nếu model chỉ nhận văn bản, hãy OCR cục bộ rồi dịch các khung chữ đã có.
 
 ## 3. Anthropic (Claude) bằng khóa API
 
@@ -118,11 +80,12 @@ Giới hạn hiện tại (bản xem trước của OpenAI):
 
 | Thông báo | Cách xử lý |
 |---|---|
-| `Chưa có khóa API … trong kho bảo mật` | Lưu lại khóa cho đúng nguồn (và đúng Base URL với OpenAI-compatible) |
-| `Đã từ chối $.provider.x.options.apiKey…` | Bỏ khóa/token/header khỏi JSON; lưu khóa ở ô API Key |
-| `… phải là HTTPS, hoặc HTTP với localhost…` | Sửa `options.baseURL`; HTTP chỉ dùng cho máy chủ cục bộ |
-| `Nixio chỉ hỗ trợ @ai-sdk/openai-compatible…` | Nhà cung cấp không theo chuẩn Chat Completions; Claude dùng nguồn Anthropic |
-| `Anthropic trả lỗi 401` | Khóa sai hoặc đã thu hồi; tạo khóa mới ở Console |
+| Chưa có khóa / HTTP 401 hoặc 403 | Kiểm tra khóa, quyền truy cập model và Base URL. Trên Web, nhập lại khóa sau khi tải lại trang. |
+| HTTP 404 | Kiểm tra **ID gửi tới API**, đường dẫn và phiên bản API. Chỉ nhập Base URL; Nixio tự nối `/chat/completions`. |
+| HTTP 400 | Kiểm tra ID, giới hạn đầu ra và hỗ trợ công cụ, stream, suy luận. Nếu máy chủ từ chối `reasoning_effort`, khai báo `variants: []`. |
+| HTTP 429 | Chờ theo hạn mức của nhà cung cấp; kiểm tra quota trước khi thử lại. |
+| Không kết nối được | Kiểm tra máy chủ đã chạy, cổng và HTTPS. Trên Web, kiểm tra CORS của máy chủ cho trang Nixio và chính sách trình duyệt; Desktop gửi qua tiến trình chính. |
+| JSON bị từ chối hoặc có cảnh báo | Xem đường dẫn trường, bỏ bí mật và kiểm tra [định dạng hỗ trợ](model-config.md). Chọn nguồn Anthropic riêng cho Claude Messages. |
 | `Chưa đăng nhập ChatGPT` / `Phiên ChatGPT đã hết hạn…` | Bấm **Tiếp tục với ChatGPT** |
 | `Lần đăng nhập này chưa cho phép dùng gói ChatGPT` | Bấm **Tiếp tục với ChatGPT** và cho phép dùng gói |
 | `Đã chạm giới hạn dùng gói ChatGPT` | Mở **Quản lý mức dùng**, chờ hoặc đổi sang nguồn khác |
@@ -143,4 +106,10 @@ Renderer chỉ gửi `provider` (`gemini`, `openai`, `anthropic`, `chatgpt`), `o
 
 ### Mức suy luận trong Agent
 
-Trong **Cài đặt → AI → Model & suy luận**, chọn **Theo model**, **Thấp**, **Vừa** hoặc **Cao**. Harness dùng mức này cho lượt chat và nén lịch sử bằng AI. Gemini áp dụng cấu hình theo model thực sự được gọi, kể cả model tùy chọn và fallback tự động. Model Gemini 3 Pro chỉ có Thấp/Cao nên Vừa dùng Cao. Model OpenAI-compatible có hỗ trợ dùng trường `reasoning_effort` theo nhà cung cấp. Claude tương thích dùng adaptive thinking với `output_config.effort`, còn model suy luận trên luồng ChatGPT dùng `reasoning.effort`. Model không nhận trường effort dùng mức mặc định của provider.
+Chọn mức ngay cạnh model trong [ô chat](agent-guide.md#10-chọn-model-và-nhà-cung-cấp). Nixio ánh xạ mức cho từng API, không gửi nguyên object biến thể từ JSON:
+
+- Gemini 2.5 dùng `thinkingBudget`; Gemini 3 dùng `thinkingLevel`.
+- Chat Completions dùng `reasoning_effort`. Với DeepSeek Flash và V4 Flash/Pro, Thấp/Vừa/Cao tương ứng `low/high/max`.
+- Claude tương thích dùng adaptive thinking và `output_config.effort`; ChatGPT dùng `reasoning.effort`.
+
+Nếu không có mức được chọn hoặc mặc định hợp lệ, Nixio không ép mức suy luận. Khai báo mức trong danh mục không làm máy chủ tự hỗ trợ tham số đó.

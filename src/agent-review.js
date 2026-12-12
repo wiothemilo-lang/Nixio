@@ -743,6 +743,23 @@ export function rejectChanges(session, ids = []) {
   return rejected
 }
 
+// Validate the entire turn boundary, not only the subset a particular tool touches.
+export function isEditScopeCurrent(scope, pages = []) {
+  if (!scope || scope.empty || !scope.pages || typeof scope.pages !== "object" || Array.isArray(scope.pages)) return false
+  const targets = Object.entries(scope.pages)
+  if (scope.chapter && (!targets.length || targets.length !== pages.length || targets.some(([, ids]) => ids !== null))) return false
+  if (!targets.length) return scope.glossary === true
+  const byId = new Map(pages.map((page) => [page.id, page]))
+  return targets.every(([id, boxIds]) => {
+    const page = byId.get(id)
+    if (!id || !page) return false
+    if (boxIds === null) return true
+    if (!Array.isArray(boxIds) || !boxIds.length) return false
+    const live = new Set((page.boxes ?? []).map((box) => box.id))
+    return boxIds.every((boxId) => boxId && live.has(boxId))
+  })
+}
+
 /**
  * Whether a staged change stays inside an Edit-mode scope (see agent-mentions
  * `resolveMentionScope`). No scope means no restriction. A new box is only in scope when the whole
@@ -750,12 +767,13 @@ export function rejectChanges(session, ids = []) {
  */
 export function changeWithinScope(scope, change) {
   if (!scope) return true
-  if (change?.kind === "glossary") return Boolean(scope.glossary)
+  if (scope.empty) return false
+  if (change?.kind === "glossary") return scope.glossary === true
   const pages = scope.pages ?? {}
   if (!Object.hasOwn(pages, change?.pageId ?? "")) return false
   const allowed = pages[change.pageId]
   if (allowed === null) return true
-  if (change.kind === "added") return false
+  if (change.kind !== "modified" && change.kind !== "removed") return false
   return Array.isArray(allowed) && allowed.includes(change.boxId)
 }
 

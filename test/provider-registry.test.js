@@ -93,6 +93,9 @@ test("model lists come from the registry instead of a table in each adapter", ()
   assert.deepEqual(providerModels("gemini", {}), ["gemini-3.1-flash-lite", "gemini-2.5-flash-lite"])
   assert.deepEqual(providerModels("gemini", { model: "khong-co" }), ["gemini-3.1-flash-lite", "gemini-2.5-flash-lite"])
 
+  assert.deepEqual(providerModels("gemini", { modelMetadata: { apiId: "gemma-3-27b-it" } }), ["gemma-3-27b-it"])
+  assert.throws(() => providerModels("gemini", { modelMetadata: { apiId: "bad/model" } }), { code: "model.invalidRequest" })
+
   assert.deepEqual(providerModels("openai", { llmModel: "qwen2.5:7b" }), ["qwen2.5:7b"])
   assert.throws(() => providerModels("openai", {}), /Hãy nhập tên Model LLM ở mục Dịch ảnh & LLM/)
   assert.deepEqual(providerModels("bedrock", {}), [])

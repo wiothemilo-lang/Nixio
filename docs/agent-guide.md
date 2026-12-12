@@ -13,7 +13,11 @@ Tài liệu này dành cho người dùng Nixio và cũng được viết để 
 3. Mở bảng **Agent**: `Ctrl/Cmd + I`, bấm chỉ báo AI ở thanh trạng thái, hoặc dùng Bảng lệnh (`Ctrl+Shift+P`) → *Bật/tắt bảng Trợ lý AI*. `Esc` đóng bảng khi không có popover hay hộp thoại nào đang mở.
 4. Gõ yêu cầu rồi bấm **Gửi** hoặc nhấn `Enter` (`Shift+Enter` xuống dòng; `Enter` khi đang gõ tiếng Việt/Nhật bằng bộ gõ chỉ xác nhận ký tự, không gửi).
 
-Màn hình trống của bảng gợi ý sẵn bốn việc: rà soát chương trước khi xuất (`/qc`), kiểm tra thuật ngữ & xưng hô, khớp chữ tràn khung (`/autofit`) và lập kế hoạch biên tập (`/plan …`).
+**Các menu trong bảng Agent:**
+
+- **+** cạnh ô nhập → **Đính kèm ngữ cảnh (@)** để chọn đối tượng hoặc **Lệnh nhanh** để chọn tác vụ. Ví dụ, chọn một khung trên trang, chọn **Sửa**, thêm `@Selection` rồi gửi “Rút gọn câu này, giữ nguyên cách xưng hô”.
+- **Tên chế độ** → chọn quyền cho lượt tiếp theo (mục 3). **Tên model** → chọn nhà cung cấp, model và mức suy luận (mục 10). Đổi model không cấp thêm quyền sửa.
+- **⋯** ở đầu bảng → **Hội thoại mới**, **Hội thoại trước**, **Nén lịch sử**, **Ghi & phát lại lượt chạy** hoặc **Cài đặt Agent**. Dùng `Esc` để đóng menu trước khi đóng bảng.
 
 ## 2. Agent làm được gì?
 
@@ -99,18 +103,18 @@ Nguồn tìm kiếm chọn ở **Cài đặt Agent → Hồ sơ kỹ năng & ngu
 
 ## 3. Bốn chế độ
 
-Chọn ở thanh dưới ô nhập (lưu lại cho lần mở sau, mặc định là **Agent**).
+Mở menu chế độ cạnh ô nhập. Nixio nhớ lựa chọn cho lần sau (mặc định **Agent**). Phạm vi sửa giới hạn những gì AI được phép **đề xuất thay đổi**, không giới hạn những gì AI có thể đọc để đối chiếu.
 
-| Chế độ | Quyền | Dùng khi |
+| Chế độ | Quyền trong lượt gửi | Khi bấm chạy kế hoạch đã lập |
 |---|---|---|
-| **Hỏi** | Chỉ đọc, không bao giờ sửa dự án (công cụ ghi bị ẩn) | Hỏi về trang, dịch thử, rà lỗi |
-| **Sửa** | Có thể ghi, nhưng chỉ trong **phạm vi ngữ cảnh đã đính kèm** (vùng chọn, khung, trang, cả chương). Chưa đính kèm thì báo: `Chế độ Sửa cần một phạm vi: đính kèm @Selection, @SpeechBubble, @CurrentPage hoặc @Chapter rồi gửi lại.` | Sửa đúng chỗ, tránh Agent đụng ra ngoài |
-| **Agent** | Chạy nhiều bước bằng đủ công cụ biên tập; mọi thay đổi chờ duyệt | Việc dài: dịch lại, đồng bộ thuật ngữ, dọn chữ |
-| **Kế hoạch** | Khảo sát chỉ đọc rồi `submit_plan`; chỉ thực thi khi bạn bấm **Thực thi kế hoạch** | Việc lớn cần bạn đồng ý hướng đi trước |
+| **Hỏi (Ask)** | Chỉ đọc, giải thích hoặc rà lỗi. Không có công cụ ghi. | Bị chặn, không tự đổi chế độ. |
+| **Sửa (Edit)** | Chỉ đề xuất thay đổi trong phạm vi hiển thị cạnh ô nhập. | Chạy bằng **Sửa**, giữ đúng phạm vi đó. Thiếu đích sửa thì không chạy. |
+| **Kế hoạch (Plan)** | Chỉ đọc và trình kế hoạch bằng `submit_plan`. | Nút ghi rõ **Agent**. Bấm nút để bắt đầu một lượt **Agent** có quyền sửa. |
+| **Agent** | Có thể dùng nhiều công cụ trên toàn dự án. Các mục `@` cung cấp ngữ cảnh, không giới hạn quyền ghi. | Chạy bằng **Agent** như ghi trên nút. |
 
-Trong Kế hoạch, công cụ ghi bị khóa (`Công cụ "…" đang bị khóa trong Chế độ Kế hoạch (Plan Mode). Hãy dùng submit_plan trước.`). Muốn thực thi kế hoạch, cần ở chế độ có quyền sửa (Agent); chế độ Hỏi không thực thi được.
+**Ví dụ:** sau khi dùng `/plan` để rà cả chương, nếu chỉ muốn sửa một khung, chuyển sang **Sửa**, đính kèm `@SpeechBubble` rồi kiểm tra chế độ và phạm vi trên nút **Chạy kế hoạch**. Nếu nút ghi **Agent**, lượt thực thi không bị giới hạn ở khung đó. Duyệt kế hoạch và duyệt các thay đổi cụ thể là hai bước khác nhau.
 
-Ba công tắc ở **Cài đặt Agent** (biểu tượng bánh răng, mặc định đều bật):
+Trong **⋯ → Cài đặt Agent** có ba công tắc (mặc định đều bật):
 
 - **Cho phép tra web**: bật/tắt `web_search`, `fetch_url`.
 - **Hỏi duyệt thao tác hàng loạt**: thao tác diện rộng/phá hủy (`delete_box`, `replace_chapter_text`, `remove_layer`, `apply_style_preset` ở phạm vi chương) hiện thẻ **Xác nhận thao tác** với **Chấp nhận** / **Từ chối** trước khi chạy.
@@ -120,10 +124,10 @@ Ba công tắc ở **Cài đặt Agent** (biểu tượng bánh răng, mặc đ�
 
 ## 4. Duyệt thay đổi, xem trước và hoàn tác
 
-Mỗi lượt Agent có thay đổi sẽ hiện thẻ **Thay đổi AI đề xuất (N)**, nhóm theo trang, mỗi dòng có:
+Mỗi lượt Agent có thay đổi sẽ hiện thẻ **Thay đổi AI đề xuất (N)**, nhóm theo trang:
 
-- Diff chữ gốc ↔ chữ đề xuất; **Xem trên canvas** nhảy tới khung; **Xem trước** dựng ảnh **Hiện tại / Đề xuất** trên canvas thật mà không đổi dự án.
-- **Chấp nhận / Từ chối** từng thay đổi, hoặc **Chấp nhận tất cả**, **Áp dụng mục đã chọn**, **Từ chối mục đã chọn**, **Từ chối tất cả**.
+- **⋯ ở từng dòng**: đối chiếu chữ gốc với đề xuất, chọn **Chấp nhận** hoặc **Từ chối** cho riêng mục đó. **Xem trên canvas** nhảy tới khung; **Xem trước** dựng ảnh **Hiện tại / Đề xuất** trên canvas thật mà không đổi dự án.
+- **Cuối thẻ**: đánh dấu các dòng cần giữ rồi bấm **Áp dụng mục đã chọn**. Mở **⋯** cạnh nút này để **Chấp nhận tất cả**, **Từ chối mục đã chọn**, **Từ chối tất cả** hoặc **Thử lại** khi có thể.
 - Nếu áp dụng nhiều thay đổi (**hơn 20**) hoặc có xóa khung/lớp, Nixio hỏi thêm một bước **Xác nhận áp dụng** (ví dụ "Áp dụng N thay đổi trên M trang? Có thể hoàn tác bằng một bước.").
 - **Thay đổi bị từ chối được ghi nhớ**: Agent không tạo lại đúng thay đổi đó (hiện nhãn "Bạn đã từ chối thay đổi này trước đây").
 
@@ -136,21 +140,33 @@ Bảo vệ chỉnh sửa tay:
 
 ## 5. Ngữ cảnh: `@` đính kèm, trang hiện tại, ảnh
 
-- Gõ `@` (hoặc bấm nút kẹp ngữ cảnh) để chọn mục đính kèm; chúng hiện thành chip phía trên ô nhập, bấm để bỏ. Chỉ các mục có dữ liệu thật lúc này mới được đề xuất. Có thể gõ thẳng `@CurrentPage` trong câu.
-- Các mục: `@CurrentPage` (trang hiện tại), `@Selection` (các khung đang chọn), `@SpeechBubble` (khung đang hoạt động), `@TextLayer` (lớp chữ), `@OriginalImage` (ảnh gốc của trang), `@Chapter` (cả chương), `@Glossary` (bảng thuật ngữ), `@TranslationMemory` (bộ nhớ dịch), `@Project` (dự án).
-- Nếu không chọn gì, trang đang mở được đính kèm ngầm. Trong chế độ Sửa, phạm vi ghi suy ra từ các chip này.
+- Gõ `@` (hoặc chọn **+ → Đính kèm ngữ cảnh (@)**) để chọn mục đính kèm; chúng hiện thành chip phía trên ô nhập, bấm để bỏ. Chỉ các mục có dữ liệu thật lúc này mới được đề xuất. Có thể gõ thẳng `@CurrentPage` trong câu.
+- Kiểm tra dòng phạm vi trước khi gửi ở chế độ **Sửa**. Khi có trang đính kèm ngầm và bạn chưa chỉ định đích sửa, Nixio ưu tiên các khung đang chọn, rồi đến khung đang hoạt động, cuối cùng mới là cả trang. Nếu không có đích hợp lệ, hãy chọn lại đích trước khi gửi.
+
+| Mục đính kèm | Phạm vi trong chế độ Sửa |
+|---|---|
+| `@Selection`, `@SpeechBubble` | Các khung đang chọn hoặc khung đang hoạt động. Không cho phép sửa khung khác trên cùng trang. |
+| `@CurrentPage` | Trang đang mở. Chọn mục này khi muốn sửa cả trang thay vì chỉ một khung. |
+| `@Chapter` | Tất cả các trang. **Chỉ khi bạn đính kèm rõ `@Chapter`** thì phạm vi mới mở rộng ra cả chương. |
+| `@Glossary` | Bảng thuật ngữ, không cấp quyền sửa mọi trang chứa thuật ngữ đó. |
+| `@TextLayer`, `@OriginalImage` | Cả trang đang mở. Đây là ngữ cảnh cấp trang, không giới hạn việc sửa vào một khung hay một lớp. |
+| `@Project`, `@TranslationMemory` | Thông tin dự án và bộ nhớ dịch để tham khảo. Không thay thế `@Chapter`. |
+
+Các đích chỉ định rõ được gộp lại: thêm `@CurrentPage` bên cạnh `@Selection` cho phép sửa cả trang. Nếu một lần gọi công cụ đề xuất cả thay đổi trong và ngoài phạm vi, Nixio từ chối **toàn bộ lần gọi đó**, không âm thầm áp dụng phần còn lại. Ví dụ, với `@Selection`, yêu cầu “thay tên này trên mọi trang” không cấp thêm quyền.
+
 - Khối ngữ cảnh gọn (tối đa 12 khung, mỗi đoạn chữ cắt ở 80 ký tự, 8 thuật ngữ, 5 mục bộ nhớ dịch) được gắn vào tin nhắn; nó nằm trong lịch sử chat nên `/compact` sẽ gộp dần khi dài.
 - **Không có đính kèm tệp ảnh trong ô chat.** Để Agent "nhìn" ảnh, Agent tự gọi `inspect_page_image` (ảnh trang hoặc ảnh cắt quanh khung) và gửi ảnh đó cho model; cần model có khả năng đọc ảnh (vision).
 - Với nhiều trang, Agent đọc tuần tự bằng `list_chapter_pages` → `read_script_excerpt`/`list_boxes` thay vì nhận cả chương cùng lúc.
 
 ## 6. Lệnh nhanh `/`
 
-Gõ `/` ở đầu ô nhập (hoặc `/help`):
+Chọn **+ → Lệnh nhanh** hoặc gõ `/` ở đầu ô nhập. Chọn lệnh trong menu chỉ chèn lệnh vào đầu ô nhập. Kiểm tra nội dung rồi nhấn `Enter`. Dùng `/help` để xem danh sách:
 
 | Lệnh | Tác dụng |
 |---|---|
 | `/help` (hoặc `/?`) | Hiện danh sách lệnh |
-| `/plan [yêu cầu \| off]` | Bật/tắt Chế độ Kế hoạch; kèm yêu cầu thì bật và chạy ngay |
+| `/models` | Mở bộ chọn model cho hội thoại, không gửi yêu cầu đến model |
+| `/plan [yêu cầu \| off]` | Chuyển sang Kế hoạch. Từ Hỏi hoặc Sửa, `/plan <yêu cầu>` chỉ khảo sát một lượt và giữ quyền cũ khi chạy kế hoạch. `/plan off` trở về chế độ trước đó |
 | `/qc` | Rà soát cả chương trước khi xuất (`/qc <trọng tâm>` để chỉ thêm trọng tâm) |
 | `/autofit` | Khớp cỡ chữ cho trang đang mở |
 | `/letter [yêu cầu]` | Dàn lời thoại trong mục Chưa đặt của trang đang mở hoặc trang được chỉ định |
@@ -172,9 +188,9 @@ Gõ `/letter` trong chế độ **Agent** để dàn các câu Chưa đặt củ
 
 ## 7. Theo dõi, dừng, thử lại
 
-- **Trạng thái**: *Đang suy nghĩ…*, *Bước N/10…*, *Đang chạy: <công cụ>…*, *Hoàn tất (N bước · M công cụ)*. Mỗi lượt có timeline công cụ với tham số, kết quả, lỗi và tiến độ `todo_write`.
+- **Dòng thời gian (timeline)**: theo dõi bước hiện tại, tiến độ công việc, số công cụ và số lỗi. Bấm dòng trạng thái để mở thống kê và danh sách công cụ, rồi mở từng bước để xem tham số, kết quả hoặc lỗi. Một công cụ có thể lỗi dù lượt đã kết thúc; xem thẻ duyệt để biết thay đổi nào thực sự được đề xuất. **Hoàn tất** không có nghĩa là đã áp dụng.
 - **Dừng**: nút **Dừng tác vụ AI** hiện khi Agent đang chạy. Đang bận thì gửi yêu cầu mới bị từ chối: `AI đang xử lý — hãy chờ hoặc bấm Dừng trước khi gửi yêu cầu mới.`
-- **Thử lại**: thẻ duyệt có nút **Thử lại** (gửi lại cùng yêu cầu, cùng chế độ và ngữ cảnh); kế hoạch có **Thử lại thực thi**.
+- **Thử lại** trên lượt lỗi hoặc thẻ duyệt gửi lại yêu cầu theo chế độ và phạm vi ban đầu, không lấy vùng chọn mới để thay thế. Kiểm tra nhãn trên nút trước khi chạy lại kế hoạch. Nếu đã đổi chế độ có quyền ghi, hãy trở về chế độ ban đầu để thử lại. Nếu đã đổi dự án, đổi trang hoặc xóa đích sửa, chọn lại phạm vi và gửi yêu cầu mới. Thử lại có thể tốn thêm token; để chỉ xem lại, dùng `/replay`.
 - **Tự thử lại kết nối**: khi nhà cung cấp trả mã tạm thời (`408`, `429`, `500`, `502`, `503`, `504`) hoặc lỗi mạng, Nixio thử lại tối đa 2 lần mỗi lượt gọi (`Thử lại kết nối AI lần 1/2 (…s)…`).
 - **Chống lặp**: nếu Agent gọi lặp cùng công cụ/tham số hoặc thất bại liên tiếp, Nixio nhắc đổi hướng; vẫn lặp thì dừng với `Đã dừng vì AI lặp lại thao tác không có tiến triển.`
 - **Giới hạn bước**: tối đa **10 bước** (vòng gọi model) mỗi lượt. Khi chạm giới hạn, Agent báo số bước đã làm; nhắn tiếp để nó tiếp tục.
@@ -190,18 +206,27 @@ Gõ `/letter` trong chế độ **Agent** để dàn các câu Chưa đặt củ
 ## 9. Lịch sử hội thoại, ghi và phát lại
 
 - Hội thoại được lưu **theo từng dự án** trong trình duyệt/ứng dụng: giữ 24 tin gần nhất mỗi phiên (mỗi tin tối đa 6000 ký tự), tối đa 12 dự án.
-- **Hội thoại mới** (nút trên đầu bảng hoặc `/clear`) không xóa hội thoại cũ mà cất vào **Hội thoại trước** (tối đa 8 hội thoại mỗi dự án, bấm để mở lại).
-- **Nén ngữ cảnh**: `/compact` gộp tin cũ thành mốc tóm tắt; `/compact ai` nhờ LLM tóm tắt. Ngữ cảnh quá dài khi gọi cũng được Nixio tự rút gọn kết quả công cụ cũ và thử lại (tối đa 2 lần).
-- **Ghi & phát lại lượt chạy** (Cài đặt Agent): mỗi lượt được ghi có giới hạn gồm lời nhắc, quyết định của model, công cụ kèm tham số/kết quả, chi phí và thời gian (tối đa 8 bản ghi, giới hạn tổng dung lượng 512 KiB). Khóa API, header và URL có mật khẩu được ẩn trước khi lưu. Có thể **Xuất JSON** hoặc **Xóa bản ghi**; `/replay` hoặc phát lại trong bảng chỉ xem lại chuỗi công cụ, không gọi API và không chạy lại công cụ nào.
+- **Hội thoại mới** (menu **⋯** hoặc `/clear`) không xóa hội thoại cũ mà cất vào **Hội thoại trước** (tối đa 8 hội thoại mỗi dự án, bấm để mở lại).
+- **Nén lịch sử**: `/compact` gộp tin cũ thành mốc tóm tắt; `/compact ai` nhờ LLM tóm tắt. Ngữ cảnh quá dài khi gọi cũng được Nixio tự rút gọn kết quả công cụ cũ và thử lại (tối đa 2 lần).
+- **Ghi & phát lại lượt chạy** (menu **⋯**): mỗi lượt được ghi có giới hạn gồm lời nhắc, quyết định của model, công cụ kèm tham số/kết quả, chi phí và thời gian (tối đa 8 bản ghi, giới hạn tổng dung lượng 512 KiB). Khóa API, header và URL có mật khẩu được ẩn trước khi lưu. Có thể **Xuất JSON** hoặc **Xóa bản ghi**; `/replay` hoặc phát lại trong bảng chỉ xem lại chuỗi công cụ, không gọi API và không chạy lại công cụ nào.
 
 ## 10. Chọn model và nhà cung cấp
 
-Trợ lý AI dùng cùng nhà cung cấp với tính năng dịch (huy hiệu ở đầu bảng cho biết đang dùng nhà cung cấp nào). Ô chọn **Model** ngay trong ô nhập hiện khi nhà cung cấp là Gemini và có nhiều model để chọn; với endpoint tương thích OpenAI/local LLM, nhập tên model trong Cài đặt. Cách khai báo model riêng của nhà cung cấp bên ngoài, khóa API Anthropic và đăng nhập ChatGPT: xem [providers.md](providers.md). Agent cần model hỗ trợ gọi công cụ (tool calling); khóa API được giữ trong kho bảo mật của hệ điều hành và không bao giờ đưa vào lời nhắc, log hay bản ghi phát lại.
+**Theo cấu hình dịch** là lựa chọn mặc định. Muốn dùng một model khác cho Agent mà không đổi Dịch, bấm tên model trong ô chat hoặc gõ `/models`. Tìm theo tên nhà cung cấp, tên model, ID hoặc ID gửi tới API. Dùng ↑/↓ và Enter để chọn, Esc để đóng. **Thêm model** mở [biểu mẫu cấu hình](providers.md). Để đồng bộ lại với Dịch, chọn **Theo cấu hình dịch**.
+
+- **Lựa chọn theo hội thoại.** Agent lưu cặp ID nhà cung cấp và ID model, nên hai gateway có model trùng tên vẫn tách biệt. Đổi mức suy luận khi đang theo Dịch sẽ chọn riêng model hiện tại cho chat. Khi quay lại một model, Agent nhớ mức đã chọn trong hội thoại nếu mức đó còn hợp lệ. Nếu model bị xóa, chọn lại bằng `/models`; Agent không âm thầm gửi yêu cầu đến gateway khác.
+- **Mức suy luận** áp dụng cho lượt tiếp theo. Chọn **Theo model** để dùng `defaultVariant` nếu có, nếu không để nhà cung cấp quyết định. Mức cao có thể tốn thêm token. Khi bỏ qua `variants`, Nixio suy ra mức từ loại API và tên model gửi đi; ví dụ Gemini 3 Pro có Thấp/Cao, GPT-5 Pro chỉ có Cao. Khai báo danh sách để giới hạn các mức; `[]` tắt suy luận tùy chỉnh và vô hiệu hóa ô chọn. Xem [cú pháp JSON](model-config.md).
+- **Khả năng thực thi.** Với `toolCalling: false`, Agent chỉ trả lời văn bản, không gọi công cụ, tra web hay chỉnh trang. Với `vision: false`, Agent bỏ công cụ xem ảnh nhưng vẫn có thể đọc dữ liệu khung chữ nếu có công cụ. Với `streaming: false`, câu trả lời hiện sau khi nhận đủ. Để **Tự động** không có nghĩa là Nixio đã kiểm tra máy chủ.
+- **Ngân sách ngữ cảnh.** `context` là cửa sổ token; Agent chừa chỗ cho `output` khi tính ngân sách đầu vào. Giới hạn khai báo cần khớp với máy chủ. Chúng không thay đổi hạn mức thanh toán.
+- **Model thực thi.** Dòng **Đã dùng** ghi nhà cung cấp, model và mức suy luận khi có; mũi tên phân cách các lựa chọn thực thi khác nhau trong lượt. Gemini **Tự động** thử `gemini-3.1-flash-lite` trước, rồi `gemini-2.5-flash-lite` khi gặp HTTP 404, 429, 500, 502, 503 hoặc 504. Mỗi lần thử dùng khả năng, giới hạn và mức hợp lệ của model đó, không sao chép cấu hình của model trước. Đây không phải cơ chế đổi sang nhà cung cấp khác.
 
 ## 11. Xử lý sự cố
 
 | Thông báo / hiện tượng | Nguyên nhân & cách xử lý |
 |---|---|
+| Model không còn trong danh mục | Gõ `/models` để chọn lại hoặc trở về **Theo cấu hình dịch** |
+| Không gọi công cụ hoặc không xem được ảnh | Kiểm tra khả năng của model thực thi trong **Đã dùng** và [cấu hình model](model-config.md) |
+| HTTP 400, 401/403, 404, 429 hay lỗi kết nối | Xem [bảng xử lý lỗi kết nối](providers.md#5-xử-lý-sự-cố) |
 | `Chưa có khóa API … trong kho bảo mật` / `Hãy nhập khóa API Gemini ở mục Dịch ảnh & LLM.` | Chưa lưu khóa; lưu ở cấu hình nhà cung cấp ([providers.md](providers.md)) |
 | `Gemini trả lỗi <mã>. Kiểm tra khóa API và hạn mức.` | Khóa sai/hết hạn, hết quota hoặc model không được phép |
 | `LLM trả lỗi <mã>. Kiểm tra Base URL, tên model và API key.` | Sai Base URL, tên model hoặc khóa của endpoint OpenAI-compatible |
@@ -230,7 +255,7 @@ Tóm tắt hợp đồng khi bạn là AI agent chạy trong Nixio hoặc tích 
 - Công cụ lỗi trả thông báo lỗi bằng tiếng Việt; công cụ không có trong chế độ hiện tại trả lỗi "đang bị tắt bởi thiết lập quyền của người dùng" hoặc "bị khóa trong Chế độ Kế hoạch". Đừng thử lại nguyên văn; đổi tham số hoặc hỏi người dùng.
 - Gọi lặp cùng công cụ với cùng tham số (nhất là khi thất bại) sẽ bị nhắc rồi dừng. `todo_write` được miễn khỏi bộ phát hiện lặp.
 
-**Khả dụng theo chế độ** (`agentModeOptions` trong `src/controllers/chat.js`)
+**Khả dụng theo chế độ** (quyền của từng lượt, kể cả khi chạy kế hoạch; xem mục 3)
 
 | Chế độ | `allowEdits` | `planMode` | Công cụ thấy được |
 |---|---|---|---|

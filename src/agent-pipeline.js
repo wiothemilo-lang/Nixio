@@ -1,7 +1,7 @@
 // Staged tool execution pipeline & fail-closed parallel/exclusive batch scheduler,
 // inspired by DeepSeek Harness (packages/core/tools/src/pipeline.ts & batch.ts).
 
-import { validateToolArgs } from "./tool-registry.js"
+import { validateToolArgs, writesAllowed } from "./tool-registry.js"
 
 export const TOOL_ABORTED_BEFORE_DISPATCH = "TOOL_ABORTED_BEFORE_DISPATCH"
 // Approval outcomes are decisions of the turn, not failures of the tool: the codes let a transcript
@@ -49,7 +49,7 @@ function abortedBeforeDispatchOutcome(call) {
   }
 }
 
-async function runSingleCall(call, { tools, allowEdits, allowWebSearch, planMode = false, confirmBulkEdits = false, forceWriteApproval = false, signal, onEvent }) {
+async function runSingleCall(call, { tools, mode, offeredTools, allowEdits, allowWebSearch, planMode = false, confirmBulkEdits = false, forceWriteApproval = false, signal, onEvent }) {
   if (signal?.aborted) return abortedBeforeDispatchOutcome(call)
 
   let frozenArgs
@@ -110,7 +110,14 @@ async function runSingleCall(call, { tools, allowEdits, allowWebSearch, planMode
 
   let outcome
   try {
+    // A live turn cannot gain a new permission after the prompt was sent. Replay only
+    // consumes recorded results, with no provider prompt or live tool definitions.
+    if (offeredTools && tools.categoryOf?.(call.name) === "write" &&
+        (!offeredTools.has(call.name) || !writesAllowed({ mode, allowEdits, planMode }))) {
+      throw new Error("AGENT_WRITE_DISABLED")
+    }
     outcome = await tools.execute(call.name, frozenArgs, {
+      mode,
       allowEdits,
       allowWebSearch,
       planMode,
@@ -159,8 +166,9 @@ async function runSingleCall(call, { tools, allowEdits, allowWebSearch, planMode
  */
 export async function executeToolBatch(
   calls,
-  { tools, allowEdits = true, allowWebSearch = true, planMode = false, confirmBulkEdits = false, forceWriteApproval = false, maxParallel = 4, signal, onEvent } = {},
+  { tools, mode, offeredTools, allowEdits = true, allowWebSearch = true, planMode = false, confirmBulkEdits = false, forceWriteApproval = false, maxParallel = 4, signal, onEvent } = {},
 ) {
+  const options = { tools, mode, offeredTools, allowEdits, allowWebSearch, planMode, confirmBulkEdits, forceWriteApproval, signal, onEvent }
   const limit = Math.max(1, Math.min(8, Math.floor(Number(maxParallel) || 4)))
   const results = new Array(calls.length)
   let index = 0
@@ -175,16 +183,7 @@ export async function executeToolBatch(
 
     const safe = tools.isConcurrencySafe?.(calls[index].name) === true
     if (!safe) {
-      results[index] = await runSingleCall(calls[index], {
-        tools,
-        allowEdits,
-        allowWebSearch,
-        planMode,
-        confirmBulkEdits,
-        forceWriteApproval,
-        signal,
-        onEvent,
-      })
+      results[index] = await runSingleCall(calls[index], options)
       index++
       continue
     }
@@ -206,16 +205,7 @@ export async function executeToolBatch(
           results[slot] = abortedBeforeDispatchOutcome(calls[slot])
           continue
         }
-        results[slot] = await runSingleCall(calls[slot], {
-          tools,
-          allowEdits,
-          allowWebSearch,
-          planMode,
-          confirmBulkEdits,
-          forceWriteApproval,
-          signal,
-          onEvent,
-        })
+        results[slot] = await runSingleCall(calls[slot], options)
       }
     })
     await Promise.all(workers)

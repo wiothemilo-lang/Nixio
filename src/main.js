@@ -2,7 +2,6 @@ import { setupPersonalization } from "./controllers/personalization.js"
 import { setupComicPage } from "./controllers/comic-page.js"
 import { setupScanGeometry } from "./controllers/scan-geometry.js"
 import { setupPageTone } from "./controllers/page-tone.js"
-import { normalizeEffort } from "./reasoning-effort.js"
 import { autoFitBox, clamp, drawPage, makeBox, scanSourceImage, textOverflows } from "./canvas.js"
 import { filenameStem, groupDialogue, isImageFile, readDialogueFile, saveFile } from "./io.js"
 import { readPsdPageAsync } from "./image-processing.js"
@@ -176,16 +175,6 @@ applyTheme(loadTheme())
 // The IDE shell (src/controllers/workbench.js) is created once every controller it drives exists;
 // render paths call it through this optional reference until then.
 let workbench = null
-const effortSelect = byId("chat-effort")
-const effortStorageKey = "khung-thoai-chat-effort"
-try {
-  effortSelect.value = normalizeEffort(localStorage.getItem(effortStorageKey))
-} catch {
-  // The preference remains usable for this session if storage is unavailable.
-}
-effortSelect.onchange = () => {
-  try { localStorage.setItem(effortStorageKey, normalizeEffort(effortSelect.value)) } catch {}
-}
 let nativeReady = false
 let nativeLanguages = []
 let formEditSnapshot = null
@@ -2796,6 +2785,8 @@ const translation = setupTranslation({
   applyTranslation,
   translationMemory,
   configWritesReady: credentialMigration,
+  readModelConfig: () => settingsModels?.readConfig(),
+  onConnectionChange: () => chat?.refreshModelBadge(),
   usageLedger,
   onSettingsChange: () => {
     syncTranslationActions()
@@ -2869,7 +2860,6 @@ syncExportProfileSummary = exportUi.syncProfileSummary
 const agentPreview = setupAgentPreview({ byId, t, drawPage, projectBusy, currentProjectId: () => state.projectId })
 chat = setupChat({
   ...shared,
-  readEffort: () => normalizeEffort(effortSelect.value),
   editorSnapshot,
   selectedIndex,
   selectPage,
@@ -2892,24 +2882,35 @@ chat = setupChat({
     const box = page.boxes.find((item) => item.id === boxId)
     if (box) selectBox(box)
   },
-  readModelChoices: (baseUrl) => settingsModels?.choicesForEndpoint(baseUrl) ?? [],
-  applyModel: (model) => {
-    const field = byId("llm-model")
-    if (!field || field.value === model) return
-    field.value = model
-    field.dispatchEvent(new Event("change", { bubbles: true }))
+  readModelChoices: translation.modelChoices,
+  readWebKey: translation.webKey,
+  openAiSettings: (section) => {
+    byId("settings-search").value = ""
+    settingsView.open()
+    settingsView.selectTab("ai")
+    byId("chat-config-drawer").open = true
+    const target = byId(section)
+    target.open = true
+    target.querySelector("summary")?.focus()
+    target.scrollIntoView({ block: "nearest" })
+  },
+  addModel: () => {
+    byId("settings-search").value = ""
+    settingsView.open()
+    settingsView.selectTab("ai")
+    settingsModels.openModelForm()
   },
 })
 
-// Settings > Model & nhà cung cấp: the hand-editable catalogue. Applying a choice writes the same
-// sidebar fields the translation controller and the agent read, so both follow one selection.
 settingsModels = setupSettingsModels({
+  saveModelKey: translation.saveModelKey,
+  readPreferredModel: translation.readPreferredModel,
   byId,
   t,
   status,
-  onApply: () => {
+  onApply: (choice) => {
+    if (choice?.providerId && choice.id) translation.preferModel(choice)
     syncTranslationActions()
-    chat?.refreshModelBadge()
   },
 })
 
@@ -2917,6 +2918,7 @@ settingsModels = setupSettingsModels({
 // stay owned by their own controllers (locale, theme, credentials, model catalogue).
 localAgentSettings = setupLocalAgentSettings({ byId, t })
 settingsView = setupSettings({ byId, onViewChange: localAgentSettings.refreshIfVisible })
+chat.refreshModelBadge()
 const personalization = setupPersonalization({ byId, t })
 
 // The bulk bar's five actions reuse the single-page/chapter paths: translation goes through the

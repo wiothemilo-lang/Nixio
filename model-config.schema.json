@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Nixio model-config.json (v1)",
+  "description": "Canonical catalogue, without credentials. Nixio also checks unique IDs within each scope, default references, endpoint safety and output <= context.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "providers"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "const": 1 },
+    "preferredProvider": { "$ref": "#/$defs/providerId" },
+    "providers": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/provider" }
+    }
+  },
+  "$defs": {
+    "providerId": {
+      "type": "string",
+      "maxLength": 40,
+      "pattern": "^[a-z0-9._](?:[a-z0-9._-]*[a-z0-9._])?$"
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?!.*[\\u0000-\\u001f\\u007f])(?!.*\\{\\s*(?:[Ee][Nn][Vv]|[Ff][Ii][Ll][Ee])\\s*:)(?!.*\\$\\{)\\S(?:.*\\S)?$"
+    },
+    "tokens": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "effort": { "enum": ["low", "medium", "high"] },
+    "provider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label", "type", "models"],
+      "properties": {
+        "id": { "$ref": "#/$defs/providerId" },
+        "label": { "$ref": "#/$defs/text", "maxLength": 48 },
+        "type": { "enum": ["openai", "gemini"] },
+        "baseUrl": {
+          "type": "string",
+          "maxLength": 2048,
+          "format": "uri",
+          "pattern": "^(?:https://[^@/?#\\s]+|http://(?:localhost|127\\.0\\.0\\.1|\\[::1\\])(?::[0-9]+)?)(?:/[^?#\\s]*)?$"
+        },
+        "models": {
+          "type": "array",
+          "maxItems": 40,
+          "uniqueItems": true,
+          "items": { "oneOf": [{ "$ref": "#/$defs/text" }, { "$ref": "#/$defs/model" }] }
+        },
+        "defaultModel": { "$ref": "#/$defs/text" }
+      },
+      "if": { "properties": { "type": { "const": "openai" } } },
+      "then": { "required": ["baseUrl"] },
+      "else": { "not": { "required": ["baseUrl"] } }
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": { "$ref": "#/$defs/text" },
+        "apiId": { "$ref": "#/$defs/text" },
+        "name": { "$ref": "#/$defs/text" },
+        "toolCalling": { "type": "boolean" },
+        "vision": { "type": "boolean" },
+        "streaming": { "type": "boolean" },
+        "context": { "$ref": "#/$defs/tokens" },
+        "output": { "$ref": "#/$defs/tokens" },
+        "variants": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 3,
+          "items": { "$ref": "#/$defs/effort" }
+        },
+        "defaultVariant": { "$ref": "#/$defs/effort" }
+      },
+      "dependentRequired": { "defaultVariant": ["variants"] },
+      "allOf": [
+        {
+          "if": { "required": ["defaultVariant"], "properties": { "defaultVariant": { "const": "low" } } },
+          "then": { "properties": { "variants": { "contains": { "const": "low" } } } }
+        },
+        {
+          "if": { "required": ["defaultVariant"], "properties": { "defaultVariant": { "const": "medium" } } },
+          "then": { "properties": { "variants": { "contains": { "const": "medium" } } } }
+        },
+        {
+          "if": { "required": ["defaultVariant"], "properties": { "defaultVariant": { "const": "high" } } },
+          "then": { "properties": { "variants": { "contains": { "const": "high" } } } }
+        }
+      ]
+    }
+  }
+}

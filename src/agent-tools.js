@@ -2,7 +2,7 @@ import { canvasAndLayoutTools } from "./agent-canvas-tools.js"
 import { detectImageBubbles } from "./bubble-processing.js"
 import { TOOL_APPROVAL_REJECTED, TOOL_APPROVAL_UNAVAILABLE } from "./agent-pipeline.js"
 import { autoFitBox as defaultAutoFitBox, clamp, makeBox as defaultMakeBox, textOverflows as defaultTextOverflows } from "./canvas.js"
-import { changeKey, changeWithinScope, clonePagesForDraft, describeChange, diffGlossaryChange, diffPages, isRejectedChange } from "./agent-review.js"
+import { changeKey, changeWithinScope, clonePagesForDraft, describeChange, diffGlossaryChange, diffPages, isEditScopeCurrent, isRejectedChange } from "./agent-review.js"
 import { lintChapter } from "./linter.js"
 import { cleanupRectangle } from "./cleanup.js"
 import {
@@ -28,7 +28,7 @@ import { BALLOON_SHAPES, BALLOON_TAIL_DEFAULTS, hasBalloonTail, isBalloonShape }
 import { PRESET_RESET_DEFAULTS } from "./presets.js"
 import { lintStyleGuide, normalizeStyleGuide } from "./style-guide.js"
 import { alignBoxes, distributeBoxes, findMatches, replaceMatches } from "./tools.js"
-import { createToolRegistry } from "./tool-registry.js"
+import { createToolRegistry, writesAllowed } from "./tool-registry.js"
 import {
   createSpillStore,
   recallDefaultLimit,
@@ -201,6 +201,7 @@ export function createAgentTools({
   // Desktop OCR through the panel's native pipeline, and the review card's token-checked undo.
   runOcr = null,
   undoLastAiApply = null,
+  canUndoAiApply = null,
   renderFontOptions: liveRenderFontOptions,
   onTodosChange,
   onPlanSubmit,
@@ -229,6 +230,7 @@ export function createAgentTools({
   let reviewRejections = []
   // Edit mode's write boundary (agent-mentions `resolveMentionScope`); null means unrestricted.
   let reviewScope = null
+  let reviewTarget = null
   let reviewProjectId = null
   let reviewContext = null
   const liveContext = {
@@ -1940,11 +1942,37 @@ export function createAgentTools({
   // dispatch belong to the registry, which validates every entry as it is registered.
   const registry = createToolRegistry(
     [...createCatalog(liveContext), ...(Array.isArray(extraTools) ? extraTools : [])],
-    { host: { askUser: Boolean(onAskUser), ocr: typeof runOcr === "function", undoReview: typeof undoLastAiApply === "function" } },
+    {
+      host: { askUser: Boolean(onAskUser), ocr: typeof runOcr === "function", undoReview: typeof undoLastAiApply === "function" },
+      canWrite,
+    },
   )
 
   function projectChanged() {
-    return Boolean(reviewSession) && reviewProjectId != null && reviewProjectId !== state.projectId
+    return Boolean(reviewSession) && reviewProjectId !== (state.projectId ?? null)
+  }
+
+  const wholePageTools = new Set([
+    "add_layer", "remove_layer", "update_layer", "add_retouch_stroke", "create_box", "place_unplaced_dialogue", "autofit_page",
+  ])
+
+  function canWrite(tool, flags) {
+    if (projectChanged() || reviewTarget?.readOnly) return false
+    if (!reviewScope && (flags.mode === "edit" || reviewTarget?.mode === "edit")) return false
+    if (reviewScope && !isEditScopeCurrent(reviewScope, state.pages)) return false
+    if (tool.direct) {
+      if (tool.name !== "undo_last_ai_apply" || !canUndoAiApply) return !reviewScope
+      try {
+        return canUndoAiApply(reviewScope) === true
+      } catch {
+        return false
+      }
+    }
+    if (!reviewScope) return true
+    if (tool.name === "update_glossary") return reviewScope.glossary === true
+    if (tool.name === "replace_chapter_text") return reviewScope.chapter === true
+    const targets = Object.values(reviewScope.pages)
+    return wholePageTools.has(tool.name) ? targets.includes(null) : targets.length > 0
   }
 
   function assertReview(context) {
@@ -2000,9 +2028,7 @@ export function createAgentTools({
     const source = {
       pages: state.pages, queue: state.queue, presets: state.presets,
       projectId: reviewProjectId,
-      pageId: liveSelectedPage?.()?.id ?? state.pageId ?? null,
-      boxId: state.boxId, selectedBoxIds: state.selectedBoxIds,
-      defaultFont: state.defaultFont, layerId: state.layerId,
+      ...reviewTarget.selection, defaultFont: state.defaultFont,
     }
     const working = workingContext(source, settings, glossary)
     reviewContext = {
@@ -2058,11 +2084,13 @@ export function createAgentTools({
   // Each successful tool advances a private draft; failed or out-of-scope writes discard it.
   async function runStagedReview(tool, args, { signal, callId = "" } = {}, context) {
     assertReview(context)
+    if (!canWrite(tool, {})) throw new Error("AGENT_REVIEW_SCOPE_CHANGED")
     if (!context.working.tools.has(tool.name)) throw new Error("AGENT_REVIEW_TOOL_NOT_ISOLATED")
     const working = workingContext(context.working.state, context.settings, context.working.field?.value ?? null)
     const outcome = await working.tools.get(tool.name).run(args ?? {}, { signal })
     assertReview(context)
     if (signal?.aborted) throw new Error("AGENT_REVIEW_CANCELLED")
+    if (!canWrite(tool, {})) throw new Error("AGENT_REVIEW_SCOPE_CHANGED")
     const proposed = diffPages(context.baselinePages, working.state.pages, { toolName: tool.name, toolCallId: callId })
     const glossaryChange = working.field ? diffGlossaryChange(context.baselineGlossary, working.field.value, { toolName: tool.name, toolCallId: callId }) : null
     if (glossaryChange) proposed.push(glossaryChange)
@@ -2114,7 +2142,7 @@ export function createAgentTools({
   return {
     spillStore,
     definitions(flags = {}) {
-      return registry.definitions(flags)
+      return projectChanged() ? [] : registry.definitions(flags)
     },
     names() {
       return registry.names()
@@ -2142,7 +2170,7 @@ export function createAgentTools({
       if (!tool) return false
       // Once the model has read untrusted web content in this turn, every mutation needs a
       // human decision (prompt-injection containment), not just the bulk/destructive ones.
-      if (forceWriteApproval && tool.category === "write") return true
+      if (tool.direct || (forceWriteApproval && tool.category === "write")) return true
       return Boolean(confirmBulkEdits && tool.requiresApproval?.(args) === true)
     },
     getRuntimeSnapshot,
@@ -2164,12 +2192,25 @@ export function createAgentTools({
     // instead of applying it; `rejections` is the project's memory of refused changes. `scope`
     // (Edit mode) rejects any staged write whose difference leaves the user's chosen targets; it
     // only exists alongside a session, because the check runs on the staged difference.
-    beginReview(session, { rejections = [], scope = null } = {}) {
+    beginReview(session, { rejections = [], scope = null, selection, mode, allowEdits = true, planMode = false } = {}) {
       reviewSession = session ?? null
       reviewProjectId = reviewSession ? reviewSession.projectId ?? state.projectId ?? null : null
       reviewContext = null
       reviewRejections = Array.isArray(rejections) ? rejections : []
-      reviewScope = reviewSession && scope && typeof scope === "object" ? scope : null
+      reviewScope = null
+      if (reviewSession && scope != null) {
+        reviewScope = isEditScopeCurrent(scope, state.pages) ? structuredClone(scope) : { empty: true }
+      }
+      // The draft is lazy, but navigation during a model call must not retarget its defaults.
+      const source = selection ?? state
+      reviewTarget = reviewSession && {
+        mode,
+        readOnly: !writesAllowed({ mode, allowEdits, planMode }),
+        selection: {
+          pageId: selection || projectChanged() ? source.pageId : liveSelectedPage?.()?.id ?? state.pageId ?? null,
+          boxId: source.boxId, selectedBoxIds: new Set(source.selectedBoxIds ?? []), layerId: source.layerId,
+        },
+      }
       return Boolean(reviewSession)
     },
     endReview() {
@@ -2178,22 +2219,29 @@ export function createAgentTools({
       reviewContext = null
       reviewRejections = []
       reviewScope = null
+      reviewTarget = null
     },
     isReviewing() {
       return Boolean(reviewSession)
     },
-    async execute(name, args, { allowEdits = true, allowWebSearch = true, planMode = false, confirmBulkEdits = false, forceWriteApproval = false, signal, callId = "" } = {}) {
+    async execute(name, args, { mode, allowEdits = true, allowWebSearch = true, planMode = false, confirmBulkEdits = false, forceWriteApproval = false, signal, callId = "" } = {}) {
       if (projectChanged()) return { ok: false, error: "AGENT_REVIEW_PROJECT_CHANGED" }
       const projectId = state.projectId ?? null
       if (spillProjectId !== projectId) {
         spillStore.clear()
         spillProjectId = projectId
       }
-      const activeReview = reviewSession
-      const flags = { allowEdits, allowWebSearch, planMode }
+      const activeTarget = reviewTarget
+      const changed = () => projectId !== (state.projectId ?? null) || activeTarget !== reviewTarget
+      const flags = { mode, allowEdits, allowWebSearch, planMode }
       const tool = registry.get(name)
       if (!tool) return { ok: false, error: `Công cụ không tồn tại: ${name}` }
-      if (!registry.isAvailable(tool, flags)) return registry.denial(tool, flags)
+      const denial = registry.denial(tool, flags)
+      if (denial) return denial
+      if (reviewScope && name === "apply_style_preset" && args?.scope !== "box") {
+        const allowed = args?.scope === "chapter" ? reviewScope.chapter : Object.values(reviewScope.pages).includes(null)
+        if (!allowed) return { ok: false, category: tool.category, error: "AGENT_REVIEW_SCOPE_CHANGED" }
+      }
       const approvalRequired = tool.direct
         || (forceWriteApproval && tool.category === "write")
         || Boolean(confirmBulkEdits && tool.requiresApproval?.(args) === true)
@@ -2208,7 +2256,7 @@ export function createAgentTools({
           }
         }
         const decision = await onApproveTool({ name, args, signal })
-        if (projectChanged() || activeReview !== reviewSession) return { ok: false, error: "AGENT_REVIEW_PROJECT_CHANGED" }
+        if (changed()) return { ok: false, error: "AGENT_REVIEW_PROJECT_CHANGED" }
         if (!decision?.approved) {
           return {
             ok: false,
@@ -2220,7 +2268,7 @@ export function createAgentTools({
           }
         }
       }
-      if (projectChanged() || activeReview !== reviewSession) return { ok: false, error: "AGENT_REVIEW_PROJECT_CHANGED" }
+      if (signal?.aborted) return { ok: false, error: "AGENT_REVIEW_CANCELLED" }
       const context = reviewSession ? getReviewContext() : null
       const result = await registry.dispatch(name, args, {
         flags,
