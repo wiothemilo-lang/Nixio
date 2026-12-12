@@ -9,6 +9,7 @@
 // carry dialogue content into storage or a log.
 
 import { estimateTokensFromChars } from "./agent-context.js"
+import { normalizeEffort } from "./reasoning-effort.js"
 
 export const USAGE_STORAGE_KEY = "khung-thoai-usage-ledger"
 export const TOKENS_PER_MILLION = 1000000
@@ -101,9 +102,18 @@ function modelDigest(name) {
   return a.toString(16).padStart(8, "0") + b.toString(16).padStart(8, "0")
 }
 
-// Providers the ledger keeps apart; anything else keeps the historical Gemini bucket.
-const ledgerProviders = new Set(["gemini", "openai", "anthropic", "chatgpt"])
-const ledgerProvider = (value) => (ledgerProviders.has(value) ? value : "gemini")
+// Gateway IDs are part of pricing identity, even for two identical wire model IDs.
+export function usageProvider(transport, metadata) {
+  const id = metadata?.providerId
+  if (!id || id === "@" + transport) return transport
+  // Catalogue slugs cannot contain @. Keep a gateway named "gemini" off Google's rate card.
+  if (id !== transport && ["gemini", "anthropic", "chatgpt", "openai"].includes(id)) return "@gateway." + id
+  return id
+}
+
+function ledgerProvider(value) {
+  return typeof value === "string" && /^@?[a-z0-9._-]{1,40}$/.test(value) ? value : "@unknown"
+}
 
 export function priceKey(provider, model) {
   const name = String(model ?? "").trim().toLowerCase()
@@ -223,7 +233,7 @@ function cleanBuckets(raw, limit, decorate = () => ({})) {
   const buckets = {}
   for (const [key, value] of Object.entries(raw && typeof raw === "object" ? raw : {})) {
     if (typeof key !== "string" || !key) continue
-    buckets[key] = { ...cleanTotals(value), ...decorate(value) }
+    buckets[key] = { ...cleanTotals(value), ...decorate(value, key) }
   }
   return trimBuckets(buckets, limit)
 }
@@ -258,9 +268,9 @@ export function hydrateLedger(raw) {
     totals: cleanTotals(raw.totals),
     sessions: cleanBuckets(raw.sessions, MAX_SESSIONS),
     pages: cleanBuckets(raw.pages, MAX_PAGES),
-    models: cleanBuckets(raw.models, MAX_MODELS, (value) => ({
-      provider: ledgerProvider(value?.provider),
-      model: typeof value?.model === "string" ? value.model.slice(0, 120) : "auto",
+    models: cleanBuckets(raw.models, MAX_MODELS, (value, key) => ({
+      provider: ledgerProvider(key.split(":", 1)[0]),
+      model: typeof value?.model === "string" ? value.model.slice(0, 128) : "auto",
       priceKey: typeof value?.priceKey === "string" ? value.priceKey : "",
     })),
   }
@@ -284,9 +294,9 @@ export function recordCall(ledger, call = {}) {
   const base = ledger ?? createLedger()
   const provider = ledgerProvider(call.provider)
   // Key the bucket on the full id before truncating the display name, so two long models that share
-  // a 120-character prefix still get their own prices and usage history.
+  // a display prefix still get their own prices and usage history.
   const fullModel = String(call.model || "auto")
-  const model = fullModel.slice(0, 120)
+  const model = fullModel.slice(0, 128)
   const tokens = call.tokens ?? {}
   const promptTokens = Math.max(0, Math.round(Number(tokens.promptTokens) || 0))
   const completionTokens = Math.max(0, Math.round(Number(tokens.completionTokens) || 0))
@@ -297,6 +307,7 @@ export function recordCall(ledger, call = {}) {
     at: Number(call.at) || 0,
     provider,
     model,
+    effort: normalizeEffort(call.effort),
     kind: String(call.kind || "chat"),
     promptTokens,
     completionTokens,

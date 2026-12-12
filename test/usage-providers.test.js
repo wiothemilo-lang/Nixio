@@ -169,3 +169,32 @@ test("an OpenAI-compatible answer without usage is estimated and marked as such"
   assert.ok(calls[0].tokens.promptTokens > 0)
   assert.equal(calls[0].tokens.cachedTokens, 0)
 })
+
+test("text-only translations charge the configured gateway and the returned model without reading an image", async t => {
+  const calls = []
+  const text = JSON.stringify({ lines: [{ id: "B1", text: "Hello" }] })
+  t.after(installFetch(async (_url, init) => {
+    const body = JSON.parse(init.body)
+    if (body.contents) {
+      assert.equal(body.contents[0].parts.length, 1)
+      return Response.json({
+        modelVersion: "gemini-served",
+        candidates: [{ content: { parts: [{ text }] } }],
+      })
+    }
+    assert.equal(body.model, "vendor/alias")
+    return Response.json({ model: "vendor/served", choices: [{ message: { content: text } }] })
+  }))
+  const settings = { source: "Japanese", target: "English", onUsage: call => calls.push(call) }
+  await translateBoxesGemini({ file: { size: 20 * 1024 * 1024 } }, boxes, {
+    ...settings, key: "test-key", model: "gemini-2.5-flash",
+    modelMetadata: { providerId: "google", vision: false },
+  })
+  await translateBoxesOpenAi(boxes, {
+    ...settings, baseUrl: "http://localhost:11434/v1",
+    modelMetadata: { providerId: "router", vision: false, apiId: "vendor/alias" },
+  })
+  assert.deepEqual(calls.map(({ provider, model }) => [provider, model]), [
+    ["google", "gemini-served"], ["router", "vendor/served"],
+  ])
+})

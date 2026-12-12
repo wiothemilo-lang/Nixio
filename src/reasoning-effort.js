@@ -1,23 +1,10 @@
-const effortLevels = Object.freeze(["", "low", "medium", "high"])
+const effortLevels = Object.freeze(["low", "medium", "high"])
 const geminiThinkingBudgets = Object.freeze({ low: 512, medium: 2048, high: 8192 })
+const geminiPro = /^gemini-3(?:\.\d+)?-pro(?:-|$)/
+const gptPro = /^gpt-5-pro(?:-|$)/
 
 export function normalizeEffort(value) {
   return effortLevels.includes(value) ? value : ""
-}
-
-export function geminiEffort(model, value) {
-  const effort = normalizeEffort(value)
-  if (!effort) return {}
-  // Same normalisation as the OpenAI helpers, so a prefixed or differently cased model still lands
-  // on the right field instead of throwing on `undefined.startsWith`.
-  const name = modelName(model)
-  // An unknown model gets no reasoning config at all: a guess the endpoint rejects would fail the
-  // whole call.
-  if (!/^gemini-(?:2\.5-|3(?:\.\d+)?-)/.test(name)) return {}
-  const thinkingConfig = name.startsWith("gemini-2.5-")
-    ? { thinkingBudget: geminiThinkingBudgets[effort] }
-    : { thinkingLevel: /^gemini-3(?:\.\d+)?-pro(?:-|$)/.test(name) && effort === "medium" ? "high" : effort }
-  return { generationConfig: { thinkingConfig } }
 }
 
 function modelName(model) {
@@ -28,33 +15,70 @@ export function isDeepSeekThinkingModel(model) {
   return /^deepseek-(?:flash|v4-(?:flash|pro))$/.test(modelName(model))
 }
 
-export function openAiChatOptions(model, value) {
+function openAiReasoning(name) {
+  return /^(?:gpt-[56](?:[.-]|$)|o[134](?:-|$))/.test(name) && !/-chat(?:-|$)/.test(name)
+}
+
+export function supportedEfforts(provider, model, metadata) {
+  // An explicit empty list disables inference, even for a familiar upstream model ID.
+  if (Array.isArray(metadata?.variants)) return effortLevels.filter(level => metadata.variants.includes(level))
   const name = modelName(model)
-  const openAiReasoning = /^(gpt-5(?:[.-]|$)|o[134](?:-|$))/.test(name) && !name.includes("-chat-latest")
-  const deepSeek = isDeepSeekThinkingModel(model)
-  const legacyO1 = /^o1-(?:mini|preview)(?:-|$)/.test(name)
-  const supportsEffort = (openAiReasoning && !legacyO1) || deepSeek || /^gpt-oss(?:[:-]|$)/.test(name)
-  const effort = normalizeEffort(value)
+  if (provider === "gemini") {
+    if (geminiPro.test(name)) return ["low", "high"]
+    if (name === "auto" || /^gemini-(?:2\.5-|3(?:\.\d+)?-)/.test(name)) return effortLevels
+  }
+  if (provider === "anthropic" && /^claude-(?:(?:opus|sonnet)-(?:4-[67]|5-5)|fable-5-2)(?:-|$)/.test(name)) return effortLevels
+  if (provider === "openai" && (isDeepSeekThinkingModel(name) || /^gpt-oss(?:[:-]|$)/.test(name))) return effortLevels
+  if ((provider === "openai" || provider === "chatgpt") && openAiReasoning(name) && !/^o1-(?:mini|preview)(?:-|$)/.test(name)) {
+    return gptPro.test(name) ? ["high"] : effortLevels
+  }
+  return []
+}
+
+export function effectiveEffort(provider, model, metadata, value) {
+  const supported = supportedEfforts(provider, model, metadata)
+  if (supported.includes(value)) return value
+  // Preserve the legacy settings mapping; the picker only offers the native levels.
+  if (!Array.isArray(metadata?.variants) && normalizeEffort(value) && supported.includes("high")) {
+    if (provider === "gemini" && geminiPro.test(modelName(model))) return "high"
+    if (gptPro.test(modelName(model))) return "high"
+  }
+  return supported.includes(metadata?.defaultVariant) ? metadata.defaultVariant : ""
+}
+
+export function geminiEffort(model, value, metadata) {
+  const effort = effectiveEffort("gemini", model, metadata, value)
+  const generationConfig = {}
+  if (metadata?.output) generationConfig.maxOutputTokens = metadata.output
+  if (effort) {
+    generationConfig.thinkingConfig = modelName(model).startsWith("gemini-2.5-")
+      ? { thinkingBudget: geminiThinkingBudgets[effort] }
+      : { thinkingLevel: effort }
+  }
+  return Object.keys(generationConfig).length ? { generationConfig } : {}
+}
+
+export function openAiChatOptions(model, value, metadata, temperature = 0.3) {
+  const name = modelName(model)
+  const reasoning = openAiReasoning(name)
+  const deepSeek = isDeepSeekThinkingModel(name)
+  const effort = effectiveEffort("openai", model, metadata, value)
   return {
-    ...(!openAiReasoning && { temperature: 0.3 }),
-    ...(supportsEffort && effort && {
+    ...(!reasoning && !metadata?.variants?.length && { temperature }),
+    // Local Chat Completions servers often only understand the legacy field.
+    ...(metadata?.output && { [reasoning ? "max_completion_tokens" : "max_tokens"]: metadata.output }),
+    ...(effort && {
       reasoning_effort: deepSeek ? ({ low: "low", medium: "high", high: "max" })[effort] : effort,
     }),
   }
 }
 
-
-export function anthropicEffort(model, value) {
-  const effort = normalizeEffort(value)
-  const name = modelName(model)
-  if (!effort || !/^claude-(?:(?:opus|sonnet)-(?:4-[67]|5-5)|fable-5-2)(?:-|$)/.test(name)) return {}
-  return { thinking: { type: "adaptive" }, output_config: { effort } }
+export function anthropicEffort(model, value, metadata) {
+  const effort = effectiveEffort("anthropic", model, metadata, value)
+  return effort ? { thinking: { type: "adaptive" }, output_config: { effort } } : {}
 }
 
-export function responsesEffort(model, value) {
-  const effort = normalizeEffort(value)
-  const name = modelName(model)
-  if (!effort || !/^(?:gpt-[56](?:[.-]|$)|o[134](?:-|$))/.test(name) ||
-      /-chat(?:-|$)|^o1-(?:mini|preview)(?:-|$)/.test(name)) return {}
-  return { reasoning: { effort: /^gpt-5-pro(?:-|$)/.test(name) ? "high" : effort } }
+export function responsesEffort(model, value, metadata) {
+  const effort = effectiveEffort("chatgpt", model, metadata, value)
+  return effort ? { reasoning: { effort } } : {}
 }
