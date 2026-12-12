@@ -9,6 +9,7 @@
   <title data-i18n="app.title">Nixio — Biên tập trang truyện</title>
   <link rel="stylesheet" href="/src/style.css">
   <link rel="stylesheet" href="/src/agent-panel.css">
+  <link rel="stylesheet" href="/src/settings-model-form.css">
   <link rel="stylesheet" href="/src/command-palette.css">
 </head>
 <body>
@@ -1563,30 +1564,128 @@
               </div>
             </div>
           </div>
-          <details class="view-section settings-catalogue" data-settings-item>
+          <details id="model-catalogue" class="view-section settings-catalogue" data-settings-item>
             <summary class="view-section-title" data-i18n="settings.model.title">Model &amp; nhà cung cấp tùy chỉnh</summary>
             <div class="view-section-body">
-              <p class="muted" data-i18n="settings.model.intro">Danh mục endpoint và model dùng chung cho Dịch lẫn Trợ lý AI. Khóa API vẫn nằm trong kho bảo mật, tệp cấu hình không chứa khóa.</p>
-              <label class="field" for="model-config-provider"><span data-i18n="settings.model.provider">Nhà cung cấp trong danh mục</span>
-                <select id="model-config-provider"></select>
-              </label>
-              <label class="field" for="model-config-model"><span data-i18n="settings.model.model">Model</span>
-                <input id="model-config-model" type="text" list="model-config-model-list" autocomplete="off" spellcheck="false" placeholder="Chọn hoặc gõ tên model" data-i18n-placeholder="settings.model.modelHint">
-              </label>
-              <datalist id="model-config-model-list"></datalist>
-              <button type="button" id="model-config-apply" class="button full" data-i18n="settings.model.apply">Áp dụng cho Dịch &amp; Trợ lý AI</button>
-              <label class="field" for="model-config-json"><span data-i18n="settings.model.file">Tệp cấu hình (JSON)</span>
-                <textarea id="model-config-json" rows="10" spellcheck="false"></textarea>
-              </label>
-              <p id="model-config-source" class="muted"></p>
-              <div class="form-actions">
-                <button type="button" id="model-config-save" class="button primary" data-i18n="settings.model.save">Lưu cấu hình</button>
-                <button type="button" id="model-config-export" class="button" data-i18n="settings.model.export">Xuất JSON</button>
-                <button type="button" id="model-config-import" class="button" data-i18n="settings.model.import">Nhập JSON</button>
-                <button type="button" id="model-config-reload" class="button" data-i18n="settings.model.reload">Nạp lại từ tệp</button>
-                <button type="button" id="model-config-reset" class="button" data-i18n="settings.model.reset">Khôi phục mặc định</button>
+              <div id="model-config-picker" class="model-form-stack">
+                <p class="muted" data-i18n="modelForm.intro">Thêm gateway tương thích OpenAI hoặc chọn nhà cung cấp có sẵn. Dịch và chat dùng chung danh mục, nhưng có thể chọn model khác nhau.</p>
+                <div class="model-form-grid">
+                  <label class="field"><span data-i18n="settings.model.provider">Nhà cung cấp trong danh mục</span>
+                    <select id="model-config-provider"></select>
+                  </label>
+                  <label class="field"><span data-i18n="settings.model.model">Model</span>
+                    <input id="model-config-model" type="text" list="model-config-model-list" autocomplete="off" spellcheck="false" placeholder="Chọn hoặc gõ tên model" data-i18n-placeholder="settings.model.modelHint">
+                  </label>
+                  <datalist id="model-config-model-list"></datalist>
+                </div>
+                <div class="form-actions">
+                  <button type="button" id="model-config-add" class="button primary" data-i18n="modelForm.add">Thêm model</button>
+                  <button type="button" id="model-config-edit" class="button" data-i18n="modelForm.edit">Sửa nhà cung cấp và model</button>
+                  <button type="button" id="model-config-apply" class="button" data-i18n="modelForm.apply">Dùng cho Dịch</button>
+                </div>
               </div>
-              <input id="model-config-file" type="file" accept="application/json,.json" hidden>
+              <form id="model-form" class="model-form-stack" autocomplete="off" aria-labelledby="model-form-title" hidden>
+                <h3 id="model-form-title" class="settings-group-title"></h3>
+                <label class="field"><span data-i18n="modelForm.provider">Nhà cung cấp</span>
+                  <select id="model-form-provider"></select>
+                </label>
+                <label class="field" id="model-form-endpoint"><span data-i18n="modelForm.url">Base URL của gateway</span>
+                  <input type="url" id="model-form-url" required spellcheck="false" placeholder="https://gateway.example/v1" aria-describedby="model-form-url-hint">
+                  <span class="field-hint" id="model-form-url-hint" data-i18n="modelForm.urlHint">Dùng HTTPS hoặc HTTP trên localhost. Không thêm /chat/completions.</span>
+                </label>
+                <div class="model-form-grid">
+                  <label class="field"><span data-i18n="modelForm.providerId">ID nhà cung cấp</span>
+                    <input id="model-form-provider-id" spellcheck="false" maxlength="40" required>
+                  </label>
+                  <label class="field"><span data-i18n="modelForm.label">Tên nhà cung cấp</span>
+                    <input id="model-form-label" maxlength="48">
+                  </label>
+                  <label class="field"><span data-i18n="modelForm.id">ID model</span>
+                    <input id="model-form-id" spellcheck="false" maxlength="128" required placeholder="vendor/model-name">
+                  </label>
+                  <label class="field"><span data-i18n="modelForm.name">Tên hiển thị</span>
+                    <input id="model-form-name" maxlength="128">
+                  </label>
+                </div>
+                <label class="choice"><input id="model-form-default" type="checkbox"> <span data-i18n="modelForm.default">Đặt làm model mặc định của nhà cung cấp</span></label>
+                <label class="field"><span data-i18n="modelForm.key">Khóa API (không bắt buộc)</span>
+                  <input type="password" id="model-form-key" autocomplete="new-password" aria-describedby="model-form-key-hint">
+                  <span class="field-hint" id="model-form-key-hint" data-i18n="modelForm.keyHint">Để trống để giữ khóa hiện có. Khóa chỉ dùng cho địa chỉ này, không ghi vào JSON. Web chỉ giữ khóa trong phiên.</span>
+                </label>
+                <details class="model-form-disclosure" id="model-form-advanced">
+                  <summary data-i18n="modelForm.advanced">ID gửi tới API, khả năng và giới hạn</summary>
+                  <div class="model-form-stack">
+                    <label class="field"><span data-i18n="modelForm.apiId">ID gửi tới API (để trống nếu trùng ID model)</span>
+                      <input id="model-form-apiId" maxlength="128" spellcheck="false">
+                    </label>
+                    <div class="model-form-grid">
+                      <label class="field"><span data-i18n="modelForm.toolCalling">Gọi công cụ</span>
+                        <select id="model-form-toolCalling">
+                          <option value="" data-i18n="modelForm.auto">Tự động</option>
+                          <option value="true" data-i18n="modelForm.yes">Có</option>
+                          <option value="false" data-i18n="modelForm.no">Không</option>
+                        </select>
+                      </label>
+                      <label class="field"><span data-i18n="modelForm.vision">Nhận ảnh</span>
+                        <select id="model-form-vision">
+                          <option value="" data-i18n="modelForm.auto">Tự động</option>
+                          <option value="true" data-i18n="modelForm.yes">Có</option>
+                          <option value="false" data-i18n="modelForm.no">Không</option>
+                        </select>
+                      </label>
+                      <label class="field"><span data-i18n="modelForm.streaming">Trả lời từng phần</span>
+                        <select id="model-form-streaming">
+                          <option value="" data-i18n="modelForm.auto">Tự động</option>
+                          <option value="true" data-i18n="modelForm.yes">Có</option>
+                          <option value="false" data-i18n="modelForm.no">Không</option>
+                        </select>
+                      </label>
+                    </div>
+                    <div class="model-form-grid">
+                      <label class="field"><span data-i18n="modelForm.context">Cửa sổ ngữ cảnh (token)</span>
+                        <input type="number" id="model-form-context" min="1" step="1">
+                      </label>
+                      <label class="field"><span data-i18n="modelForm.output">Đầu ra tối đa (token)</span>
+                        <input type="number" id="model-form-output" min="1" step="1">
+                      </label>
+                    </div>
+                    <label class="choice"><input id="model-form-custom" type="checkbox" aria-controls="model-form-variants"> <span data-i18n="modelForm.custom">Khai báo mức suy luận</span></label>
+                    <div id="model-form-variants" class="model-form-stack" hidden>
+                      <div class="form-actions">
+                        <label class="choice"><input id="model-form-low" type="checkbox"> <span data-i18n="settings.effort.low">Thấp</span></label>
+                        <label class="choice"><input id="model-form-medium" type="checkbox"> <span data-i18n="settings.effort.medium">Vừa</span></label>
+                        <label class="choice"><input id="model-form-high" type="checkbox"> <span data-i18n="settings.effort.high">Cao</span></label>
+                      </div>
+                      <p class="field-hint" data-i18n="modelForm.variantsHint">Không chọn mức nào nếu model không hỗ trợ suy luận.</p>
+                      <label class="field"><span data-i18n="modelForm.defaultVariant">Mức suy luận mặc định</span>
+                        <select id="model-form-defaultVariant"></select>
+                      </label>
+                    </div>
+                  </div>
+                </details>
+                <div class="form-actions">
+                  <button type="button" id="model-form-cancel" class="button" data-i18n="modelForm.cancel">Hủy</button>
+                  <button type="submit" id="model-form-save" class="button primary" data-i18n="modelForm.save">Lưu model</button>
+                </div>
+              </form>
+              <details id="model-config-advanced" class="model-form-disclosure">
+                <summary data-i18n="modelForm.json">Chỉnh sửa và nhập/xuất JSON</summary>
+                <div class="model-form-stack">
+                  <p class="field-hint" data-i18n="modelForm.replace">Nhập hoặc lưu JSON sẽ thay thế toàn bộ danh mục. Không nhập khóa API vào JSON.</p>
+                  <label class="field" for="model-config-json"><span data-i18n="settings.model.file">Tệp cấu hình (JSON)</span>
+                    <textarea id="model-config-json" rows="10" spellcheck="false"></textarea>
+                  </label>
+                  <p id="model-config-source" class="muted"></p>
+                  <div class="form-actions">
+                    <button type="button" id="model-config-save" class="button primary" data-i18n="settings.model.save">Lưu cấu hình</button>
+                    <button type="button" id="model-config-export" class="button" data-i18n="settings.model.export">Xuất JSON</button>
+                    <button type="button" id="model-config-import" class="button" data-i18n="settings.model.import">Nhập JSON</button>
+                    <button type="button" id="model-config-reload" class="button" data-i18n="settings.model.reload">Nạp lại từ tệp</button>
+                    <button type="button" id="model-config-reset" class="button" data-i18n="settings.model.reset">Khôi phục mặc định</button>
+                  </div>
+                  <input id="model-config-file" type="file" accept="application/json,.json" hidden>
+                </div>
+              </details>
               <p id="model-config-status" class="credential-status" role="status" aria-live="polite"></p>
             </div>
           </details>
