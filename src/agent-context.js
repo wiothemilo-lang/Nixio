@@ -109,6 +109,8 @@ export function escapeSystemReminderBody(text) {
  * (Quy chuẩn làm việc) and progressive Plan Mode instructions.
  */
 export function buildLayeredSystemPrompt({
+  toolCalling = true,
+  vision = true,
   allowEdits = true,
   allowWebSearch = true,
   planMode = false,
@@ -171,6 +173,13 @@ export function buildLayeredSystemPrompt({
     },
   ]
 
+  if (!toolCalling) {
+    return [
+      sections[0].text,
+      "Chỉ trả lời bằng văn bản dựa trên ngữ cảnh được cung cấp. Không gọi công cụ, không tự nhận đã xem ảnh, đọc thêm dữ liệu hay chỉnh sửa dự án. Nếu thiếu thông tin, hãy hỏi người dùng.",
+    ].join("\n\n")
+  }
+  if (!vision) sections.push({ order: 50, text: "Model không nhận ảnh. Không gọi inspect_canvas hoặc inspect_page_image; chỉ dùng dữ liệu văn bản." })
   return sections
     .sort((a, b) => a.order - b.order)
     .map((s) => s.text)
@@ -323,9 +332,19 @@ export function pruneOldToolResults(
  * folds older turns into a single structured <compacted-summary> checkpoint
  * while keeping the most recent turns verbatim.
  */
-export function compactChatHistory(history = [], { keepRecentMessages = 6, maxTotalChars = 14000, force = false } = {}) {
+export function compactChatHistory(history = [], {
+  keepRecentMessages = 6, maxTotalChars = 14000, force = false, modelMetadata, fixedChars = 0,
+} = {}) {
   const list = Array.isArray(history) ? history.filter((m) => m && typeof m.text === "string" && m.text.trim()) : []
   const totalChars = list.reduce((sum, m) => sum + m.text.length, 0)
+  if (modelMetadata?.context) {
+    const { limitTokens } = computeContextBudget({ modelMetadata })
+    const availableChars = Math.max(0, Math.floor(limitTokens * charsPerToken) - fixedChars)
+    if (totalChars > availableChars) {
+      maxTotalChars = Math.min(maxTotalChars, availableChars)
+      keepRecentMessages = 2
+    }
+  }
   if (!force && list.length <= keepRecentMessages + 2 && totalChars <= maxTotalChars) {
     return { history: list, compacted: false, foldedMessages: 0, charsSaved: 0 }
   }
@@ -384,10 +403,12 @@ export function compactChatHistory(history = [], { keepRecentMessages = 6, maxTo
   }
 }
 
+const charsPerToken = 3.6
+
 export function estimateTokensFromChars(chars) {
   const value = Number(chars)
   if (!Number.isFinite(value) || value <= 0) return 0
-  return Math.max(1, Math.ceil(value / 3.6))
+  return Math.max(1, Math.ceil(value / charsPerToken))
 }
 
 export function estimateTokens(text) {
@@ -401,10 +422,12 @@ export function resolveContextLimit(provider, model = "") {
   return 32768
 }
 
-export function computeContextBudget({ promptTokens = 0, fallbackChars = 0, provider = "gemini", model = "" } = {}) {
-  const limitTokens = resolveContextLimit(provider, model)
+export function computeContextBudget({ promptTokens = 0, fallbackChars = 0, provider = "gemini", model = "", modelMetadata } = {}) {
+  const context = modelMetadata?.context || resolveContextLimit(provider, model)
+  // The meter tracks input, so leave room for the configured output in a shared window.
+  const limitTokens = Math.max(1, context - (modelMetadata?.output || 0))
   const hasReal = Number.isFinite(promptTokens) && promptTokens > 0
-  const usedTokens = hasReal ? Math.round(promptTokens) : Math.max(0, Math.ceil(fallbackChars / 3.6))
+  const usedTokens = hasReal ? Math.round(promptTokens) : estimateTokensFromChars(fallbackChars)
   const percent = Math.min(100, Math.round((usedTokens / Math.max(1, limitTokens)) * 100))
   const level = percent >= 85 ? "high" : percent >= 65 ? "warn" : "ok"
   return { usedTokens, limitTokens, percent, level, estimated: !hasReal }
