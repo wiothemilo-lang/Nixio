@@ -3,6 +3,7 @@ import { packager } from "@electron/packager"
 import { spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import path from "node:path"
+import { bundleModelConfig } from "./lib/bundle-model-config.mjs"
 import { macPackagerOptions } from "./package-release.mjs"
 
 const root = fileURLToPath(new URL("..", import.meta.url))
@@ -37,6 +38,7 @@ if (mode === "app") {
     icon: path.join(root, "desktop/assets/icon"),
     ...(platform === "darwin" ? macPackagerOptions() : {}),
     asar: true,
+    afterCopy: [bundleModelConfig],
     overwrite: true,
     out: path.join(root, "desktop-dist"),
     extraResource: [worker, ...(platform === "win32" ? [path.join(root, "desktop/assets/icon.ico")] : [])],

@@ -1,0 +1,44 @@
+{
+  "$schema": "./model-config.schema.json",
+  "version": 1,
+  "preferredProvider": "gateway",
+  "providers": [
+    {
+      "id": "gateway",
+      "label": "Company gateway",
+      "type": "openai",
+      "baseUrl": "https://gateway.example.com/v1",
+      "models": [
+        {
+          "id": "editor",
+          "name": "Page editor",
+          "apiId": "vendor/model-name",
+          "toolCalling": true,
+          "vision": true,
+          "streaming": true,
+          "context": 128000,
+          "output": 8192,
+          "variants": ["low", "medium", "high"],
+          "defaultVariant": "medium"
+        },
+        {
+          "id": "vendor/text-only",
+          "name": "Text only",
+          "toolCalling": false,
+          "vision": false,
+          "streaming": false,
+          "variants": []
+        }
+      ],
+      "defaultModel": "editor"
+    },
+    {
+      "id": "ollama",
+      "label": "Ollama (localhost)",
+      "type": "openai",
+      "baseUrl": "http://localhost:11434/v1",
+      "models": ["qwen2.5:7b"],
+      "defaultModel": "qwen2.5:7b"
+    }
+  ]
+}

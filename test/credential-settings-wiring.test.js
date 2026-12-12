@@ -241,7 +241,7 @@ async function createHarness(t, {
   // Mirrors `src/main.js`: the migration starts before the controller exists and its promise gates
   // every settings write.
   const migration = withMigration ? migrateLegacyCredentials() : undefined
-  setupTranslation({
+  const translation = setupTranslation({
     state: { pages: [page] },
     byId: dom.byId,
     status: (message, error = false) => { statuses.push({ message, error }) },
@@ -262,6 +262,7 @@ async function createHarness(t, {
   })
   return {
     ...tokens,
+    translation,
     dom,
     page,
     storage,
@@ -599,4 +600,27 @@ test("a budget that runs out mid-job stops the next page of a box pass (#review)
   assert.equal(harness.page.boxes[0].text, "おはよう", "and nothing is written")
   assert.match(harness.lastStatus().message, /Đã chạm hạn mức chi phí AI\. Đã dừng sau 0\/1 trang\./)
   assert.equal(harness.lastStatus().error, true)
+})
+
+test("a model form key is session-only on Web and only available for the exact gateway", async t => {
+  const { translation, storage, selectProvider, byId } = await createHarness(t)
+  const result = await translation.saveModelKey({ type: "openai", baseUrl: OPENAI_BASE }, TYPED_SECRET)
+  assert.equal(result.ok, true)
+  assert.equal(translation.webKey("openai", OPENAI_BASE + "/"), TYPED_SECRET)
+  assert.equal(translation.webKey("openai", OTHER_BASE), "")
+  assert.equal(translation.webKey("openai", OPENAI_BASE + "/other"), "")
+  selectProvider("openai", OPENAI_BASE)
+  assert.equal(byId("llm-key").value, TYPED_SECRET)
+  selectProvider("openai", OTHER_BASE)
+  assert.equal(byId("llm-key").value, "")
+  assert.ok(!JSON.stringify(storage.snapshot()).includes(TYPED_SECRET))
+})
+
+test("the desktop model form saves a gateway key to its own vault scope without changing Translation", async t => {
+  const { translation, vault, byId } = await createHarness(t, { desktop: true })
+  const result = await translation.saveModelKey({ type: "openai", baseUrl: OPENAI_BASE }, TYPED_SECRET)
+  assert.equal(result.ok, true)
+  assert.equal(vault.get(scopeKey("openai", OPENAI_BASE)), TYPED_SECRET)
+  assert.equal(vault.has(scopeKey("openai", OTHER_BASE)), false)
+  assert.equal(byId("translation-provider").value, "gemini")
 })
