@@ -1,5 +1,5 @@
 import { formatAgentMemory } from "./agent-memory.js"
-import { executeToolBatch } from "./agent-pipeline.js"
+import { deepFreezeSnapshot, executeToolBatch } from "./agent-pipeline.js"
 import {
   SUMMARY_CLOSE_TAG,
   SUMMARY_OPEN_TAG,
@@ -13,7 +13,8 @@ import {
 import { RepeatToolGuard } from "./agent-guards.js"
 import { isContextOverflowError, retryableContentError, withLlmRetry } from "./llm-retry.js"
 import { createSpillStore, recallOutputToolName, spillToolOutput } from "./tool-spill.js"
-import { providerRegistry } from "./provider-registry.js"
+import { metadataForModel, providerRegistry } from "./provider-registry.js"
+import { effectiveEffort } from "./reasoning-effort.js"
 import { countCall, emptyTotals, estimatePromptChars, normalizeUsage } from "./token-accounting.js"
 
 const toolOutputLimits = Object.freeze({ maxChars: 9000, headChars: 5400, tailChars: 2400 })
@@ -28,24 +29,32 @@ const overflowPruneTiers = Object.freeze([
 // was already the public name for them.
 export { parseTextToolCalls, readSseEvents } from "./provider-registry.js"
 
-export function buildSystemPrompt({
-  allowEdits = true,
-  allowWebSearch = true,
-  planMode = false,
-  sourceLanguage = "Japanese",
-  targetLanguage = "Vietnamese",
-  direction = "rtl",
-  skillPrompt = "",
-} = {}) {
-  return buildLayeredSystemPrompt({
-    allowEdits,
-    allowWebSearch,
-    planMode,
-    sourceLanguage,
-    targetLanguage,
-    direction,
-    skillPrompt,
-  })
+export const buildSystemPrompt = buildLayeredSystemPrompt
+
+const imageTools = new Set(["inspect_page_image", "inspect_canvas"])
+
+// Snapshot the whole candidate list, including nested variants, before an async step or retry can
+// race with changes in the composer. Only the public identity ever leaves the run.
+function prepareRun(providers, input) {
+  const settings = deepFreezeSnapshot(input)
+  const provider = providers.resolve(settings)
+  const [requested] = provider.models.resolve(settings)
+  function describe(reply = {}) {
+    const model = reply.model || requested
+    const metadata = reply.modelMetadata ?? metadataForModel(settings, model, model === requested ? 0 : 1)
+    return {
+      identity: {
+        provider: metadata?.providerId || provider.id,
+        model,
+        effort: reply.effort ?? effectiveEffort(provider.id, model, metadata, settings.effort),
+      },
+      metadata,
+      toolCalling: provider.capabilities.tools && metadata?.toolCalling !== false,
+      vision: provider.capabilities.vision && metadata?.vision !== false,
+      streaming: provider.capabilities.stream && metadata?.streaming !== false,
+    }
+  }
+  return { settings, provider, describe }
 }
 
 export function stripReasoning(raw) {
@@ -70,7 +79,7 @@ function threadPromptChars(thread) {
 
 export async function summarizeHistoryWithLlm({
   history = [],
-  settings,
+  settings: input,
   keepRecentMessages = 4,
   signal,
   providers = providerRegistry,
@@ -103,7 +112,7 @@ export async function summarizeHistoryWithLlm({
     "Chỉ xuất nội dung tóm tắt, không gọi công cụ.",
   ].join("\n")
 
-  const provider = providers.resolve(settings)
+  const { settings, provider, describe } = prepareRun(providers, input)
   const thread = provider.conversation.createThread({
     settings,
     history: [],
@@ -116,10 +125,10 @@ export async function summarizeHistoryWithLlm({
   )
 
   const summary = stripReasoning(reply.text).answer.trim()
+  const { identity } = describe(reply)
   // The compaction call is a paid call like any step, so it enters the same ledger.
   const usage = accounting?.record?.({
-    provider: provider.id,
-    model: provider.models.resolve(settings)[0],
+    ...identity,
     kind: "summary",
     tokens: normalizeUsage({
       usage: reply.usage,
@@ -127,7 +136,7 @@ export async function summarizeHistoryWithLlm({
       completionChars: reply.text.length,
     }),
   }) ?? null
-  if (!summary) return { ...compactChatHistory(list, { keepRecentMessages, force: true }), usage }
+  if (!summary) return { ...compactChatHistory(list, { keepRecentMessages, force: true }), ...identity, usage }
   const checkpointMessage = {
     role: "assistant",
     compacted: true,
@@ -136,6 +145,7 @@ export async function summarizeHistoryWithLlm({
   const nextHistory = [checkpointMessage, ...recent]
   const nextChars = nextHistory.reduce((sum, m) => sum + m.text.length, 0)
   return {
+    ...identity,
     history: nextHistory,
     compacted: true,
     llmSummarized: true,
@@ -148,7 +158,7 @@ export async function summarizeHistoryWithLlm({
 export async function runAgentTurn({
   history = [],
   userMessage,
-  settings,
+  settings: input,
   tools,
   allowEdits = true,
   allowWebSearch = true,
@@ -181,18 +191,15 @@ export async function runAgentTurn({
       onEvent(event)
     }
     : onEvent
-  const effectiveAllowEdits = Boolean(allowEdits) && !planMode
-  const compacted = compactChatHistory(history)
-  const workingHistory = compacted.history
-  if (compacted.compacted) {
-    emit({
-      type: "compacted",
-      foldedMessages: compacted.foldedMessages,
-      charsSaved: compacted.charsSaved,
-    })
-  }
+  const { settings, provider, describe } = prepareRun(providers, input)
+  const requested = describe()
+  let active = requested
+  const effectiveAllowEdits = requested.toolCalling && Boolean(allowEdits) && !planMode
+  allowWebSearch = requested.toolCalling && allowWebSearch
 
   const systemPrompt = buildSystemPrompt({
+    toolCalling: requested.toolCalling,
+    vision: requested.vision,
     allowEdits: effectiveAllowEdits,
     allowWebSearch,
     planMode,
@@ -201,7 +208,6 @@ export async function runAgentTurn({
     direction: settings.direction,
     skillPrompt,
   })
-  const provider = providers.resolve(settings)
   const providerLabel = provider.labels.agent(settings)
   const runtimeReminder = buildRuntimeContextReminder({
     snapshot: tools.getRuntimeSnapshot?.() ?? {},
@@ -210,10 +216,24 @@ export async function runAgentTurn({
     planMode,
     providerLabel,
   })
-  const toolDefs = provider.capabilities.tools
+  const toolDefs = requested.toolCalling
     ? tools.definitions({ allowEdits: effectiveAllowEdits, allowWebSearch, planMode })
+      .filter(({ name }) => requested.vision || !imageTools.has(name))
     : []
-  const streaming = stream && provider.capabilities.stream
+  const streaming = stream && requested.streaming
+  const userText = [runtimeReminder, formatAgentMemory(projectMemory), promptText].filter(Boolean).join("\n\n")
+  const compacted = compactChatHistory(history, {
+    modelMetadata: requested.metadata,
+    fixedChars: requested.metadata?.context ? systemPrompt.length + userText.length + JSON.stringify(toolDefs).length : 0,
+  })
+  const workingHistory = compacted.history
+  if (compacted.compacted) {
+    emit({
+      type: "compacted",
+      foldedMessages: compacted.foldedMessages,
+      charsSaved: compacted.charsSaved,
+    })
+  }
   const toolTrace = []
   const thoughts = []
   const repeatGuard = new RepeatToolGuard()
@@ -230,7 +250,7 @@ export async function runAgentTurn({
     settings,
     history: workingHistory,
     systemPrompt,
-    userText: [runtimeReminder, formatAgentMemory(projectMemory), promptText].filter(Boolean).join("\n\n"),
+    userText,
   })
 
   let finalAnswer = ""
@@ -248,25 +268,32 @@ export async function runAgentTurn({
   // turns with the same prompt are recognisable) and the reminder text, which is the part that
   // changes with the project state and therefore the part worth replaying.
   recorder?.begin({
-    provider: provider.id,
-    model: provider.models.resolve(settings)[0],
+    ...requested.identity,
     systemPrompt,
     runtimeReminder,
     userMessage: promptText,
     flags: { allowEdits: effectiveAllowEdits, allowWebSearch, planMode, confirmBulkEdits, maxSteps },
   })
 
+  function notifyCapabilities() {
+    emit({ type: "capabilities", ...active.identity, toolCalling: active.toolCalling, vision: active.vision })
+  }
+  if (!active.toolCalling || !active.vision) notifyCapabilities()
+
   function recordUsage(reply) {
-    if (reply.usage) latestUsage = reply.usage
+    const previous = active
+    active = describe(reply)
+    if (active.toolCalling !== previous.toolCalling || active.vision !== previous.vision) notifyCapabilities()
+    latestUsage = reply.usage ?? null
     contextBudget = computeContextBudget({
       promptTokens: latestUsage?.promptTokens || 0,
       fallbackChars: thread.fallbackChars(),
       provider: provider.id,
-      model: provider.models.resolve(settings)[0],
+      model: active.identity.model,
+      modelMetadata: active.metadata,
     })
     const call = accounting?.record?.({
-      provider: provider.id,
-      model: provider.models.resolve(settings)[0],
+      ...active.identity,
       kind: "chat",
       tokens: normalizeUsage({
         usage: reply.usage,
@@ -277,6 +304,7 @@ export async function runAgentTurn({
     if (call) turnUsage = countCall(turnUsage, call)
     emit({
       type: "usage",
+      ...active.identity,
       usage: latestUsage,
       budget: contextBudget,
       accounting: call ? { call, turn: turnUsage } : null,
@@ -379,6 +407,17 @@ export async function runAgentTurn({
     }
     recordUsage(reply)
 
+    // A gateway can return native calls or text markers even when no schema was sent.
+    const suppressed = reply.toolCalls.length && (!requested.toolCalling || !active.toolCalling)
+    if (suppressed) reply = { ...reply, toolCalls: [] }
+    if (!active.vision || !requested.vision) {
+      reply = {
+        ...reply,
+        toolCalls: reply.toolCalls.map(call => imageTools.has(call.name)
+          ? { ...call, argsError: "This model does not accept images." }
+          : call),
+      }
+    }
     const { thought, answer } = stripReasoning(reply.text)
     if (reply.thought) thoughts.push(reply.thought)
     if (thought) thoughts.push(thought)
@@ -391,8 +430,8 @@ export async function runAgentTurn({
     })
 
     if (!reply.toolCalls.length) {
-      finalAnswer = answer || "Đã hoàn tất yêu cầu."
-      emit({ type: "assistant", text: finalAnswer, thought: thoughts.join("\n\n") })
+      finalAnswer = answer || (active.toolCalling && !suppressed ? "Đã hoàn tất yêu cầu." : "")
+      emit({ type: "assistant", ...active.identity, text: finalAnswer, thought: thoughts.join("\n\n") })
       break
     }
 
@@ -476,6 +515,7 @@ export async function runAgentTurn({
   recorder?.finish({ status, elapsedMs })
 
   return {
+    ...active.identity,
     answer: finalAnswer,
     thought: thoughts.join("\n\n"),
     steps: stepsUsed,
