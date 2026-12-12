@@ -140,7 +140,7 @@ export function validateToolArgs(schema, args) {
   return { ok: true }
 }
 
-export function createToolRegistry(entries = [], { host = {} } = {}) {
+export function createToolRegistry(entries = [], { host = {}, canWrite = null } = {}) {
   const tools = (Array.isArray(entries) ? entries : []).map(normalizeTool)
   const byName = new Map()
   for (const tool of tools) {
@@ -156,14 +156,15 @@ export function createToolRegistry(entries = [], { host = {} } = {}) {
   function isAvailable(tool, flags = {}) {
     const { allowEdits = true, allowWebSearch = true, planMode = false } = flags
     if (tool.category === "web" && !allowWebSearch) return false
-    if (tool.category === "write" && (!allowEdits || planMode)) return false
-    if (tool.category === "plan" && !planMode) return false
+    const planning = planMode || flags.mode === "plan"
+    if (tool.category === "write" && (!allowEdits || planning || flags.mode === "ask" || (canWrite && !canWrite(tool, flags)))) return false
+    if (tool.category === "plan" && !planning) return false
     for (const hook of tool.sandbox.host) if (!registeredHost[hook]) return false
     return true
   }
 
   function denial(tool, flags = {}) {
-    const error = flags.planMode && tool.category === "write"
+    const error = (flags.planMode || flags.mode === "plan") && tool.category === "write"
       ? `Công cụ "${tool.name}" đang bị khóa trong Chế độ Kế hoạch (Plan Mode). Hãy dùng submit_plan trước.`
       : `Công cụ "${tool.name}" đang bị tắt bởi thiết lập quyền của người dùng.`
     return { ok: false, category: tool.category, error }
