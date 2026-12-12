@@ -160,7 +160,7 @@ function addPageScope(pages, pageId, boxIds = null) {
  * attaching @Selection limits the edit to the selection instead of the whole page around it.
  */
 export function resolveMentionScope(kinds = [], snapshot = {}, { implicit = [] } = {}) {
-  const pages = {}
+  const pages = Object.create(null)
   let glossary = false
   const page = currentPage(snapshot)
   const apply = (kind) => {
@@ -171,14 +171,16 @@ export function resolveMentionScope(kinds = [], snapshot = {}, { implicit = [] }
       case "OriginalImage":
         addPageScope(pages, page?.id)
         return true
-      case "Selection":
-        addPageScope(pages, page?.id, selectedBoxes(snapshot).map((box) => box.id))
+      case "Selection": {
+        const ids = selectedBoxes(snapshot).map((box) => box.id)
+        if (ids.length !== new Set(snapshot.selectedBoxIds).size) return false
+        addPageScope(pages, page?.id, ids)
         return true
+      }
       case "SpeechBubble":
         addPageScope(pages, page?.id, [activeBox(snapshot).id])
         return true
       case "Chapter":
-      case "Project":
         for (const item of snapshot.pages ?? []) addPageScope(pages, item.id)
         return true
       case "Glossary":
@@ -188,11 +190,17 @@ export function resolveMentionScope(kinds = [], snapshot = {}, { implicit = [] }
         return false
     }
   }
-  let explicitTargets = 0
-  for (const kind of kinds) if (apply(kind)) explicitTargets++
-  if (!explicitTargets) for (const kind of implicit) apply(kind)
-  const pageCount = Object.keys(pages).length
-  return { pages, glossary, empty: !pageCount && !glossary }
+  // Project and translation memory are context, not write grants. A vanished explicit
+  // target must never turn into permission to edit the page underneath it.
+  const targets = kinds.filter((kind) => kind !== "Project" && kind !== "TranslationMemory")
+  if (!targets.length && implicit.includes("CurrentPage")) {
+    targets.push(snapshot.selectedBoxIds?.length || snapshot.selectedBoxIds?.size
+      ? "Selection" : snapshot.activeBoxId ? "SpeechBubble" : "CurrentPage")
+  }
+  for (const kind of targets) {
+    if (!apply(kind)) return { pages: {}, glossary: false, empty: true }
+  }
+  return { pages: { ...pages }, glossary, ...(targets.includes("Chapter") && { chapter: true }), empty: !Object.keys(pages).length && !glossary }
 }
 
 /** Counts for the scope summary the panel and the review card show. */

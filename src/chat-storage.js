@@ -1,5 +1,6 @@
 // Per-project chat session persistence (inspired by DeepSeek Harness `session-persistence`).
 
+import { normalizeEffort } from "./reasoning-effort.js"
 import { stripContextBlock } from "./agent-mentions.js"
 import { normalizeTurnRecord } from "./agent-replay.js"
 
@@ -34,36 +35,42 @@ function writeAll(map, storage = globalThis.localStorage, key = SESSIONS_KEY) {
   }
 }
 
+// Never persist endpoints, provider payloads or credentials with a conversation.
+function selectionFields({ selection, efforts } = {}) {
+  const clean = (entry) => {
+    if (!entry || typeof entry.providerId !== "string" || !entry.providerId || entry.providerId.length > 48 ||
+        typeof entry.id !== "string" || !entry.id || entry.id.length > 128) return null
+    return { providerId: entry.providerId, id: entry.id, effort: normalizeEffort(entry.effort) }
+  }
+  const choice = clean(selection)
+  const saved = Array.isArray(efforts) ? efforts.slice(-64).map(clean).filter(Boolean) : []
+  return { ...(choice && { selection: choice }), ...(saved.length && { efforts: saved }) }
+}
+
 export function loadProjectChatSession(projectId, storage = globalThis.localStorage) {
   if (!projectId) return { history: [], todos: [] }
   const all = readAll(storage)
   const entry = all[projectId]
   if (!entry || typeof entry !== "object") return { history: [], todos: [] }
-  const history = Array.isArray(entry.history)
-    ? entry.history
-      .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.text === "string" && m.text.trim())
-      .slice(-MAX_MESSAGES)
-    : []
+  const history = cleanHistoryList(entry.history)
   const todos = Array.isArray(entry.todos)
     ? entry.todos.filter((t) => t && typeof t.content === "string" && ["pending", "in_progress", "completed"].includes(t.status))
     : []
-  return { history, todos, updatedAt: entry.updatedAt || 0 }
+  return { history, todos, ...selectionFields(entry), updatedAt: entry.updatedAt || 0 }
 }
 
-export function saveProjectChatSession(projectId, { history = [], todos = [] } = {}, storage = globalThis.localStorage) {
+export function saveProjectChatSession(projectId, { history = [], todos = [], selection, efforts } = {}, storage = globalThis.localStorage) {
   if (!projectId) return false
   const all = readAll(storage)
-  const cleanHistory = history
-    .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.text === "string" && m.text.trim())
-    .slice(-MAX_MESSAGES)
-    .map((m) => ({ role: m.role, text: m.text.slice(0, 6000), ...(m.compacted && { compacted: true }) }))
+  const cleanHistory = cleanHistoryList(history)
   const cleanTodos = todos
     .filter((t) => t && typeof t.content === "string" && ["pending", "in_progress", "completed"].includes(t.status))
     .slice(0, 20)
-  if (!cleanHistory.length && !cleanTodos.length) {
+  const models = selectionFields({ selection, efforts })
+  if (!cleanHistory.length && !cleanTodos.length && !models.selection && !models.efforts) {
     delete all[projectId]
   } else {
-    all[projectId] = { history: cleanHistory, todos: cleanTodos, updatedAt: Date.now() }
+    all[projectId] = { history: cleanHistory, todos: cleanTodos, ...models, updatedAt: Date.now() }
   }
   writeAll(all, storage)
   return true
@@ -151,7 +158,12 @@ function cleanHistoryList(history) {
   return (Array.isArray(history) ? history : [])
     .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.text === "string" && m.text.trim())
     .slice(-MAX_MESSAGES)
-    .map((m) => ({ role: m.role, text: m.text.slice(0, 6000), ...(m.compacted && { compacted: true }) }))
+    .map((m) => ({
+      role: m.role,
+      text: m.text.slice(0, 6000),
+      ...(m.compacted && { compacted: true }),
+      ...(m.role === "assistant" && typeof m.modelUsed === "string" && { modelUsed: m.modelUsed.slice(0, 256) }),
+    }))
 }
 
 function conversationTitle(history) {
@@ -160,13 +172,13 @@ function conversationTitle(history) {
   return typed.length > 60 ? `${typed.slice(0, 60)}…` : typed
 }
 
-export function archiveProjectConversation(projectId, history = [], storage = globalThis.localStorage, { now = Date.now() } = {}) {
+export function archiveProjectConversation(projectId, history = [], storage = globalThis.localStorage, { now = Date.now(), selection, efforts } = {}) {
   if (!projectId) return null
   const clean = cleanHistoryList(history)
   if (!clean.length) return null
   const all = readAll(storage, ARCHIVE_KEY)
   const previous = Array.isArray(all[projectId]?.conversations) ? all[projectId].conversations : []
-  const entry = { id: `conv-${now.toString(36)}-${previous.length}`, title: conversationTitle(clean), history: clean, updatedAt: now }
+  const entry = { id: `conv-${now.toString(36)}-${previous.length}`, title: conversationTitle(clean), history: clean, ...selectionFields({ selection, efforts }), updatedAt: now }
   all[projectId] = { conversations: [entry, ...previous].slice(0, MAX_ARCHIVED), updatedAt: now }
   writeAll(all, storage, ARCHIVE_KEY)
   return entry.id
@@ -188,6 +200,10 @@ export function listProjectConversations(projectId, storage = globalThis.localSt
 
 /** Removes one archived conversation and returns its history, so it can become the open one. */
 export function takeProjectConversation(projectId, id, storage = globalThis.localStorage) {
+  return takeProjectSession(projectId, id, storage)?.history ?? null
+}
+
+export function takeProjectSession(projectId, id, storage = globalThis.localStorage) {
   if (!projectId || !id) return null
   const all = readAll(storage, ARCHIVE_KEY)
   const list = Array.isArray(all[projectId]?.conversations) ? all[projectId].conversations : []
@@ -197,7 +213,7 @@ export function takeProjectConversation(projectId, id, storage = globalThis.loca
   if (rest.length) all[projectId] = { conversations: rest, updatedAt: Date.now() }
   else delete all[projectId]
   writeAll(all, storage, ARCHIVE_KEY)
-  return cleanHistoryList(found.history)
+  return { history: cleanHistoryList(found.history), ...selectionFields(found) }
 }
 
 // Changes the user rejected. Kept apart from the chat session so clearing the transcript does not
