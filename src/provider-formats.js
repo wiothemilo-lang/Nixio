@@ -195,19 +195,22 @@ function finishAnthropicBlocks(blocks) {
 
 export function decodeAnthropicMessage(payload) {
   const { raw, text, thought, toolCalls } = finishAnthropicBlocks(Array.isArray(payload?.content) ? payload.content : [])
-  return { raw, text, thought, toolCalls, usage: anthropicUsage(payload?.usage), stopReason: payload?.stop_reason ?? null, error: null }
+  return { model: payload?.model, raw, text, thought, toolCalls, usage: anthropicUsage(payload?.usage), stopReason: payload?.stop_reason ?? null, error: null }
 }
 
 export function createAnthropicStreamDecoder(onDelta) {
   const blocks = []
+  let model
   let usage = null
   let stopReason = null
   let error = null
   return {
     push(event) {
       if (!event || typeof event !== "object") return
-      if (event.type === "message_start") usage = { ...(event.message?.usage ?? {}) }
-      else if (event.type === "content_block_start" && Number.isInteger(event.index)) {
+      if (event.type === "message_start") {
+        model = event.message?.model
+        usage = { ...(event.message?.usage ?? {}) }
+      } else if (event.type === "content_block_start" && Number.isInteger(event.index)) {
         const block = { ...(event.content_block ?? {}) }
         if (block.type === "tool_use") block.partialJson = ""
         blocks[event.index] = block
@@ -234,7 +237,7 @@ export function createAnthropicStreamDecoder(onDelta) {
     },
     result() {
       const { raw, text, thought, toolCalls } = finishAnthropicBlocks(blocks)
-      return { raw, text, thought, toolCalls, usage: anthropicUsage(usage), stopReason, error }
+      return { model, raw, text, thought, toolCalls, usage: anthropicUsage(usage), stopReason, error }
     },
   }
 }
@@ -255,6 +258,7 @@ export function createResponsesStreamDecoder(onDelta) {
   let text = ""
   let thought = ""
   const calls = new Map()
+  let model
   let usage = null
   let completed = false
   let failure = null
@@ -266,6 +270,7 @@ export function createResponsesStreamDecoder(onDelta) {
   return {
     push(event) {
       if (!event || typeof event !== "object") return
+      model = event.response?.model ?? model
       switch (event.type) {
         case "response.output_text.delta":
           if (event.delta) {
@@ -330,7 +335,7 @@ export function createResponsesStreamDecoder(onDelta) {
           }
         })
         .filter((call) => call.name)
-      return { text, thought, toolCalls, usage, completed: completed && !failure, failure }
+      return { model, text, thought, toolCalls, usage, completed: completed && !failure, failure }
     },
   }
 }

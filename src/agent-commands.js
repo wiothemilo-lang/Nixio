@@ -29,8 +29,9 @@ export function parseSlashCommand(input, t = defaultTranslate) {
   const [flag = "", ...rest] = arg ? arg.split(/\s+/) : []
   const extra = rest.join(" ")
 
+  if (name === "models" && !arg) return { kind: "models" }
   if (name === "help" || name === "?") {
-    return { kind: "help", text: `${SLASH_COMMANDS_HELP}\n- \`/letter\` — ${t("agent.command.letterHelp")}` }
+    return { kind: "help", text: `${SLASH_COMMANDS_HELP}\n- \`/models\` — ${t("model.command")}\n- \`/letter\` — ${t("agent.command.letterHelp")}` }
   }
   if (name === "clear" || name === "new") {
     return { kind: "clear" }

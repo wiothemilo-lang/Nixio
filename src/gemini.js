@@ -4,7 +4,8 @@ import { extractJsonObject, readLines, readProviderJson, readRequestedTranslatio
 import { readModelOcrBox } from "./placement.js"
 import { callProvider } from "./provider-bridge.js"
 import { estimatePromptChars, normalizeUsage } from "./token-accounting.js"
-import { providerModels } from "./provider-registry.js"
+import { metadataForModel, providerModels, requireVision, responseModel } from "./provider-registry.js"
+import { geminiEffort } from "./reasoning-effort.js"
 
 const recognitionCache = new WeakMap()
 const ocrSchema = lineSchema("box_2d", {
@@ -34,20 +35,24 @@ function inlineImage(file) {
   })
 }
 
-async function requestLines({ key, models, modelIndex, report, signal, maxRetries = 2, retryDelayMs = 800, onUsage }, image, prompt, pageData, schema, { expectedIds = null } = {}) {
-  const payload = {
-    contents: [{ parts: [{ text: prompt + "\n\nDữ liệu trang (JSON):\n" + JSON.stringify(pageData) }, image] }],
-    generationConfig: { responseMimeType: "application/json", responseJsonSchema: schema },
-  }
+async function requestLines(settings, image, prompt, pageData, schema, { expectedIds = null } = {}) {
+  const { key, models, modelIndex, report, signal, maxRetries = 2, retryDelayMs = 800, onUsage } = settings
+  const input = { text: prompt + "\n\nDữ liệu trang (JSON):\n" + JSON.stringify(pageData) }
   return withLlmRetry(
     async () => {
       let response
       for (let index = modelIndex; index < models.length; index++) {
         const model = models[index]
+        const metadata = metadataForModel(settings, model, index)
+        if (schema === ocrSchema) requireVision(metadata)
+        const { generationConfig } = geminiEffort(model, settings.effort, metadata)
         response = await callProvider({
           provider: "gemini",
           model,
-          payload,
+          payload: {
+            contents: [{ parts: metadata?.vision === false ? [input] : [input, image] }],
+            generationConfig: { ...generationConfig, responseMimeType: "application/json", responseJsonSchema: schema },
+          },
           key,
           signal,
           timeoutMs: 90000,
@@ -61,11 +66,11 @@ async function requestLines({ key, models, modelIndex, report, signal, maxRetrie
           // answer, so the usage is reported before any content check throws.
           onUsage?.({
             provider: "gemini",
-            model,
+            model: responseModel(payload.modelVersion, model),
             kind: "translate",
             tokens: normalizeUsage({
               usage: payload.usageMetadata,
-              promptChars: estimatePromptChars(prompt + "\n\nDữ liệu trang (JSON):\n" + JSON.stringify(pageData)),
+              promptChars: estimatePromptChars(input.text),
               completionChars: text.length,
             }),
           })
@@ -106,7 +111,7 @@ async function requestLines({ key, models, modelIndex, report, signal, maxRetrie
 }
 
 async function recognize(file, image, settings, request) {
-  const signature = JSON.stringify([settings.source, settings.direction, settings.model])
+  const signature = JSON.stringify([settings.source, settings.direction, request.models, settings.modelMetadata?.providerId])
   const cached = recognitionCache.get(file)
   if (cached?.signature === signature) return cached
   settings.report("Đang đọc chữ gốc…")
@@ -127,17 +132,8 @@ async function recognize(file, image, settings, request) {
 async function recognizeImage(page, settings) {
   if (page.file.size > 12 * 1024 * 1024) throw new Error("Dùng ảnh dưới 12 MB để gửi trực tiếp đến Gemini.")
   const report = settings.report
-  const models = providerModels("gemini", settings)
-  const request = {
-    key: settings.key,
-    models,
-    modelIndex: 0,
-    report,
-    signal: settings.signal,
-    maxRetries: settings.maxRetries,
-    retryDelayMs: settings.retryDelayMs,
-    onUsage: settings.onUsage,
-  }
+  const request = { ...settings, models: providerModels("gemini", settings), modelIndex: 0 }
+  requireVision(metadataForModel(settings, request.models[0], 0))
   const image = await inlineImage(page.file)
   const recognized = await recognize(page.file, image, settings, request)
   return { image, recognized, request: { ...request, modelIndex: recognized.modelIndex } }
@@ -203,17 +199,7 @@ export async function translateBoxesGemini(page, boxes, settings) {
   if (!boxes.length) return []
   if (page.file.size > 12 * 1024 * 1024) throw new Error("Dùng ảnh dưới 12 MB để gửi trực tiếp đến Gemini.")
   settings.report?.("Đang dịch các khung hiện có bằng Gemini…")
-  const models = providerModels("gemini", settings)
-  const request = {
-    key: settings.key,
-    models,
-    modelIndex: 0,
-    report: settings.report ?? (() => {}),
-    signal: settings.signal,
-    maxRetries: settings.maxRetries,
-    retryDelayMs: settings.retryDelayMs,
-    onUsage: settings.onUsage,
-  }
+  const request = { ...settings, models: providerModels("gemini", settings), modelIndex: 0 }
   const image = await inlineImage(page.file)
   const items = boxes.map((box, index) => ({ id: "B" + (index + 1), text: box.text }))
   const prompt = "Translate every transcribed comic line from " + settings.source + " to " + settings.target + ". " +
