@@ -13,6 +13,7 @@ import {
   executeToolBatch,
 } from "./agent-pipeline.js"
 import { CREDENTIAL_SETTINGS_CONTRACT } from "./credential-settings.js"
+import { normalizeEffort } from "./reasoning-effort.js"
 
 export const TURN_RECORD_VERSION = 1
 export const REDACTED_MARKER = "[đã ẩn]"
@@ -194,6 +195,11 @@ function normalizeSteps(raw, truncated) {
   truncated.steps = Math.max(truncated.steps, list.length - TURN_RECORD_LIMITS.steps)
   return list.slice(0, TURN_RECORD_LIMITS.steps).map((step, index) => ({
     step: Number(step?.step) || index + 1,
+    ...(step?.model !== undefined && {
+      provider: boundText(step.provider ?? "", 64).text,
+      model: boundText(step.model, 128).text,
+      effort: normalizeEffort(step.effort),
+    }),
     text: boundText(step?.text ?? "", TURN_RECORD_LIMITS.textChars).text,
     thought: boundText(step?.thought ?? "", TURN_RECORD_LIMITS.textChars).text,
     toolCallCount: Number(step?.toolCallCount) || 0,
@@ -226,6 +232,7 @@ function normalizeTools(raw, truncated) {
 }
 
 const EVENT_KEYS = [
+  "provider", "model", "effort", "toolCalling", "vision",
   "step", "maxSteps", "toolName", "count", "level", "message", "prunedCount", "charsSaved",
   "foldedMessages", "attempt", "maxRetries", "delayMs", "id", "name", "ok", "durationMs",
 ]
@@ -285,8 +292,9 @@ export function normalizeTurnRecord(raw) {
     id: String(source.id || "turn"),
     savedAt: Math.max(0, Math.round(Number(source.savedAt) || 0)),
     model: {
-      provider: String(model.provider ?? ""),
-      name: String(model.name ?? ""),
+      provider: boundText(model.provider ?? "", 64).text,
+      name: boundText(model.name ?? "", 128).text,
+      effort: normalizeEffort(model.effort),
       promptHash: String(model.promptHash ?? ""),
       systemHash: String(model.systemHash ?? ""),
     },
@@ -315,17 +323,16 @@ export function normalizeTurnRecord(raw) {
 function planOf(record) {
   return {
     version: record.version,
-    model: { provider: record.model.provider, name: record.model.name, promptHash: record.model.promptHash },
+    model: {
+      provider: record.model.provider,
+      name: record.model.name,
+      ...(record.model.effort && { effort: record.model.effort }),
+      promptHash: record.model.promptHash,
+    },
     flags: record.flags,
     status: record.status,
     error: record.error,
-    steps: record.steps.map((step) => ({
-      step: step.step,
-      text: step.text,
-      thought: step.thought,
-      toolCallCount: step.toolCallCount,
-      usage: step.usage,
-    })),
+    steps: record.steps,
     tools: record.tools.map((tool) => ({
       step: tool.step,
       id: tool.id,
@@ -423,10 +430,11 @@ export function createTurnRecorder({ now = Date.now, id = "" } = {}) {
 
   return {
     id: recordId,
-    begin({ provider = "", model = "", systemPrompt = "", runtimeReminder = "", userMessage = "", flags = {} } = {}) {
+    begin({ provider = "", model = "", effort = "", systemPrompt = "", runtimeReminder = "", userMessage = "", flags = {} } = {}) {
       state.model = {
         provider: String(provider),
         name: String(model),
+        effort: normalizeEffort(effort),
         promptHash: hashText(`${systemPrompt}\u0000${runtimeReminder}\u0000${userMessage}`),
         systemHash: hashText(systemPrompt),
       }
@@ -454,6 +462,9 @@ export function createTurnRecorder({ now = Date.now, id = "" } = {}) {
       addOmitted(answer.omitted + reasoning.omitted)
       state.steps.push({
         step: Number(step) || state.steps.length + 1,
+        provider: state.model.provider,
+        model: state.model.name,
+        effort: state.model.effort,
         text: answer.text,
         thought: reasoning.text,
         toolCallCount: Array.isArray(toolCalls) ? toolCalls.length : 0,
@@ -487,6 +498,12 @@ export function createTurnRecorder({ now = Date.now, id = "" } = {}) {
     },
 
     event(event) {
+      // A fallback can answer after the event buffer fills up with streaming deltas.
+      if (event.type === "usage" && event.model) {
+        state.model.provider = event.provider
+        state.model.name = event.model
+        state.model.effort = normalizeEffort(event.effort)
+      }
       if (state.events.length >= cap.events) {
         state.truncated.events++
         return
@@ -623,6 +640,7 @@ export async function replayTurnRecord(record, { tools = null } = {}) {
     status: clean.status,
     provider: clean.model.provider,
     model: clean.model.name,
+    effort: clean.model.effort,
     promptHash: clean.model.promptHash,
     flags: clean.flags,
     toolCount: clean.tools.length,
@@ -645,14 +663,7 @@ export async function replayTurnRecord(record, { tools = null } = {}) {
   }
 
   for (const step of clean.steps) {
-    entries.push({
-      kind: "step",
-      step: step.step,
-      text: step.text,
-      thought: step.thought,
-      toolCallCount: step.toolCallCount,
-      usage: step.usage,
-    })
+    entries.push({ kind: "step", ...step })
     const recorded = toolsByStep.get(step.step) ?? []
     if (step.toolCallCount !== recorded.length) {
       // The count the model's step carried is the only witness of a call the cap dropped.
