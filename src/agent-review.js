@@ -115,7 +115,9 @@ export function changeKey(change) {
   // Box keys keep their historical shape because remembered rejections are stored by key.
   const target = change?.kind === "stroke"
     ? `stroke:${change.strokeId ?? ""}`
-    : ["layer", "layerAdded", "layerRemoved"].includes(change?.kind) ? `layer:${change.layerId ?? ""}` : change?.boxId ?? ""
+    : change?.kind === "unplaced"
+      ? `unplaced:${change.unplacedId ?? ""}`
+      : ["layer", "layerAdded", "layerRemoved"].includes(change?.kind) ? `layer:${change.layerId ?? ""}` : change?.boxId ?? ""
   return [change?.pageId ?? "", target, change?.field ?? "", change?.kind ?? ""].join("|")
 }
 
@@ -244,6 +246,25 @@ export function diffPages(beforePages = [], afterPages = [], { toolName = "", to
         before: null, after: structuredClone(data),
       })
     }
+
+    // Track in-place text edits to queued unplaced dialogue lines keyed by stable line id.
+    const liveUnplaced = new Map((livePage.unplaced ?? []).filter((line) => line?.id).map((line) => [line.id, line]))
+    for (const line of afterPage.unplaced ?? []) {
+      if (!line?.id) continue
+      const prev = liveUnplaced.get(line.id)
+      if (!prev || sameValue(prev.text, line.text)) continue
+      push({
+        ...base,
+        kind: "unplaced",
+        field: "text",
+        boxId: "",
+        unplacedId: line.id,
+        boxText: line.text,
+        before: String(prev.text ?? ""),
+        after: String(line.text ?? ""),
+        unplacedSnapshot: structuredClone(prev),
+      })
+    }
   }
 
   return changes
@@ -314,6 +335,9 @@ export function describeChange(change, t = (key, params) => translate("vi", key,
     const stroke = change.after ?? {}
     const mode = STROKE_MODE_LABELS[stroke.mode] ?? stroke.mode
     return `${page} · Nét ${mode}${stroke.color ? ` ${stroke.color}` : ""} · ${stroke.points?.length ?? 0} điểm`
+  }
+  if (change.kind === "unplaced") {
+    return `${page} · Lời thoại chờ đặt: ${showValue("text", change.before)} → ${showValue("text", change.after)}`
   }
   const label = FIELD_LABELS[change.field] ?? change.field
   return `${page} · ${label}: ${showValue(change.field, change.before)} → ${showValue(change.field, change.after)}`
@@ -462,6 +486,10 @@ function reviewConflict(pages, change, glossaryField, addedLayerIds = new Set())
       || layerLocked(layer)
       || !(pageLayers(page).some((item) => item.id === target && item.kind === "retouch") || addedLayerIds.has(target))
   }
+  if (change.kind === "unplaced") {
+    if (!change.unplacedSnapshot?.id) return true
+    return queuedDialogueIndex(page, change.unplacedSnapshot) < 0
+  }
   const box = page.boxes?.find((item) => item.id === change.boxId)
   if (change.kind === "added") {
     if (box) return true
@@ -537,6 +565,13 @@ function applyOne(pages, change, glossaryField) {
     const stroke = validateRetouchStroke(change.after)
     if (!stroke || !pageLayers(page).some((item) => item.id === stroke.layerId && item.kind === "retouch")) return false
     return Boolean(addStroke(page, stroke, stroke.layerId))
+  }
+  if (change.kind === "unplaced") {
+    const index = queuedDialogueIndex(page, change.unplacedSnapshot)
+    const nextText = String(change.after ?? "").trim()
+    if (index < 0 || !nextText) return false
+    page.unplaced[index] = { ...page.unplaced[index], text: nextText }
+    return true
   }
   if (change.kind === "added") {
     if (!change.after) return false
@@ -755,8 +790,25 @@ export function changeWithinScope(scope, change) {
   if (!Object.hasOwn(pages, change?.pageId ?? "")) return false
   const allowed = pages[change.pageId]
   if (allowed === null) return true
-  if (change.kind === "added") return false
+  if (change.kind === "added" || change.kind === "unplaced") return false
   return Array.isArray(allowed) && allowed.includes(change.boxId)
+}
+
+const GEOMETRY_FIELDS = new Set(["x", "y", "w", "h", "rotation", "tailX", "tailY"])
+const CLEANUP_FIELDS = new Set(["cleanup", "cleanupMode", "cleanupExpand", "cleanupFeather"])
+
+/** Maps a change row to a coarse display category for review summaries and filtering. */
+export function changeCategory(change) {
+  if (!change) return "style"
+  if (change.kind === "glossary") return "glossary"
+  if (change.kind === "unplaced" || change.queuedDialogue) return "unplaced"
+  if (change.kind === "layer" || change.kind === "layerAdded" || change.kind === "layerRemoved") return "layer"
+  if (change.kind === "stroke") return "cleanup"
+  if (change.kind === "added" || change.kind === "removed") return "geometry"
+  if (change.field === "text") return "text"
+  if (GEOMETRY_FIELDS.has(change.field)) return "geometry"
+  if (CLEANUP_FIELDS.has(change.field)) return "cleanup"
+  return "style"
 }
 
 // Above this many changes, or with any box deletion, applying needs an explicit second click.
@@ -787,7 +839,9 @@ export function groupChangesByPage(changes = []) {
 /** The before/after text a word diff should show for a change, or null for a non-text change. */
 export function textChangeOf(change) {
   if (!change) return null
-  if (change.kind === "glossary") return { before: String(change.before ?? ""), after: String(change.after ?? "") }
+  if (change.kind === "glossary" || change.kind === "unplaced") {
+    return { before: String(change.before ?? ""), after: String(change.after ?? "") }
+  }
   if (change.kind === "added") return { before: "", after: String(change.after?.text ?? change.boxText ?? "") }
   if (change.kind === "removed") return { before: String(change.before?.text ?? change.boxText ?? ""), after: "" }
   if (change.field === "text") return { before: String(change.before ?? ""), after: String(change.after ?? "") }

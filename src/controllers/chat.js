@@ -169,6 +169,7 @@ export function setupChat({
   // project store, which @TranslationMemory reads; without it that mention is never offered.
   revealBox = null,
   translationMemory = null,
+  qaReview = null,
   // The model catalogue hook from Settings: `readModelChoices(baseUrl)` lists models saved for that
   // endpoint and `applyModel(model)` writes the sidebar field, so the picker covers local servers too.
   readModelChoices = null,
@@ -1707,6 +1708,8 @@ export function setupChat({
     renderFontOptions,
     readEditorHistory,
     runOcr,
+    qaReview,
+    translationMemory,
     undoLastAiApply: undoAction ? undoLatestAiApply : null,
     onTodosChange: (todos) => {
       if (activeTimeline) activeTimeline.apply({ type: "todos", todos })
@@ -2274,8 +2277,8 @@ export function setupChat({
         const handle = renderReviewCard(review, turnEl, { onRetry: retry })
         const open = review.changes.filter((change) => !change.blocked).map((change) => change.id)
         // Trusted mode skips the click, never the confirmation a large or destructive batch needs.
-        const manualReview = review.changes.some(change => change.queuedDialogue)
-          || result.toolTrace.some(entry => entry.ok && entry.name === "canvas_drag_box")
+        const manualReview = review.changes.some(change => change.queuedDialogue || change.kind === "unplaced")
+          || result.toolTrace.some(entry => entry.ok && tools.forceManualReviewOf(entry.name))
         if (autoApply && !manualReview && !handle?.needsConfirmation(open).required) {
           handle?.settle(open)
         } else if (reviewCounts.pending) {

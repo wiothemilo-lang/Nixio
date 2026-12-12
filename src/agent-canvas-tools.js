@@ -72,6 +72,7 @@ export function canvasAndLayoutTools({ resolvePage, direction, makeBox, autoFitB
     {
       name: "list_dialogue_order",
       category: "read",
+      group: "layout",
       isConcurrencySafe: true,
       description: "Đọc thứ tự thoại gợi ý theo vị trí, hướng đọc dự án và hình học panel nếu trang có bố cục truyện. Kết quả phân trang 24 khung/lần. Không đổi thứ tự lưu hoặc thứ tự lớp.",
       parameters: {
@@ -163,6 +164,8 @@ export function canvasAndLayoutTools({ resolvePage, direction, makeBox, autoFitB
     {
       name: "canvas_drag_box",
       category: "write",
+      group: "layout",
+      forceManualReview: true,
       sandbox: { dom: true },
       description: "Computer use trong canvas Nixio: dùng inspect_canvas để xác nhận ID khung ở điểm bắt đầu, sau đó đề xuất kéo khung tới điểm kết thúc bằng tọa độ 0..1. Chỉ chạy trên bản nháp; giữ khung trong trang và giữ nguyên vùng xóa chữ đã cố định.",
       parameters: {
@@ -190,6 +193,7 @@ export function canvasAndLayoutTools({ resolvePage, direction, makeBox, autoFitB
     {
       name: "list_unplaced_dialogue",
       category: "read",
+      group: "translation",
       isConcurrencySafe: true,
       description: "Đọc các câu trong hàng Chưa đặt của một trang, tối đa 12 câu mỗi lượt. Trả ID, lời thoại, câu nguồn và tọa độ nguồn x/y/w/h (0..1) nếu có. Dùng ID khi gọi place_unplaced_dialogue.",
       parameters: {
@@ -215,6 +219,8 @@ export function canvasAndLayoutTools({ resolvePage, direction, makeBox, autoFitB
     {
       name: "place_unplaced_dialogue",
       category: "write",
+      group: "lettering",
+      forceManualReview: true,
       sandbox: { dom: true },
       description: "Đề xuất dàn tối đa 12 câu Chưa đặt lên một trang. Dùng list_unplaced_dialogue lấy ID và inspect_canvas kiểm tra vị trí. Mỗi câu trở thành một khung tại hình chữ nhật x/y/w/h (0..1), chỉ rời hàng chờ khi người dùng duyệt. Câu dài được khớp cỡ chữ tối thiểu 12 px hoặc đánh dấu cần xem lại.",
       parameters: {

@@ -2,7 +2,7 @@ const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
 
 // Half extents, in units of the page height, of the box the user actually sees: for an unrotated
 // box that is the rectangle itself, for a rotated one the bounding box of the turned rectangle.
-function visibleExtents(w, h, rotation, ratio) {
+export function visibleExtents(w, h, rotation, ratio) {
   const rad = (rotation ?? 0) * Math.PI / 180
   const cos = Math.abs(Math.cos(rad))
   const sin = Math.abs(Math.sin(rad))

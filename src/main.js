@@ -2988,6 +2988,7 @@ chat = setupChat({
   usageLedger,
   replay,
   translationMemory,
+  qaReview,
   revealBox: ({ pageId, boxId }) => {
     const page = state.pages.find((item) => item.id === pageId)
     if (!page) return

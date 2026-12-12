@@ -14,6 +14,10 @@ const BUILT_IN_TOOLS = [
   "distribute_boxes", "apply_style_preset", "ask_user", "list_chapter_pages", "read_script_excerpt",
   "replace_box_text_exact", "recall_output", "list_dialogue_order", "fit_dialogue_boxes", "inspect_canvas", "canvas_drag_box",
   "list_unplaced_dialogue", "place_unplaced_dialogue",
+  "batch_update_boxes", "resize_box", "inspect_region", "detect_layout_collisions",
+  "inspect_fonts", "inspect_qa_findings", "list_style_presets",
+  "merge_boxes", "split_box", "search_translation_memory", "update_unplaced_dialogue",
+  "compare_page_versions", "inspect_cleanup_quality", "preview_changes",
 ]
 // Offered only when the host registers OCR or the review undo hook.
 const HOST_GATED_TOOLS = ["run_ocr", "undo_last_ai_apply"]
@@ -53,6 +57,7 @@ test("the registry describes all built-in tools with their categories, timeouts 
   assert.deepEqual(BUILT_IN_TOOLS.map((name) => tools.categoryOf(name)), [
     "web", "web", "read", "read", "write", "read", "read", "read", "read", "write", "write", "write", "write", "read", "read", "write", "write", "write", "write", "read",
     "write", "write", "meta", "plan", "read", "read", "read", "read", "read", "write", "write", "write", "interaction", "read", "read", "write", "read", "read", "write", "read", "write", "read", "write",
+    "write", "write", "read", "read", "read", "read", "read", "write", "write", "read", "write", "read", "read", "read",
   ])
   assert.equal(tools.timeoutMs("web_search"), 18000)
   assert.equal(tools.timeoutMs("ask_user"), 0)

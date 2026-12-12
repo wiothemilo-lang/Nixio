@@ -418,6 +418,70 @@ export function translationMemorySummary(memory, scope) {
   }
 }
 
+// Searches translation memory entries by source or target query (exact, folded/Dice near match, or
+// substring) with bounded results and real match metadata; never fabricates confidence scores.
+export function searchTranslationMemory(
+  memory,
+  { query = "", scope = null, reviewedOnly = false, allScopes = false, limit = 15 } = {},
+) {
+  const entries = Array.isArray(memory?.entries) ? memory.entries : []
+  const max = Math.max(1, Math.min(20, Math.round(Number(limit) || 15)))
+  const rawQuery = normalizeSourceText(query)
+  const foldQuery = foldSourceText(rawQuery)
+  const queryProfile = foldQuery.length >= 2 ? bigramProfile(foldQuery) : null
+  const matches = []
+  for (const entry of entries) {
+    if (reviewedOnly && !entry.reviewed) continue
+    if (!allScopes && scope && !sameScope(entry, scope)) continue
+    if (!rawQuery) {
+      matches.push({ entry, matchKind: "list", similarity: null, rank: entry.reviewed ? 2 : 1 })
+      continue
+    }
+    const keys = keysOf(entry)
+    const targetFold = foldSourceText(entry.target)
+    if (keys.sourceKey === rawQuery) {
+      matches.push({ entry, matchKind: "exact", similarity: 1, rank: 100 + (entry.reviewed ? 10 : 0) })
+      continue
+    }
+    if (foldQuery && keys.foldKey === foldQuery) {
+      matches.push({ entry, matchKind: "near", similarity: foldedSimilarity, rank: 85 + (entry.reviewed ? 10 : 0) })
+      continue
+    }
+    if (foldQuery && (keys.foldKey.includes(foldQuery) || targetFold.includes(foldQuery))) {
+      matches.push({ entry, matchKind: "substring", similarity: null, rank: 70 + (entry.reviewed ? 10 : 0) })
+      continue
+    }
+    if (queryProfile && keys.foldKey.length >= 2) {
+      const similarity = diceFromProfiles(queryProfile, profileOf(keys))
+      if (similarity >= translationMemoryFuzzyThreshold) {
+        matches.push({ entry, matchKind: "near", similarity, rank: Math.round(similarity * 60) + (entry.reviewed ? 10 : 0) })
+      }
+    }
+  }
+  matches.sort((a, b) =>
+    b.rank - a.rank
+    || (b.entry.hits ?? 0) - (a.entry.hits ?? 0)
+    || (b.entry.updatedAt ?? 0) - (a.entry.updatedAt ?? 0),
+  )
+  return {
+    totalMatched: matches.length,
+    totalStored: entries.length,
+    results: matches.slice(0, max).map(({ entry, matchKind, similarity }) => ({
+      id: entry.id,
+      source: entry.source,
+      target: entry.target,
+      sourceLanguage: entry.sourceLanguage,
+      targetLanguage: entry.targetLanguage,
+      reviewed: entry.reviewed,
+      hits: entry.hits,
+      page: entry.page,
+      style: entry.style,
+      matchKind,
+      ...(similarity !== null && { similarity }),
+    })),
+  }
+}
+
 // The editor holds one store per project. `revision` lets the panel skip recomputing a plan it has
 // already shown, and `replace` is how opening a project hands over the pairs saved in its manifest.
 export function createTranslationMemoryStore(initial) {
@@ -452,6 +516,9 @@ export function createTranslationMemoryStore(initial) {
     },
     lookup(query, options) {
       return lookupTranslation(memory, query, options)
+    },
+    search(options) {
+      return searchTranslationMemory(memory, options)
     },
     plan(boxes, context, options) {
       return planBoxTranslations(memory, boxes, context, options)

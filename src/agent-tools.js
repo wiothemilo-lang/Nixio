@@ -1,4 +1,5 @@
 import { canvasAndLayoutTools } from "./agent-canvas-tools.js"
+import { specializedMangaTools } from "./agent-manga-tools.js"
 import { detectImageBubbles } from "./bubble-processing.js"
 import { TOOL_APPROVAL_REJECTED, TOOL_APPROVAL_UNAVAILABLE } from "./agent-pipeline.js"
 import { autoFitBox as defaultAutoFitBox, clamp, makeBox as defaultMakeBox, textOverflows as defaultTextOverflows } from "./canvas.js"
@@ -201,6 +202,8 @@ export function createAgentTools({
   // Desktop OCR through the panel's native pipeline, and the review card's token-checked undo.
   runOcr = null,
   undoLastAiApply = null,
+  qaReview = null,
+  translationMemory = null,
   renderFontOptions: liveRenderFontOptions,
   onTodosChange,
   onPlanSubmit,
@@ -539,6 +542,8 @@ export function createAgentTools({
     {
       name: "detect_bubbles",
       category: "read",
+      group: "layout",
+      isConcurrencySafe: true,
       sandbox: { dom: true },
       timeoutMs: 30000,
       description: "Detect speech balloon regions on a page without changing it. Uses the editor's C# detector on Desktop and its Web fallback. Returns normalized coordinates and overlapping box IDs in reading order. Inspect the image to confirm candidates, then propose create_box/update_box through review; detection does not recognize text.",
@@ -580,6 +585,8 @@ export function createAgentTools({
     {
       name: "inspect_text_layout",
       category: "read",
+      group: "layout",
+      isConcurrencySafe: true,
       sandbox: { dom: true },
       description: "Inspect dialogue layout without changing font sizes. Reports empty text, overflow and suggested fitting sizes for overflowing boxes using the same Canvas engine as preview/export. Use update_box or autofit_page to propose reviewed edits. Returns at most 60 boxes per call; offset continues the page.",
       parameters: {
@@ -1248,7 +1255,9 @@ export function createAgentTools({
     {
       name: "update_glossary",
       category: "write",
+      group: "translation",
       sandbox: { dom: true },
+      requiresApproval: (args) => args?.mode === "replace",
       description:
         "Thêm hoặc cập nhật thuật ngữ / tên nhân vật trong Bảng thuật ngữ của dự án. Mỗi mục là dòng 'nguồn = dịch', có thể kèm chỉ thị thuộc đồ thị: @alias, @variant, @pos, @keep, @prefer, @forbid, @broader, @narrower, @related, @conflict.",
       parameters: {
@@ -1934,6 +1943,31 @@ export function createAgentTools({
       textOverflows: textOverflowsFn,
       draft,
     }),
+    ...specializedMangaTools({
+      state,
+      selectedPage,
+      resolvePage: (index) => resolvePage(state, selectedPage, index),
+      resolveTargetPages: (index) => resolveTargetPages(state, selectedPage, index),
+      readTranslationSettings,
+      commitLiveForm,
+      checkpoint,
+      render,
+      normalizeFontName,
+      registerFontName,
+      renderFontOptions,
+      makeBox: (page, rect, text) => makeBoxFn(page, rect, text, state.defaultFont),
+      autoFitBox: autoFitBoxFn,
+      textOverflows: textOverflowsFn,
+      qaReview,
+      translationMemory,
+      getReviewState: () => ({
+        active: Boolean(reviewSession),
+        changes: reviewSession?.changes ?? [],
+        baselinePages: reviewContext?.baselinePages ?? null,
+        workingPages: reviewContext?.working?.state?.pages ?? null,
+      }),
+      draft,
+    }),
   ]
 
   // The catalog above is the whole of what this module knows about a tool; permissions, timeouts and
@@ -2116,6 +2150,9 @@ export function createAgentTools({
     definitions(flags = {}) {
       return registry.definitions(flags)
     },
+    inspect(flags = {}) {
+      return registry.inspect(flags)
+    },
     names() {
       return registry.names()
     },
@@ -2128,8 +2165,14 @@ export function createAgentTools({
     timeoutMs(name) {
       return registry.timeoutMs(name)
     },
+    outputBudgetOf(name) {
+      return registry.outputBudgetOf(name)
+    },
     requiresApproval(name, args) {
       return registry.requiresApproval(name, args)
+    },
+    forceManualReviewOf(name) {
+      return registry.forceManualReviewOf(name)
     },
     sandboxOf(name) {
       return registry.sandboxOf(name)
@@ -2140,6 +2183,9 @@ export function createAgentTools({
     needsApproval(name, args, { confirmBulkEdits = false, forceWriteApproval = false } = {}) {
       const tool = registry.get(name)
       if (!tool) return false
+      // Direct writes (undo_last_ai_apply) always require human approval so the pipeline disables
+      // its short timeout while waiting for the user and records approvalRequired accurately.
+      if (tool.direct) return true
       // Once the model has read untrusted web content in this turn, every mutation needs a
       // human decision (prompt-injection containment), not just the bulk/destructive ones.
       if (forceWriteApproval && tool.category === "write") return true
@@ -2182,7 +2228,7 @@ export function createAgentTools({
     isReviewing() {
       return Boolean(reviewSession)
     },
-    async execute(name, args, { allowEdits = true, allowWebSearch = true, planMode = false, confirmBulkEdits = false, forceWriteApproval = false, signal, callId = "" } = {}) {
+    async execute(name, args, { allowEdits = true, allowWebSearch = true, planMode = false, disabledTools = null, confirmBulkEdits = false, forceWriteApproval = false, signal, callId = "" } = {}) {
       if (projectChanged()) return { ok: false, error: "AGENT_REVIEW_PROJECT_CHANGED" }
       const projectId = state.projectId ?? null
       if (spillProjectId !== projectId) {
@@ -2190,7 +2236,7 @@ export function createAgentTools({
         spillProjectId = projectId
       }
       const activeReview = reviewSession
-      const flags = { allowEdits, allowWebSearch, planMode }
+      const flags = { allowEdits, allowWebSearch, planMode, disabledTools }
       const tool = registry.get(name)
       if (!tool) return { ok: false, error: `Công cụ không tồn tại: ${name}` }
       if (!registry.isAvailable(tool, flags)) return registry.denial(tool, flags)

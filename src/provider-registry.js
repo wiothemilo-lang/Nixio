@@ -717,6 +717,7 @@ function createOpenAiThread({ settings, history, systemPrompt, userText }) {
         messages.push({ role: "tool", tool_call_id: entry.id, content: entry.retained?.text ?? "" })
         if (openAiCapabilities.vision && entry.ok && entry.attachment?.base64) {
           attachments.push({
+            toolName: entry.name || "inspect_page_image",
             summary: entry.summary,
             mimeType: entry.attachment.mimeType || "image/jpeg",
             base64: entry.attachment.base64,
@@ -727,7 +728,7 @@ function createOpenAiThread({ settings, history, systemPrompt, userText }) {
         messages.push({
           role: "user",
           content: [
-            { type: "text", text: `[Ảnh đính kèm từ inspect_page_image: ${att.summary}]` },
+            { type: "text", text: `[Ảnh đính kèm từ ${att.toolName}: ${att.summary}]` },
             { type: "image_url", image_url: { url: `data:${att.mimeType};base64,${att.base64}` } },
           ],
         })
