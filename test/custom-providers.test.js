@@ -62,3 +62,55 @@ test("unsupported adapters, bad URLs, ids and defaults are reported with their p
   const models = Object.fromEntries(Array.from({ length: customModelLimit + 1 }, (_, i) => ["m" + i, {}]))
   assert.equal(code({ provider: { a: { options: { baseURL: "https://x.example" }, models } } }), PROVIDER_CONFIG_CODES.TOO_MANY_MODELS)
 })
+
+function currentConfig(model) {
+  return { providers: { p: { settings: { baseUrl: "https://example.org/v1" }, models: { "team/m": model } } } }
+}
+
+test("current OpenCode diagnostics identify ignored settings and unsupported efforts without keeping them", () => {
+  const config = currentConfig({
+    capabilities: { reasoning: { supported: true, effort: ["low", "extreme", "medium"] } },
+    settings: { reasoningEffort: "medium", temperature: 0.9 },
+    variants: [{ id: "high", disabled: true }],
+  })
+  config.providers.p.settings.timeout = 7
+  const result = parseProviderConfig(config)
+  const path = "$.providers.p.models.team/m"
+  assert.deepEqual(result.warnings, [
+    "$.providers.p.settings.timeout",
+    path + ".settings.temperature",
+    path + ".capabilities.reasoning.effort[1]",
+    path + ".variants[0]",
+  ])
+  assert.deepEqual(result.models[0].variants, ["low", "medium"])
+  assert.equal(result.models[0].defaultVariant, "medium")
+  assert.equal(result.models[0].settings, undefined)
+})
+
+test("invalid OpenCode fields report the original source path rather than the normalized field", () => {
+  for (const [model, field] of [
+    [{ modelID: "" }, "modelID"],
+    [{ capabilities: { tools: "no" } }, "capabilities.tools"],
+    [{ modalities: { input: "image" } }, "modalities.input"],
+    [{ limit: { context: 2, output: 3 } }, "limit.output"],
+    [{ capabilities: { reasoning: { supported: 1 } } }, "capabilities.reasoning.supported"],
+    [{ defaultVariant: "high", variants: ["low"] }, "defaultVariant"],
+  ]) {
+    const result = parseProviderConfig(currentConfig(model))
+    assert.equal(result.ok, false)
+    assert.equal(result.errors[0].path, "$.providers.p.models.team/m." + field)
+  }
+  assert.equal(parseProviderConfig({ ...currentConfig({}), provider: {} }).errors[0].path, "$.provider")
+})
+
+test("OpenCode import rejects nested credential fields and references even in ignored arrays", () => {
+  for (const extra of [
+    { "X-API-Key": "private-value" }, { access_token: "private-value" }, { headers: ["private-value"] },
+    "{file:private-value}", "{env:PRIVATE_VALUE}", "${PRIVATE_VALUE}", { "{env:PRIVATE_VALUE}": true },
+  ]) {
+    const result = parseProviderConfig(currentConfig({ extra: [extra] }))
+    assert.equal(result.errors[0].code, PROVIDER_CONFIG_CODES.SECRET)
+    assert.deepEqual(result.warnings, [])
+    assert.doesNotMatch(JSON.stringify(result), /private[-_]value/i)
+  }
+})

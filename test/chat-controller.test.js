@@ -135,7 +135,7 @@ function sessionHistory() {
 }
 
 async function createHarness({
-  prepareStorage, pages = [], replay = null, t = null, undoAction = null, previewReview = null, commitLiveForm = () => {},
+  prepareStorage, readModelChoices, readWebKey, pages = [], replay = null, t = null, undoAction = null, previewReview = null, commitLiveForm = () => {},
 } = {}) {
   installBrowserGlobals()
   prepareStorage?.()
@@ -171,6 +171,7 @@ async function createHarness({
   const state = { pages, projectId: "project-1", selectedBoxIds: new Set(), boxId: null }
   const { setupChat } = await import("../src/controllers/chat.js")
   const chat = setupChat({
+    readModelChoices, readWebKey,
     state,
     byId,
     checkpoint(snapshot, meta) { checkpoints.push({ snapshot, meta }); return { id: `edit-${checkpoints.length}` } },
@@ -1419,4 +1420,82 @@ test("canvas drag remains pending for review when the user enables automatic edi
   assert.equal(harness.reviewRows()[0].dataset.status, "pending")
   byButtonLabel(harness.reviewCard(), "Áp dụng mục đã chọn")[0].click()
   assert.equal(page.boxes[0].x, .3)
+})
+
+test("a custom picker selection drives a real edit tool and stays fixed while the next model is selected", async () => {
+  const { catalogueChoices } = await import("../src/model-catalogue.js")
+  const { loadProjectChatSession } = await import("../src/chat-storage.js")
+  const page = reviewPage()
+  const config = { providers: ["first", "second"].map(id => ({
+    id, label: id, type: "openai", baseUrl: "https://" + id + ".example/v1",
+    models: [{ id: "shared", name: "Lettering", apiId: "vendor/model", variants: ["high"], streaming: false }],
+  })) }
+  const harness = await createHarness({
+    pages: [page],
+    readModelChoices: () => catalogueChoices(config, () => null),
+    readWebKey: (_, endpoint) => endpoint === config.providers[0].baseUrl ? "first-session-key" : "",
+  })
+  const { byId } = harness
+  function choose(name) {
+    harness.submit("/models")
+    const search = byId("chat-model-search")
+    assert.equal(harness.document.activeElement, search)
+    search.value = name
+    search.oninput()
+    const options = findAll(byId("chat-model-list"), item => item.role === "option")
+    assert.equal(options.length, 1)
+    options[0].click()
+  }
+  choose("first")
+  const effort = byId("chat-effort")
+  assert.deepEqual(effort.children.map(el => el.value), ["", "high"])
+  effort.value = "high"
+  effort.onchange()
+  const start = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  harness.setFetch(async index => {
+    if (index === 0) {
+      start.resolve()
+      await resume.promise
+    }
+    const message = index ? { role: "assistant", content: "Đã đề xuất." } : {
+      role: "assistant", content: null, tool_calls: [{
+        id: "call-1", type: "function",
+        function: { name: "update_box", arguments: JSON.stringify({ boxId: "b1", text: "Mới" }) },
+      }],
+    }
+    return { ok: true, status: 200, headers: { get: () => "application/json" },
+      json: async () => ({ model: "upstream/actual", choices: [{ message }] }) }
+  })
+  harness.submit("Đổi lời thoại")
+  await start.promise
+  byId("chat-model").click()
+  byId("chat-model-search").value = "second"
+  byId("chat-model-search").oninput()
+  findAll(byId("chat-model-list"), item => item.role === "option")[0].click()
+  assert.equal(effort.value, "")
+  resume.resolve()
+  await drain()
+  assert.equal(harness.fetchCalls.length, 2)
+  for (const { url, init } of harness.fetchCalls) {
+    assert.equal(url, "https://first.example/v1/chat/completions")
+    const payload = JSON.parse(init.body)
+    assert.equal(payload.model, "vendor/model")
+    assert.equal(payload.reasoning_effort, "high")
+    assert.ok(payload.tools.some(tool => tool.function.name === "update_box"))
+    assert.equal(new Headers(init.headers).get("authorization"), "Bearer first-session-key")
+  }
+  assert.ok(byClass(byId("chat-messages"), "agent-turn-target").some(row => row.textContent.includes("upstream/actual")))
+  assert.equal(page.boxes[0].text, "Cũ")
+  assert.match(reviewLabelText(harness.reviewRows()[0]), /Cũ → Mới/)
+  assert.equal(loadProjectChatSession("project-1").selection.providerId, "second")
+  choose("first")
+  assert.equal(effort.value, "high")
+  harness.chat.syncProjectSession()
+  assert.equal(effort.value, "high")
+  config.providers.shift()
+  harness.chat.refreshModelBadge()
+  harness.submit("Không được gửi")
+  assert.match(byId("chat-status").textContent, /\/models/)
+  assert.equal(harness.fetchCalls.length, 2)
 })
