@@ -1,5 +1,6 @@
 const fsp = require("node:fs/promises")
 const path = require("node:path")
+const { parseModelConfig, serializeModelConfig } = require("./model-config-core.mjs")
 
 const CHANNEL_PREFIX = "khung-thoai:"
 
@@ -22,6 +23,23 @@ function configPath(userData) {
   return path.join(userData, FILE_NAME)
 }
 
+// Only bounded field paths, never arbitrary key text, file paths or rejected values.
+function diagnosticPath(path) {
+  return path?.length <= 256 && /^\$(?:\.[a-zA-Z0-9_-]{1,64}|\[\d+\])*$/.test(path) ? path : "$"
+}
+
+function normalize(text) {
+  const parsed = parseModelConfig(text)
+  if (!parsed.ok) {
+    const path = diagnosticPath(parsed.path)
+    const failure = { error: parsed.error, path }
+    if (parsed.detail) failure.detail = { code: parsed.detail.code, path }
+    return failure
+  }
+  const warnings = parsed.warnings.slice(0, 64).map(diagnosticPath)
+  return { text: serializeModelConfig(parsed.config), ...(warnings.length && { warnings }) }
+}
+
 class ModelConfigStore {
   constructor({ userData, fileSystem = fsp }) {
     this.file = configPath(userData)
@@ -38,18 +56,24 @@ class ModelConfigStore {
       throw new Error(WRITE_FAILED)
     }
     if (Buffer.byteLength(text) > MAX_BYTES) return { text: null, tooLarge: true }
-    return { text }
+    const result = normalize(text)
+    if (result.error) return { text: null, ...result }
+    if (Buffer.byteLength(result.text) > MAX_BYTES) return { text: null, tooLarge: true }
+    return result
   }
 
   // Temp file + rename in the same directory: a crash mid-write leaves the previous catalogue whole.
   async write(text) {
     if (typeof text !== "string") throw new Error(WRITE_FAILED)
     if (Buffer.byteLength(text) > MAX_BYTES) throw new Error(TOO_LARGE)
+    const result = normalize(text)
+    if (result.error) return { saved: false, ...result }
+    if (Buffer.byteLength(result.text) > MAX_BYTES) throw new Error(TOO_LARGE)
     const directory = path.dirname(this.file)
-    await this.fs.mkdir(directory, { recursive: true })
     const temp = this.file + "." + process.pid + ".tmp"
     try {
-      await this.fs.writeFile(temp, text, { encoding: "utf8", mode: 0o600 })
+      await this.fs.mkdir(directory, { recursive: true })
+      await this.fs.writeFile(temp, result.text, { encoding: "utf8", mode: 0o600 })
       await this.fs.rename(temp, this.file)
     } catch {
       await this.fs.rm(temp, { force: true }).catch(() => {})
