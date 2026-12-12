@@ -396,11 +396,9 @@ export function estimateTokens(text) {
 
 export function resolveContextLimit(provider, model = "") {
   const m = String(model || "").toLowerCase()
-  if (provider === "gemini" || /gemini-2\.|gemini-3\.|gemini-1\.5/i.test(m)) return 1000000
   if (provider === "anthropic" || /claude-3|claude-4|claude-sonnet|claude-opus|claude-haiku/i.test(m)) return 200000
-  if (/gpt-4\.1|gpt-5/i.test(m)) return 400000
-  if (/gpt-4o|o1|o3|o4|deepseek|qwen2\.5|qwen3|llama-3\.[1-3]|mistral-large/i.test(m)) return 128000
   if (provider !== "openai") return 128000
+  if (/gpt-4o|gpt-4\.1|gpt-5|o1|o3|o4|gemini|claude|deepseek|qwen2\.5|qwen3|llama-3\.[1-3]|mistral-large/i.test(m)) return 128000
   return 32768
 }
 
