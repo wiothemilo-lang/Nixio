@@ -58,3 +58,21 @@ export function responsesEffort(model, value) {
       /-chat(?:-|$)|^o1-(?:mini|preview)(?:-|$)/.test(name)) return {}
   return { reasoning: { effort: /^gpt-5-pro(?:-|$)/.test(name) ? "high" : effort } }
 }
+
+/**
+ * Returns true only when the selected provider and model genuinely accept a reasoning effort
+ * setting, so the composer never advertises a dead control.
+ */
+export function supportsReasoningEffort(provider, model) {
+  const id = String(provider ?? "").trim().toLowerCase()
+  const name = modelName(model)
+  if (!name) return false
+  if (id === "gemini") return /^gemini-(?:2\.5-|3(?:\.\d+)?-)/.test(name)
+  if (id === "anthropic") return /^claude-(?:(?:opus|sonnet)-(?:4-[67]|5-5)|fable-5-2)(?:-|$)/.test(name)
+  if (id === "openai-responses") {
+    return /^(?:gpt-[56](?:[.-]|$)|o[134](?:-|$))/.test(name) && !/-chat(?:-|$)|^o1-(?:mini|preview)(?:-|$)/.test(name)
+  }
+  const openAiReasoning = /^(gpt-5(?:[.-]|$)|o[134](?:-|$))/.test(name) && !name.includes("-chat-latest")
+  const legacyO1 = /^o1-(?:mini|preview)(?:-|$)/.test(name)
+  return (openAiReasoning && !legacyO1) || isDeepSeekThinkingModel(name) || /^gpt-oss(?:[:-]|$)/.test(name)
+}
