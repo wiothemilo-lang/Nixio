@@ -1,20 +1,5 @@
-// User-defined model providers, in a subset of OpenCode's `opencode.json` provider format:
-//
-//   {
-//     "provider": {
-//       "openrouter": {
-//         "npm": "@ai-sdk/openai-compatible",
-//         "name": "OpenRouter",
-//         "options": { "baseURL": "https://openrouter.ai/api/v1" },
-//         "models": { "deepseek/deepseek-v4.1-flash": { "name": "DeepSeek V4.1 Flash" } }
-//       }
-//     },
-//     "model": "openrouter/deepseek/deepseek-v4.1-flash"
-//   }
-//
-// Every entry runs through the existing OpenAI-compatible transport, so a key stays bound to the
-// entry's base URL in the OS vault. Credential fields are refused before catalogue import.
-
+// Import the declarative subset of OpenCode. Never load an adapter, interpolate a
+// secret, or forward settings, headers or request bodies from a configuration.
 import { canonicalCredentialEndpoint } from "./credential-settings.js"
 
 export const customProviderLimit = 16
@@ -22,12 +7,17 @@ export const customModelLimit = 40
 export const providerConfigMaxChars = 64 * 1024
 
 const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/
-const MODEL_ID_MAX = 128
-const NAME_MAX = 48
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/
-// OpenCode's adapters that speak the OpenAI chat-completions wire format.
 const SUPPORTED_NPM = new Set(["@ai-sdk/openai-compatible", "@ai-sdk/openai"])
-const SECRET_KEYS = new Set(["apikey", "api_key", "key", "token", "secret", "password", "authorization", "headers"])
+const SECRET_KEYS = new Set([
+  "apikey", "key", "token", "accesstoken", "refreshtoken", "secret", "clientsecret", "password",
+  "authorization", "header", "headers", "credentials",
+])
+const SECRET_REFERENCE = /\{\s*(?:env|file):|\$\{[A-Za-z_][A-Za-z0-9_]*\}/i
+const EFFORTS = ["low", "medium", "high"]
+const FLAGS = ["toolCalling", "vision", "streaming"]
+const LIMITS = ["context", "output"]
+export const modelFields = Object.freeze(["id", "name", "apiId", ...FLAGS, ...LIMITS, "variants", "defaultVariant"])
 
 export const PROVIDER_CONFIG_CODES = Object.freeze({
   JSON: "json",
@@ -44,101 +34,206 @@ export const PROVIDER_CONFIG_CODES = Object.freeze({
   DEFAULT_MODEL: "default-model",
 })
 
-const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value)
+const codes = PROVIDER_CONFIG_CODES
+export const isRecord = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value)
 
-function cleanName(value, fallback) {
-  if (typeof value !== "string") return fallback
-  const trimmed = value.trim()
-  if (!trimmed || CONTROL_CHARACTERS.test(trimmed)) return fallback
-  return trimmed.slice(0, NAME_MAX)
+export function validText(value, max = 128) {
+  return typeof value === "string" && value.length > 0 && value.length <= max &&
+    value === value.trim() && !CONTROL_CHARACTERS.test(value) && !SECRET_REFERENCE.test(value)
 }
 
-function findSecretKey(value, path) {
-  if (!isObject(value)) return null
+// Check even fields the importer would otherwise discard, including nested arrays.
+export function configSecurityError(value, path = "$", depth = 0) {
+  if (depth > 48) return { code: codes.SHAPE, path }
+  if (typeof value === "string" && SECRET_REFERENCE.test(value)) return { code: codes.SECRET, path }
+  if (!value || typeof value !== "object") return null
   for (const [key, child] of Object.entries(value)) {
-    if (SECRET_KEYS.has(key.toLowerCase())) return path + "." + key
-    const nested = findSecretKey(child, path + "." + key)
-    if (nested) return nested
+    if (SECRET_REFERENCE.test(key)) return { code: codes.SECRET, path }
+    const next = path + (Array.isArray(value) ? "[" + key + "]" : "." + key)
+    if (SECRET_KEYS.has(key.toLowerCase().replace(/[_-]/g, ""))) return { code: codes.SECRET, path: next }
+    const error = configSecurityError(child, next, depth + 1)
+    if (error) return error
   }
   return null
 }
 
-// Returns either { ok: true, providers, models, defaultModel } or { ok: false, errors }. Errors carry
-// a code and a JSON path, never a value, so a pasted key cannot be echoed back on screen.
+export function warnIgnored(warnings, entry, path, allowed) {
+  for (const key of Object.keys(entry)) if (!allowed.includes(key)) warnings.push(path + "." + key)
+}
+
+export function invalidModelField(model) {
+  if (!validText(model.id)) return "id"
+  for (const key of ["name", "apiId"]) if (key in model && !validText(model[key])) return key
+  for (const key of FLAGS) if (key in model && typeof model[key] !== "boolean") return key
+  for (const key of LIMITS) if (key in model && (!Number.isSafeInteger(model[key]) || model[key] < 1)) return key
+  if (model.output > model.context) return "output"
+  if ("variants" in model) {
+    if (!Array.isArray(model.variants)) return "variants"
+    const index = model.variants.findIndex((v, i, all) => !EFFORTS.includes(v) || all.indexOf(v) !== i)
+    if (index !== -1) return "variants[" + index + "]"
+  }
+  if ("defaultVariant" in model && !model.variants?.includes(model.defaultVariant)) return "defaultVariant"
+  return null
+}
+
+function readVariants(model, reasoning, path, warnings) {
+  const variants = []
+  function add(level, field) {
+    if (!EFFORTS.includes(level)) warnings.push(field)
+    else if (!variants.includes(level)) variants.push(level)
+  }
+  if (reasoning === false || reasoning?.supported === false) {
+    if (model.variants !== undefined) warnings.push(path + ".variants")
+    return variants
+  }
+  if (Array.isArray(reasoning?.effort)) {
+    reasoning.effort.forEach((level, i) => add(level, path + ".capabilities.reasoning.effort[" + i + "]"))
+  }
+  // Older OpenCode uses a map; current versions use [{ id, settings }].
+  for (const [key, variant] of Object.entries(model.variants ?? {})) {
+    const list = Array.isArray(model.variants)
+    const field = path + ".variants" + (list ? "[" + key + "]" : "." + key)
+    if (typeof variant === "string" && list) {
+      add(variant, field)
+      continue
+    }
+    if (!isRecord(variant) || variant.disabled === true) {
+      warnings.push(field)
+      continue
+    }
+    warnIgnored(warnings, variant, field, ["id", "settings", "reasoningEffort", "disabled"])
+    if (isRecord(variant.settings)) warnIgnored(warnings, variant.settings, field + ".settings", ["reasoningEffort"])
+    add(variant.settings?.reasoningEffort ?? variant.reasoningEffort ?? (list ? variant.id : key), field)
+  }
+  return model.variants !== undefined || reasoning?.effort !== undefined ? variants : undefined
+}
+
+function importModel(id, raw, path, warnings) {
+  const invalid = (field, code = codes.SHAPE) => ({ error: { code, path: field ? path + "." + field : path } })
+  if (!validText(id)) return invalid("", codes.MODEL_ID)
+  if (!isRecord(raw)) return invalid("")
+  warnIgnored(warnings, raw, path, [
+    "id", "modelID", "name", "tool_call", "streaming", "modalities", "capabilities", "limit", "variants",
+    "settings", "options", "defaultVariant",
+  ])
+  for (const [section, fields] of Object.entries({
+    capabilities: ["tools", "input", "reasoning", "streaming"],
+    modalities: ["input"],
+    limit: LIMITS,
+    settings: ["reasoningEffort"],
+    options: ["reasoningEffort"],
+  })) {
+    if (raw[section] === undefined) continue
+    if (!isRecord(raw[section])) return invalid(section)
+    warnIgnored(warnings, raw[section], path + "." + section, fields)
+  }
+  const caps = raw.capabilities
+  const reasoning = caps?.reasoning
+  if (isRecord(reasoning)) {
+    warnIgnored(warnings, reasoning, path + ".capabilities.reasoning", ["supported", "effort"])
+    if ("supported" in reasoning && typeof reasoning.supported !== "boolean") return invalid("capabilities.reasoning.supported")
+    if ("effort" in reasoning && !Array.isArray(reasoning.effort)) return invalid("capabilities.reasoning.effort")
+  } else if (reasoning !== undefined && typeof reasoning !== "boolean") return invalid("capabilities.reasoning")
+  if (raw.variants !== undefined && !isRecord(raw.variants) && !Array.isArray(raw.variants)) return invalid("variants")
+  const model = { id }
+  const paths = {}
+  function map(key, field, value) {
+    if (value === undefined) return
+    paths[key] = field
+    model[key] = value
+  }
+  map("name", "name", raw.name)
+  if ("modelID" in raw) map("apiId", "modelID", raw.modelID)
+  else map("apiId", "id", raw.id)
+  if (caps?.tools !== undefined) map("toolCalling", "capabilities.tools", caps.tools)
+  else map("toolCalling", "tool_call", raw.tool_call)
+  if (caps?.streaming !== undefined) map("streaming", "capabilities.streaming", caps.streaming)
+  else map("streaming", "streaming", raw.streaming)
+  const inputField = caps?.input !== undefined ? "capabilities" : "modalities"
+  const input = raw[inputField]?.input
+  if (input !== undefined) {
+    if (!Array.isArray(input) || input.some(item => typeof item !== "string")) return invalid(inputField + ".input")
+    model.vision = input.includes("image")
+  }
+  for (const key of LIMITS) map(key, "limit." + key, raw.limit?.[key])
+  const variants = readVariants(raw, reasoning, path, warnings)
+  if (variants) model.variants = Object.freeze(variants)
+  const settings = raw.settings ?? raw.options
+  if (raw.defaultVariant !== undefined) map("defaultVariant", "defaultVariant", raw.defaultVariant)
+  else if (settings?.reasoningEffort !== undefined) {
+    const field = (raw.settings ? "settings" : "options") + ".reasoningEffort"
+    const level = settings.reasoningEffort
+    if (EFFORTS.includes(level) && (!variants || variants.includes(level))) {
+      model.variants ??= Object.freeze([level])
+      model.defaultVariant = level
+    } else warnings.push(path + "." + field)
+  }
+  const field = invalidModelField(model)
+  if (field) return invalid(paths[field] ?? field, field === "apiId" ? codes.MODEL_ID : codes.SHAPE)
+  return { model }
+}
+
 export function parseProviderConfig(source) {
+  const warnings = []
+  const fail = (code, path = "$") => ({ ok: false, errors: [{ code, path }], warnings })
   let config = source
   if (typeof source === "string") {
-    if (source.length > providerConfigMaxChars) return { ok: false, errors: [{ code: PROVIDER_CONFIG_CODES.TOO_LARGE, path: "$" }] }
-    if (!source.trim()) return { ok: true, providers: [], models: [], defaultModel: null }
+    if (source.length > providerConfigMaxChars) return fail(codes.TOO_LARGE)
     try {
-      config = JSON.parse(source)
+      config = JSON.parse(source.trim() || "{}")
     } catch {
-      return { ok: false, errors: [{ code: PROVIDER_CONFIG_CODES.JSON, path: "$" }] }
+      return fail(codes.JSON)
     }
   }
-  if (!isObject(config)) return { ok: false, errors: [{ code: PROVIDER_CONFIG_CODES.SHAPE, path: "$" }] }
-  const errors = []
+  if (!isRecord(config)) return fail(codes.SHAPE)
+  const unsafe = configSecurityError(config)
+  if (unsafe) return fail(unsafe.code, unsafe.path)
+  const current = Object.hasOwn(config, "providers")
+  const root = current ? "providers" : "provider"
+  const section = current ? "settings" : "options"
+  const path = "$." + root
+  if (current && "provider" in config) return fail(codes.SHAPE, "$.provider")
+  if (root in config && !isRecord(config[root])) return fail(codes.SHAPE, path)
+  warnIgnored(warnings, config, "$", ["$schema", root, "model"])
+  const entries = Object.entries(config[root] ?? {})
+  if (entries.length > customProviderLimit) return fail(codes.TOO_MANY_PROVIDERS, path)
   const providers = []
   const models = []
-  const section = config.provider ?? {}
-  if (!isObject(section)) return { ok: false, errors: [{ code: PROVIDER_CONFIG_CODES.SHAPE, path: "$.provider" }] }
-  const entries = Object.entries(section)
-  if (entries.length > customProviderLimit) errors.push({ code: PROVIDER_CONFIG_CODES.TOO_MANY_PROVIDERS, path: "$.provider" })
-  for (const [id, entry] of entries.slice(0, customProviderLimit)) {
-    const path = "$.provider." + id
-    if (!PROVIDER_ID_PATTERN.test(id)) {
-      errors.push({ code: PROVIDER_CONFIG_CODES.PROVIDER_ID, path })
-      continue
+  for (const [id, entry] of entries) {
+    const fullPath = path + "." + id
+    if (!PROVIDER_ID_PATTERN.test(id)) return fail(codes.PROVIDER_ID, fullPath)
+    if (!isRecord(entry)) return fail(codes.SHAPE, fullPath)
+    warnIgnored(warnings, entry, fullPath, ["name", "npm", "package", section, "models"])
+    if ("npm" in entry && !SUPPORTED_NPM.has(entry.npm)) return fail(codes.NPM, fullPath + ".npm")
+    if ("package" in entry && entry.package !== "@opencode/ai/providers/openai-compatible" && !SUPPORTED_NPM.has(entry.package)) {
+      return fail(codes.NPM, fullPath + ".package")
     }
-    if (!isObject(entry)) {
-      errors.push({ code: PROVIDER_CONFIG_CODES.SHAPE, path })
-      continue
-    }
-    const secretPath = findSecretKey(entry, path)
-    if (secretPath) {
-      errors.push({ code: PROVIDER_CONFIG_CODES.SECRET, path: secretPath })
-      continue
-    }
-    if (entry.npm !== undefined && !SUPPORTED_NPM.has(entry.npm)) {
-      errors.push({ code: PROVIDER_CONFIG_CODES.NPM, path: path + ".npm" })
-      continue
-    }
-    const baseUrl = canonicalCredentialEndpoint(entry.options?.baseURL ?? entry.options?.baseUrl ?? "")
-    if (!baseUrl) {
-      errors.push({ code: PROVIDER_CONFIG_CODES.BASE_URL, path: path + ".options.baseURL" })
-      continue
-    }
-    const modelEntries = isObject(entry.models) ? Object.entries(entry.models) : []
-    if (!modelEntries.length) {
-      errors.push({ code: PROVIDER_CONFIG_CODES.NO_MODELS, path: path + ".models" })
-      continue
-    }
-    if (modelEntries.length > customModelLimit) errors.push({ code: PROVIDER_CONFIG_CODES.TOO_MANY_MODELS, path: path + ".models" })
-    const name = cleanName(entry.name, id)
+    const options = entry[section]
+    if (options !== undefined && !isRecord(options)) return fail(codes.SHAPE, fullPath + "." + section)
+    const field = options && "baseUrl" in options && !("baseURL" in options) ? "baseUrl" : "baseURL"
+    const baseUrl = canonicalCredentialEndpoint(options?.[field])
+    if (!baseUrl) return fail(codes.BASE_URL, fullPath + "." + section + "." + field)
+    warnIgnored(warnings, options, fullPath + "." + section, [field])
+    const modelEntries = isRecord(entry.models) ? Object.entries(entry.models) : []
+    if (!modelEntries.length) return fail(codes.NO_MODELS, fullPath + ".models")
+    if (modelEntries.length > customModelLimit) return fail(codes.TOO_MANY_MODELS, fullPath + ".models")
+    const name = entry.name ?? id
+    if (!validText(name, 48)) return fail(codes.SHAPE, fullPath + ".name")
     const providerModels = []
-    for (const [modelId, model] of modelEntries.slice(0, customModelLimit)) {
-      if (!modelId.trim() || modelId.length > MODEL_ID_MAX || CONTROL_CHARACTERS.test(modelId) || modelId !== modelId.trim()) {
-        errors.push({ code: PROVIDER_CONFIG_CODES.MODEL_ID, path: path + ".models" })
-        continue
-      }
+    for (const [modelId, raw] of modelEntries) {
+      const result = importModel(modelId, raw, fullPath + ".models." + modelId, warnings)
+      if (result.error) return fail(result.error.code, result.error.path)
+      const { name: modelName = modelId, apiId = modelId, id: alias, ...metadata } = result.model
       const record = Object.freeze({
-        ref: id + "/" + modelId,
-        providerId: id,
-        providerName: name,
-        modelId,
-        modelName: cleanName(isObject(model) ? model.name : undefined, modelId),
-        baseUrl,
+        ref: id + "/" + alias, providerId: id, providerName: name, modelId: alias,
+        modelName, apiId, baseUrl, ...metadata,
       })
       providerModels.push(record)
       models.push(record)
     }
     providers.push(Object.freeze({ id, name, baseUrl, models: Object.freeze(providerModels) }))
   }
-  let defaultModel = null
-  if (config.model !== undefined) {
-    defaultModel = models.find((model) => model.ref === config.model) ?? null
-    if (!defaultModel) errors.push({ code: PROVIDER_CONFIG_CODES.DEFAULT_MODEL, path: "$.model" })
-  }
-  if (errors.length) return { ok: false, errors }
-  return { ok: true, providers: Object.freeze(providers), models: Object.freeze(models), defaultModel }
+  const defaultModel = models.find(model => model.ref === config.model) ?? null
+  if (config.model !== undefined && !defaultModel) return fail(codes.DEFAULT_MODEL, "$.model")
+  return { ok: true, providers: Object.freeze(providers), models: Object.freeze(models), defaultModel, warnings }
 }

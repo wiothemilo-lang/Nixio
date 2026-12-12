@@ -8,7 +8,8 @@ import {
 } from "./llm-response.js"
 import { readModelOcrBox } from "./placement.js"
 import { callProvider, validateEndpointUrl } from "./provider-bridge.js"
-import { completeProviderText } from "./provider-registry.js"
+import { completeProviderText, providerModels, requireVision, responseModel } from "./provider-registry.js"
+import { openAiChatOptions } from "./reasoning-effort.js"
 import { estimatePromptChars, normalizeUsage } from "./token-accounting.js"
 
 // The endpoint guard lives with the transport adapter so the browser route and the desktop route
@@ -67,14 +68,14 @@ async function chatCompletion(settings, messages, options = {}) {
   return openAiChatCompletion(settings, messages, options)
 }
 
-async function openAiChatCompletion({ baseUrl, apiKey, llmModel, signal, report, maxRetries = 2, retryDelayMs = 800, onUsage }, messages, { expectedIds = null } = {}) {
+async function openAiChatCompletion(settings, messages, { expectedIds = null } = {}) {
+  const { baseUrl, apiKey, signal, report, maxRetries = 2, retryDelayMs = 800, onUsage } = settings
   const endpoint = validateEndpointUrl(baseUrl)
-  const model = String(llmModel || "").trim()
-  if (!model) throw new Error("Hãy nhập tên Model (ví dụ: qwen2.5:7b, hy-mt2-manga, gpt-4o-mini).")
+  const [model] = providerModels("openai", settings)
 
   const body = {
     model,
-    temperature: 0.2,
+    ...openAiChatOptions(model, settings.effort, settings.modelMetadata, 0.2),
     messages,
   }
   return withLlmRetry(
@@ -107,7 +108,7 @@ async function openAiChatCompletion({ baseUrl, apiKey, llmModel, signal, report,
       // marked as an estimate. Images are billed by area, so their bytes are never counted.
       onUsage?.({
         provider: "openai",
-        model,
+        model: responseModel(payload.model, model),
         kind: "translate",
         tokens: normalizeUsage({
           usage: payload.usage,
@@ -164,6 +165,7 @@ export async function translateBoxesOpenAi(boxes, settings) {
 }
 
 export async function translateImageOpenAi(page, settings) {
+  requireVision(settings.modelMetadata)
   if (page.file.size > 12 * 1024 * 1024) throw new Error("Dùng ảnh dưới 12 MB để gửi đến LLM Vision.")
   settings.report?.("Đang đọc và dịch ảnh bằng LLM Vision…")
   const imageUrl = await fileToDataUrl(page.file)
@@ -200,6 +202,7 @@ export async function translateImageOpenAi(page, settings) {
 }
 
 export async function alignScriptOpenAi(page, settings, script) {
+  requireVision(settings.modelMetadata)
   if (page.file.size > 12 * 1024 * 1024) throw new Error("Dùng ảnh dưới 12 MB để gửi đến LLM Vision.")
   settings.report?.("Đang ghép kịch bản bằng LLM Vision…")
   const imageUrl = await fileToDataUrl(page.file)
