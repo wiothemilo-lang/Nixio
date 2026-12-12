@@ -72,6 +72,7 @@ import { setupLayers } from "./controllers/layers.js"
 import { setupGestures } from "./controllers/gestures.js"
 import { setupShortcuts } from "./controllers/shortcuts.js"
 import { setupChat } from "./controllers/chat.js"
+import { setupModelBar } from "./controllers/model-bar.js"
 import { setupAgentPreview } from "./controllers/agent-preview.js"
 import { setupUsage } from "./controllers/usage.js"
 import { setupReplay } from "./controllers/replay.js"
@@ -177,15 +178,7 @@ applyTheme(loadTheme())
 // render paths call it through this optional reference until then.
 let workbench = null
 const effortSelect = byId("chat-effort")
-const effortStorageKey = "khung-thoai-chat-effort"
-try {
-  effortSelect.value = normalizeEffort(localStorage.getItem(effortStorageKey))
-} catch {
-  // The preference remains usable for this session if storage is unavailable.
-}
-effortSelect.onchange = () => {
-  try { localStorage.setItem(effortStorageKey, normalizeEffort(effortSelect.value)) } catch {}
-}
+
 let nativeReady = false
 let nativeLanguages = []
 let formEditSnapshot = null
@@ -886,6 +879,13 @@ function syncProjectActions() {
 }
 
 let chat
+let modelBar
+// The chat badge and the model bar both mirror the provider settings, so every settings change refreshes both.
+function refreshModelUi() {
+  chat?.refreshModelBadge()
+  modelBar?.refresh()
+  settingsModels?.refresh()
+}
 // The settings screen's model catalogue (src/controllers/settings-models.js); the composer reads it
 // through `readModelChoices` once both controllers exist.
 let settingsModels = null
@@ -901,7 +901,7 @@ function syncTranslationActions() {
     element.textContent = translationLabel(page, settings)
   })
   syncTranslationMemory()
-  chat?.refreshModelBadge()
+  refreshModelUi()
 }
 
 function syncToolControls() {
@@ -2799,8 +2799,6 @@ const translation = setupTranslation({
   usageLedger,
   onSettingsChange: () => {
     syncTranslationActions()
-    chat?.refreshModelBadge()
-    settingsModels?.refresh()
   },
 })
 syncTranslationMemory = () => translation.syncMemory()
@@ -2866,6 +2864,7 @@ const exportUi = setupExports({
   revision: () => projects.revision,
 })
 syncExportProfileSummary = exportUi.syncProfileSummary
+modelBar = setupModelBar({ byId, t, onSettingsChange: refreshModelUi })
 const agentPreview = setupAgentPreview({ byId, t, drawPage, projectBusy, currentProjectId: () => state.projectId })
 chat = setupChat({
   ...shared,
