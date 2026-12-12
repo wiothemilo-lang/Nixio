@@ -41,6 +41,34 @@ test("tool rail aria-orientation follows the narrow/mobile layout", () => {
   assert.match(main, /matchMedia\("\(max-width: 640px\)"\)\.addEventListener\("change", syncToolControls\)/)
 })
 
+test("selected frame editing precedes layer navigation without adding hidden tab stops", () => {
+  const selected = markup.slice(markup.indexOf('id="box-selection"'), markup.indexOf('id="layers-panel"'))
+  const core = selected.slice(0, selected.indexOf("<details"))
+  for (const id of ["box-text", "box-font", "box-size", "box-align-segmented", "autofit-box"]) {
+    assert.ok(core.includes(`id="${id}"`), `${id} is always available when a frame is selected`)
+  }
+  assert.match(core, /<select id="box-align" hidden>/)
+  assert.equal(core.match(/data-box-align=/g)?.length, 3)
+  assert.match(selected, /<details[^>]*id="cleanup-inspector" hidden>[\s\S]*id="box-cleanup"[\s\S]*id="cleanup-mode"/)
+  assert.match(rule("#box-selection:has(> #box-form[hidden]):has(> #multi-select-panel[hidden])"), /display:\s*none/)
+  assert.ok(markup.indexOf('id="layer-list"') < markup.indexOf('id="boxes"'))
+})
+
+test("page controls stay on the main canvas row while image operations remain reachable from the menu", () => {
+  const start = markup.indexOf('class="canvas-toolbar-row"')
+  const context = markup.indexOf('class="cleanup-toolbar"', start)
+  const row = markup.slice(start, context)
+  for (const id of ["add-box", "zoom-in", "zoom-out", "fit-page", "compare-original", "split-compare"]) {
+    assert.ok(row.includes(`id="${id}"`), `${id} is a page control, independent of the active tool`)
+  }
+  for (const id of ["clean-raw", "open-page-tone", "clean-raw-all"]) {
+    assert.ok(!row.includes(`id="${id}"`))
+    assert.ok(markup.includes(`data-proxy="${id}"`))
+  }
+  assert.match(markup.slice(context), /<div hidden>\s*<select id="cleanup-tool">/)
+  assert.match(css, /\.cleanup-toolbar:has\(#cleanup-sep-brush:not\(\[hidden\]\)\)/)
+})
+
 test("warning and error notifications tint their icon to match the border", () => {
   const warning = rule(".notif-item.notif-warning .notif-item-icon")
   assert.match(warning, /color:\s*var\(--warn\)/)

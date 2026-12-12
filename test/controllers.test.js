@@ -304,7 +304,8 @@ test("chat setup exposes its panel controls and resolves the active skill", asyn
     restoreHistory() {},
   })
   assert.deepEqual(Object.keys(api).sort(), [
-    "close", "getActiveSkill", "open", "rankComics", "readSearchConfig", "refreshModelBadge", "refreshWelcome", "syncProjectSession",
+    "close", "getActiveSkill", "open", "rankComics", "readSearchConfig",
+    "refreshContext", "refreshModelBadge", "refreshWelcome", "syncProjectSession",
   ])
   assert.equal(typeof api.getActiveSkill().id, "string")
   api.open()

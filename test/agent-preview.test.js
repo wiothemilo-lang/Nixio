@@ -100,8 +100,9 @@ function fixture(renderer) {
     get ui() {
       const dialog = doc.getElementById("agent-preview")
       if (!dialog) return null
-      const [heading, controls, status, canvas, closeButton] = dialog.children
-      return { dialog, heading, status, canvas, closeButton, current: controls.children[0], proposed: controls.children[1] }
+      const [header, target, controls, status, canvas] = dialog.children
+      const [heading, closeButton] = header.children
+      return { dialog, heading, target, status, canvas, closeButton, current: controls.children[0], proposed: controls.children[1] }
     },
   }
 }
@@ -123,6 +124,8 @@ test("preview opens a localized modal with the supplied proposed page and one sh
   assert.equal(ui.dialog.open, true)
   assert.equal(ui.dialog.getAttribute("aria-modal"), "true")
   assert.equal(ui.dialog.getAttribute("aria-labelledby"), ui.heading.id)
+  assert.equal(ui.dialog.getAttribute("aria-describedby"), ui.target.id)
+  assert.equal(ui.target.textContent, f.request.page.name)
   assert.equal(ui.heading.textContent, messages["agent.preview.title"])
   assert.equal(ui.current.textContent, messages["agent.preview.current"])
   assert.equal(ui.proposed.textContent, messages["agent.preview.proposed"])

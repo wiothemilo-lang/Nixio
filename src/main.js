@@ -1892,10 +1892,17 @@ function syncGeometryFields() {
   byId("box-rotation").value = box.rotation
 }
 
+let inspectedFrame = null
+
 function renderInspector() {
   const restoreFocus = holdFocus(byId("boxes"), byId("queue"), byId("layers-panel"))
   const page = selectedPage()
   const box = selectedBox()
+  const frame = box ? page.id + ":" + box.id : null
+  if (frame !== inspectedFrame) {
+    inspectedFrame = frame
+    byId("properties-body").scrollTop = 0
+  }
   const boxes = page?.boxes ?? []
   const multiCount = state.selectedBoxIds.size
   renderPresets()
@@ -1992,10 +1999,10 @@ function renderInspector() {
     return li
   }))
   const queue = [
-    ...state.queue.map((text, index) => ({ text, remove: () => state.queue.splice(index, 1) })),
     ...(page?.unplaced ?? []).map((line, index) => ({
       ...line, remove: () => page.unplaced.splice(index, 1),
     })),
+    ...state.queue.map((text, index) => ({ text, remove: () => state.queue.splice(index, 1) })),
   ]
   // Identical lines share their text, so the occurrence number keeps each row's key stable while
   // other rows come and go.
@@ -2006,6 +2013,7 @@ function renderInspector() {
     return `queue:${seen}:${text}`
   }
   byId("queue-section").hidden = !queue.length
+  workbench?.refreshUnplaced()
   byId("queue").replaceChildren(...queue.map((line) => {
     const li = document.createElement("li")
     const button = listButton(line.text, () => {
@@ -2014,6 +2022,8 @@ function renderInspector() {
       checkpoint(undefined, { label: "Đặt lời thoại từ hàng chờ", kind: "box" })
       line.remove()
       addBox({ x: .32, y: .4, w: .36, h: .16 }, line.text, false)
+      renderPages()
+      stage.focus({ preventScroll: true })
     })
     button.dataset.focusKey = queueKey(line.text)
     button.disabled = !page || projectBusy()
@@ -2021,6 +2031,7 @@ function renderInspector() {
     return li
   }))
   syncLayers()
+  chat?.refreshContext?.()
   restoreFocus()
 }
 
@@ -2480,6 +2491,7 @@ byId("box-warp").addEventListener("change", () => {
 })
 form.addEventListener("input", liveUpdateForm)
 form.addEventListener("change", liveUpdateForm)
+byId("box-cleanup").addEventListener("input", liveUpdateForm)
 byId("box-text").addEventListener("input", () => {
   if (!boxTextError(byId("box-text").value)) setBoxTextError("")
 })
@@ -2839,6 +2851,7 @@ setupTasks(byId, { onActivity: (active) => workbench?.onTasks(active) })
 const ocr = setupOcr(shared)
 const layers = setupLayers({
   ...shared, editorSnapshot,
+  onLayerTarget: () => chat?.refreshContext?.(),
   commitLiveForm: commitLiveFormCheckpoint,
   restoreOriginal: restoreOriginalScan,
 })
