@@ -776,27 +776,106 @@
   box-shadow: inset 0 -1px 0 var(--ap-accent);
 }
 
+#chat-panel .agent-model-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-top: 3px;
+  border-top: 1px solid var(--ap-border);
+}
+
 #chat-panel .agent-model {
-  width: 96px;
   min-width: 0;
-  height: 22px;
-  padding: 0 4px;
+  height: 26px;
+  padding: 0 6px;
   border: 1px solid transparent;
   border-radius: var(--ap-r-sm);
-  background: transparent;
-  color: var(--ap-text-2);
+  background: var(--ap-inset);
+  color: var(--ap-text);
   font: inherit;
-  font-size: var(--ap-fs-small);
   cursor: pointer;
 }
 
-#chat-panel .agent-model:hover {
-  border-color: var(--ap-border);
+#chat-panel #chat-model {
+  flex: 1;
+  text-align: left;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
-#chat-panel .agent-model option {
-  background: var(--ap-elevated);
-  color: var(--ap-text);
+#chat-panel #chat-model::before {
+  content: "⌄";
+  float: right;
+  margin-left: 5px;
+  color: var(--ap-text-2);
+}
+
+#chat-panel #chat-effort {
+  width: auto;
+  max-width: 48%;
+}
+
+#chat-panel .agent-model:hover,
+#chat-panel #chat-model[aria-expanded="true"] {
+  border-color: var(--ap-border-strong);
+}
+
+#chat-panel .agent-model-menu {
+  inset: auto 0 calc(100% + 4px);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 5px;
+  max-height: min(48vh, 380px);
+  padding: 6px;
+}
+
+#chat-panel #chat-model-list {
+  overflow: auto;
+  overscroll-behavior: contain;
+  min-width: 0;
+}
+
+#chat-panel .agent-provider {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 6px;
+  border-top: 1px solid var(--ap-border);
+  margin-top: 4px;
+  padding: 7px 6px 3px;
+  color: var(--ap-text-2);
+  font-size: var(--ap-fs-small);
+  overflow-wrap: anywhere;
+}
+
+#chat-panel .agent-model-menu [role="option"] {
+  padding: 5px 7px;
+  border-radius: var(--ap-r-sm);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+#chat-panel .agent-model-menu small {
+  display: block;
+  font-size: var(--ap-fs-small);
+  color: var(--ap-text-2);
+}
+
+#chat-panel .agent-model-menu [aria-selected="true"]::before {
+  content: "✓";
+  float: right;
+  color: var(--ap-accent);
+}
+
+#chat-panel .agent-model-menu [role="option"]:hover {
+  background: var(--ap-hover);
+}
+
+#chat-panel .agent-model-menu [data-active="true"] {
+  background: var(--ap-active);
+  box-shadow: inset 2px 0 var(--ap-accent);
 }
 
 #chat-panel :is(.agent-send, .agent-stop) {
