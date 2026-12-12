@@ -1,39 +1,27 @@
-// Hand-editable model/provider configuration ("model-config.json").
-//
-// The document lists the providers and the models each one offers; the sidebar fields stay the live
-// selection, so this file is a catalogue the settings screen and the composer read from. It never
-// holds an API key — keys stay in the OS vault, bound to the endpoint — so the file is safe to copy,
-// commit or share.
-//
-// Shape (version 1):
-//
-//   {
-//     "version": 1,
-//     "providers": [
-//       { "id": "ollama", "label": "Ollama", "type": "openai",
-//         "baseUrl": "http://localhost:11434/v1",
-//         "models": ["qwen2.5:7b", { "id": "hy-mt2-manga" }],
-//         "defaultModel": "qwen2.5:7b" },
-//       { "id": "gemini", "label": "Gemini", "type": "gemini",
-//         "models": ["gemini-3.1-flash-lite"] }
-//     ]
-//   }
-//
-// `type: "gemini"` uses the fixed Gemini endpoint and only contributes extra model names. Every other
-// type is the OpenAI-compatible transport and needs a base URL. Validation happens here, once, so the
-// file editor, the file channel and the renderer all agree on what a usable document is.
-import { parseProviderConfig } from "./custom-providers.js"
-import { validateEndpointUrl } from "./provider-bridge.js"
+// Nixio v1 keeps plain model IDs alongside optional per-model metadata. The
+// catalogue stores only declarative fields; credentials are bound separately.
+import {
+  configSecurityError,
+  customModelLimit,
+  customProviderLimit,
+  invalidModelField,
+  isRecord,
+  modelFields,
+  parseProviderConfig,
+  providerConfigMaxChars,
+  validText,
+  warnIgnored,
+} from "./custom-providers.js"
+import { canonicalCredentialEndpoint } from "./credential-settings.js"
 
 export const modelConfigStorageKey = "khung-thoai-model-config"
 export const modelConfigFileName = "model-config.json"
 export const modelConfigVersion = 1
-// Bounded like the other catalogues, so a runaway file cannot freeze a select element.
-export const modelConfigProviderLimit = 16
-export const modelConfigModelLimit = 40
+export const modelConfigProviderLimit = customProviderLimit
+export const modelConfigModelLimit = customModelLimit
 const ID_MAX_LENGTH = 40
 const LABEL_MAX_LENGTH = 48
-const MODEL_MAX_LENGTH = 128
+const PROVIDER_FIELDS = ["id", "label", "name", "type", "baseUrl", "models", "defaultModel"]
 
 const DEFAULT_PROVIDERS = Object.freeze([
   Object.freeze({
@@ -78,7 +66,8 @@ const DEFAULT_PROVIDERS = Object.freeze([
 ])
 
 function clean(value, maxLength) {
-  return String(value ?? "")
+  if (typeof value !== "string") return ""
+  return value
     .replace(/\s+/g, " ")
     .replace(/[\u0000-\u001f\u007f]/g, "")
     .trim()
@@ -95,138 +84,197 @@ function slug(value) {
     .slice(0, ID_MAX_LENGTH)
 }
 
-// A model entry is a plain string, or an object carrying it in `id`/`name`/`model` so a file written
-// in the style of another editor still loads.
-function readModels(raw) {
-  if (!Array.isArray(raw)) return []
-  const models = []
-  for (const entry of raw) {
-    const value = typeof entry === "string"
-      ? entry
-      : entry && typeof entry === "object"
-        ? entry.id ?? entry.name ?? entry.model
-        : ""
-    const model = clean(value, MODEL_MAX_LENGTH)
-    if (model && !models.includes(model)) models.push(model)
-    if (models.length === modelConfigModelLimit) break
-  }
-  return models
-}
-
 export function emptyModelConfig() {
   return Object.freeze({ version: modelConfigVersion, providers: Object.freeze([]) })
 }
 
-// The shipped presets double as the documented example: the file a fresh install writes.
 export function defaultModelConfig() {
   return Object.freeze({ version: modelConfigVersion, providers: DEFAULT_PROVIDERS })
 }
 
-function sanitizeProvider(entry) {
-  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null
-  const type = entry.type === "gemini" ? "gemini" : "openai"
-  const id = slug(entry.id || entry.label || entry.name)
-  const label = clean(entry.label ?? entry.name ?? id, LABEL_MAX_LENGTH)
-  // A provider without an identity cannot be selected, and one that cannot be reached is worse than
-  // an empty entry: a bad base URL drops the provider instead of failing on every call.
-  if (!id || !label) return null
-  let baseUrl = ""
-  if (type === "openai") {
-    try {
-      baseUrl = validateEndpointUrl(entry.baseUrl)
-    } catch {
-      return null
-    }
-  }
-  const models = readModels(entry.models)
-  const wanted = clean(entry.defaultModel, MODEL_MAX_LENGTH)
-  return Object.freeze({
-    id,
-    label,
-    type,
-    baseUrl,
-    models: Object.freeze(models),
-    defaultModel: models.includes(wanted) ? wanted : models[0] ?? "",
-  })
+function modelId(model) {
+  return typeof model === "string" ? model : model.id
 }
 
-// Reads a document defensively: a corrupted entry is dropped rather than failing the whole file, so
-// one hand-editing mistake never locks the user out of every other provider.
-export function sanitizeModelConfig(raw) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return emptyModelConfig()
-  const seen = new Set()
+function readModel(entry, path, warnings) {
+  if (typeof entry === "string") return validText(entry) ? { model: entry } : { path }
+  if (!isRecord(entry)) return { path }
+  // A v1 object may use name or model as its only identifier.
+  const id = entry.id ?? entry.name ?? entry.model
+  warnIgnored(warnings, entry, path, [...modelFields, "model"])
+  const model = { id }
+  for (const key of modelFields) {
+    if (key === "name" && !("id" in entry)) continue
+    if (Object.hasOwn(entry, key)) model[key] = entry[key]
+  }
+  const field = invalidModelField(model)
+  if (field) return { path: path + "." + field }
+  if (model.variants) model.variants = Object.freeze([...model.variants])
+  return { model: Object.keys(model).length === 1 ? id : Object.freeze(model) }
+}
+
+function readProvider(entry, path, warnings, strict) {
+  const invalid = field => ({ path: path + "." + field })
+  if (!isRecord(entry)) return { path }
+  warnIgnored(warnings, entry, path, PROVIDER_FIELDS)
+  const type = entry.type === undefined ? "openai" : entry.type
+  if (type !== "gemini" && type !== "openai") return invalid("type")
+  const id = slug(entry.id || entry.label || entry.name)
+  if (!id || (strict && entry.id !== undefined && (!validText(entry.id, ID_MAX_LENGTH) || id !== entry.id.toLowerCase()))) {
+    return invalid("id")
+  }
+  const name = entry.label ?? entry.name ?? id
+  const label = typeof name === "string" && validText(name.trim(), LABEL_MAX_LENGTH) ? name.trim() : strict ? "" : clean(name, LABEL_MAX_LENGTH)
+  if (!validText(label, LABEL_MAX_LENGTH)) return invalid("label")
+  const baseUrl = type === "gemini" ? "" : canonicalCredentialEndpoint(entry.baseUrl)
+  if (baseUrl === null) return invalid("baseUrl")
+  if (type === "gemini" && entry.baseUrl) warnings.push(path + ".baseUrl")
+  if (entry.models !== undefined && !Array.isArray(entry.models)) return invalid("models")
+  const raw = entry.models ?? []
+  if (strict && raw.length > modelConfigModelLimit) return invalid("models")
+  const models = []
+  const ids = new Set()
+  for (const [index, value] of raw.entries()) {
+    const modelPath = path + ".models[" + index + "]"
+    const parsed = readModel(value, modelPath, warnings)
+    if (parsed.path || ids.has(modelId(parsed.model))) {
+      if (strict) return { path: parsed.path ?? modelPath }
+      continue
+    }
+    ids.add(modelId(parsed.model))
+    models.push(parsed.model)
+    if (models.length === modelConfigModelLimit) break
+  }
+  let defaultModel = entry.defaultModel
+  if (!ids.has(defaultModel)) {
+    if (strict && defaultModel !== undefined && defaultModel !== "") return invalid("defaultModel")
+    defaultModel = models.length ? modelId(models[0]) : ""
+  }
+  return { provider: Object.freeze({ id, label, type, baseUrl, models: Object.freeze(models), defaultModel }) }
+}
+
+// Explicit imports are atomic: one invalid provider must not replace a good
+// catalogue. The defensive v1 sanitizer can still recover individual entries.
+function readCatalogue(raw, strict) {
+  const warnings = []
   const providers = []
-  for (const entry of Array.isArray(raw.providers) ? raw.providers : []) {
-    const provider = sanitizeProvider(entry)
-    if (!provider || seen.has(provider.id)) continue
-    seen.add(provider.id)
-    providers.push(provider)
+  const failed = path => ({ ok: false, error: "providers", path, warnings })
+  warnIgnored(warnings, raw, "$", ["version", "providers", "preferredProvider", "$schema"])
+  if (strict && (!raw.providers.length || raw.providers.length > modelConfigProviderLimit)) return failed("$.providers")
+  for (const [index, value] of raw.providers.entries()) {
+    const path = "$.providers[" + index + "]"
+    const parsed = readProvider(value, path, warnings, strict)
+    if (parsed.path || providers.some(provider => provider.id === parsed.provider.id)) {
+      if (strict) return failed(parsed.path ?? path + ".id")
+      continue
+    }
+    providers.push(parsed.provider)
     if (providers.length === modelConfigProviderLimit) break
   }
-  return Object.freeze({ version: modelConfigVersion, providers: Object.freeze(providers) })
+  const config = { version: modelConfigVersion, providers: Object.freeze(providers) }
+  if (providers.some(provider => provider.id === raw.preferredProvider)) config.preferredProvider = raw.preferredProvider
+  else if (strict && raw.preferredProvider !== undefined) return failed("$.preferredProvider")
+  return { ok: true, config: Object.freeze(config), warnings, ...(config.preferredProvider && { preferredProvider: config.preferredProvider }) }
 }
 
-// Parses text the user or a file supplied. `error` is a stable code the caller turns into a message,
-// never a parser string, and the parsed document is already sanitized.
+export function sanitizeModelConfig(raw) {
+  if (!isRecord(raw) || !Array.isArray(raw.providers) || configSecurityError(raw)) return emptyModelConfig()
+  return readCatalogue(raw, false).config
+}
+
+function importOpenCode(raw) {
+  const imported = parseProviderConfig(raw)
+  const { warnings } = imported
+  if (!imported.ok) {
+    const [detail] = imported.errors
+    return { ok: false, error: "opencode", detail, path: detail.path, warnings }
+  }
+  if (!imported.providers.length) return { ok: false, error: "providers", path: raw.providers ? "$.providers" : "$.provider", warnings }
+  const preferredProvider = imported.defaultModel?.providerId
+  const providers = imported.providers.map(provider => ({
+    id: provider.id,
+    label: provider.name,
+    baseUrl: provider.baseUrl,
+    models: provider.models.map(record => {
+      const model = { id: record.modelId }
+      if (record.modelName !== record.modelId) model.name = record.modelName
+      for (const key of modelFields) {
+        if (key === "apiId" && record.apiId === record.modelId) continue
+        if (key in record) model[key] = record[key]
+      }
+      return model
+    }),
+    defaultModel: preferredProvider === provider.id ? imported.defaultModel.modelId : undefined,
+  }))
+  const parsed = readCatalogue({ providers, preferredProvider }, true)
+  return { ...parsed, warnings: [...warnings, ...parsed.warnings] }
+}
+
 export function parseModelConfig(text) {
   const source = String(text ?? "").trim()
-  if (!source) return { ok: false, error: "empty" }
+  const fail = (error, path = "$") => ({ ok: false, error, path, warnings: [] })
+  if (!source) return fail("empty")
   let raw
   try {
     raw = JSON.parse(source)
   } catch {
-    return { ok: false, error: "syntax" }
+    return fail("syntax")
   }
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, error: "shape" }
-  if (Object.hasOwn(raw, "provider") && !Object.hasOwn(raw, "providers")) {
-    const imported = parseProviderConfig(source)
-    if (!imported.ok) return { ok: false, error: "opencode", detail: imported.errors[0] }
-    const config = sanitizeModelConfig({ providers: imported.providers.map((provider) => ({
-      id: provider.id,
-      label: provider.name,
-      baseUrl: provider.baseUrl,
-      models: provider.models.map((model) => model.modelId),
-      defaultModel: imported.defaultModel?.providerId === provider.id ? imported.defaultModel.modelId : undefined,
-    })) })
-    if (!config.providers.length) return { ok: false, error: "providers" }
-    return { ok: true, config, preferredProvider: imported.defaultModel?.providerId }
+  if (!isRecord(raw)) return fail("shape")
+  if (isRecord(raw.providers) || ("provider" in raw && !("providers" in raw))) {
+    if (source.length > providerConfigMaxChars) {
+      return { ...fail("opencode"), detail: { code: "too-large", path: "$" } }
+    }
+    return importOpenCode(raw)
   }
-  if (raw.version !== undefined && raw.version !== modelConfigVersion) return { ok: false, error: "version" }
-  if (!Array.isArray(raw.providers)) return { ok: false, error: "shape" }
-  const config = sanitizeModelConfig(raw)
-  if (!config.providers.length) return { ok: false, error: "providers" }
-  return { ok: true, config }
+  if (raw.version !== undefined && raw.version !== modelConfigVersion) return fail("version", "$.version")
+  if (!Array.isArray(raw.providers)) return fail("shape", "$.providers")
+  if ("provider" in raw) return fail("shape", "$.provider")
+  const unsafe = configSecurityError(raw)
+  if (unsafe) return { ...fail("opencode", unsafe.path), detail: unsafe }
+  return readCatalogue(raw, true)
 }
 
-// Stable, review-friendly output: the file is rewritten through this, so a saved file never carries
-// the dropped fields a hand edit left behind.
 export function serializeModelConfig(config) {
-  const providers = (config?.providers ?? []).map((provider) => ({
-    id: provider.id,
-    label: provider.label,
-    type: provider.type,
-    ...(provider.type === "openai" && { baseUrl: provider.baseUrl }),
-    models: [...provider.models],
-    ...(provider.defaultModel && { defaultModel: provider.defaultModel }),
+  const clean = sanitizeModelConfig(config)
+  const providers = clean.providers.map(({ type, baseUrl, defaultModel, id, label, models }) => ({
+    id,
+    label,
+    type,
+    ...(type === "openai" && { baseUrl }),
+    models,
+    ...(defaultModel && { defaultModel }),
   }))
-  return JSON.stringify({ version: modelConfigVersion, providers }, null, 2) + "\n"
+  return JSON.stringify({ ...clean, providers }, null, 2) + "\n"
 }
 
 export function modelConfigProvider(config, id) {
-  return (config?.providers ?? []).find((provider) => provider.id === id) ?? null
+  return (config?.providers ?? []).find(provider => provider.id === id) ?? null
 }
 
-// Models offered by the provider that owns this base URL, used by the composer picker.
+// Internal identity is the pair (providerId, id). Neither component is
+// reconstructed by splitting a display label or an upstream model ID.
+export function modelEntries(config) {
+  return (config?.providers ?? []).flatMap(provider => provider.models.map(model => {
+    const id = modelId(model)
+    return {
+      providerId: provider.id,
+      providerLabel: provider.label,
+      type: provider.type,
+      baseUrl: provider.baseUrl ?? "",
+      id,
+      name: id,
+      apiId: id,
+      ...(typeof model === "object" && model),
+    }
+  }))
+}
+
 export function modelsForEndpoint(config, baseUrl) {
-  const provider = (config?.providers ?? []).find((entry) => entry.type === "openai" && entry.baseUrl === baseUrl)
-  return provider ? [...provider.models] : []
+  const url = canonicalCredentialEndpoint(baseUrl)
+  return modelEntries(config).filter(model => model.type === "openai" && model.baseUrl === url).map(model => model.apiId)
 }
 
-// Every model name in the document, for datalists that must also match a hand-typed endpoint.
 export function allModelNames(config) {
-  const names = []
-  for (const provider of config?.providers ?? []) {
-    for (const model of provider.models) if (!names.includes(model)) names.push(model)
-  }
-  return names
+  return [...new Set(modelEntries(config).map(model => model.apiId))]
 }

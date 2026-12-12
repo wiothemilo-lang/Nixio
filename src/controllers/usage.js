@@ -75,7 +75,7 @@ export function setupUsage({ byId, ledger, notify = () => {}, pageId = () => "" 
   }
 
   function modelLabel(item) {
-    return `${item.model} · ${formatTokens(item.totalTokens)} token${item.price ? "" : " · chưa đặt giá"}`
+    return `${item.provider} · ${item.model} · ${formatTokens(item.totalTokens)} token${item.price ? "" : " · chưa đặt giá"}`
   }
 
   function renderModels(state) {
@@ -102,7 +102,7 @@ export function setupUsage({ byId, ledger, notify = () => {}, pageId = () => "" 
           input.step = "0.001"
           input.value = item.price ? String(item.price[field.key]) : ""
           input.placeholder = "0"
-          input.setAttribute("aria-label", `${item.model} giá ${field.label} (USD trên 1 triệu token)`)
+          input.setAttribute("aria-label", `${item.provider} · ${item.model} giá ${field.label} (USD trên 1 triệu token)`)
           input.onchange = () => {
             ledger.setPrice(item.provider, item.model, {
               inputPerMTok: inputs[0].value,
