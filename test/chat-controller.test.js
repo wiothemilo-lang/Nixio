@@ -135,7 +135,7 @@ function sessionHistory() {
 }
 
 async function createHarness({
-  prepareStorage, pages = [], replay = null, t = null, undoAction = null, previewReview = null, commitLiveForm = () => {},
+  prepareStorage, readModelChoices, readWebKey, pages = [], replay = null, t = null, undoAction = null, previewReview = null, commitLiveForm = () => {},
 } = {}) {
   installBrowserGlobals()
   prepareStorage?.()
@@ -171,6 +171,7 @@ async function createHarness({
   const state = { pages, projectId: "project-1", selectedBoxIds: new Set(), boxId: null }
   const { setupChat } = await import("../src/controllers/chat.js")
   const chat = setupChat({
+    readModelChoices, readWebKey,
     state,
     byId,
     checkpoint(snapshot, meta) { checkpoints.push({ snapshot, meta }); return { id: `edit-${checkpoints.length}` } },
@@ -242,8 +243,7 @@ function planCardControls(harness) {
   const card = harness.planCard()
   assert.ok(card, "plan card should be rendered")
   const badge = byClass(card, "chat-badge")[0]
-  const execBtn = byButtonLabel(card, "Thực thi kế hoạch")[0]
-    || byButtonLabel(card, "Thử lại thực thi")[0]
+  const execBtn = byClass(card, "button primary")[0]
   assert.ok(badge && execBtn, "plan card should expose a badge and an execute button")
   return { card, badge, execBtn }
 }
@@ -274,10 +274,16 @@ test("the mode selector maps onto the harness permissions and persists", async (
   assert.equal(harness.mode(), "agent", "a fresh install starts in Agent mode")
   harness.setMode("ask")
   assert.equal(globalThis.localStorage.getItem("khung-thoai-agent-mode"), "ask")
-  assert.equal(harness.byId("chat-mode-ask").tabIndex, 0, "only the checked radio is in the tab order")
+  harness.byId("chat-mode-trigger").click()
+  assert.equal(harness.document.activeElement, harness.byId("chat-mode-ask"))
   assert.equal(harness.byId("chat-mode-agent").tabIndex, -1)
-  harness.byId("chat-mode-ask").dispatch("keydown", { key: "ArrowRight", preventDefault() {} })
-  assert.equal(harness.mode(), "edit", "arrow keys move the radiogroup selection")
+  const menu = harness.byId("chat-mode")
+  const key = key => menu.dispatch("keydown", { key, target: harness.document.activeElement, preventDefault() {} })
+  key("ArrowDown")
+  assert.equal(harness.mode(), "ask", "navigating the menu does not grant write permissions")
+  key("Enter")
+  assert.equal(harness.mode(), "edit")
+  assert.equal(harness.byId("chat-mode-trigger").textContent, "Chế độ: Sửa")
 
   const { agentModeOptions } = await import("../src/controllers/chat.js")
   assert.deepEqual(agentModeOptions("ask"), { allowEdits: false, planMode: false, scoped: false })
@@ -334,7 +340,7 @@ test("failed plan execution reports failure and offers a working retry", async (
   await drain()
   assert.equal(badge.textContent, "Thất bại")
   assert.equal(execBtn.disabled, false)
-  assert.equal(execBtn.textContent, "Thử lại thực thi")
+  assert.equal(execBtn.textContent, "Thử lại · Agent · Cả chương")
   assert.equal(harness.mode(), "agent")
 
   execBtn.click()
@@ -342,7 +348,7 @@ test("failed plan execution reports failure and offers a working retry", async (
   await drain()
   assert.equal(badge.textContent, "Hoàn tất")
   assert.equal(execBtn.disabled, true)
-  assert.equal(execBtn.textContent, "Thực thi kế hoạch")
+  assert.equal(execBtn.textContent, "Chạy kế hoạch · Agent · Cả chương")
 })
 
 test("cancelled plan execution releases the badge and allows another attempt", async () => {
@@ -365,7 +371,7 @@ test("cancelled plan execution releases the badge and allows another attempt", a
   await drain()
   assert.equal(badge.textContent, "Đã dừng")
   assert.equal(execBtn.disabled, false)
-  assert.equal(execBtn.textContent, "Thử lại thực thi")
+  assert.equal(execBtn.textContent, "Thử lại · Agent · Cả chương")
   assert.equal(harness.byId("chat-send").disabled, false)
   assert.equal(harness.byId("chat-stop").hidden, true)
 })
@@ -1071,7 +1077,7 @@ test("an @ mention becomes a chip and an Edit turn is held to the selection", as
   assert.equal(input.value, "Sửa lỗi ", "the typed token is replaced by the chip")
   const chips = findAll(harness.byId("chat-attachments"), (node) => node.className === "agent-chip")
   assert.equal(chips.length, 1)
-  assert.equal(findAll(harness.byId("chat-attachments"), (node) => node.className === "agent-scope")[0].textContent, "Phạm vi: 1 khung")
+  assert.equal(findAll(harness.byId("chat-attachments"), (node) => node.className === "agent-scope")[0].textContent, "1 khung · Trang 1")
 
   harness.setFetch((index) => {
     if (index === 0) return geminiCall("update_box", { boxId: "b2", text: "Ngoài phạm vi" })
@@ -1419,4 +1425,82 @@ test("canvas drag remains pending for review when the user enables automatic edi
   assert.equal(harness.reviewRows()[0].dataset.status, "pending")
   byButtonLabel(harness.reviewCard(), "Áp dụng mục đã chọn")[0].click()
   assert.equal(page.boxes[0].x, .3)
+})
+
+test("a custom picker selection drives a real edit tool and stays fixed while the next model is selected", async () => {
+  const { catalogueChoices } = await import("../src/model-catalogue.js")
+  const { loadProjectChatSession } = await import("../src/chat-storage.js")
+  const page = reviewPage()
+  const config = { providers: ["first", "second"].map(id => ({
+    id, label: id, type: "openai", baseUrl: "https://" + id + ".example/v1",
+    models: [{ id: "shared", name: "Lettering", apiId: "vendor/model", variants: ["high"], streaming: false }],
+  })) }
+  const harness = await createHarness({
+    pages: [page],
+    readModelChoices: () => catalogueChoices(config, () => null),
+    readWebKey: (_, endpoint) => endpoint === config.providers[0].baseUrl ? "first-session-key" : "",
+  })
+  const { byId } = harness
+  function choose(name) {
+    harness.submit("/models")
+    const search = byId("chat-model-search")
+    assert.equal(harness.document.activeElement, search)
+    search.value = name
+    search.oninput()
+    const options = findAll(byId("chat-model-list"), item => item.role === "option")
+    assert.equal(options.length, 1)
+    options[0].click()
+  }
+  choose("first")
+  const effort = byId("chat-effort")
+  assert.deepEqual(effort.children.map(el => el.value), ["", "high"])
+  effort.value = "high"
+  effort.onchange()
+  const start = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  harness.setFetch(async index => {
+    if (index === 0) {
+      start.resolve()
+      await resume.promise
+    }
+    const message = index ? { role: "assistant", content: "Đã đề xuất." } : {
+      role: "assistant", content: null, tool_calls: [{
+        id: "call-1", type: "function",
+        function: { name: "update_box", arguments: JSON.stringify({ boxId: "b1", text: "Mới" }) },
+      }],
+    }
+    return { ok: true, status: 200, headers: { get: () => "application/json" },
+      json: async () => ({ model: "upstream/actual", choices: [{ message }] }) }
+  })
+  harness.submit("Đổi lời thoại")
+  await start.promise
+  byId("chat-model").click()
+  byId("chat-model-search").value = "second"
+  byId("chat-model-search").oninput()
+  findAll(byId("chat-model-list"), item => item.role === "option")[0].click()
+  assert.equal(effort.value, "")
+  resume.resolve()
+  await drain()
+  assert.equal(harness.fetchCalls.length, 2)
+  for (const { url, init } of harness.fetchCalls) {
+    assert.equal(url, "https://first.example/v1/chat/completions")
+    const payload = JSON.parse(init.body)
+    assert.equal(payload.model, "vendor/model")
+    assert.equal(payload.reasoning_effort, "high")
+    assert.ok(payload.tools.some(tool => tool.function.name === "update_box"))
+    assert.equal(new Headers(init.headers).get("authorization"), "Bearer first-session-key")
+  }
+  assert.ok(byClass(byId("chat-messages"), "agent-turn-target").some(row => row.textContent.includes("upstream/actual")))
+  assert.equal(page.boxes[0].text, "Cũ")
+  assert.match(reviewLabelText(harness.reviewRows()[0]), /Cũ → Mới/)
+  assert.equal(loadProjectChatSession("project-1").selection.providerId, "second")
+  choose("first")
+  assert.equal(effort.value, "high")
+  harness.chat.syncProjectSession()
+  assert.equal(effort.value, "high")
+  config.providers.shift()
+  harness.chat.refreshModelBadge()
+  harness.submit("Không được gửi")
+  assert.match(byId("chat-status").textContent, /\/models/)
+  assert.equal(harness.fetchCalls.length, 2)
 })

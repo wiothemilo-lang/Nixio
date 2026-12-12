@@ -1,7 +1,7 @@
 // Staged tool execution pipeline & fail-closed parallel/exclusive batch scheduler,
 // inspired by DeepSeek Harness (packages/core/tools/src/pipeline.ts & batch.ts).
 
-import { validateToolArgs } from "./tool-registry.js"
+import { validateToolArgs, writesAllowed } from "./tool-registry.js"
 
 export const TOOL_ABORTED_BEFORE_DISPATCH = "TOOL_ABORTED_BEFORE_DISPATCH"
 // Approval outcomes are decisions of the turn, not failures of the tool: the codes let a transcript
@@ -49,7 +49,7 @@ function abortedBeforeDispatchOutcome(call) {
   }
 }
 
-async function runSingleCall(call, { tools, allowEdits, allowWebSearch, planMode = false, confirmBulkEdits = false, forceWriteApproval = false, signal, onEvent }) {
+async function runSingleCall(call, { tools, mode, allowEdits, allowWebSearch, planMode = false, confirmBulkEdits = false, forceWriteApproval = false, signal, onEvent }) {
   if (signal?.aborted) return abortedBeforeDispatchOutcome(call)
 
   let frozenArgs
@@ -110,7 +110,12 @@ async function runSingleCall(call, { tools, allowEdits, allowWebSearch, planMode
 
   let outcome
   try {
+    // Even custom hosts must never receive a mutation in a read-only turn.
+    if (tools.categoryOf?.(call.name) === "write" && !writesAllowed({ mode, allowEdits, planMode })) {
+      throw new Error("AGENT_WRITE_DISABLED")
+    }
     outcome = await tools.execute(call.name, frozenArgs, {
+      mode,
       allowEdits,
       allowWebSearch,
       planMode,
@@ -159,7 +164,7 @@ async function runSingleCall(call, { tools, allowEdits, allowWebSearch, planMode
  */
 export async function executeToolBatch(
   calls,
-  { tools, allowEdits = true, allowWebSearch = true, planMode = false, confirmBulkEdits = false, forceWriteApproval = false, maxParallel = 4, signal, onEvent } = {},
+  { tools, mode, allowEdits = true, allowWebSearch = true, planMode = false, confirmBulkEdits = false, forceWriteApproval = false, maxParallel = 4, signal, onEvent } = {},
 ) {
   const limit = Math.max(1, Math.min(8, Math.floor(Number(maxParallel) || 4)))
   const results = new Array(calls.length)
@@ -177,6 +182,7 @@ export async function executeToolBatch(
     if (!safe) {
       results[index] = await runSingleCall(calls[index], {
         tools,
+        mode,
         allowEdits,
         allowWebSearch,
         planMode,
@@ -208,6 +214,7 @@ export async function executeToolBatch(
         }
         results[slot] = await runSingleCall(calls[slot], {
           tools,
+          mode,
           allowEdits,
           allowWebSearch,
           planMode,

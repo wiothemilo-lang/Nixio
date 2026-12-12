@@ -24,7 +24,8 @@ import { resolveProvider } from "../provider-registry.js"
 import { resolveSkillPrompt } from "../agent-skills.js"
 import { glossaryStatusText, parseTerminologyGraph } from "../terminology-graph.js"
 import { groupDialogue } from "../io.js"
-import { createCredentialSettings } from "../credential-settings.js"
+import { catalogueChoices, settingsForModel, translationChoice } from "../model-catalogue.js"
+import { createCredentialSettings, resolveCredentialScope } from "../credential-settings.js"
 import { PROVIDER_BRIDGE_CODES, providerCredentialsInMain } from "../provider-bridge.js"
 import { translate } from "../i18n.js"
 import { setupAiProviders } from "./ai-providers.js"
@@ -53,6 +54,8 @@ export function setupTranslation({
   applyTranslation,
   projectBusy,
   onSettingsChange,
+  readModelConfig,
+  onConnectionChange,
   configWritesReady,
   notify,
   notifyOverflowIfAny,
@@ -146,6 +149,70 @@ export function setupTranslation({
   const credentialStatusIds = { gemini: "gemini-key-status", openai: "llm-key-status", anthropic: "anthropic-key-status" }
   const credentialRemoveIds = { gemini: "gemini-key-remove", openai: "llm-key-remove", anthropic: "anthropic-key-remove" }
   let boundScopeKey = null
+  const sessionKeys = new Map()
+  const vaultState = new Map()
+  let preferredModel
+  try {
+    preferredModel = JSON.parse(localStorage.getItem("khung-thoai-translation-choice"))
+  } catch {}
+
+  function preferModel({ providerId, id }) {
+    preferredModel = { providerId, id }
+    try { localStorage.setItem("khung-thoai-translation-choice", JSON.stringify(preferredModel)) } catch {}
+  }
+
+  function webKey(provider, endpoint) {
+    const { scopeKey } = resolveCredentialScope(provider, endpoint)
+    if (!scopeKey) return ""
+    if (scopeKey === boundScopeKey) {
+      const value = byId(credentialInputIds[provider]).value.trim()
+      if (value) return value
+    }
+    return sessionKeys.get(scopeKey) ?? ""
+  }
+
+  function rememberStatus(key, stored) {
+    if (vaultState.get(key) === stored) return
+    vaultState.set(key, stored)
+    onConnectionChange?.()
+  }
+
+  async function saveModelKey({ type, baseUrl }, secret) {
+    const vault = createCredentialSettings()
+    const scope = vault.setScope(type, baseUrl || undefined)
+    if (!scope.ok) return scope
+    if (vault.available) {
+      const result = await vault.save(secret)
+      if (result.ok) rememberStatus(scope.scopeKey, true)
+      if (scope.scopeKey === boundScopeKey) bindCredentialScope()
+      return result
+    }
+    if (providerCredentialsInMain()) return { ok: false }
+    sessionKeys.set(scope.scopeKey, secret.trim())
+    if (scope.scopeKey === boundScopeKey) byId(credentialInputIds[type]).value = secret.trim()
+    onConnectionChange?.()
+    return { ok: true }
+  }
+
+  function connected({ type, baseUrl }) {
+    if (type === "chatgpt") return byId("chatgpt-usage")?.hidden === false
+    const { scopeKey } = resolveCredentialScope(type, baseUrl || undefined)
+    if (!scopeKey) return false
+    if (!vaultOwnsKeys) return !providerCredentialsInMain() && Boolean(webKey(type, baseUrl || undefined))
+    if (!vaultState.has(scopeKey)) {
+      vaultState.set(scopeKey, false)
+      const probe = createCredentialSettings()
+      probe.setScope(type, baseUrl || undefined)
+      void probe.refresh().then(result => {
+        if (!vaultState.get(scopeKey)) rememberStatus(scopeKey, result.stored === true)
+      })
+    }
+    return vaultState.get(scopeKey)
+  }
+
+  function modelChoices() {
+    return catalogueChoices(readModelConfig?.(), byId).map(entry => ({ ...entry, connected: connected(entry) }))
+  }
 
   // ChatGPT has no key to bind: its sign-in lives in main, so it has no credential scope here.
   function credentialProvider() {
@@ -198,6 +265,7 @@ export function setupTranslation({
       // claiming anything about the scope that is now on screen.
       if (credentialIssued.get(provider) === sequence && outcome?.superseded !== true) {
         renderCredentialStatus(outcome)
+        if (vaultOwnsKeys && outcome.scopeKey) rememberStatus(outcome.scopeKey, outcome.stored === true)
       }
       return outcome
     })
@@ -216,6 +284,7 @@ export function setupTranslation({
       clearCredentialInputs()
       for (const name of Object.keys(credentialStatusIds)) clearCredentialStatus(name)
       boundScopeKey = scopeKey
+      if (!vaultOwnsKeys && sessionKeys.has(scopeKey)) byId(credentialInputIds[provider]).value = sessionKeys.get(scopeKey)
     }
     if (refresh) {
       // `refresh` still answers when the scope is unusable, so the status line explains why.
@@ -250,7 +319,7 @@ export function setupTranslation({
 
   loadStoredLlmConfig()
   syncProviderFields()
-  if (selectedProvider() === "chatgpt") void aiProviders.refreshChatGpt()
+  if (selectedProvider() === "chatgpt" || (readModelConfig && globalThis.khungThoaiDesktop?.chatgptStatus)) void aiProviders.refreshChatGpt()
   syncCredentialControls()
   bindCredentialScope()
 
@@ -286,13 +355,23 @@ export function setupTranslation({
     onSettingsChange?.()
   }
   for (const provider of Object.keys(credentialInputIds)) {
+    if (!vaultOwnsKeys && !providerCredentialsInMain()) {
+      const input = byId(credentialInputIds[provider])
+      input.addEventListener?.("input", () => {
+        const { scopeKey } = resolveCredentialScope(provider, scopeEndpoint(provider))
+        if (!scopeKey || boundScopeKey !== scopeKey) return
+        if (input.value.trim()) sessionKeys.set(scopeKey, input.value.trim())
+        else sessionKeys.delete(scopeKey)
+        onConnectionChange?.()
+      })
+    }
     byId(credentialInputIds[provider] + "-save").onclick = () => saveCredential(provider)
     byId(credentialInputIds[provider] + "-remove").onclick = () => removeCredential(provider)
   }
 
   function readTranslationSettings() {
     const provider = byId("translation-provider").value
-    return {
+    const base = {
       provider,
       model: byId("gemini-model").value,
       baseUrl: byId("llm-base-url").value.trim(),
@@ -307,6 +386,9 @@ export function setupTranslation({
       direction: byId("direction").value,
       glossary: byId("translation-glossary").value.trim(),
     }
+    if (!readModelConfig) return base
+    const choices = catalogueChoices(readModelConfig(), byId)
+    return settingsForModel(base, translationChoice(base, choices, preferredModel), choices)
   }
 
   // --- Translation memory panel (Nixio #63) ----------------------------------------------------
@@ -390,7 +472,7 @@ export function setupTranslation({
     // browser has no vault and keeps using the field for this session only.
     return resolveProvider(settings).prepareCredential(settings, {
       vaultKeys: vaultOwnsKeys || providerCredentialsInMain(),
-      readField: (id) => byId(id).value.trim(),
+      readField: () => webKey(settings.provider, settings.provider === "openai" ? settings.baseUrl : undefined),
     })
   }
 
@@ -784,5 +866,6 @@ export function setupTranslation({
   refreshGlossaryStatus()
   syncMemory()
 
-  return { settings: readTranslationSettings, refreshGlossaryStatus, syncMemory, translatePages }
+  const modelSettings = { preferModel, readPreferredModel: () => preferredModel, modelChoices, saveModelKey, webKey }
+  return { ...modelSettings, settings: readTranslationSettings, refreshGlossaryStatus, syncMemory, translatePages }
 }

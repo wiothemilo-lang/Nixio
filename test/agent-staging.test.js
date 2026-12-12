@@ -274,6 +274,7 @@ test("editor inspection caps selected boxes and cleanup details while retaining 
   const { tools, state } = setup()
   state.pages[0].boxes = Array.from({ length: 30 }, (_, index) => ({ ...box(`b${index}`), cleanup: true }))
   state.selectedBoxIds = new Set(state.pages[0].boxes.map((item) => item.id))
+  tools.beginReview(createReviewSession())
   const { data } = await tools.execute("inspect_editor_state", {})
   assert.equal(data.selection.total, 30)
   assert.equal(data.selection.boxes.length, 12)
