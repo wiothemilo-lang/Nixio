@@ -23,7 +23,7 @@
 // `resolve` keeps the fallback the harness always had — an absent or unknown provider id is Gemini —
 // so a settings record written before a provider existed keeps working.
 
-import { anthropicEffort, geminiEffort, isDeepSeekThinkingModel, openAiChatOptions, responsesEffort } from "./reasoning-effort.js"
+import { anthropicEffort, effectiveEffort, geminiEffort, isDeepSeekThinkingModel, openAiChatOptions, responsesEffort } from "./reasoning-effort.js"
 import { callProvider, providerCredentialsInMain, validateEndpointUrl } from "./provider-bridge.js"
 import { parseRetryAfterMs } from "./llm-retry.js"
 import { repairJson } from "./json-repair.js"
@@ -305,7 +305,7 @@ const geminiModels = Object.freeze({
 })
 
 function resolveGeminiModels(settings) {
-  const model = String(settings?.model ?? "").trim()
+  const model = String(settings?.model === "auto" ? "auto" : settings?.modelMetadata?.apiId || settings?.model || "").trim()
   if (Object.hasOwn(geminiModels, model)) return geminiModels[model]
   // A catalogue entry should use the selected Google model, including its own effort dialect.
   return model.length <= 64 && /^gemini(?:[.-][a-z0-9]+){1,7}$/.test(model) ? [model] : geminiModels.auto
@@ -329,7 +329,7 @@ const geminiMarks = Object.freeze({
 
 const openAiModels = Object.freeze({
   resolve(settings = {}) {
-    const model = String(settings.llmModel || "").trim()
+    const model = String(settings.modelMetadata?.apiId || settings.llmModel || "").trim()
     if (!model) throw new Error("Hãy nhập tên Model LLM ở mục Dịch ảnh & LLM.")
     return [model]
   },
@@ -348,29 +348,54 @@ const openAiCredential = Object.freeze({
 const openAiCapabilities = Object.freeze({ tools: true, stream: true, vision: true })
 
 const openAiLabels = Object.freeze({
-  agent: (settings) => settings.llmModel || "OpenAI/Local",
-  badge: (settings) => settings.llmModel || "Local/OpenAI LLM",
+  agent: (settings) => settings.modelMetadata?.apiId || settings.llmModel || "OpenAI/Local",
+  badge: (settings) => settings.modelMetadata?.apiId || settings.llmModel || "Local/OpenAI LLM",
 })
 
-async function callGeminiStep({ settings, thread, toolDefs, signal, stream = false, onDelta }) {
+// Never carry the first model's limits or feature flags over to an automatic fallback.
+export function metadataForModel(settings, model, index) {
+  return settings.modelMetadataById?.[model] ?? (index === 0 ? settings.modelMetadata : undefined)
+}
+
+export function responseModel(value, fallback) {
+  return typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9.:_+@/-]{0,127}$/.test(value) ? value : fallback
+}
+
+function stepOptions(provider, model, { settings, toolDefs = [], stream }, index = 0) {
+  const modelMetadata = metadataForModel(settings, model, index)
+  const effort = effectiveEffort(provider, model, modelMetadata, settings.effort)
+  return {
+    identity: { model, modelMetadata, effort },
+    stream: Boolean(stream && modelMetadata?.streaming !== false),
+    toolDefs: modelMetadata?.toolCalling === false ? [] : toolDefs,
+  }
+}
+
+async function callGeminiStep(request) {
+  const { settings, thread, signal, onDelta } = request
   const key = String(settings.key || "").trim()
   // On the desktop the key is read from the OS vault in main, so a missing settings value is not a
   // configuration error there: main answers with a credential error only when nothing is stored.
   if (!key && !providerCredentialsInMain()) throw new Error(geminiCredential.message)
   const models = resolveGeminiModels(settings)
   const { systemPrompt, contents } = thread.request()
-  const payload = {
-    systemInstruction: { parts: [{ text: systemPrompt }] },
-    contents,
-    ...(toolDefs.length && { tools: [{ functionDeclarations: toolDefs }] }),
-  }
   let response
   for (let i = 0; i < models.length; i++) {
     const model = models[i]
+    const { identity, stream, toolDefs } = stepOptions("gemini", model, request, i)
+    const { modelMetadata } = identity
+    const payload = {
+      systemInstruction: { parts: [{ text: systemPrompt }] },
+      contents: modelMetadata?.vision === false
+        ? contents.map(turn => ({ ...turn, parts: turn.parts.filter(part => !part.inlineData) }))
+        : contents,
+      ...(toolDefs.length && { tools: [{ functionDeclarations: toolDefs }] }),
+      ...geminiEffort(model, identity.effort, modelMetadata),
+    }
     response = await callProvider({
       provider: "gemini",
       model,
-      payload: { ...payload, ...geminiEffort(model, settings.effort) },
+      payload,
       key,
       stream,
       signal,
@@ -386,6 +411,7 @@ async function callGeminiStep({ settings, thread, toolDefs, signal, stream = fal
       let usage = null
 
       const ingestPayload = (payload) => {
+        identity.model = responseModel(payload?.modelVersion, identity.model)
         const meta = payload?.usageMetadata
         if (meta && (meta.promptTokenCount || meta.totalTokenCount)) {
           usage = {
@@ -409,7 +435,7 @@ async function callGeminiStep({ settings, thread, toolDefs, signal, stream = fal
             textParts.push(part.text)
             onDelta?.({ text: part.text, thought: "" })
           }
-          if (part.functionCall?.name) {
+          if (toolDefs.length && part.functionCall?.name) {
             toolCalls.push({
               id: "gem_" + (toolCalls.length + 1) + "_" + Date.now() + "_" + (++geminiCallSeq),
               name: part.functionCall.name,
@@ -432,6 +458,7 @@ async function callGeminiStep({ settings, thread, toolDefs, signal, stream = fal
       }
 
       return {
+        ...identity,
         rawModelContent: { role: "model", parts },
         text: textParts.join(isSse ? "" : "\n").trim(),
         thought: thoughtParts.join("").trim(),
@@ -448,14 +475,16 @@ async function callGeminiStep({ settings, thread, toolDefs, signal, stream = fal
   throw err
 }
 
-async function callOpenAiStep({ settings, thread, toolDefs, signal, stream = false, onDelta }) {
+async function callOpenAiStep(request) {
+  const { settings, thread, signal, onDelta } = request
   const endpoint = openAiEndpoint.validate(settings[openAiEndpoint.field])
   const [model] = openAiModels.resolve(settings)
+  const { identity, stream, toolDefs } = stepOptions("openai", model, request)
   const { messages } = thread.request()
 
   const body = {
     model,
-    ...openAiChatOptions(model, settings.effort),
+    ...openAiChatOptions(model, identity.effort, identity.modelMetadata),
     messages,
     ...(stream && { stream: true, stream_options: { include_usage: true } }),
     ...(toolDefs.length && {
@@ -528,6 +557,7 @@ async function callOpenAiStep({ settings, thread, toolDefs, signal, stream = fal
       } catch {
         return
       }
+      identity.model = responseModel(chunk?.model, identity.model)
       if (chunk?.usage && (chunk.usage.prompt_tokens || chunk.usage.total_tokens)) {
         usage = {
           promptTokens: Number(chunk.usage.prompt_tokens || 0),
@@ -549,7 +579,7 @@ async function callOpenAiStep({ settings, thread, toolDefs, signal, stream = fal
         rawText += delta.content
         onDelta?.({ text: delta.content, thought: "" })
       }
-      if (Array.isArray(delta.tool_calls)) {
+      if (toolDefs.length && Array.isArray(delta.tool_calls)) {
         const seen = new Set()
         for (const item of delta.tool_calls) {
           let key = resolveToolKey(item)
@@ -575,12 +605,13 @@ async function callOpenAiStep({ settings, thread, toolDefs, signal, stream = fal
         return { id: item.id || "call_" + (index + 1), name: item.name, ...readToolArgs(item.argumentsText, { cutOff }) }
       })
       .filter((tc) => tc.name)
-    if (!toolCalls.length && rawText.includes("<tool_call>")) {
+    if (toolDefs.length && !toolCalls.length && rawText.includes("<tool_call>")) {
       toolCalls = parseTextToolCalls(rawText)
     }
     return {
+      ...identity,
       rawMessage: { role: "assistant", content: rawText, ...(rawReasoning && { reasoning_content: rawReasoning }) },
-      text: rawText.replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "").trim(),
+      text: toolDefs.length ? rawText.replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "").trim() : rawText.trim(),
       thought: rawReasoning.trim(),
       toolCalls,
       usage,
@@ -605,7 +636,7 @@ async function callOpenAiStep({ settings, thread, toolDefs, signal, stream = fal
   const rawReasoning = typeof message.reasoning_content === "string" ? message.reasoning_content : ""
 
   let toolCalls = []
-  if (Array.isArray(message.tool_calls) && message.tool_calls.length) {
+  if (toolDefs.length && Array.isArray(message.tool_calls) && message.tool_calls.length) {
     toolCalls = message.tool_calls.map((tc, index) => {
       return {
         id: tc.id || "call_" + (index + 1),
@@ -613,13 +644,15 @@ async function callOpenAiStep({ settings, thread, toolDefs, signal, stream = fal
         ...readToolArgs(tc.function?.arguments, { cutOff: choice?.finish_reason === "length" }),
       }
     }).filter((tc) => tc.name)
-  } else if (rawText.includes("<tool_call>")) {
+  } else if (toolDefs.length && rawText.includes("<tool_call>")) {
     toolCalls = parseTextToolCalls(rawText)
   }
 
   return {
+    ...identity,
+    model: responseModel(payload.model, model),
     rawMessage: message,
-    text: rawText.replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "").trim(),
+    text: toolDefs.length ? rawText.replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "").trim() : rawText.trim(),
     thought: rawReasoning.trim(),
     toolCalls,
     usage,
@@ -682,7 +715,7 @@ function createGeminiThread({ history, systemPrompt, userText }) {
 // OpenAI-compatible servers take the system prompt as messages[0] and answer each tool call with its
 // own `tool` message; images arrive as a follow-up user turn.
 function createOpenAiThread({ settings, history, systemPrompt, userText }) {
-  const preserveReasoning = isDeepSeekThinkingModel(settings?.llmModel)
+  const preserveReasoning = isDeepSeekThinkingModel(settings?.modelMetadata?.apiId || settings?.llmModel)
   const messages = [
     { role: "system", content: systemPrompt },
     ...history.map((msg) => ({ role: msg.role, content: msg.text })),
@@ -715,7 +748,7 @@ function createOpenAiThread({ settings, history, systemPrompt, userText }) {
       const attachments = []
       for (const entry of entries) {
         messages.push({ role: "tool", tool_call_id: entry.id, content: entry.retained?.text ?? "" })
-        if (openAiCapabilities.vision && entry.ok && entry.attachment?.base64) {
+        if (settings?.modelMetadata?.vision !== false && entry.ok && entry.attachment?.base64) {
           attachments.push({
             summary: entry.summary,
             mimeType: entry.attachment.mimeType || "image/jpeg",
@@ -748,7 +781,7 @@ function prepareGeminiCredential(settings, { vaultKeys, readField }) {
 
 function prepareOpenAiCredential(settings, { vaultKeys, readField }) {
   openAiEndpoint.validate(settings[openAiEndpoint.field])
-  if (!settings.llmModel) throw new Error("Hãy nhập tên Model LLM.")
+  if (!settings.modelMetadata?.apiId && !settings.llmModel) throw new Error("Hãy nhập tên Model LLM.")
   return vaultKeys ? settings : { ...settings, apiKey: readField(openAiCredential.field) }
 }
 
@@ -796,12 +829,12 @@ const anthropicCapabilities = Object.freeze({ tools: true, stream: true, vision:
 const ANTHROPIC_MAX_TOKENS = 16000
 
 export function anthropicModel(settings) {
-  const model = String(settings?.anthropicModel || "").trim()
+  const model = String(settings?.modelMetadata?.apiId || settings?.anthropicModel || "").trim()
   return MODEL_ID_PATTERN.test(model) ? model : ANTHROPIC_DEFAULT_MODEL
 }
 
 export function chatGptModel(settings) {
-  const model = String(settings?.chatgptModel || "").trim()
+  const model = String(settings?.modelMetadata?.apiId || settings?.chatgptModel || "").trim()
   return MODEL_ID_PATTERN.test(model) ? model : ""
 }
 
@@ -821,13 +854,15 @@ async function readJsonEvents(body, decoder) {
   return decoder.result()
 }
 
-async function callAnthropicStep({ settings, thread, toolDefs, signal, stream = false, onDelta }) {
+async function callAnthropicStep(request) {
+  const { settings, thread, signal, onDelta } = request
   const model = anthropicModel(settings)
+  const { identity, stream, toolDefs } = stepOptions("anthropic", model, request)
   const { system, messages } = toAnthropicRequest(thread.request().messages)
   const body = {
     model,
-    max_tokens: ANTHROPIC_MAX_TOKENS,
-    ...anthropicEffort(model, settings.effort),
+    max_tokens: Math.min(ANTHROPIC_MAX_TOKENS, identity.modelMetadata?.output ?? Infinity),
+    ...anthropicEffort(model, identity.effort, identity.modelMetadata),
     ...(system && { system }),
     messages,
     ...(toolDefs.length && { tools: anthropicTools(toolDefs) }),
@@ -841,10 +876,12 @@ async function callAnthropicStep({ settings, thread, toolDefs, signal, stream = 
     : decodeAnthropicMessage(await response.json())
   if (decoded.error) throw Object.assign(new Error("Anthropic báo lỗi khi đang trả lời (" + decoded.error.code + ")."), { status: 529 })
   return {
+    ...identity,
+    model: responseModel(decoded.model, model),
     rawMessage: { role: "assistant", content: decoded.text, anthropic_content: decoded.raw },
     text: decoded.text.trim(),
     thought: decoded.thought.trim(),
-    toolCalls: decoded.toolCalls,
+    toolCalls: toolDefs.length ? decoded.toolCalls : [],
     usage: decoded.usage,
     emptyResponse: !decoded.text && !decoded.thought && !decoded.toolCalls.length && decoded.stopReason !== "refusal",
   }
@@ -880,13 +917,16 @@ function chatGptStatusError(response) {
     : providerStatusError("ChatGPT", response, "Kiểm tra đăng nhập ChatGPT và model đã chọn.")
 }
 
-async function callChatGptStep({ settings, thread, toolDefs, signal, onDelta }) {
+async function callChatGptStep(request) {
+  const { settings, thread, signal, onDelta } = request
   const model = chatGptModel(settings)
+  const { identity, toolDefs } = stepOptions("chatgpt", model, request)
   if (!model) throw new Error("Hãy chọn model ChatGPT ở mục Nhà cung cấp AI.")
   const { instructions, input } = toResponsesRequest(thread.request().messages)
   const body = {
     model,
-    ...responsesEffort(model, settings.effort),
+    ...responsesEffort(model, identity.effort, identity.modelMetadata),
+    ...(identity.modelMetadata?.output && { max_output_tokens: identity.modelMetadata.output }),
     ...(instructions && { instructions }),
     input,
     ...(toolDefs.length && { tools: responsesTools(toolDefs), tool_choice: "auto" }),
@@ -896,14 +936,16 @@ async function callChatGptStep({ settings, thread, toolDefs, signal, onDelta }) 
   // The plan route only streams, so a non-streaming harness call still consumes the stream here.
   const response = await callProvider({ provider: "chatgpt", payload: body, stream: true, signal, timeoutMs: 600000 })
   if (!response.ok) throw chatGptStatusError(response)
-  const decoded = await readJsonEvents(response.body, createResponsesStreamDecoder(onDelta))
+  const decoded = await readJsonEvents(response.body, createResponsesStreamDecoder(identity.modelMetadata?.streaming === false ? undefined : onDelta))
   if (decoded.failure) throw chatGptFailureError(decoded.failure)
   if (!decoded.completed) throw Object.assign(new Error("Luồng trả lời ChatGPT bị ngắt trước khi hoàn tất."), { status: 503 })
   return {
+    ...identity,
+    model: responseModel(decoded.model, model),
     rawMessage: { role: "assistant", content: decoded.text },
     text: decoded.text.trim(),
     thought: decoded.thought.trim(),
-    toolCalls: decoded.toolCalls,
+    toolCalls: toolDefs.length ? decoded.toolCalls : [],
     usage: decoded.usage,
     emptyResponse: !decoded.text && !decoded.toolCalls.length,
   }
@@ -911,8 +953,8 @@ async function callChatGptStep({ settings, thread, toolDefs, signal, onDelta }) 
 
 // Anthropic and ChatGPT keep the OpenAI chat thread; the assistant turn additionally carries what
 // each API needs to replay it (Anthropic thinking blocks, Responses tool namespaces).
-function createConvertedThread({ history, systemPrompt, userText }) {
-  const thread = createOpenAiThread({ settings: null, history, systemPrompt, userText })
+function createConvertedThread({ settings, history, systemPrompt, userText }) {
+  const thread = createOpenAiThread({ settings, history, systemPrompt, userText })
   const appendAssistant = thread.appendAssistant
   thread.appendAssistant = (reply) => {
     appendAssistant(reply)
@@ -981,14 +1023,20 @@ export async function completeProviderText({ settings, messages, signal, maxToke
     const model = anthropicModel(settings)
     const response = await callProvider({
       provider: "anthropic",
-      payload: { model, max_tokens: maxTokens, ...(system && { system }), messages: turns },
+      payload: {
+        model,
+        max_tokens: Math.min(maxTokens, settings.modelMetadata?.output ?? Infinity),
+        ...anthropicEffort(model, settings.effort, settings.modelMetadata),
+        ...(system && { system }),
+        messages: turns,
+      },
       key: settings.anthropicKey,
       signal,
       timeoutMs: 300000,
     })
     if (!response.ok) throw providerStatusError("Anthropic", response, "Kiểm tra khóa API, model và hạn mức tài khoản Anthropic.")
     const decoded = decodeAnthropicMessage(await response.json())
-    return { model, text: decoded.text, usage: decoded.usage, truncated: decoded.stopReason === "max_tokens" }
+    return { model: responseModel(decoded.model, model), text: decoded.text, usage: decoded.usage, truncated: decoded.stopReason === "max_tokens" }
   }
   if (settings?.provider === "chatgpt") {
     const model = chatGptModel(settings)
@@ -996,17 +1044,25 @@ export async function completeProviderText({ settings, messages, signal, maxToke
     const { instructions, input } = toResponsesRequest(messages)
     const response = await callProvider({
       provider: "chatgpt",
-      payload: { model, ...(instructions && { instructions }), input, store: false, stream: true },
+      payload: {
+        model,
+        max_output_tokens: Math.min(maxTokens, settings.modelMetadata?.output ?? Infinity),
+        ...responsesEffort(model, settings.effort, settings.modelMetadata),
+        ...(instructions && { instructions }),
+        input,
+        store: false,
+        stream: true,
+      },
       stream: true,
       signal,
       timeoutMs: 600000,
     })
     if (!response.ok) throw chatGptStatusError(response)
     const decoded = await readJsonEvents(response.body, createResponsesStreamDecoder())
-    if (decoded.failure?.code === "incomplete:max_output_tokens") return { model, text: decoded.text, usage: decoded.usage, truncated: true }
+    if (decoded.failure?.code === "incomplete:max_output_tokens") return { model: responseModel(decoded.model, model), text: decoded.text, usage: decoded.usage, truncated: true }
     if (decoded.failure) throw chatGptFailureError(decoded.failure)
     if (!decoded.completed) throw Object.assign(new Error("Luồng trả lời ChatGPT bị ngắt trước khi hoàn tất."), { status: 503 })
-    return { model, text: decoded.text, usage: decoded.usage, truncated: false }
+    return { model: responseModel(decoded.model, model), text: decoded.text, usage: decoded.usage, truncated: false }
   }
   throw new Error("completeProviderText only handles anthropic and chatgpt.")
 }
