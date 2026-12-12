@@ -1,10 +1,12 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { lintChapter } from "../src/linter.js"
+import { lintStyleGuide } from "../src/style-guide.js"
 import {
   buildQaBoard,
   createQaReviewStore,
   filterQaFindings,
+  mergeQaRuns,
   qaBlockingFindings,
   qaExportOverrideNote,
   qaFindingBox,
@@ -310,4 +312,75 @@ test("a decision without a stamp keeps the old positional behaviour, so an old f
   assert.equal(validateQaReviewEntry({ id: EMPTY, state: "ignored", note: "x", updatedAt: 1, boxStamp: "nope" }), null)
   const kept = validateQaReviewEntry({ id: EMPTY, state: "ignored", note: "x", updatedAt: 1, boxStamp: "1a2b3c4d" })
   assert.deepEqual(kept, { id: EMPTY, state: "ignored", note: "x", updatedAt: 1, boxStamp: "1a2b3c4d" })
+})
+
+test("partial chapter linting keeps real chapter page indices and scopes QA reconciliation", () => {
+  const fivePages = [
+    { name: "01.png", boxes: [{ id: "b1", text: "" }, { id: "b1b", text: "ĐỪNG ĐI!" }] },
+    { name: "02.png", boxes: [{ id: "b2", text: "こんにちは bạn" }] },
+    { name: "03.png", boxes: [{ id: "b3", text: "Trang ba ổn." }] },
+    { name: "04.png", boxes: [{ id: "b4", text: "Trang bốn ổn." }] },
+    { name: "05.png", boxes: [{ id: "b5", text: "" }, { id: "b5b", text: "ĐỪNG CHẠY!" }] },
+  ]
+  const guide = { casing: "sentence" }
+  const full = mergeQaRuns([
+    lintChapter(fivePages, { chapterPages: fivePages }),
+    lintStyleGuide(fivePages, guide, { chapterPages: fivePages }),
+  ])
+  assert.equal(full.scopedPages, undefined, "full-chapter run stays unscoped")
+  const fullPage5Ids = full.issues.filter((i) => i.pageIndex === 5).map((i) => i.id)
+  assert.deepEqual(fullPage5Ids, ["5:0:empty_or_placeholder", "5:1:casing"])
+
+  // Auditing only page 5 keeps identical IDs and pageIndex = 5 for both linter and style guide.
+  const onlyPage5 = mergeQaRuns([
+    lintChapter([fivePages[4]], { chapterPages: fivePages }),
+    lintStyleGuide([fivePages[4]], guide, { chapterPages: fivePages }),
+  ])
+  assert.deepEqual(onlyPage5.scopedPages, [5])
+  assert.deepEqual(onlyPage5.issues.map((i) => i.id), fullPage5Ids)
+  assert.deepEqual(onlyPage5.issues.map((i) => i.pageIndex), [5, 5])
+  assert.equal(qaFindingBox(fivePages, onlyPage5.issues[0]), fivePages[4].boxes[0])
+  assert.equal(qaFindingBox(fivePages, onlyPage5.issues[1]), fivePages[4].boxes[1])
+
+  // Disjoint pages 2 and 5 also keep their real chapter positions (2 and 5).
+  const pages2And5 = mergeQaRuns([
+    lintChapter([fivePages[1], fivePages[4]], { chapterPages: fivePages }),
+    lintStyleGuide([fivePages[1], fivePages[4]], null, { chapterPages: fivePages }),
+  ])
+  assert.deepEqual(pages2And5.scopedPages, [2, 5], "null style guide still preserves partial scope")
+  assert.deepEqual(pages2And5.issues.map((i) => [i.pageIndex, i.id]), [
+    [2, "2:0:untranslated_source"],
+    [5, "5:0:empty_or_placeholder"],
+  ])
+
+  // Partial reconciliation keeps out-of-scope decisions (including legacy entries without boxStamp)
+  // while retiring fixed findings inside the audited pages.
+  const store = createQaReviewStore()
+  store.set("1:0:empty_or_placeholder", { state: "ignored", note: "Trang bìa", now: 1 })
+  store.set("1:1:casing", { state: "accepted", note: "Giữ ở trang 1", boxStamp: full.issues.find((i) => i.id === "1:1:casing").boxStamp, now: 2 })
+  store.set("2:0:untranslated_source", { state: "accepted", note: "Trang 2", now: 3 })
+  store.set("5:0:empty_or_placeholder", { state: "ignored", note: "Sắp sửa", now: 4 })
+
+  assert.deepEqual(store.reconcile(onlyPage5).expired, [])
+  assert.equal(store.size, 4, "page 1 and page 2 decisions survive a page-5 export")
+
+  // Fixing page 5's empty box retires only page 5's decision on a page-5 re-run.
+  fivePages[4].boxes[0].text = "Đã điền thoại."
+  const page5AfterFix = mergeQaRuns([
+    lintChapter([fivePages[4]], { chapterPages: fivePages }),
+    lintStyleGuide([fivePages[4]], guide, { chapterPages: fivePages }),
+  ])
+  assert.deepEqual(store.reconcile(page5AfterFix).expired, ["5:0:empty_or_placeholder"])
+  assert.ok(store.entry("1:0:empty_or_placeholder"), "page 1 legacy decision stays")
+  assert.ok(store.entry("1:1:casing"), "page 1 style-guide decision stays")
+  assert.ok(store.entry("2:0:untranslated_source"), "page 2 decision stays")
+
+  // A capped partial run keeps unverified decisions even inside the audited pages.
+  const capped = mergeQaRuns([
+    lintChapter([fivePages[1], fivePages[4]], { chapterPages: fivePages, maxIssues: 0 }),
+    lintStyleGuide([fivePages[1], fivePages[4]], guide, { chapterPages: fivePages, maxIssues: 1 }),
+  ])
+  assert.equal(capped.truncated, true)
+  assert.deepEqual(store.reconcile(capped).expired, [])
+  assert.equal(store.size, 3)
 })

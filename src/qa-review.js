@@ -141,13 +141,31 @@ export function mergeQaRuns(runs = []) {
   const byType = {}
   const issues = []
   let total = 0
+  let truncated = false
+  let hasPartial = false
+  const scopedPages = new Set()
   for (const run of runs) {
     if (!run) continue
-    total += Number.isInteger(run.total) ? run.total : (run.issues?.length ?? 0)
+    const runIssues = Array.isArray(run.issues) ? run.issues : []
+    const runTotal = Number.isInteger(run.total) ? run.total : runIssues.length
+    total += runTotal
+    if (runIssues.length < runTotal || run.truncated === true) truncated = true
     for (const [type, count] of Object.entries(run.byType ?? {})) byType[type] = (byType[type] ?? 0) + count
-    issues.push(...(run.issues ?? []))
+    issues.push(...runIssues)
+    if (Array.isArray(run.scopedPages)) {
+      hasPartial = true
+      for (const pageIndex of run.scopedPages) {
+        if (Number.isInteger(pageIndex) && pageIndex >= 1) scopedPages.add(pageIndex)
+      }
+    }
   }
-  return { total, byType, issues }
+  return {
+    total,
+    byType,
+    issues,
+    ...(truncated && { truncated: true }),
+    ...(hasPartial && { scopedPages: [...scopedPages] }),
+  }
 }
 
 function countBy(findings, key) {
@@ -263,18 +281,48 @@ export function setQaFindingState(review, id, { state, note = "", boxStamp, now 
   return { review: { version: qaReviewVersion, entries }, entry, error: null }
 }
 
+// Parses the 1-based chapter page number prefix of a stored finding id (`<page>:<box>:<type>...`).
+export function qaFindingPageIndex(id) {
+  if (typeof id !== "string") return null
+  const match = /^([1-9]\d*):/.exec(id)
+  return match ? Number(match[1]) : null
+}
+
 // The linter ran again: decisions for findings it still reports are kept, decisions for findings
 // it no longer reports are expired. A run capped by `maxIssues` (`issues.length < total`) proves
-// nothing about the rows it did not list, so it never expires anything.
-export function reconcileQaReview(review, qa) {
+// nothing about the rows it did not list, so it never expires anything. A partial run (single-page
+// or selected-pages export) only reconciles decisions inside its audited `scopedPages`, leaving
+// decisions for all other chapter pages untouched.
+export function reconcileQaReview(review, qa, { pageIndices = null } = {}) {
   const entries = Array.isArray(review?.entries) ? review.entries : []
   const findings = Array.isArray(qa?.issues) ? qa.issues : []
   const total = Number.isInteger(qa?.total) ? qa.total : findings.length
-  if (findings.length < total) return { review: { version: qaReviewVersion, entries }, expired: [] }
+  if (findings.length < total || qa?.truncated === true) {
+    return { review: { version: qaReviewVersion, entries }, expired: [] }
+  }
+  const rawScope = Array.isArray(pageIndices)
+    ? pageIndices
+    : Array.isArray(qa?.scopedPages)
+      ? qa.scopedPages
+      : null
+  const scoped = rawScope
+    ? new Set(rawScope.filter((index) => Number.isInteger(index) && index >= 1))
+    : null
   // A live id is not enough: the box at that position has to be the one the decision was taken on.
   const live = new Map(findings.map((finding) => [finding.id, finding]))
-  const kept = entries.filter((entry) => appliesToBox(entry, live.get(entry.id)))
-  const expired = entries.filter((entry) => !appliesToBox(entry, live.get(entry.id))).map((entry) => entry.id)
+  const kept = []
+  const expired = []
+  for (const entry of entries) {
+    if (scoped) {
+      const entryPage = qaFindingPageIndex(entry.id)
+      if (entryPage === null || !scoped.has(entryPage)) {
+        kept.push(entry)
+        continue
+      }
+    }
+    if (appliesToBox(entry, live.get(entry.id))) kept.push(entry)
+    else expired.push(entry.id)
+  }
   return { review: { version: qaReviewVersion, entries: kept }, expired }
 }
 
@@ -315,8 +363,8 @@ export function createQaReviewStore(initial) {
       revision++
       return result
     },
-    reconcile(qa) {
-      const result = reconcileQaReview(review, qa)
+    reconcile(qa, options) {
+      const result = reconcileQaReview(review, qa, options)
       if (result.expired.length) {
         review = result.review
         revision++

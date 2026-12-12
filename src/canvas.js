@@ -651,6 +651,12 @@ function measureContext() {
   return sharedMeasureContext
 }
 
+// Clears the cached 2D context after a custom or bundled FontFace loads so overflow checks and
+// auto-fit re-measure with the real glyph metrics instead of stale fallback widths.
+export function resetMeasureContext() {
+  sharedMeasureContext = null
+}
+
 export function textOverflows(page, box, context = measureContext()) {
   const g = geometry(context, box, page.image.naturalWidth, page.image.naturalHeight)
   if (g.vertical) {

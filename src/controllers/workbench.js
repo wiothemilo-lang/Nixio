@@ -92,6 +92,7 @@ export function setupWorkbench({
   setHistoryOpen = () => {},
   collectProblems = () => ({ pageIssues: [], findings: [] }),
   revealProblem = () => {},
+  reloadFont = null,
   openAgent = () => byId("open-chat")?.click(),
   importFiles = null,
   openSettings = null,
@@ -118,6 +119,7 @@ export function setupWorkbench({
   let tasksActive = 0
   let tabs = { open: [], active: null }
   let tabsProject = null
+  let unplacedReturn = null
   let tabsSignature = ""
 
   function persist(changes) {
@@ -199,6 +201,7 @@ export function setupWorkbench({
   }
 
   function showView(view, { toggle = true } = {}) {
+    unplacedReturn = null
     // Coming back from the library always reveals the view; only a click on the view already on
     // screen in the editor collapses it. Zen hides every panel, so asking for a view leaves it:
     // otherwise the settings screen would open behind a hidden sidebar and look disabled.
@@ -216,6 +219,30 @@ export function setupWorkbench({
       const target = doc.querySelector(`[data-sidebar-view="${next.sidebarView}"] .view-title`)
       target?.closest("section")?.scrollTo?.({ top: 0 })
     }
+  }
+
+  function refreshUnplaced() {
+    const button = byId("open-unplaced")
+    if (!button) return
+    const page = selectedPage()
+    const count = page ? (page.unplaced?.length ?? 0) + (state?.queue?.length ?? 0) : 0
+    button.hidden = count === 0
+    if (!count) return
+    const label = t("ide.script.unplacedCount", { count })
+    setText("page-unplaced-count", label)
+    button.setAttribute("aria-label", label)
+    button.title = t("ide.script.openQueue")
+  }
+
+  function showUnplaced(origin) {
+    if (byId("queue-section")?.hidden !== false) return
+    const previous = unplacedReturn ?? { view: prefs.sidebarView, collapsed: prefs.sidebarCollapsed, origin }
+    showView("translate", { toggle: false })
+    unplacedReturn = previous
+    const heading = byId("queue-heading")
+    heading?.scrollIntoView({ block: "nearest" })
+    const target = byId("queue")?.querySelector("button:not([disabled])") ?? heading
+    target?.focus({ preventScroll: true })
   }
 
   // --- Bottom panel --------------------------------------------------------------------------
@@ -274,7 +301,7 @@ export function setupWorkbench({
     renderProblems()
   }
 
-  function problemRow(severity, text, onClick) {
+  function problemRow(severity, text, onClick, action = null) {
     const li = doc.createElement("li")
     const button = doc.createElement("button")
     button.type = "button"
@@ -285,9 +312,29 @@ export function setupWorkbench({
     label.textContent = text
     button.append(label)
     button.title = text
-    button.onclick = onClick
+    button.onclick = () => onClick(button)
     li.append(button)
+    if (action) {
+      li.className = "problem-item-with-action"
+      const actionButton = doc.createElement("button")
+      actionButton.type = "button"
+      actionButton.className = "button problem-action"
+      if (action.fontFamily) actionButton.dataset.fontReload = action.fontFamily
+      actionButton.textContent = action.label
+      if (action.ariaLabel) actionButton.setAttribute("aria-label", action.ariaLabel)
+      actionButton.onclick = () => action.onClick()
+      li.append(actionButton)
+    }
     return li
+  }
+
+  function openProblem(problem, origin) {
+    revealProblem(problem)
+    if (problem.kind === "unplaced" && byId("queue-section")?.hidden === false) {
+      showUnplaced(origin)
+    } else {
+      byId("stage")?.focus({ preventScroll: true })
+    }
   }
 
   function renderProblems() {
@@ -310,13 +357,22 @@ export function setupWorkbench({
     const counts = { error: 0, warning: 0, info: 0 }
     const rows = []
     for (const issue of problems.pageIssues) {
-      counts.warning++
-      rows.push(problemRow("warning", issue.text, () => revealProblem(issue)))
+      const severity = ["error", "warning", "info"].includes(issue.severity) ? issue.severity : "warning"
+      counts[severity]++
+      const action = issue.reloadable && issue.family && reloadFont
+        ? {
+            label: t("fonts.action.reload"),
+            ariaLabel: t("fonts.action.reloadFor", { family: issue.family }),
+            fontFamily: issue.family,
+            onClick: () => reloadFont(issue.family),
+          }
+        : null
+      rows.push(problemRow(severity, issue.text, (origin) => openProblem(issue, origin), action))
     }
     for (const finding of problems.findings) {
       const severity = ["error", "warning", "info"].includes(finding.severity) ? finding.severity : "info"
       counts[severity]++
-      rows.push(problemRow(severity, t("ide.problems.finding", { page: finding.pageIndex, message: finding.message }), () => revealProblem({ finding })))
+      rows.push(problemRow(severity, t("ide.problems.finding", { page: finding.pageIndex, message: finding.message }), (origin) => openProblem({ finding }, origin)))
     }
     list.replaceChildren(...rows)
     summary.textContent = rows.length
@@ -946,16 +1002,33 @@ export function setupWorkbench({
   bindMenus()
   doc.addEventListener("click", onCommandClick)
   doc.addEventListener("keydown", onKeydown)
-  // Escape leaves zen first and is consumed, so the same press does not also close the (hidden)
-  // agent panel or clear a page selection; capture runs before those bubbling listeners.
+  // Escape closes the focused transient view before the Agent or canvas can consume it.
   doc.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || !zen || openMenu || isEditable(event.target)) return
+    if (event.key !== "Escape" || event.defaultPrevented || openMenu || isEditable(event.target)) return
     if (doc.querySelector("dialog[open]")) return
+    const inQueue = byId("queue-section")?.contains(event.target)
+    const narrowSidebar = viewportWidth() <= 1020 && sidebar?.contains(event.target)
+    if (!zen && !inQueue && !narrowSidebar) return
     event.preventDefault()
     event.stopPropagation()
-    setZen(false)
+    if (zen) {
+      setZen(false)
+    } else {
+      const previous = inQueue ? unplacedReturn : null
+      unplacedReturn = null
+      if (previous) {
+        persist({ sidebarView: previous.view, sidebarCollapsed: previous.collapsed })
+        applyLayout()
+      } else {
+        setSidebarCollapsed(true)
+      }
+      const origin = previous?.origin
+      const trigger = origin?.isConnected && !origin.hidden ? origin : byId("toggle-sidebar")
+      trigger?.focus({ preventScroll: true })
+    }
   }, true)
 
+  byId("open-unplaced")?.addEventListener("click", (event) => showUnplaced(event.currentTarget))
   for (const item of doc.querySelectorAll("[data-activity]")) {
     item.addEventListener("click", () => showView(item.dataset.activity))
   }
@@ -1064,11 +1137,15 @@ export function setupWorkbench({
       renderTabs()
       syncProxies()
     },
+    refreshUnplaced,
+    refreshProblems: runProblems,
     refreshLocale() {
       syncThemeControls()
+      refreshUnplaced()
       tabsSignature = ""
       renderTabs()
-      renderProblems()
+      if (problems) runProblems()
+      else renderProblems()
       refreshStatusBar()
     },
     renderTabs,

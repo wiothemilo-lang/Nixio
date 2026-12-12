@@ -1,6 +1,14 @@
 import { copyEditor } from "../history.js"
 import { layersNativeFriendly } from "../layers.js"
 import { exportPage, nativePageLayers, textOverflows } from "../canvas.js"
+import {
+  auditPagesFonts,
+  FONT_STATES,
+  fontStateRevision,
+  fontsStartupPending,
+  waitForStartupFonts,
+} from "../fonts.js"
+import { createTranslator, DEFAULT_LOCALE } from "../i18n.js"
 import { filenameStem, saveFile } from "../io.js"
 import { translationSignature } from "../translation.js"
 import { exportDialogueScript } from "../tools.js"
@@ -32,11 +40,13 @@ import {
 import { renderExportSlices } from "../webtoon.js"
 import { desktop, nativeCapabilities, saveDesktopProfileZip } from "../native.js"
 
+const defaultTranslate = createTranslator(DEFAULT_LOCALE).t
+
 export function setupExports({
   state,
   byId,
   status,
-  t = key => key,
+  t = defaultTranslate,
   renderPages,
   selectedPage,
   selectPage,
@@ -54,6 +64,8 @@ export function setupExports({
   revision = () => 0,
   qaReview,
   notify,
+  reloadFont = null,
+  onFixFonts = null,
 }) {
   const exportButtons = [...document.querySelectorAll("[data-export]")]
   function extensionFor(format) {
@@ -160,21 +172,78 @@ export function setupExports({
 
   const preflightDialog = byId("preflight-dialog")
   let pendingExport
-  // Everything an export needs that is not a linter finding: unplaced lines, translation jobs and
-  // overflowing boxes. They carry no review state because the fix is an edit, not a decision.
-  function collectPageIssues(pages) {
+  let boardFormat = null
+  let boardFontAudit = null
+  let boardHasFontAlert = false
+  let boardPsdFontNote = ""
+
+  function formatPsdFontNote(fontAudit) {
+    if (!fontAudit?.hasTextBoxes) return ""
+    const families = fontAudit.entries.map((entry) => entry.family)
+    if (!families.length) return ""
+    return t("export.psdFontNote", { fonts: families.join(", ") })
+  }
+
+  function collectFontIssues(fontAudit) {
     const issues = []
+    for (const entry of fontAudit.fallback) {
+      const failed = entry.status.state === FONT_STATES.FAILED
+      issues.push({
+        kind: failed ? "font-failed" : "font-missing",
+        severity: "warning",
+        family: entry.family,
+        fontState: entry.status.state,
+        page: entry.firstPage,
+        box: entry.firstBox,
+        pageCount: entry.pageCount,
+        boxCount: entry.boxCount,
+        reloadable: true,
+        text: t(failed ? "fonts.issue.failed" : "fonts.issue.missing", {
+          family: entry.family,
+          pages: entry.pageCount,
+          boxes: entry.boxCount,
+        }),
+      })
+    }
+    for (const entry of fontAudit.loading) {
+      issues.push({
+        kind: "font-loading",
+        severity: "info",
+        family: entry.family,
+        fontState: FONT_STATES.LOADING,
+        page: entry.firstPage,
+        box: entry.firstBox,
+        pageCount: entry.pageCount,
+        boxCount: entry.boxCount,
+        reloadable: false,
+        text: t("fonts.issue.loading", {
+          family: entry.family,
+          pages: entry.pageCount,
+          boxes: entry.boxCount,
+        }),
+      })
+    }
+    return issues
+  }
+
+  // Everything an export needs that is not a linter finding: missing/loading fonts, unplaced
+  // lines, translation jobs and overflowing boxes. They carry no review state because the fix is
+  // reloading a font or editing the page, not a QA triage decision.
+  function collectPageIssues(pages, { fontAudit = null, onlyVisibleText = false } = {}) {
+    const audit = fontAudit ?? auditPagesFonts(pages, { onlyVisibleText })
+    const issues = collectFontIssues(audit)
     const settings = readTranslationSettings()
     const signature = translationSignature(settings)
     const context = document.createElement("canvas").getContext("2d")
     if (state.queue.length)
-      issues.push({ text: `${state.queue.length} câu chưa đặt trong chương.` })
+      issues.push({ kind: "unplaced", text: t("ide.problems.chapterUnplaced", { count: state.queue.length }) })
     for (const page of pages) {
       const prefix = page.name + " · "
       if (page.unplaced.length)
         issues.push({
           page,
-          text: prefix + `${page.unplaced.length} câu chưa đặt.`,
+          kind: "unplaced",
+          text: prefix + t("ide.script.unplacedCount", { count: page.unplaced.length }),
         })
       if (page.translationJob?.state === "error")
         issues.push({
@@ -210,14 +279,19 @@ export function setupExports({
   // still said the chapter was ready.
   function lintPages(pages) {
     const settings = readTranslationSettings()
+    const chapterPages = Array.isArray(state.pages) ? state.pages : pages
     return mergeQaRuns([
       lintChapter(pages, {
+        chapterPages,
         glossaryText: settings.glossary ?? "",
         sourceLanguage: settings.source ?? "Japanese",
         targetLanguage: settings.target ?? "Vietnamese",
         maxIssues: 200,
       }),
-      lintStyleGuide(pages, settings.styleGuide, { maxIssues: 200 }),
+      lintStyleGuide(pages, settings.styleGuide, {
+        chapterPages,
+        maxIssues: 200,
+      }),
     ])
   }
 
@@ -229,14 +303,42 @@ export function setupExports({
   let board = buildQaBoard(boardLint)
   let boardPages = []
   let pageIssues = []
+  let exportRequestToken = 0
+  let boardSession = null
 
-  function prepareBoard(pages) {
+  function isSessionValid(session, { checkToken = true } = {}) {
+    if (!session) return false
+    if (checkToken && session.token !== exportRequestToken) return false
+    if (session.projectId !== state.projectId) return false
+    if (!Array.isArray(state.pages)) return false
+    if (!session.pages.length) return state.pages.length === 0
+    return session.pages.every((page) => state.pages.includes(page))
+  }
+
+  function findingPage(finding) {
+    const page = state.pages?.[(finding?.pageIndex ?? 0) - 1] ?? null
+    return page && boardPages.includes(page) ? page : null
+  }
+
+  function prepareBoard(pages, { format = null } = {}) {
     commitLiveForm?.()
     const lint = lintPages(pages)
     // Re-running the linter is the only thing that expires a decision, and a capped run proves
     // nothing about the rows it did not list, so `reconcileQaReview` keeps them.
     qaReview?.reconcile?.(lint)
-    return { lint, issues: collectPageIssues(pages), board: buildQaBoard(lint, qaReview?.review?.()) }
+    const onlyVisibleText = format !== null
+    const fontAudit = auditPagesFonts(pages, { onlyVisibleText })
+    const hasFontAlert = fontAudit.fallback.length > 0 || fontAudit.loading.length > 0
+    const psdFontNote = format === "psd" ? formatPsdFontNote(fontAudit) : ""
+    return {
+      lint,
+      issues: collectPageIssues(pages, { fontAudit, onlyVisibleText }),
+      board: buildQaBoard(lint, qaReview?.review?.()),
+      fontAudit,
+      hasFontAlert,
+      psdFontNote,
+      format,
+    }
   }
 
   // The Problems panel reads the same checks as the preflight board but never reconciles review
@@ -265,6 +367,13 @@ export function setupExports({
   }
 
   function preflightText() {
+    if (boardHasFontAlert) {
+      const fontCount = (boardFontAudit?.fallback?.length ?? 0) + (boardFontAudit?.loading?.length ?? 0)
+      const otherCount = Math.max(0, pageIssues.length - fontCount)
+      return otherCount
+        ? t("preflight.fontWarningAndIssues", { fonts: fontCount, others: otherCount })
+        : t("preflight.fontWarningSummary", { count: fontCount })
+    }
     if (pageIssues.length) return `Có ${pageIssues.length} mục cần kiểm tra ngoài QA.`
     if (board.counts.total) return "Không có lỗi trang, câu chưa đặt hay chữ tràn khung."
     return "Các trang đã sẵn sàng để xuất."
@@ -274,9 +383,24 @@ export function setupExports({
     board = buildQaBoard(boardLint, qaReview?.review?.())
     renderFilters()
     renderRows()
+    const fontNote = byId("preflight-font-note")
+    if (fontNote) {
+      fontNote.hidden = !boardPsdFontNote
+      fontNote.textContent = boardPsdFontNote
+    }
+    const closeButton = byId("close-preflight")
+    if (closeButton) {
+      closeButton.textContent = pendingExport && boardHasFontAlert
+        ? t("preflight.fixFonts")
+        : t("dialog.close")
+    }
     const continueButton = byId("continue-export")
     continueButton.hidden = !pendingExport
-    continueButton.textContent = board.counts.blocking ? "Duyệt cảnh báo & xuất" : "Vẫn xuất"
+    continueButton.textContent = board.counts.blocking
+      ? "Duyệt cảnh báo & xuất"
+      : boardHasFontAlert
+        ? t("preflight.continueExport")
+        : t("preflight.continue")
   }
 
   function renderFilters() {
@@ -331,15 +455,28 @@ export function setupExports({
         status(issue.text)
       }),
     )
+    if (issue.reloadable && issue.family && reloadFont) {
+      li.className = "preflight-font-issue"
+      const reload = document.createElement("button")
+      reload.type = "button"
+      reload.className = "button problem-action"
+      reload.dataset.fontReload = issue.family
+      reload.textContent = t("fonts.action.reload")
+      reload.setAttribute("aria-label", t("fonts.action.reloadFor", { family: issue.family }))
+      reload.onclick = () => reloadFont(issue.family)
+      li.append(reload)
+    }
     return li
   }
 
   function revealFinding(finding) {
+    const valid = isSessionValid(boardSession)
+    const page = valid ? findingPage(finding) : null
+    const box = page ? qaFindingBox(state.pages, finding) : null
     preflightDialog.close()
+    if (!valid) return
     location.hash = "editor"
-    const page = boardPages[finding.pageIndex - 1]
     if (page) selectPage(page)
-    const box = qaFindingBox(boardPages, finding)
     if (box) selectBox(box)
     status(finding.message)
   }
@@ -378,6 +515,7 @@ export function setupExports({
     error.className = "qa-error"
     error.setAttribute("role", "alert")
     const save = () => {
+      if (!isSessionValid(boardSession)) return
       const result = qaReview?.set?.(finding.id, {
         state: stateSelect.value,
         note: noteInput.value,
@@ -416,7 +554,9 @@ export function setupExports({
 
   function applySuggestion(finding) {
     if (projectBusy()) return status("Hãy chờ tác vụ hiện tại hoàn tất.", true)
-    const box = qaFindingBox(boardPages, finding)
+    if (!isSessionValid(boardSession)) return
+    const page = findingPage(finding)
+    const box = page ? qaFindingBox(state.pages, finding) : null
     if (!box || typeof finding.suggestion !== "string" || finding.suggestion === box.text) return
     commitLiveForm?.()
     checkpoint(undefined, { label: "Áp gợi ý QA", kind: "qa" })
@@ -432,31 +572,92 @@ export function setupExports({
     status("Đã sửa khung và đánh dấu mục QA là đã xử lý.")
   }
 
-  function showBoard(pages, prepared, action) {
-    boardPages = pages
+  function showBoard(session, prepared, action) {
+    boardSession = session
+    boardPages = session.pages
     pageIssues = prepared.issues
     boardLint = prepared.lint
+    boardFormat = prepared.format ?? null
+    boardFontAudit = prepared.fontAudit ?? null
+    boardHasFontAlert = Boolean(prepared.hasFontAlert)
+    boardPsdFontNote = prepared.psdFontNote ?? ""
     pendingExport = action ?? null
     paintBoard()
     preflightDialog.showModal()
   }
 
-  function requestExport(pages, action) {
+  function refreshOpenPreflight() {
+    if (!preflightDialog?.open) return
+    if (!boardSession || !isSessionValid(boardSession)) {
+      preflightDialog.close()
+      return
+    }
+    const prepared = prepareBoard(boardPages, { format: boardFormat })
+    pageIssues = prepared.issues
+    boardLint = prepared.lint
+    boardFontAudit = prepared.fontAudit
+    boardHasFontAlert = prepared.hasFontAlert
+    boardPsdFontNote = prepared.psdFontNote
+    paintBoard()
+  }
+
+  function requestExport(pages, action, options = {}) {
     if (projectBusy()) return
-    const prepared = prepareBoard(pages)
-    if (prepared.issues.length || prepared.board.blocking.length) showBoard(pages, prepared, action)
-    else action()
+    const requestedPages = Array.isArray(pages) ? [...pages] : []
+    if (!requestedPages.length) return
+    const session = {
+      token: ++exportRequestToken,
+      projectId: state.projectId,
+      pages: requestedPages,
+    }
+    const check = () => {
+      if (projectBusy() || !isSessionValid(session)) return
+      const prepared = prepareBoard(session.pages, options)
+      const blocked = options.fontsOnly
+        ? prepared.hasFontAlert
+        : Boolean(prepared.issues.length || prepared.board.blocking.length)
+      if (blocked) showBoard(session, prepared, action)
+      else if (isSessionValid(session)) action()
+    }
+    // Wait for local font restore and bundled font load before deciding whether a font is missing.
+    if (fontsStartupPending()) return waitForStartupFonts().then(check)
+    check()
   }
   byId("check-export").onclick = () => {
-    showBoard(state.pages, prepareBoard(state.pages), null)
+    const session = {
+      token: ++exportRequestToken,
+      projectId: state.projectId,
+      pages: [...state.pages],
+    }
+    const open = () => {
+      if (projectBusy() || !isSessionValid(session)) return
+      showBoard(session, prepareBoard(session.pages), null)
+    }
+    if (fontsStartupPending()) return waitForStartupFonts().then(open)
+    open()
   }
-  byId("close-preflight").onclick = () => preflightDialog.close()
+  byId("close-preflight").onclick = () => {
+    const fixFonts = Boolean(pendingExport && boardHasFontAlert)
+    preflightDialog.close()
+    if (fixFonts) onFixFonts?.()
+  }
   byId("continue-export").onclick = () => {
+    const session = boardSession
     const action = pendingExport
-    // An export that goes ahead with open warnings records the decision on those rows, so the
-    // override is a note on the board and not a dismissed dialog.
+    if (!session || !isSessionValid(session)) {
+      preflightDialog.close()
+      return
+    }
+    // An export that goes ahead with open warnings records the decision only for warnings inside
+    // this review run's audited pages and active project, never for another project or outside pages.
+    const scopedPageIndices = new Set(
+      session.pages
+        .map((page) => state.pages.indexOf(page) + 1)
+        .filter((index) => index >= 1),
+    )
     let recorded = false
     for (const finding of qaBlockingFindings(board.findings)) {
+      if (scopedPageIndices.size && !scopedPageIndices.has(finding.pageIndex)) continue
       const result = qaReview?.set?.(finding.id, { state: "accepted", note: qaExportOverrideNote, boxStamp: finding.boxStamp })
       if (result && !result.error) recorded = true
     }
@@ -468,6 +669,7 @@ export function setupExports({
   }
   preflightDialog.addEventListener("close", () => {
     pendingExport = null
+    boardSession = null
   })
 
   for (const button of exportButtons) {
@@ -475,43 +677,67 @@ export function setupExports({
       const page = selectedPage()
       const format = button.dataset.export
       if (!page) return
-      requestExport([page], () =>
-        performExport(async () => {
-          status("Đang xuất trang…")
-          const snapshot = copyEditor({ pages: [page] }).pages[0]
-          saveFile(
-            await exportPage(snapshot, format),
-            filenameStem(page.name) + "." + extensionFor(format),
-          )
-        }),
+      return requestExport(
+        [page],
+        () =>
+          performExport(
+            async () => {
+              status("Đang xuất trang…")
+              const snapshot = copyEditor({ pages: [page] }).pages[0]
+              saveFile(
+                await exportPage(snapshot, format),
+                filenameStem(page.name) + "." + extensionFor(format),
+              )
+            },
+            () => {
+              if (format !== "psd") return null
+              return formatPsdFontNote(auditPagesFonts([page], { onlyVisibleText: true })) || null
+            },
+          ),
+        { format },
       )
     }
   }
 
   const zipDialog = byId("zip-dialog")
+  const zipFormatSelect = byId("zip-format")
+  function syncZipPsdHint() {
+    const hint = byId("zip-psd-font-note")
+    if (hint) hint.hidden = zipFormatSelect?.value !== "psd"
+  }
+  zipFormatSelect?.addEventListener("change", syncZipPsdHint)
+  syncZipPsdHint()
   // The dialog snapshots its page list when it opens: the bulk bar's subset stays fixed even if
   // the selection changes while the user picks a format, and "Xuất tất cả" keeps meaning the whole
   // chapter at close time.
   let zipPages = null
+  let zipProjectId = undefined
   function openZipExport(pages = null) {
     zipPages = pages ? [...pages] : null
+    zipProjectId = state.projectId
     byId("zip-name").value = ""
     byId("zip-dialog-title").textContent = pages?.length
       ? `Xuất ${pages.length} trang đã chọn`
       : "Xuất toàn bộ trang"
     zipDialog.returnValue = ""
     syncProfileSummary()
+    syncZipPsdHint()
     zipDialog.showModal()
   }
   byId("export-all").onclick = () => openZipExport()
   zipDialog.addEventListener("close", () => {
     if (zipDialog.returnValue !== "export") {
       zipPages = null
+      zipProjectId = undefined
       return
     }
     const format = byId("zip-format").value
+    const requestedProjectId = zipProjectId
     const pages = zipPages ?? state.pages
     zipPages = null
+    zipProjectId = undefined
+    if (requestedProjectId !== state.projectId) return
+    if (!pages.length || !pages.every((page) => state.pages.includes(page))) return
     const customName = byId("zip-name").value.trim()
     const zipName = `${customName ? filenameStem(customName) : "nixio"}-${format}.zip`
     let profile
@@ -577,14 +803,18 @@ export function setupExports({
             zipName,
           )
         },
-        () =>
-          format === "profile"
+        () => {
+          const base = format === "profile"
             ? `Đã xuất ${sliceCount} mảnh theo hồ sơ ${profile.name}.`
-            : `Đã xuất gói ZIP ${format.toUpperCase()} gồm ${pages.length} trang.`,
+            : `Đã xuất gói ZIP ${format.toUpperCase()} gồm ${pages.length} trang.`
+          if (format !== "psd") return base
+          const note = formatPsdFontNote(auditPagesFonts(pages, { onlyVisibleText: true }))
+          return note ? `${base} ${note}` : base
+        },
       )
-    // The profile decides whether the preflight report runs before the archive is built.
-    if (profile.preflight) requestExport(pages, run)
-    else run()
+    // The profile decides whether full preflight runs; font fallback checks still guard every
+    // selected-page archive export.
+    requestExport(pages, run, { format, fontsOnly: !profile.preflight })
   })
 
   const exportScriptBtn = byId("export-script")
@@ -615,7 +845,7 @@ export function setupExports({
   function openIssueCounts() {
     const settings = readTranslationSettings()
     const key = JSON.stringify([
-      revision?.(), qaReview?.revision, settings.glossary, settings.source, settings.target, settings.styleGuide,
+      revision?.(), qaReview?.revision, fontStateRevision(), settings.glossary, settings.source, settings.target, settings.styleGuide,
     ])
     if (key !== openIssueCache.key) {
       const counts = new WeakMap()
@@ -624,9 +854,35 @@ export function setupExports({
         const page = state.pages[finding.pageIndex - 1]
         if (page) counts.set(page, (counts.get(page) ?? 0) + 1)
       }
+      for (const entry of auditPagesFonts(state.pages).fallback) {
+        for (const affected of entry.pages) {
+          counts.set(affected.page, (counts.get(affected.page) ?? 0) + 1)
+        }
+      }
       openIssueCache = { key, counts }
     }
     return openIssueCache.counts
+  }
+
+  function cancelPending() {
+    exportRequestToken++
+    pendingExport = null
+    boardSession = null
+    boardPages = []
+    boardLint = { total: 0, byType: {}, issues: [] }
+    board = buildQaBoard(boardLint)
+    pageIssues = []
+    boardFormat = null
+    boardFontAudit = null
+    boardHasFontAlert = false
+    boardPsdFontNote = ""
+    zipPages = null
+    zipProjectId = undefined
+    if (preflightDialog?.open) preflightDialog.close()
+    if (zipDialog?.open) {
+      zipDialog.returnValue = ""
+      zipDialog.close()
+    }
   }
 
   return {
@@ -634,6 +890,8 @@ export function setupExports({
     syncProfileSummary,
     collectProblems,
     revealProblem,
+    refreshOpenPreflight,
+    cancelPending,
     openIssues: (page) => (page ? openIssueCounts().get(page) ?? 0 : 0),
   }
 }

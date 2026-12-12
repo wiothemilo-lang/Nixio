@@ -222,6 +222,32 @@ function conflictingTerm(term, text, termsById, renderingsById) {
   return null
 }
 
+// Resolves each audited page to its real 1-based position in the chapter. When a caller lints a
+// single page or a disjoint subset (such as pages 2 and 5 for a partial ZIP export), supplying
+// `chapterPages` or `pageIndices` keeps finding coordinates and IDs identical to a full-chapter run.
+export function resolveLintPages(pages = [], { chapterPages = null, pageIndices = null } = {}) {
+  const chapterIndex = Array.isArray(chapterPages)
+    ? new Map(chapterPages.map((page, index) => [page, index + 1]))
+    : null
+  const entries = []
+  for (let p = 0; p < pages.length; p++) {
+    const page = pages[p]
+    const explicit = Array.isArray(pageIndices) ? pageIndices[p] : null
+    const mapped = chapterIndex?.get(page) ?? null
+    const pageIndex = Number.isInteger(explicit) && explicit >= 1
+      ? explicit
+      : Number.isInteger(mapped) && mapped >= 1
+        ? mapped
+        : p + 1
+    entries.push({ page, pageIndex })
+  }
+  const resolvedIndices = [...new Set(entries.map(({ pageIndex }) => pageIndex))]
+  const partial = Array.isArray(chapterPages)
+    ? resolvedIndices.length < chapterPages.length
+    : Array.isArray(pageIndices)
+  return { entries, pageIndices: resolvedIndices, partial }
+}
+
 // A finding keeps one identity across linter runs: the page and box it sits in, the check that
 // fired and the thing that check objected to. The project format stores no box ids (they are
 // regenerated when a file opens), so the anchor is positional, and the snippet is deliberately
@@ -242,8 +268,19 @@ export function autoFixPunctuation(text) {
 
 export function lintChapter(
   pages = [],
-  { glossaryText = "", sourceLanguage = "Japanese", targetLanguage = "Vietnamese", maxIssues = 80 } = {},
+  {
+    glossaryText = "",
+    sourceLanguage = "Japanese",
+    targetLanguage = "Vietnamese",
+    maxIssues = 80,
+    chapterPages = null,
+    pageIndices = null,
+  } = {},
 ) {
+  const { entries: pageEntries, pageIndices: scopedIndices, partial } = resolveLintPages(pages, {
+    chapterPages,
+    pageIndices,
+  })
   const graph = parseTerminologyGraph(glossaryText)
   const terms = graph.terms
   const termsById = new Map(terms.map((term) => [term.id, term]))
@@ -266,9 +303,7 @@ export function lintChapter(
     if (issues.length < maxIssues) issues.push({ ...issue, boxStamp, id: findingId(issue) })
   }
 
-  for (let p = 0; p < pages.length; p++) {
-    const page = pages[p]
-    const pageIndex = p + 1
+  for (const { page, pageIndex } of pageEntries) {
     for (const [boxIndex, box] of (page.boxes ?? []).entries()) {
       const raw = String(box.text ?? "")
       const trimmed = raw.trim()
@@ -424,5 +459,5 @@ export function lintChapter(
   }
 
   const total = Object.values(byType).reduce((sum, n) => sum + n, 0)
-  return { total, byType, issues }
+  return { total, byType, issues, ...(partial && { scopedPages: scopedIndices }) }
 }

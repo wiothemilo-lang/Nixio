@@ -50,6 +50,7 @@ function strokeToken(stroke) {
 // action — with the snapshot taken before the change — so the timeline can step back through a
 // rename, a reorder or one deleted stroke.
 export function setupLayers({
+  onLayerTarget = () => {},
   state, byId, status, checkpoint, editorSnapshot, render, selectedPage, projectBusy, commitLiveForm, restoreOriginal,
   t = (key) => key,
 }) {
@@ -80,6 +81,7 @@ export function setupLayers({
   function selectLayer(page, id) {
     if (state.layerId === id) return
     state.layerId = id
+    onLayerTarget()
     const layer = pageLayers(page).find((item) => item.id === id)
     for (const row of layerList.children) {
       if (row.dataset.layer === id) row.setAttribute("aria-current", "true")

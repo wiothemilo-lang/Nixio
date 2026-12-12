@@ -3,7 +3,7 @@ import { setupComicPage } from "./controllers/comic-page.js"
 import { setupScanGeometry } from "./controllers/scan-geometry.js"
 import { setupPageTone } from "./controllers/page-tone.js"
 import { normalizeEffort } from "./reasoning-effort.js"
-import { autoFitBox, clamp, drawPage, makeBox, scanSourceImage, textOverflows } from "./canvas.js"
+import { autoFitBox, clamp, drawPage, makeBox, resetMeasureContext, scanSourceImage, textOverflows } from "./canvas.js"
 import { filenameStem, groupDialogue, isImageFile, readDialogueFile, saveFile } from "./io.js"
 import { readPsdPageAsync } from "./image-processing.js"
 import { isPsdFile, psdHeader } from "./psd-import.js"
@@ -55,7 +55,16 @@ import { checkUndoToken, copyEditor, EditHistory, HISTORY_HEAD, HISTORY_START } 
 import { cleanupRectangle, paintCleanupMask } from "./cleanup.js"
 import { translationLabel, translationSignature } from "./translation.js"
 import { resumePending } from "./incremental-translation.js"
-import { allFonts, ensureBundledFonts, loadCustomFont, registerFontName, restoreCustomFonts } from "./fonts.js"
+import {
+  allFonts,
+  auditPagesFonts,
+  ensureBundledFonts,
+  loadCustomFont,
+  onFontStateChange,
+  registerFontName,
+  restoreCustomFonts,
+  waitForStartupFonts,
+} from "./fonts.js"
 import { alignBoxes, distributeBoxes, duplicateBox, reorderBox } from "./tools.js"
 import { cleanRawPageImage, cleanRawPixels, cleanupStrengthPercent, despeckleRadius } from "./raw-cleanup.js"
 import { createNotificationCenter } from "./notifications.js"
@@ -157,6 +166,7 @@ function pageThumbnailSrc(page) {
 // The export summary describes the selected profile; a project switch can change that selection
 // without a change event, so onProjectSwitch runs the summary refresh once the export UI exists.
 let syncExportProfileSummary = () => {}
+let cancelPendingExports = () => {}
 
 // #79: the interface locale is applied before any text is rendered. `t` is the only way a message
 // reaches the screen, and a switch re-renders the status line and the theme label in place.
@@ -587,12 +597,38 @@ function renderFontOptions() {
   if ([...select.options].some((option) => option.value === current)) select.value = current
 }
 
+let pendingReloadFamily = null
+
+function countOverflowingBoxesForFont(family) {
+  let count = 0
+  for (const page of state.pages) {
+    for (const box of page.boxes) {
+      if (family && box.font !== family) continue
+      try {
+        if (textOverflows(page, box)) count++
+      } catch {
+        // Ignore canvas measurement errors.
+      }
+    }
+  }
+  return count
+}
+
+function reloadFontForFamily(family) {
+  const input = byId("font-reload-file")
+  if (!input || !family || projectBusy()) return
+  pendingReloadFamily = family
+  input.dataset.targetFamily = family
+  input.click()
+}
+
 byId("font-file").onchange = async (event) => {
   const file = event.target.files[0]
   event.target.value = ""
   if (!file || projectBusy()) return
   try {
     const family = await loadCustomFont(file)
+    resetMeasureContext()
     renderFontOptions()
     const box = selectedBox()
     if (box) {
@@ -600,12 +636,56 @@ byId("font-file").onchange = async (event) => {
       checkpoint(undefined, { label: "Đổi phông chữ khung", kind: "form" })
       box.font = family
       byId("box-font").value = family
-      renderCanvas()
-      renderInspector()
     }
+    render()
+    workbench?.refreshProblems?.()
+    exportUi?.refreshOpenPreflight?.()
     status(msg("status.font.loaded", { family: family }))
   } catch (error) {
-    status(error.message, true)
+    workbench?.refreshProblems?.()
+    exportUi?.refreshOpenPreflight?.()
+    status(
+      error?.code === "FONT_LOAD_FAILED" && error.family
+        ? msg("status.font.loadFailed", { family: error.family })
+        : error.message,
+      true,
+    )
+  }
+}
+
+const fontReloadFile = byId("font-reload-file")
+if (fontReloadFile) {
+  fontReloadFile.onchange = async (event) => {
+    const file = event.target.files?.[0]
+    const family = pendingReloadFamily || fontReloadFile.dataset.targetFamily || ""
+    event.target.value = ""
+    pendingReloadFamily = null
+    delete fontReloadFile.dataset.targetFamily
+    if (!file || !family || projectBusy()) return
+    try {
+      const loadedFamily = await loadCustomFont(file, { family })
+      resetMeasureContext()
+      renderFontOptions()
+      render()
+      workbench?.refreshProblems?.()
+      exportUi?.refreshOpenPreflight?.()
+      const overflowCount = countOverflowingBoxesForFont(loadedFamily)
+      if (overflowCount > 0) {
+        status(msg("status.font.reloadedOverflow", { family: loadedFamily, count: overflowCount }), true)
+        notifyOverflowIfAny(selectedPage(), loadedFamily)
+      } else {
+        status(msg("status.font.reloaded", { family: loadedFamily }))
+      }
+    } catch (error) {
+      workbench?.refreshProblems?.()
+      exportUi?.refreshOpenPreflight?.()
+      status(
+        error?.code === "FONT_LOAD_FAILED"
+          ? msg("status.font.loadFailed", { family })
+          : error.message,
+        true,
+      )
+    }
   }
 }
 
@@ -1892,10 +1972,17 @@ function syncGeometryFields() {
   byId("box-rotation").value = box.rotation
 }
 
+let inspectedFrame = null
+
 function renderInspector() {
   const restoreFocus = holdFocus(byId("boxes"), byId("queue"), byId("layers-panel"))
   const page = selectedPage()
   const box = selectedBox()
+  const frame = box ? page.id + ":" + box.id : null
+  if (frame !== inspectedFrame) {
+    inspectedFrame = frame
+    byId("properties-body").scrollTop = 0
+  }
   const boxes = page?.boxes ?? []
   const multiCount = state.selectedBoxIds.size
   renderPresets()
@@ -1992,10 +2079,10 @@ function renderInspector() {
     return li
   }))
   const queue = [
-    ...state.queue.map((text, index) => ({ text, remove: () => state.queue.splice(index, 1) })),
     ...(page?.unplaced ?? []).map((line, index) => ({
       ...line, remove: () => page.unplaced.splice(index, 1),
     })),
+    ...state.queue.map((text, index) => ({ text, remove: () => state.queue.splice(index, 1) })),
   ]
   // Identical lines share their text, so the occurrence number keeps each row's key stable while
   // other rows come and go.
@@ -2006,6 +2093,7 @@ function renderInspector() {
     return `queue:${seen}:${text}`
   }
   byId("queue-section").hidden = !queue.length
+  workbench?.refreshUnplaced()
   byId("queue").replaceChildren(...queue.map((line) => {
     const li = document.createElement("li")
     const button = listButton(line.text, () => {
@@ -2014,6 +2102,8 @@ function renderInspector() {
       checkpoint(undefined, { label: "Đặt lời thoại từ hàng chờ", kind: "box" })
       line.remove()
       addBox({ x: .32, y: .4, w: .36, h: .16 }, line.text, false)
+      renderPages()
+      stage.focus({ preventScroll: true })
     })
     button.dataset.focusKey = queueKey(line.text)
     button.disabled = !page || projectBusy()
@@ -2021,6 +2111,7 @@ function renderInspector() {
     return li
   }))
   syncLayers()
+  chat?.refreshContext?.()
   restoreFocus()
 }
 
@@ -2480,6 +2571,7 @@ byId("box-warp").addEventListener("change", () => {
 })
 form.addEventListener("input", liveUpdateForm)
 form.addEventListener("change", liveUpdateForm)
+byId("box-cleanup").addEventListener("input", liveUpdateForm)
 byId("box-text").addEventListener("input", () => {
   if (!boxTextError(byId("box-text").value)) setBoxTextError("")
 })
@@ -2790,6 +2882,17 @@ const translation = setupTranslation({
   },
 })
 syncTranslationMemory = () => translation.syncMemory()
+async function inspectOpenedProjectFonts(projectId) {
+  await waitForStartupFonts()
+  if (state.projectId !== projectId) return
+  resetMeasureContext()
+  renderFontOptions()
+  if (selectedPage()) render()
+  const audit = auditPagesFonts(state.pages)
+  workbench?.refreshProblems?.()
+  if (audit.fallback.length) workbench?.revealBottom("problems")
+}
+
 const projects = setupProjects({
   ...shared, projectSettings, defaultProjectSettings, history, openImage,
   selectPage, selectedIndex, updateFitLabel, releaseUnusedImages,
@@ -2800,10 +2903,16 @@ const projects = setupProjects({
   renderFontOptions,
   translationMemory,
   qaReview,
-  onProjectSwitch: () => {
+  onProjectSwitch: ({ reason } = {}) => {
+    cancelPendingExports()
     chat?.syncProjectSession()
     translation.refreshGlossaryStatus()
     syncExportProfileSummary()
+    if (reason === "open") {
+      inspectOpenedProjectFonts(state.projectId)
+    } else {
+      workbench?.refreshProblems?.()
+    }
   },
 })
 const updates = setupUpdates({ byId, i18n, notifications, projects, status })
@@ -2837,6 +2946,7 @@ setupTasks(byId, { onActivity: (active) => workbench?.onTasks(active) })
 const ocr = setupOcr(shared)
 const layers = setupLayers({
   ...shared, editorSnapshot,
+  onLayerTarget: () => chat?.refreshContext?.(),
   commitLiveForm: commitLiveFormCheckpoint,
   restoreOriginal: restoreOriginalScan,
 })
@@ -2849,8 +2959,14 @@ const exportUi = setupExports({
   commitLiveForm: commitLiveFormCheckpoint,
   changed: () => projects.changed(),
   revision: () => projects.revision,
+  reloadFont: reloadFontForFamily,
+  onFixFonts: () => {
+    workbench?.revealBottom("problems")
+    workbench?.refreshProblems?.()
+  },
 })
 syncExportProfileSummary = exportUi.syncProfileSummary
+cancelPendingExports = exportUi.cancelPending
 modelBar = setupModelBar({ byId, t, onSettingsChange: refreshModelUi })
 const agentPreview = setupAgentPreview({ byId, t, drawPage, projectBusy, currentProjectId: () => state.projectId })
 chat = setupChat({
@@ -2930,6 +3046,7 @@ workbench = setupWorkbench({
   setHistoryOpen: (open) => toggleHistoryPanel(open, { focus: false }),
   collectProblems: exportUi.collectProblems,
   revealProblem: exportUi.revealProblem,
+  reloadFont: reloadFontForFamily,
   openIssues: exportUi.openIssues,
   openAgent: () => chat?.open(),
   importFiles: (files) => importPages(files),
@@ -2956,8 +3073,17 @@ document.querySelectorAll("#box-align-segmented [data-box-align]").forEach((btn)
   }
 })
 
+onFontStateChange(() => {
+  resetMeasureContext()
+  if (!state.pages.length) return
+  workbench?.refresh?.()
+  workbench?.refreshProblems?.()
+  exportUi?.refreshOpenPreflight?.()
+})
+
 restoreCustomFonts().then((restored) => {
   if (!restored.length) return
+  resetMeasureContext()
   renderFontOptions()
   if (selectedPage()) render()
 })
@@ -2965,7 +3091,9 @@ restoreCustomFonts().then((restored) => {
 // Bundled lettering fonts load from local woff2 subsets; repaint once they arrive so text that
 // was measured against the fallback face is redrawn at its real metrics.
 ensureBundledFonts().then((loaded) => {
-  if (loaded.length && selectedPage()) render()
+  if (!loaded.length) return
+  resetMeasureContext()
+  if (selectedPage()) render()
 })
 
 render()

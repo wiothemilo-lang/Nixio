@@ -19,6 +19,7 @@ import {
   applyAcceptedChanges,
   buildReviewPreview,
   clearRejections,
+  clonePagesForDraft,
   createReviewSession,
   describeChange,
   explainNoChanges,
@@ -176,6 +177,9 @@ export function setupChat({
   const panel = byId("chat-panel")
   const toggleBtn = byId("open-chat")
   const messagesEl = byId("chat-messages")
+  const targetEl = element("div", "agent-context-target")
+  targetEl.setAttribute("role", "group")
+  panel.insertBefore(targetEl, panel.querySelector(".chat-log"))
   const emptyEl = byId("chat-empty")
   const emptyIntro = byId("chat-empty-intro")
   const jumpBtn = byId("chat-jump")
@@ -508,6 +512,70 @@ export function setupChat({
     return Number.isInteger(index) && index >= 0 && index < (state.pages?.length ?? 0) ? index : -1
   }
 
+  function compactText(text, limit) {
+    const line = String(text ?? "").trim().replace(/\s+/g, " ")
+    return line.length > limit ? `${line.slice(0, limit - 1)}…` : line
+  }
+
+  function frameLabel(index, text) {
+    const line = compactText(text, 48)
+    return line
+      ? t("agent.target.frame", { index, text: line })
+      : t("agent.target.frameNumber", { index })
+  }
+
+  function pageLabel(index, name) {
+    return t("agent.review.pageGroup", { index, name: name ?? "" })
+  }
+
+  function layerLabel(name) {
+    return t("agent.target.layer", { name })
+  }
+
+  function contextLabels(page, index, { boxId, boxIds, layerId } = {}) {
+    if (!page) return [t("agent.target.none")]
+    const labels = [pageLabel(index + 1, page.name)]
+    const boxes = page.boxes ?? []
+    const boxIndex = boxes.findIndex((box) => box.id === boxId || (!boxId && boxIds?.has(box.id)))
+    const count = boxIds ? boxes.filter((box) => boxIds.has(box.id)).length : 0
+    if (count > 1) labels.push(t("agent.target.frames", { count }))
+    else if (boxIndex >= 0) labels.push(frameLabel(boxIndex + 1, boxes[boxIndex].text))
+    const layer = layerId && pageLayers(page).find((item) => item.id === layerId)
+    if (layer) labels.push(layerLabel(layer.name))
+    return labels
+  }
+
+  function editorTarget() {
+    const index = currentPageIndex()
+    return contextLabels(state.pages?.[index], index, {
+      boxId: state.boxId, boxIds: state.selectedBoxIds, layerId: state.layerId,
+    })
+  }
+
+  function setTarget(node, parts) {
+    const signature = parts.join(" / ")
+    if (node.title === signature) return
+    node.title = signature
+    node.replaceChildren(...parts.map((part) => element("span", "", part)))
+  }
+
+  function refreshContext() {
+    setTarget(targetEl, editorTarget())
+    targetEl.setAttribute("aria-label", t("agent.target.label"))
+  }
+
+  function toolTarget(args) {
+    const pages = state.pages ?? []
+    const target = { boxId: args?.boxId, layerId: args?.layerId }
+    if (Number.isInteger(args?.pageIndex)) {
+      const index = args.pageIndex - 1
+      return pages[index] ? contextLabels(pages[index], index, target) : null
+    }
+    if (!args?.boxId) return null
+    const index = pages.findIndex((page) => page.boxes?.some((box) => box.id === args.boxId))
+    return index >= 0 ? contextLabels(pages[index], index, target) : null
+  }
+
   // A plain, read-only picture of what the mentions can point at right now.
   function mentionSnapshot() {
     const pages = state.pages ?? []
@@ -636,6 +704,7 @@ export function setupChat({
   }
 
   function renderAttachments() {
+    refreshContext()
     if (!attachmentsEl) return
     const snapshot = mentionSnapshot()
     attachedKinds = attachedKinds.filter((kind) => mentionAvailable(kind, snapshot))
@@ -1149,6 +1218,16 @@ export function setupChat({
     return box
   }
 
+  function reviewObjectLabel(change) {
+    const page = state.pages?.find((item) => item.id === change.pageId)
+    if (change.layerId) {
+      const layer = page && pageLayers(page).find((item) => item.id === change.layerId)
+      return layerLabel(change.layerName || layer?.name || change.layerId)
+    }
+    const boxIndex = page?.boxes?.findIndex((item) => item.id === change.boxId) ?? -1
+    return boxIndex >= 0 ? frameLabel(boxIndex + 1, page.boxes[boxIndex].text) : ""
+  }
+
   function iconButton({ name, label, className = "agent-icon-btn", onClick }) {
     const button = element("button", className)
     button.type = "button"
@@ -1180,27 +1259,35 @@ export function setupChat({
 
     const groupsEl = element("div", "agent-review-groups")
     const rows = new Map()
+    const groupPreviews = []
+    const openReviewPreview = (pageId, ids, target) => {
+      if (projectBusy?.()) return reportBusy()
+      const preview = buildReviewPreview({ pages: state.pages, session: review, pageId, ids, projectId: state.projectId })
+      if (!preview) return setStatus(t("agent.preview.unavailable"))
+      const [page] = clonePagesForDraft([preview.page])
+      previewReview({ ...preview, page, target })
+    }
+    const isOpen = (change) => change?.status === "pending" || change?.status === "accepted"
+    const selectedChanges = (changes) => changes.filter((change) => isOpen(change) && rows.get(change.id)?.checkbox.checked)
     for (const group of groupChangesByPage(review.changes)) {
       const section = element("section", "agent-review-group")
       const groupHead = element("div", "agent-review-group-head")
+      const pageTitle = group.key === "glossary"
+        ? t("agent.review.glossaryGroup")
+        : pageLabel(group.pageIndex, group.pageName)
+      const groupTitle = element("span", "agent-review-group-title", pageTitle)
+      groupTitle.title = pageTitle
       groupHead.append(
-        element("span", "agent-review-group-title", group.key === "glossary"
-          ? t("agent.review.glossaryGroup")
-          : t("agent.review.pageGroup", { index: group.pageIndex, name: group.pageName })),
+        groupTitle,
         element("span", "agent-review-group-count", String(group.changes.length)),
       )
       const list = element("ul", "chat-review-list")
       if (group.key !== "glossary" && previewReview) {
         const previewBtn = element("button", "button", t("agent.preview.title"))
         previewBtn.type = "button"
-        previewBtn.onclick = () => {
-          if (projectBusy?.()) return reportBusy()
-          commitLiveForm?.()
-          const ids = group.changes.filter((change) => rows.get(change.id)?.checkbox.checked).map((change) => change.id)
-          const preview = buildReviewPreview({ pages: state.pages, session: review, pageId: group.changes[0]?.pageId, ids, projectId: state.projectId })
-          if (preview) previewReview(preview)
-          else setStatus(t("agent.preview.unavailable"))
-        }
+        const selected = () => selectedChanges(group.changes)
+        previewBtn.onclick = () => openReviewPreview(group.changes[0]?.pageId, selected().map((change) => change.id), pageTitle)
+        groupPreviews.push({ previewBtn, selected })
         groupHead.append(previewBtn)
       }
       for (const change of group.changes) {
@@ -1211,24 +1298,37 @@ export function setupChat({
         checkbox.type = "checkbox"
         checkbox.checked = change.status !== "rejected" && !change.blocked
         checkbox.disabled = change.status === "applied"
-        const changeLabel = describeChange(change, t)
-        checkbox.setAttribute("aria-label", t("agent.review.pick", { change: changeLabel }))
+        checkbox.addEventListener("change", () => refresh())
+        const changeLabel = change.queuedDialogue
+          ? t("agent.review.placeDialogue", { text: compactText(change.boxText, 72) })
+          : describeChange(change, t)
+        const target = change.queuedDialogue ? t("agent.review.placeMove") : reviewObjectLabel(change)
+        const accessibleTarget = change.queuedDialogue ? [pageTitle, target, changeLabel] : [target, changeLabel]
+        checkbox.setAttribute("aria-label", t("agent.review.pick", { change: accessibleTarget.filter(Boolean).join(" · ") }))
         const main = element("div", "agent-review-main")
+        if (target) main.append(element("small", "agent-review-target", target))
         main.append(element("span", "chat-review-label", changeLabel))
-        const diff = renderDiff(change)
+        const diff = change.queuedDialogue ? null : renderDiff(change)
         if (diff) main.append(diff)
         if (change.blocked) main.append(element("small", "chat-review-note", t("agent.review.blocked")))
         const rowActions = element("div", "agent-review-row-actions")
         const revealBtn = iconButton({ name: "target", label: t("agent.review.reveal"), onClick: () => revealChange(change) })
         revealBtn.disabled = !change.pageId
+        const previewBtn = change.pageId && previewReview ? iconButton({
+          name: "compare",
+          label: t("agent.review.previewOne"),
+          onClick: () => openReviewPreview(change.pageId, [change.id], [pageTitle, target || changeLabel].join(" / ")),
+        }) : null
         const acceptBtn = iconButton({ name: "check", label: t("agent.review.acceptOne"), onClick: () => acceptIds([change.id], { partial: true, confirmed: true }) })
         const rejectBtn = iconButton({ name: "close", label: t("agent.review.rejectOne"), onClick: () => rejectIds([change.id]) })
-        rowActions.append(revealBtn, acceptBtn, rejectBtn)
+        rowActions.append(revealBtn)
+        if (previewBtn) rowActions.append(previewBtn)
+        rowActions.append(acceptBtn, rejectBtn)
         row.append(checkbox, main, rowActions)
         const conflictNote = element("small", "chat-review-conflict", t("agent.review.conflictNote"))
         conflictNote.hidden = true
         main.append(conflictNote)
-        rows.set(change.id, { row, checkbox, acceptBtn, rejectBtn, conflictNote })
+        rows.set(change.id, { row, checkbox, previewBtn, acceptBtn, rejectBtn, conflictNote })
         list.append(row)
       }
       section.append(groupHead, list)
@@ -1263,6 +1363,7 @@ export function setupChat({
     const appliedBatches = []
 
     const refresh = () => {
+      const focused = document.activeElement
       const next = review.summary()
       title.textContent = t("agent.review.title", { count: next.total })
       if (card.dataset.state === "undone" && !next.applied) badge.textContent = t("agent.review.badge.undone")
@@ -1275,16 +1376,30 @@ export function setupChat({
       for (const [id, entry] of rows) {
         const change = review.changes.find((item) => item.id === id)
         const status = change?.status ?? "rejected"
-        const open = status === "pending" || status === "accepted"
+        const open = isOpen(change)
         entry.row.dataset.status = status
-        entry.conflictNote.hidden = !review.changes.find((change) => change.id === id)?.conflict
+        entry.conflictNote.hidden = !change?.conflict
         entry.checkbox.disabled = !open
         if (status === "rejected") entry.checkbox.checked = false
+        if (entry.previewBtn) entry.previewBtn.disabled = !open
         entry.acceptBtn.disabled = !open
         entry.rejectBtn.disabled = !open
       }
+      for (const { previewBtn, selected } of groupPreviews) previewBtn.disabled = !selected().length
       for (const button of bulkButtons) button.disabled = !next.pending
+      applyBtn.disabled = rejectSelectedBtn.disabled = !selectedChanges(review.changes).length
       undoBtn.hidden = !appliedBatches.length || !undoAction
+      if (focused && (focused.disabled || focused === confirmBtn && confirmBar.hidden || focused === undoBtn && undoBtn.hidden)
+        && card.contains?.(focused)) {
+        const pending = [...rows.values()].find(({ checkbox }) => !checkbox.disabled)
+        if (pending) pending.checkbox.focus()
+        else if (!undoBtn.hidden) undoBtn.focus()
+        else if (!retryBtn.hidden) retryBtn.focus()
+        else {
+          title.setAttribute("tabindex", "-1")
+          title.focus()
+        }
+      }
     }
 
     const announceApply = (outcome) => {
@@ -1365,7 +1480,7 @@ export function setupChat({
       setStatus(t("agent.review.rejected", { count: rejected.length }))
     }
 
-    const checkedIds = () => review.changes.filter((change) => rows.get(change.id)?.checkbox.checked).map((change) => change.id)
+    const checkedIds = () => selectedChanges(review.changes).map((change) => change.id)
 
     // Accept-all skips the rows the user already refused once: those need an explicit tick.
     acceptAllBtn.onclick = () => acceptIds(review.changes.filter((change) => !change.blocked).map((change) => change.id))
@@ -1429,20 +1544,22 @@ export function setupChat({
   }
 
   function createTimelineView(container, turnMode) {
-    const root = element("details", "agent-timeline")
-    root.open = true
+    const root = element("div", "agent-timeline")
     root.hidden = true
     root.dataset.status = "running"
-    const summary = element("summary", "agent-timeline-head")
+    const summary = element("div", "agent-timeline-head")
     const statusGlyph = glyph("status", "agent-status-glyph")
     const titleEl = element("span", "agent-timeline-title")
     const metaEl = element("span", "agent-timeline-meta")
     summary.append(statusGlyph, titleEl, metaEl)
     const todoList = element("ol", "agent-todos")
     todoList.setAttribute("aria-label", t("agent.timeline.todos"))
+    const toolDetails = element("details", "agent-tool-details")
+    toolDetails.append(element("summary", "agent-tool-details-head", t("agent.timeline.details")))
     const stepList = element("ol", "agent-steps")
+    toolDetails.append(stepList)
     const noticeList = element("ul", "agent-notices")
-    root.append(summary, todoList, stepList, noticeList)
+    root.append(summary, todoList, noticeList, toolDetails)
     container.append(root)
 
     const stepRows = new Map()
@@ -1536,6 +1653,7 @@ export function setupChat({
         li.append(marker, element("span", "", todo.content), element("span", "sr-only", t(`agent.todo.${todo.status}`)))
         return li
       }))
+      toolDetails.hidden = !counts.tools
       for (const tool of model.tools) renderStep(tool)
       while (renderedNotices < model.notices.length) {
         const notice = model.notices[renderedNotices++]
@@ -1556,8 +1674,6 @@ export function setupChat({
       finish(options) {
         model = finishTimeline(model, options)
         update()
-        // A clean run folds away; one with failures stays open so the error is in view.
-        if (model.status === "completed" && !summarizeTimeline(model).errors && model.tools.length > 2) root.open = false
       },
       get model() {
         return model
@@ -2007,6 +2123,10 @@ export function setupChat({
 
     const turnEl = element("div", "chat-turn")
     turnEl.dataset.mode = turnMode
+    const turnTarget = editorTarget()
+    const turnTargetEl = element("div", "agent-turn-target")
+    setTarget(turnTargetEl, turnTarget)
+    turnEl.append(turnTargetEl)
     appendMessage(turnEl)
     activeTurnEl = turnEl
     const timeline = createTimelineView(turnEl, turnMode)
@@ -2122,6 +2242,8 @@ export function setupChat({
             setStatus(t("agent.notice.pruned", { chars: event.charsSaved }))
           } else if (event.type === "tool_start") {
             clearStreamPreview()
+            const target = state.projectId === turnProjectId ? toolTarget(event.args) : null
+            setTarget(turnTargetEl, target ?? turnTarget)
             setStatus(t("agent.status.tool", { tool: toolLabel(event.name) }))
             followTail()
           } else if (event.type === "tool_end") {
@@ -2231,6 +2353,7 @@ export function setupChat({
       persistRecord()
       settled = { ok: false, cancelled: Boolean(stopped) }
     } finally {
+      setTarget(turnTargetEl, turnTarget)
       turnBeforeSnapshot = null
       turnCheckpointRecorded = false
       const startedIn = turnProjectId
@@ -2287,6 +2410,7 @@ export function setupChat({
 
   setMode(mode, { persist: false })
   syncBusyControls()
+  refreshContext()
 
   return {
     readSearchConfig,
@@ -2314,11 +2438,13 @@ export function setupChat({
     open: () => setOpen(true),
     close: () => setOpen(false),
     refreshModelBadge,
+    refreshContext,
     syncProjectSession,
     // The empty state is the only chat copy on screen before a project has a transcript; redraw it
     // on a locale switch so a fresh session does not keep the previous language's introduction.
     refreshWelcome: () => {
       if (!chatHistory.length) renderWelcome()
+      refreshContext()
       renderSkillOptions(skillSelect?.value || "default")
       setMode(mode, { persist: false })
       syncBusyControls()
