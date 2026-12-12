@@ -3,7 +3,83 @@
 // list the todo_write tool reports. Nothing here invents progress: a row exists only because a
 // matching event arrived, and a row still running when the turn ends is marked as interrupted.
 
+import {
+  TOOL_ABORTED_BEFORE_DISPATCH,
+  TOOL_APPROVAL_REJECTED,
+  TOOL_APPROVAL_UNAVAILABLE,
+  TOOL_SKIPPED_BUDGET,
+  TOOL_TIMED_OUT,
+} from "./agent-pipeline.js"
+
 export const timelineStatuses = Object.freeze(["running", "completed", "stalled", "capped", "budget", "cancelled", "failed"])
+export const toolRowStatuses = Object.freeze(["pending", "running", "ok", "error", "denied", "cancelled", "timed_out", "skipped", "interrupted"])
+
+function toolStatusFromEndEvent(event) {
+  if (event?.ok) return "ok"
+  switch (event?.code) {
+    case TOOL_APPROVAL_REJECTED:
+    case TOOL_APPROVAL_UNAVAILABLE:
+      return "denied"
+    case TOOL_ABORTED_BEFORE_DISPATCH:
+      return "cancelled"
+    case TOOL_TIMED_OUT:
+      return "timed_out"
+    case TOOL_SKIPPED_BUDGET:
+      return "skipped"
+    default:
+      return "error"
+  }
+}
+
+/** Extracts a navigable page/box target from a tool row's arguments or structured result. */
+export function extractToolTarget(tool) {
+  const args = tool?.args && typeof tool.args === "object" ? tool.args : {}
+  const data = tool?.data && typeof tool.data === "object" ? tool.data : {}
+  const pageIndex = Number.isInteger(data.pageIndex) && data.pageIndex > 0
+    ? data.pageIndex
+    : (Number.isInteger(args.pageIndex) && args.pageIndex > 0 ? args.pageIndex : null)
+  const pageId = typeof data.pageId === "string" && data.pageId
+    ? data.pageId
+    : (typeof args.pageId === "string" && args.pageId ? args.pageId : null)
+  const boxId = typeof data.boxId === "string" && data.boxId
+    ? data.boxId
+    : (typeof args.boxId === "string" && args.boxId
+      ? args.boxId
+      : (typeof args.primaryBoxId === "string" && args.primaryBoxId ? args.primaryBoxId : null))
+  if (!pageIndex && !pageId && !boxId) return null
+  return { pageIndex, pageId, boxId }
+}
+
+/**
+ * Groups consecutive completed read-only tool calls (3+) into a collapsible activity cluster while
+ * keeping errors, denied/timed-out/skipped rows, running rows, approvals, and write calls visible.
+ */
+export function groupTimelineTools(tools = []) {
+  const items = []
+  let run = []
+  const flush = () => {
+    if (run.length >= 3) {
+      items.push({ kind: "group", tools: run })
+    } else {
+      for (const tool of run) items.push({ kind: "tool", tool })
+    }
+    run = []
+  }
+  for (const tool of tools) {
+    const groupable = tool.status === "ok"
+      && tool.category === "read"
+      && !(tool.warnings?.length)
+      && !tool.approvalRequired
+    if (groupable) {
+      run.push(tool)
+    } else {
+      flush()
+      items.push({ kind: "tool", tool })
+    }
+  }
+  flush()
+  return items
+}
 
 const todoStatuses = new Set(["pending", "in_progress", "completed"])
 
@@ -80,6 +156,7 @@ export function reduceTimeline(timeline, event, now = 0) {
         tools: [...timeline.tools, {
           id: event.id,
           name: String(event.name ?? ""),
+          category: String(event.category ?? ""),
           status: "running",
           args: event.args ?? {},
           startedAt: now,
@@ -89,25 +166,31 @@ export function reduceTimeline(timeline, event, now = 0) {
           code: "",
           data: null,
           affected: null,
+          approvalRequired: false,
+          target: extractToolTarget({ args: event.args ?? {} }),
           warnings: [],
         }],
       }
     case "tool_end": {
+      const nextStatus = toolStatusFromEndEvent(event)
       const patch = {
-        status: event.ok ? "ok" : "error",
+        status: nextStatus,
+        ...(event.category ? { category: String(event.category) } : {}),
         durationMs: Number.isFinite(event.durationMs) ? event.durationMs : null,
         summary: String(event.summary ?? ""),
         error: event.ok ? "" : String(event.error || event.summary || ""),
         code: String(event.code ?? ""),
         data: event.data ?? null,
         affected: event.ok ? affectedCount(event) : null,
+        approvalRequired: Boolean(event.approvalRequired),
+        target: extractToolTarget({ args: event.args ?? {}, data: event.data ?? null }),
         warnings: toolWarnings(event),
       }
       const { tools, found } = updateTool(timeline.tools, event.id, patch)
       if (found) return { ...timeline, tools }
       return {
         ...timeline,
-        tools: [...timeline.tools, { id: event.id, name: String(event.name ?? ""), args: event.args ?? {}, startedAt: now, ...patch }],
+        tools: [...timeline.tools, { id: event.id, name: String(event.name ?? ""), category: String(event.category ?? ""), args: event.args ?? {}, startedAt: now, ...patch }],
       }
     }
     case "retry":
@@ -155,7 +238,7 @@ export function summarizeTimeline(timeline) {
   return {
     tools: tools.length,
     ok: tools.filter((tool) => tool.status === "ok").length,
-    errors: tools.filter((tool) => tool.status === "error").length,
+    errors: tools.filter((tool) => tool.status === "error" || tool.status === "denied" || tool.status === "timed_out").length,
     running: tools.filter((tool) => tool.status === "running").length,
     warnings: tools.reduce((sum, tool) => sum + (tool.warnings?.length ?? 0), 0)
       + (timeline?.notices ?? []).filter((notice) => notice.kind === "guard" || notice.kind === "budget").length,

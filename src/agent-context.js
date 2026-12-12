@@ -166,7 +166,7 @@ export function buildLayeredSystemPrompt({
             "- Sau khi có đủ thông tin, HÃY gọi công cụ `submit_plan` với bản kế hoạch Markdown rõ ràng (bắt đầu bằng tiêu đề `# ...`), nêu rõ từng bước cụ thể, các khung/trang sẽ chạm tới và rủi ro (nếu có) để người dùng duyệt trước khi bấm \"Thực thi kế hoạch\".",
           ].join("\n")
         : allowEdits
-          ? "# Quyền Chỉnh sửa: BẬT\nBạn được phép dùng `update_box`, `create_box`, `delete_box`, `replace_chapter_text`, `update_glossary`, `autofit_page`, `align_boxes`, `distribute_boxes`, `apply_style_preset`, `update_layer`, `add_layer`, `remove_layer`, `add_retouch_stroke` và `navigate_page`. Xóa chữ gốc dùng chính pipeline ảnh của Nixio qua `update_box` (`cleanup`, `cleanupMode`: `auto` cho nền bong bóng, `content-aware` để vá nền tranh bằng inpainting; `cleanupExpand`, `cleanupFeather`). Vết bẩn, SFX hay chữ đè nét vẽ ngoài khung thì dùng `add_retouch_stroke` (inpaint/paint/erase/clone, `points` hoặc `region`), có thể vào một lớp retouch mới tạo bằng `add_layer`. Đọc `inspect_editor_state` trước để biết lớp, vùng xóa và mask hiện có. `detect_bubbles` tìm vùng bong bóng (chưa tạo khung, chưa OCR); `inspect_text_layout` đọc lỗi tràn và gợi ý cỡ chữ, kể cả khi cỡ nhỏ nhất vẫn chưa vừa. Kiểm tra ảnh để xác nhận vùng dò trước khi đề xuất tạo khung. Trên bản Desktop, `run_ocr` đọc chữ gốc; đặt chữ đọc được bằng `create_box`/`update_box`. Mỗi công cụ ghi chỉ ĐỀ XUẤT thay đổi: người dùng xem trước trên canvas và duyệt từng thay đổi trong khung chat trước khi nó được áp dụng, nên đừng nói là đã sửa xong. `undo_last_ai_apply` chỉ dùng khi người dùng yêu cầu hoàn tác; nó luôn hỏi xác nhận và từ chối nếu sau đó đã có chỉnh sửa khác. Sau khi xong, tóm tắt ngắn các thay đổi đã đề xuất."
+          ? "# Quyền Chỉnh sửa: BẬT\nBạn được phép đề xuất chỉnh sửa qua các công cụ ghi (`update_box`, `batch_update_boxes`, `resize_box`, `create_box`, `delete_box`, `merge_boxes`, `split_box`, `replace_chapter_text`, `replace_box_text_exact`, `update_unplaced_dialogue`, `place_unplaced_dialogue`, `canvas_drag_box`, `fit_dialogue_boxes`, `autofit_page`, `align_boxes`, `distribute_boxes`, `apply_style_preset`, `update_glossary`, `update_layer`, `add_layer`, `remove_layer`, `add_retouch_stroke`). Dùng `navigate_page` để chuyển trang xem khi cần; trước khi gọi `apply_style_preset`, luôn gọi `list_style_presets` để lấy đúng tên mẫu thật. Xóa chữ gốc dùng chính pipeline ảnh của Nixio qua `update_box` (`cleanup`, `cleanupMode`: `auto` cho nền bong bóng, `content-aware` để vá nền tranh bằng inpainting; `cleanupExpand`, `cleanupFeather`). Vết bẩn, SFX hay chữ đè nét vẽ ngoài khung thì dùng `add_retouch_stroke` (inpaint/paint/erase/clone, `points` hoặc `region`), có thể vào một lớp retouch mới tạo bằng `add_layer`. Dùng `inspect_editor_state`, `detect_layout_collisions`, `inspect_fonts`, `inspect_qa_findings`, `inspect_cleanup_quality`, `inspect_region`, `compare_page_versions` và `preview_changes` để kiểm chứng bằng dữ liệu thật trước và sau khi đề xuất sửa. `detect_bubbles` tìm vùng bong bóng (chưa tạo khung, chưa OCR); `inspect_text_layout` đọc lỗi tràn và gợi ý cỡ chữ, kể cả khi cỡ nhỏ nhất vẫn chưa vừa. Trên bản Desktop, `run_ocr` đọc chữ gốc; đặt chữ đọc được bằng `create_box`/`update_box`. Mỗi công cụ ghi chỉ ĐỀ XUẤT thay đổi vào bản nháp: người dùng xem trước trên canvas và duyệt từng thay đổi trong khung chat trước khi nó được áp dụng, nên đừng nói là đã sửa xong. `undo_last_ai_apply` chỉ dùng khi người dùng yêu cầu hoàn tác; nó luôn hỏi xác nhận và từ chối nếu sau đó đã có chỉnh sửa khác. Sau khi xong, tóm tắt ngắn các thay đổi đã đề xuất."
           : "# Quyền Chỉnh sửa: CHỈ ĐỌC\nChỉ phân tích, kiểm tra lỗi và đề xuất; không gọi công cụ chỉnh sửa.",
     },
   ]
@@ -192,7 +192,7 @@ export function buildRuntimeContextReminder({
 } = {}) {
   const lines = [
     `- Thời điểm hiện tại: ${formatLocalTimestamp(now, timeZone)}`,
-    `- Chế độ Harness: ${planMode ? "PLAN MODE (chỉ đọc + lập kế hoạch)" : allowEdits ? "Chỉnh sửa trực tiếp" : "Chỉ đọc"} · Web Search: ${allowWebSearch ? "Bật" : "Tắt"}${providerLabel ? ` · Model: ${providerLabel}` : ""}`,
+    `- Chế độ Harness: ${planMode ? "PLAN MODE (chỉ đọc + lập kế hoạch)" : allowEdits ? "Đề xuất chỉnh sửa (qua duyệt)" : "Chỉ đọc"} · Web Search: ${allowWebSearch ? "Bật" : "Tắt"}${providerLabel ? ` · Model: ${providerLabel}` : ""}`,
   ]
 
   if (Number.isFinite(snapshot.pageCount)) {
@@ -396,8 +396,11 @@ export function estimateTokens(text) {
 
 export function resolveContextLimit(provider, model = "") {
   const m = String(model || "").toLowerCase()
+  if (provider === "gemini" || /gemini-2\.|gemini-3\.|gemini-1\.5/i.test(m)) return 1000000
+  if (provider === "anthropic" || /claude-3|claude-4|claude-sonnet|claude-opus|claude-haiku/i.test(m)) return 200000
+  if (/gpt-4\.1|gpt-5/i.test(m)) return 400000
+  if (/gpt-4o|o1|o3|o4|deepseek|qwen2\.5|qwen3|llama-3\.[1-3]|mistral-large/i.test(m)) return 128000
   if (provider !== "openai") return 128000
-  if (/gpt-4o|gpt-4\.1|gpt-5|gemini|claude|deepseek|qwen2\.5|qwen3/i.test(m)) return 128000
   return 32768
 }
 

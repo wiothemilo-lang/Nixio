@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { parseSlashCommand } from "../src/agent-commands.js"
+import { SLASH_COMMANDS, parseSlashCommand } from "../src/agent-commands.js"
+import { BUILTIN_SKILLS } from "../src/agent-skills.js"
 
 test("slash command flags only match the first word of the argument", () => {
   // "off now" used to read as a plan prompt, which turned Plan Mode ON for a user who asked to leave it.
@@ -32,4 +33,20 @@ test("lettering uses the normal prompt flow with an optional page request", () =
   assert.match(command.prompt, /list_unplaced_dialogue.*place_unplaced_dialogue/)
   assert.match(parseSlashCommand("/letter").prompt, /trang đang mở/)
   assert.match(parseSlashCommand("/help").text, /\/letter/)
+})
+
+test("specialized slash commands and skills cover layout, fonts, continuity, cleanup, preflight and sfx", () => {
+  assert.match(parseSlashCommand("/layout trang 1").prompt, /detect_layout_collisions/)
+  assert.match(parseSlashCommand("/fonts").prompt, /inspect_fonts/)
+  assert.match(parseSlashCommand("/continuity Naruto").prompt, /search_translation_memory/)
+  assert.match(parseSlashCommand("/cleanup").prompt, /inspect_cleanup_quality/)
+  assert.match(parseSlashCommand("/preflight").prompt, /check_export_preflight.*inspect_fonts.*inspect_qa_findings/)
+  const names = new Set(SLASH_COMMANDS.map((c) => c.name))
+  for (const required of ["layout", "fonts", "continuity", "cleanup", "preflight", "letter", "qc", "plan", "help"]) {
+    assert.ok(names.has(required), `missing ${required} in SLASH_COMMANDS`)
+  }
+  const skillIds = BUILTIN_SKILLS.map((s) => s.id)
+  assert.equal(new Set(skillIds).size, skillIds.length, "no duplicate skill ids")
+  assert.ok(skillIds.includes("sfx"))
+  assert.ok(skillIds.includes("cleanup"))
 })

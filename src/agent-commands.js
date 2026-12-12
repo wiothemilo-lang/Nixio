@@ -3,11 +3,36 @@ import { translate } from "./i18n.js"
 
 const defaultTranslate = (key, params) => translate("vi", key, params)
 
+export const SLASH_COMMANDS = Object.freeze([
+  Object.freeze({ name: "help", usage: "/help", descKey: "agent.command.helpDesc" }),
+  Object.freeze({ name: "plan", usage: "/plan [yêu cầu | off]", descKey: "agent.command.planDesc" }),
+  Object.freeze({ name: "preflight", usage: "/preflight [trang]", descKey: "agent.command.preflightDesc" }),
+  Object.freeze({ name: "qc", usage: "/qc [trọng tâm]", descKey: "agent.command.qcDesc" }),
+  Object.freeze({ name: "layout", usage: "/layout [trang]", descKey: "agent.command.layoutDesc" }),
+  Object.freeze({ name: "fonts", usage: "/fonts [trang]", descKey: "agent.command.fontsDesc" }),
+  Object.freeze({ name: "continuity", usage: "/continuity [từ khóa]", descKey: "agent.command.continuityDesc" }),
+  Object.freeze({ name: "cleanup", usage: "/cleanup [trang]", descKey: "agent.command.cleanupDesc" }),
+  Object.freeze({ name: "letter", usage: "/letter [trang]", descKey: "agent.command.letterHelp" }),
+  Object.freeze({ name: "autofit", usage: "/autofit", descKey: "agent.command.autofitDesc" }),
+  Object.freeze({ name: "compact", usage: "/compact [ai]", descKey: "agent.command.compactDesc" }),
+  Object.freeze({ name: "skill", usage: "/skill <id>", descKey: "agent.command.skillDesc" }),
+  Object.freeze({ name: "replay", usage: "/replay [id|latest]", descKey: "agent.command.replayDesc" }),
+  Object.freeze({ name: "remember", usage: "/remember <ghi chú>", descKey: "agent.command.rememberDesc" }),
+  Object.freeze({ name: "memory", usage: "/memory", descKey: "agent.command.memoryDesc" }),
+  Object.freeze({ name: "forget", usage: "/forget <số|all>", descKey: "agent.command.forgetDesc" }),
+  Object.freeze({ name: "clear", usage: "/clear", descKey: "agent.command.clearDesc" }),
+])
+
 export const SLASH_COMMANDS_HELP = [
   "Các lệnh nhanh trong khung Trợ lý AI:",
   "- `/help` — Hiện danh sách lệnh này.",
   "- `/plan [yêu cầu | off]` — Bật/tắt Chế độ Kế hoạch (hoặc bật và chạy ngay yêu cầu).",
-  "- `/qc` — Rà soát toàn chương trước khi xuất (tràn chữ, câu chưa đặt, lỗi dịch, thuật ngữ).",
+  "- `/preflight [trang]` — Rà soát tổng thể trước khi xuất (font, QA, va chạm khung, tràn chữ, câu chưa đặt).",
+  "- `/qc [trọng tâm]` — Rà soát toàn chương trước khi xuất (tràn chữ, câu chưa đặt, lỗi dịch, thuật ngữ).",
+  "- `/layout [trang]` — Kiểm tra bố cục, chồng lấn khung, tràn biên và đề xuất căn chỉnh.",
+  "- `/fonts [trang]` — Kiểm tra font thiếu, font lỗi, font đang dùng dự phòng và font chưa xác minh.",
+  "- `/continuity [từ khóa]` — Kiểm tra nhất quán thuật ngữ, xưng hô và bộ nhớ dịch toàn chương.",
+  "- `/cleanup [trang]` — Rà soát chất lượng xóa chữ, vùng mẫu cleanup và nét retouch.",
   "- `/autofit` — Yêu cầu AI kiểm tra và khớp cỡ chữ cho trang đang mở.",
   "- `/compact [ai]` — Nén lịch sử chat (thêm `ai` để nhờ chính LLM viết tóm tắt thông minh).",
   `- \`/skill <id>\` — Đổi nhanh hồ sơ biên tập (${BUILTIN_SKILLS.map((s) => s.id).join(", ")}).`,
@@ -52,6 +77,41 @@ export function parseSlashCommand(input, t = defaultTranslate) {
     }
     if (!arg) return { kind: "plan", enabled: true }
     return { kind: "plan", enabled: true, prompt: arg }
+  }
+  if (name === "preflight") {
+    const scope = arg ? `Tập trung vào: ${arg}.` : "Rà toàn bộ chương."
+    return {
+      kind: "prompt",
+      prompt: `Chạy kiểm tra tổng thể trước khi xuất bản (${scope}): dùng check_export_preflight, inspect_fonts, inspect_qa_findings và detect_layout_collisions để tổng hợp font dự phòng, lỗi QA còn mở, chồng lấn/tràn biên, tràn chữ và câu chưa đặt theo từng trang.`,
+    }
+  }
+  if (name === "layout") {
+    const scope = arg ? `Phạm vi: ${arg}.` : "Kiểm tra trang đang mở (hoặc cả chương nếu cần)."
+    return {
+      kind: "prompt",
+      prompt: `Kiểm tra bố cục dàn chữ (${scope}): gọi detect_layout_collisions, inspect_text_layout và list_dialogue_order để chỉ ra khung chồng lấn, tràn biên, cỡ chữ bất thường hoặc ngược thứ tự đọc, kèm đề xuất chỉnh sửa an toàn.`,
+    }
+  }
+  if (name === "fonts") {
+    const scope = arg ? `Phạm vi: ${arg}.` : "Kiểm tra toàn bộ chương."
+    return {
+      kind: "prompt",
+      prompt: `Kiểm tra trạng thái font của dự án (${scope}): gọi inspect_fonts và báo cáo rõ font đã nạp, font thiếu/lỗi đang dùng font dự phòng, font đang tải và font hệ thống chưa xác minh kèm số trang/khung bị ảnh hưởng.`,
+    }
+  }
+  if (name === "continuity") {
+    const scope = arg ? `Trọng tâm: ${arg}.` : "Kiểm tra toàn bộ chương."
+    return {
+      kind: "prompt",
+      prompt: `Rà soát nhất quán dịch thuật & xưng hô (${scope}): đối chiếu query_terminology, search_translation_memory, inspect_qa_findings và search_chapter_text để chỉ ra chỗ lệch tên riêng, thuật ngữ hoặc xưng hô giữa các trang.`,
+    }
+  }
+  if (name === "cleanup") {
+    const scope = arg ? `Phạm vi: ${arg}.` : "Kiểm tra trang đang mở."
+    return {
+      kind: "prompt",
+      prompt: `Kiểm tra chất lượng xóa chữ và retouch (${scope}): gọi inspect_cleanup_quality (kèm ảnh nền xóa chữ nếu có) để phát hiện khung chưa cố định vùng mẫu cleanup, vùng xóa chồng khung khác hoặc biên ghép gắt.`,
+    }
   }
   if (name === "qc") {
     return {

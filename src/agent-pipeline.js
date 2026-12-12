@@ -9,6 +9,8 @@ export const TOOL_ABORTED_BEFORE_DISPATCH = "TOOL_ABORTED_BEFORE_DISPATCH"
 export const TOOL_APPROVAL_REJECTED = "TOOL_APPROVAL_REJECTED"
 export const TOOL_APPROVAL_UNAVAILABLE = "TOOL_APPROVAL_UNAVAILABLE"
 export const TOOL_BAD_ARGS = "BAD_ARGS"
+export const TOOL_TIMED_OUT = "TOOL_TIMED_OUT"
+export const TOOL_SKIPPED_BUDGET = "TOOL_SKIPPED_BUDGET"
 
 export function deepFreezeSnapshot(value) {
   let cloned
@@ -49,7 +51,20 @@ function abortedBeforeDispatchOutcome(call) {
   }
 }
 
-async function runSingleCall(call, { tools, allowEdits, allowWebSearch, planMode = false, confirmBulkEdits = false, forceWriteApproval = false, signal, onEvent }) {
+function skippedBudgetOutcome(call) {
+  return {
+    id: call.id,
+    name: call.name,
+    args: call.args ?? {},
+    ok: false,
+    code: TOOL_SKIPPED_BUDGET,
+    summary: "Bỏ qua vì đã chạm giới hạn lượt gọi công cụ.",
+    error: "Tool call skipped because the per-turn tool-call budget was exhausted.",
+    durationMs: 0,
+  }
+}
+
+async function runSingleCall(call, { tools, allowEdits, allowWebSearch, planMode = false, confirmBulkEdits = false, forceWriteApproval = false, disabledTools = null, signal, onEvent }) {
   if (signal?.aborted) return abortedBeforeDispatchOutcome(call)
 
   let frozenArgs
@@ -116,6 +131,7 @@ async function runSingleCall(call, { tools, allowEdits, allowWebSearch, planMode
       planMode,
       confirmBulkEdits,
       forceWriteApproval,
+      disabledTools,
       callId: call.id,
       signal: execSignal,
     })
@@ -124,7 +140,7 @@ async function runSingleCall(call, { tools, allowEdits, allowWebSearch, planMode
     const message = isTimeout
       ? `Công cụ "${call.name}" vượt quá thời gian cho phép (${Math.round(timeoutMs / 1000)}s).`
       : (error?.message || String(error))
-    outcome = { ok: false, error: message }
+    outcome = { ok: false, ...(isTimeout && { code: TOOL_TIMED_OUT }), error: message }
   }
 
   const durationMs = Math.round(performance.now() - start)
@@ -159,22 +175,34 @@ async function runSingleCall(call, { tools, allowEdits, allowWebSearch, planMode
  */
 export async function executeToolBatch(
   calls,
-  { tools, allowEdits = true, allowWebSearch = true, planMode = false, confirmBulkEdits = false, forceWriteApproval = false, maxParallel = 4, signal, onEvent } = {},
+  { tools, allowEdits = true, allowWebSearch = true, planMode = false, confirmBulkEdits = false, forceWriteApproval = false, disabledTools = null, remainingToolCalls = Infinity, isStale = null, maxParallel = 4, signal, onEvent } = {},
 ) {
   const limit = Math.max(1, Math.min(8, Math.floor(Number(maxParallel) || 4)))
+  const budgetCap = Number.isFinite(remainingToolCalls) ? Math.max(0, Math.floor(remainingToolCalls)) : Infinity
   const results = new Array(calls.length)
+  let dispatched = 0
   let index = 0
 
   while (index < calls.length) {
-    if (signal?.aborted) {
+    if (signal?.aborted || isStale?.()) {
       for (let i = index; i < calls.length; i++) {
         results[i] = abortedBeforeDispatchOutcome(calls[i])
+      }
+      break
+    }
+    if (dispatched >= budgetCap) {
+      for (let i = index; i < calls.length; i++) {
+        const skipped = skippedBudgetOutcome(calls[i])
+        onEvent?.({ type: "tool_start", id: calls[i].id, name: calls[i].name, args: calls[i].args ?? {} })
+        onEvent?.({ type: "tool_end", ...skipped })
+        results[i] = skipped
       }
       break
     }
 
     const safe = tools.isConcurrencySafe?.(calls[index].name) === true
     if (!safe) {
+      dispatched++
       results[index] = await runSingleCall(calls[index], {
         tools,
         allowEdits,
@@ -182,6 +210,7 @@ export async function executeToolBatch(
         planMode,
         confirmBulkEdits,
         forceWriteApproval,
+        disabledTools,
         signal,
         onEvent,
       })
@@ -189,10 +218,11 @@ export async function executeToolBatch(
       continue
     }
 
-    // Collect contiguous run of parallel-safe calls up to the next exclusive barrier.
+    // Collect contiguous run of parallel-safe calls up to the next exclusive barrier or remaining tool budget.
     const groupIndices = []
-    while (index < calls.length && tools.isConcurrencySafe?.(calls[index].name) === true) {
+    while (index < calls.length && dispatched < budgetCap && tools.isConcurrencySafe?.(calls[index].name) === true) {
       groupIndices.push(index)
+      dispatched++
       index++
     }
 
@@ -202,7 +232,7 @@ export async function executeToolBatch(
     const workers = Array.from({ length: workerCount }, async () => {
       while (cursor < groupIndices.length) {
         const slot = groupIndices[cursor++]
-        if (signal?.aborted) {
+        if (signal?.aborted || isStale?.()) {
           results[slot] = abortedBeforeDispatchOutcome(calls[slot])
           continue
         }
@@ -213,6 +243,7 @@ export async function executeToolBatch(
           planMode,
           confirmBulkEdits,
           forceWriteApproval,
+          disabledTools,
           signal,
           onEvent,
         })
