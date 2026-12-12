@@ -109,6 +109,8 @@ export function escapeSystemReminderBody(text) {
  * (Quy chuẩn làm việc) and progressive Plan Mode instructions.
  */
 export function buildLayeredSystemPrompt({
+  toolCalling = true,
+  vision = true,
   allowEdits = true,
   allowWebSearch = true,
   planMode = false,
@@ -171,6 +173,13 @@ export function buildLayeredSystemPrompt({
     },
   ]
 
+  if (!toolCalling) {
+    return [
+      sections[0].text,
+      "Chỉ trả lời bằng văn bản dựa trên ngữ cảnh được cung cấp. Không gọi công cụ, không tự nhận đã xem ảnh, đọc thêm dữ liệu hay chỉnh sửa dự án. Nếu thiếu thông tin, hãy hỏi người dùng.",
+    ].join("\n\n")
+  }
+  if (!vision) sections.push({ order: 50, text: "Model không nhận ảnh. Không gọi inspect_canvas hoặc inspect_page_image; chỉ dùng dữ liệu văn bản." })
   return sections
     .sort((a, b) => a.order - b.order)
     .map((s) => s.text)
@@ -401,8 +410,10 @@ export function resolveContextLimit(provider, model = "") {
   return 32768
 }
 
-export function computeContextBudget({ promptTokens = 0, fallbackChars = 0, provider = "gemini", model = "" } = {}) {
-  const limitTokens = resolveContextLimit(provider, model)
+export function computeContextBudget({ promptTokens = 0, fallbackChars = 0, provider = "gemini", model = "", modelMetadata } = {}) {
+  const context = modelMetadata?.context || resolveContextLimit(provider, model)
+  // The meter tracks input, so leave room for the configured output in a shared window.
+  const limitTokens = Math.max(1, context - (modelMetadata?.output || 0))
   const hasReal = Number.isFinite(promptTokens) && promptTokens > 0
   const usedTokens = hasReal ? Math.round(promptTokens) : Math.max(0, Math.ceil(fallbackChars / 3.6))
   const percent = Math.min(100, Math.round((usedTokens / Math.max(1, limitTokens)) * 100))
