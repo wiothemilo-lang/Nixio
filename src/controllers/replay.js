@@ -84,7 +84,7 @@ export function setupReplay({
     item.dataset.state = record.status
     const label = document.createElement("span")
     label.className = "chat-replay-label"
-    const model = record.model.name || record.model.provider || "không rõ model"
+    const model = [record.model.provider, record.model.name, record.model.effort].filter(Boolean).join(" · ") || "không rõ model"
     label.textContent = `${record.id} · ${model} · ${record.steps.length} bước · ${record.tools.length} công cụ · ${formatElapsed(record.timing.elapsedMs)} · ${REPLAY_STATUS_COPY[record.status] ?? record.status}`
     const play = document.createElement("button")
     play.type = "button"
@@ -156,7 +156,7 @@ export function setupReplay({
     row.className = "chat-replay-step"
     row.dataset.kind = "step"
     const title = document.createElement("strong")
-    title.textContent = `Bước ${entry.step} · ${entry.toolCallCount} công cụ`
+    title.textContent = [`Bước ${entry.step} · ${entry.toolCallCount} công cụ`, entry.provider, entry.model, entry.effort].filter(Boolean).join(" · ")
     const body = document.createElement("p")
     body.textContent = clip(entry.text, 400) || "(model không trả lời bằng văn bản)"
     row.append(title, body)
