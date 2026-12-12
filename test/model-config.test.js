@@ -1,10 +1,12 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import test from "node:test"
 import {
   allModelNames,
   defaultModelConfig,
   emptyModelConfig,
   modelConfigModelLimit,
+  modelEntries,
   modelConfigProviderLimit,
   modelConfigVersion,
   modelsForEndpoint,
@@ -119,4 +121,84 @@ test("OpenCode JSON is imported into the existing catalogue without carrying ext
   assert.equal(parsed.config.providers[0].defaultModel, "vendor/b")
   assert.deepEqual(modelsForEndpoint(parsed.config, "http://localhost:11434/v1"), ["a", "vendor/b"])
   assert.doesNotMatch(serializeModelConfig(parsed.config), /"npm"|"options"/)
+})
+
+test("the example and legacy v1 shorthand survive canonical serialization", () => {
+  const example = readFileSync(new URL("../model-config.example.json", import.meta.url), "utf8")
+  const parsed = parseModelConfig(example)
+  assert.deepEqual(parsed.warnings, [])
+  const { $schema, ...expected } = JSON.parse(example)
+  assert.equal($schema, "./model-config.schema.json")
+  assert.deepEqual(JSON.parse(serializeModelConfig(parsed.config)), expected)
+  const legacy = parseModelConfig(JSON.stringify({
+    version: 1, providers: [{ ...local, models: ["a", { id: "b" }, { name: "c" }, { model: "d" }] }],
+  }))
+  assert.deepEqual(legacy.config.providers[0].models, ["a", "b", "c", "d"])
+  assert.deepEqual(parseModelConfig(serializeModelConfig(legacy.config)), legacy)
+})
+
+test("both OpenCode formats preserve slash aliases, capabilities and defaults across v1 reloads", () => {
+  const alias = "team/editor"
+  const metadata = {
+    id: alias, name: "Editor", apiId: "vendor/upstream", toolCalling: false, vision: true, streaming: false,
+    context: 32000, output: 2048, variants: ["low", "high"], defaultVariant: "high",
+  }
+  const common = { name: metadata.name, limit: { context: 32000, output: 2048 } }
+  const legacy = {
+    ...common, id: metadata.apiId, tool_call: false, streaming: false, modalities: { input: ["image"] },
+    variants: { low: {}, high: {} }, options: { reasoningEffort: "high" },
+  }
+  const current = {
+    ...common, modelID: metadata.apiId, capabilities: { tools: false, streaming: false, input: ["image"] },
+    variants: [{ id: "low" }, { id: "deep", settings: { reasoningEffort: "high" } }], defaultVariant: "high",
+  }
+  const options = { baseURL: local.baseUrl }
+  for (const source of [
+    { provider: { p: { options, models: { a: {}, [alias]: legacy } } } },
+    { providers: { p: { package: "@opencode/ai/providers/openai-compatible", settings: options, models: { a: {}, [alias]: current } } } },
+  ]) {
+    const parsed = parseModelConfig(JSON.stringify({ ...source, model: "p/" + alias }))
+    assert.equal(parsed.ok, true)
+    assert.deepEqual(parsed.warnings, [])
+    assert.equal(parsed.preferredProvider, "p")
+    assert.equal(parsed.config.providers[0].defaultModel, alias)
+    assert.deepEqual(parsed.config.providers[0].models, ["a", metadata])
+    assert.deepEqual(modelEntries(parsed.config)[1], {
+      providerId: "p", providerLabel: "p", type: "openai", baseUrl: local.baseUrl, ...metadata,
+    })
+    assert.deepEqual(modelsForEndpoint(parsed.config, local.baseUrl), ["a", metadata.apiId])
+    assert.deepEqual(parseModelConfig(serializeModelConfig(parsed.config)), parsed)
+  }
+})
+
+test("v1 ignored fields are reported, not persisted, and invalid edits reject the entire document", () => {
+  const parse = provider => parseModelConfig(JSON.stringify({ providers: [local, { ...local, id: "other", ...provider }] }))
+  const parsed = parse({ ignored: true, models: [{ id: "m", cost: 2 }] })
+  assert.deepEqual(parsed.warnings, ["$.providers[1].ignored", "$.providers[1].models[0].cost"])
+  assert.doesNotMatch(serializeModelConfig(parsed.config), /ignored|cost/)
+  for (const [provider, field] of [
+    [{ id: local.id }, "id"],
+    [{ id: { toString: null } }, "id"],
+    [{ baseUrl: "https://user:password@example.com" }, "baseUrl"],
+    [{ models: ["a", { id: "a" }] }, "models[1]"],
+    [{ models: [{ id: "m", context: 10, output: 11 }] }, "models[0].output"],
+    [{ models: [{ id: "m", variants: ["low", "low"] }] }, "models[0].variants[1]"],
+    [{ models: [{ id: "m", variants: [], defaultVariant: "low" }] }, "models[0].defaultVariant"],
+    [{ defaultModel: "missing" }, "defaultModel"],
+  ]) {
+    const failed = parse(provider)
+    assert.equal(failed.path, "$.providers[1]." + field)
+    assert.equal(failed.ok, false)
+    assert.equal(failed.config, undefined)
+  }
+  assert.equal(parseModelConfig(JSON.stringify({ providers: [local], preferredProvider: "missing" })).path, "$.preferredProvider")
+})
+
+test("v1 secrets in discarded fields never reach diagnostics or serialization", () => {
+  const document = { providers: [local], extra: [{ api_key: "private-value" }] }
+  const parsed = parseModelConfig(JSON.stringify(document))
+  assert.deepEqual(parsed.detail, { code: "secret-in-config", path: "$.extra[0].api_key" })
+  assert.doesNotMatch(JSON.stringify(parsed), /private-value/)
+  assert.deepEqual(sanitizeModelConfig(document), emptyModelConfig())
+  assert.doesNotMatch(serializeModelConfig(document), /private-value/)
 })

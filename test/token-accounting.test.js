@@ -17,6 +17,7 @@ import {
   priceTokens,
   recordCall,
   resetLedger,
+  usageProvider,
 } from "../src/token-accounting.js"
 
 function fakeStorage() {
@@ -161,6 +162,31 @@ test("recordCall aggregates one call into totals, session, page and model bucket
   assert.equal(second.ledger.pages.p2.totalTokens, 600)
   // A pure ledger: the input is untouched by the write.
   assert.equal(ledger.totals.calls, 0)
+})
+
+test("an unknown provider or a gateway named gemini cannot inherit Google prices", () => {
+  const model = "gemini-2.5-flash"
+  const ledger = { ...createLedger(), prices: { [priceKey("gemini", model)]: priced() } }
+  for (const provider of ["unknown", "invalid provider", usageProvider("openai", { providerId: "gemini" })]) {
+    const { entry } = recordCall(ledger, { provider, model, tokens: { promptTokens: 100 } })
+    assert.equal(entry.priced, false)
+    assert.notEqual(entry.provider, "gemini")
+  }
+  assert.equal(usageProvider("gemini", { providerId: "@gemini" }), "gemini")
+})
+
+test("the same wire model on different gateways retains separate charges and rates after reload", () => {
+  const options = { storage: fakeStorage(), projectKey: () => "p" }
+  const ledger = createUsageLedger(options)
+  const model = "vendor/model-name"
+  ledger.setPrice("first", model, priced())
+  const entry = ledger.record({ provider: "first", model, effort: "high", tokens: { promptTokens: 1000 } })
+  ledger.record({ provider: "second", model, tokens: { promptTokens: 100 } })
+  assert.equal(entry.effort, "high")
+  const { models, totals } = createUsageLedger(options).snapshot()
+  assert.deepEqual(models.map(row => [row.provider, row.model]), [["first", model], ["second", model]])
+  assert.equal(totals.unpricedCalls, 1)
+  assert.equal(totals.costUsd, 0.001)
 })
 
 test("a price entered for a long model id survives a reload and still gates spend", () => {
