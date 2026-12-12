@@ -373,6 +373,219 @@
         "minToolRecall": 1,
         "requireToolSequence": true
       }
+    },
+    {
+      "id": "openai-agent-preflight-fonts-collisions",
+      "note": "OpenAI harness preflight workflow: runs inspect_fonts, detect_layout_collisions, and inspect_qa_findings in parallel, then stages a validated batch_update_boxes fix.",
+      "kind": "agent",
+      "provider": "openai",
+      "sourceLanguage": "Japanese",
+      "targetLanguage": "Vietnamese",
+      "direction": "rtl",
+      "userMessage": "Rà font, va chạm khung và lỗi QA trước khi xuất rồi đề xuất sửa khung bị chồng.",
+      "glossary": "呪術師 = Chú thuật sư\n",
+      "page": { "name": "05.png", "width": 800, "height": 1200 },
+      "boxes": [
+        { "id": "b1", "text": "Chú thuật sư đã tới." },
+        { "id": "b2", "text": "Cẩn thận!" }
+      ],
+      "tools": [
+        {
+          "name": "inspect_fonts",
+          "category": "read",
+          "concurrencySafe": true,
+          "description": "Kiểm tra trạng thái font của dự án.",
+          "parameters": { "type": "object", "properties": {} },
+          "result": { "summary": "Phát hiện 1 font thiếu (MangaCustom)", "data": { "fallbackCount": 1 } }
+        },
+        {
+          "name": "detect_layout_collisions",
+          "category": "read",
+          "concurrencySafe": true,
+          "description": "Phát hiện va chạm và tràn biên giữa các khung thoại.",
+          "parameters": { "type": "object", "properties": {} },
+          "result": { "summary": "1 va chạm (b1 ↔ b2)", "data": { "totalFindings": 1 } }
+        },
+        {
+          "name": "inspect_qa_findings",
+          "category": "read",
+          "concurrencySafe": true,
+          "description": "Đọc danh sách lỗi QA hợp nhất.",
+          "parameters": { "type": "object", "properties": {} },
+          "result": { "summary": "0 lỗi QA mở", "data": { "total": 0 } }
+        },
+        {
+          "name": "batch_update_boxes",
+          "category": "write",
+          "concurrencySafe": false,
+          "description": "Cập nhật hàng loạt khung thoại trong bản nháp.",
+          "parameters": { "type": "object", "properties": { "updates": { "type": "array" }, "atomic": { "type": "boolean" } } },
+          "result": { "summary": "Đã dàn dựng 1 cập nhật", "data": { "succeeded": 1, "failed": 0 } }
+        }
+      ],
+      "script": [
+        {
+          "reply": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "",
+                  "tool_calls": [
+                    { "id": "call_f1", "type": "function", "function": { "name": "inspect_fonts", "arguments": "{}" } },
+                    { "id": "call_c1", "type": "function", "function": { "name": "detect_layout_collisions", "arguments": "{}" } },
+                    { "id": "call_q1", "type": "function", "function": { "name": "inspect_qa_findings", "arguments": "{}" } }
+                  ]
+                }
+              }
+            ],
+            "usage": { "prompt_tokens": 920, "completion_tokens": 60, "total_tokens": 980 }
+          }
+        },
+        {
+          "reply": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "",
+                  "tool_calls": [
+                    { "id": "call_b1", "type": "function", "function": { "name": "batch_update_boxes", "arguments": "{\"atomic\":true,\"updates\":[{\"boxId\":\"b2\",\"y\":0.38}]}" } }
+                  ]
+                }
+              }
+            ],
+            "usage": { "prompt_tokens": 1100, "completion_tokens": 45, "total_tokens": 1145 }
+          }
+        },
+        {
+          "reply": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Đã phát hiện 1 font thiếu (MangaCustom) và đã đề xuất dịch khung b2 tránh chồng b1."
+                }
+              }
+            ],
+            "usage": { "prompt_tokens": 1240, "completion_tokens": 36, "total_tokens": 1276 }
+          }
+        }
+      ],
+      "expected": {
+        "steps": 3,
+        "answer": "Đã phát hiện 1 font thiếu (MangaCustom) và đã đề xuất dịch khung b2 tránh chồng b1.",
+        "toolCalls": [
+          { "name": "inspect_fonts", "args": {} },
+          { "name": "detect_layout_collisions", "args": {} },
+          { "name": "inspect_qa_findings", "args": {} },
+          { "name": "batch_update_boxes", "args": { "atomic": true, "updates": [{ "boxId": "b2", "y": 0.38 }] } }
+        ]
+      },
+      "gates": {
+        "maxSteps": 3,
+        "minToolPrecision": 1,
+        "minToolRecall": 1,
+        "requireToolSequence": true
+      }
+    },
+    {
+      "id": "gemini-agent-presets-tm-preview",
+      "note": "Gemini harness workflow: discovers real style presets and searches translation memory in parallel before inspecting staged preview_changes.",
+      "kind": "agent",
+      "provider": "gemini",
+      "sourceLanguage": "Japanese",
+      "targetLanguage": "Vietnamese",
+      "direction": "rtl",
+      "userMessage": "Xem các mẫu kiểu chữ, tra bộ nhớ dịch và kiểm tra thay đổi đang đề xuất.",
+      "glossary": "領域展開 = Lãnh Địa Triển Khai\n",
+      "page": { "name": "06.png", "width": 800, "height": 1200 },
+      "boxes": [{ "id": "b1", "text": "Lãnh Địa Triển Khai!" }],
+      "tools": [
+        {
+          "name": "list_style_presets",
+          "category": "read",
+          "concurrencySafe": true,
+          "description": "Liệt kê mẫu kiểu chữ hiện có.",
+          "parameters": { "type": "object", "properties": {} },
+          "result": { "summary": "2 mẫu kiểu chữ", "data": { "presets": [{ "name": "Thoại chính" }, { "name": "SFX" }] } }
+        },
+        {
+          "name": "search_translation_memory",
+          "category": "read",
+          "concurrencySafe": true,
+          "description": "Tra cứu bộ nhớ dịch.",
+          "parameters": { "type": "object", "properties": { "query": { "type": "string" } } },
+          "result": { "summary": "1 kết quả khớp", "data": { "matches": [{ "source": "領域展開", "target": "Lãnh Địa Triển Khai", "matchType": "exact" }] } }
+        },
+        {
+          "name": "preview_changes",
+          "category": "read",
+          "concurrencySafe": true,
+          "description": "Xem trước thay đổi đang dàn dựng.",
+          "parameters": { "type": "object", "properties": {} },
+          "result": { "summary": "0 thay đổi đang chờ", "data": { "totalChanges": 0 } }
+        }
+      ],
+      "script": [
+        {
+          "reply": {
+            "candidates": [
+              {
+                "finishReason": "STOP",
+                "content": {
+                  "parts": [
+                    { "functionCall": { "name": "list_style_presets", "args": {} } },
+                    { "functionCall": { "name": "search_translation_memory", "args": { "query": "領域展開" } } }
+                  ]
+                }
+              }
+            ],
+            "usageMetadata": { "promptTokenCount": 820, "candidatesTokenCount": 34, "totalTokenCount": 854 }
+          }
+        },
+        {
+          "reply": {
+            "candidates": [
+              {
+                "finishReason": "STOP",
+                "content": {
+                  "parts": [
+                    { "functionCall": { "name": "preview_changes", "args": {} } }
+                  ]
+                }
+              }
+            ],
+            "usageMetadata": { "promptTokenCount": 940, "candidatesTokenCount": 20, "totalTokenCount": 960 }
+          }
+        },
+        {
+          "reply": {
+            "candidates": [
+              {
+                "finishReason": "STOP",
+                "content": { "parts": [{ "text": "Hiện có 2 mẫu kiểu chữ (Thoại chính, SFX), 1 bản dịch khớp trong bộ nhớ và chưa có thay đổi chờ duyệt." }] }
+              }
+            ],
+            "usageMetadata": { "promptTokenCount": 1020, "candidatesTokenCount": 30, "totalTokenCount": 1050 }
+          }
+        }
+      ],
+      "expected": {
+        "steps": 3,
+        "answer": "Hiện có 2 mẫu kiểu chữ (Thoại chính, SFX), 1 bản dịch khớp trong bộ nhớ và chưa có thay đổi chờ duyệt.",
+        "toolCalls": [
+          { "name": "list_style_presets", "args": {} },
+          { "name": "search_translation_memory", "args": { "query": "領域展開" } },
+          { "name": "preview_changes", "args": {} }
+        ]
+      },
+      "gates": {
+        "maxSteps": 3,
+        "minToolPrecision": 1,
+        "minToolRecall": 1,
+        "requireToolSequence": true
+      }
     }
   ]
 }

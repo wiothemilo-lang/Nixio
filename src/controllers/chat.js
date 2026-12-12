@@ -475,11 +475,15 @@ export function setupChat({
   function syncComposerEffort() {
     if (!composerEffort) return
     const settings = readTranslationSettings() ?? {}
-    const provider = settings.provider || "gemini"
-    const activeModel = provider === "openai"
+    const providerId = settings.provider || "gemini"
+    const provider = resolveProvider(settings)
+    const rawModel = providerId === "openai"
       ? (settings.llmModel || modelSelect?.value || "")
       : (providerModelField()?.value || modelSelect?.value || "")
-    const supported = supportsReasoningEffort(provider, activeModel)
+    const resolvedModel = (!rawModel || rawModel === "auto")
+      ? (provider?.models?.resolve?.(settings)?.[0] ?? rawModel)
+      : rawModel
+    const supported = supportsReasoningEffort(providerId, resolvedModel)
     composerEffort.hidden = !supported
     if (supported) {
       const current = settingsEffort ? settingsEffort.value : readEffort()
