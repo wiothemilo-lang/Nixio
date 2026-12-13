@@ -21,6 +21,7 @@
     "test:desktop": "node scripts/desktop-smoke.mjs",
     "test:autosave": "node scripts/autosave-browser.mjs",
     "test:visual": "node scripts/visual-regression.mjs",
+    "test:onboarding": "node --test scripts/onboarding-browser.mjs",
     "test:visual:update": "node scripts/visual-regression.mjs --update"
   },
   "dependencies": {

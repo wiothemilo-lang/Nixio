@@ -65,6 +65,8 @@ export function setupExports({
   qaReview,
   notify,
   reloadFont = null,
+  onQaComplete,
+  onPngExported,
   onFixFonts = null,
 }) {
   const exportButtons = [...document.querySelectorAll("[data-export]")]
@@ -632,6 +634,7 @@ export function setupExports({
     const open = () => {
       if (projectBusy() || !isSessionValid(session)) return
       showBoard(session, prepareBoard(session.pages), null)
+      onQaComplete?.()
     }
     if (fontsStartupPending()) return waitForStartupFonts().then(open)
     open()
@@ -688,6 +691,7 @@ export function setupExports({
                 await exportPage(snapshot, format),
                 filenameStem(page.name) + "." + extensionFor(format),
               )
+              if (format === "png") onPngExported?.()
             },
             () => {
               if (format !== "psd") return null

@@ -56,6 +56,7 @@ export function setupProjects({
   renderFontOptions,
   notify,
   onProjectSwitch,
+  onProjectSaved,
   translationMemory,
   qaReview,
   locale = () => DEFAULT_LOCALE,
@@ -78,6 +79,8 @@ export function setupProjects({
   let lastSaveReminderRev = 0
   let notifiedWebRecovery = false
   state.projectId = crypto.randomUUID()
+  state.practiceMode = false
+  let practiceReturnFit
   let autosaving = false
   let manualSave = null
   let closing = false
@@ -90,6 +93,8 @@ export function setupProjects({
   // A download only hands the blob to the browser: the save dialog can still be
   // cancelled, so inside the desktop shell it never counts as a saved state.
   const downloadSaved = () => !desktop && revision === downloadedRevision
+  const currentRevision = () => ({ projectId: state.projectId, generation, revision })
+  const isCurrentRevision = (snapshot) => isCurrentSession(snapshot) && snapshot.revision === revision
   const currentSaved = () =>
     revision === diskRevision ||
     downloadSaved() ||
@@ -139,6 +144,11 @@ export function setupProjects({
       const snapshotRevision = revision
       const name =
         projectName ?? filenameStem(state.pages[0]?.name ?? "nixio")
+      if (state.practiceMode) {
+        saveFile(file, name + projectExtension)
+        status(t("learn.practiceCopySaved"))
+        return { kind: "download", practice: true }
+      }
       if (nativeReady) {
         state.savingProject = true
         renderPages()
@@ -161,7 +171,7 @@ export function setupProjects({
           message: backupKept ? t("update.backupKept") : `${name}${projectExtension} đã được lưu an toàn.`,
           key: "project-save",
         })
-        return true
+        return { kind: "native", practice: false }
       }
       saveFile(file, name + projectExtension)
       status("Đã tạo tệp dự án.")
@@ -174,7 +184,7 @@ export function setupProjects({
         message: `Đã tạo ${name}${projectExtension} để tải xuống. Bản tự lưu trên trình duyệt vẫn được giữ để phục hồi.`,
         key: "project-save",
       })
-      return true
+      return { kind: "download", practice: false }
     } catch (error) {
       status("Không lưu được dự án. " + error.message, true)
       return false
@@ -184,15 +194,21 @@ export function setupProjects({
     }
   }
 
-  byId("save-project").onclick = () => {
+  function save() {
     if (manualSave) return manualSave
-    manualSave = saveProjectFile().finally(() => {
+    manualSave = saveProjectFile().then((result) => {
+      if (!result) return false
+      onProjectSaved?.(result)
+      return true
+    }).finally(() => {
       manualSave = null
     })
     return manualSave
   }
+  byId("save-project").onclick = save
 
   byId("open-project").onclick = () => {
+    if (state.practiceMode) return blockPractice()
     if (projectBusy()) return
     if (nativeReady) openNativeProject("dialog")
     else projectFile.click()
@@ -206,6 +222,7 @@ export function setupProjects({
 
   async function loadProject(file) {
     if (!file || projectBusy()) return false
+    if (state.practiceMode) return blockPractice()
     const loaded = []
     state.openingProject = true
     renderPages()
@@ -327,6 +344,7 @@ export function setupProjects({
   }
 
   async function openNativeProject(mode) {
+    if (state.practiceMode) return blockPractice()
     if (projectBusy()) return status("Hãy chờ tác vụ hiện tại hoàn tất.", true)
     state.openingProject = true
     renderPages()
@@ -445,7 +463,7 @@ export function setupProjects({
       }
       const backupNow = byId("project-library-backup-now")
       if (backupNow) {
-        backupNow.hidden = !nativeReady || !state.pages.length
+        backupNow.hidden = !nativeReady || !state.pages.length || state.practiceMode
         backupNow.disabled = busy
         backupNow.title = busy ? busyReason : ""
       }
@@ -468,6 +486,7 @@ export function setupProjects({
   const backupNowButton = byId("project-library-backup-now")
   if (backupNowButton) {
     backupNowButton.onclick = async () => {
+      if (state.practiceMode) return blockPractice()
       backupNowButton.disabled = true
       try {
         await createUpdateBackup()
@@ -515,7 +534,8 @@ export function setupProjects({
       field.value = value
     }
     if (template.presets?.length) {
-      state.presets = saveGlobalPresets(mergePresets(state.presets, template.presets))
+      const presets = mergePresets(state.presets, template.presets)
+      state.presets = state.practiceMode ? presets : saveGlobalPresets(presets)
       for (const preset of template.presets) registerFontName?.(preset.style.font)
     }
     if (typeof template.fit === "boolean") {
@@ -541,21 +561,29 @@ export function setupProjects({
     return true
   }
 
-  async function startNewProject(template = null) {
-    if (projectBusy()) return
-    commitLiveForm?.()
-    if (
-      (state.pages.length || revision !== diskRevision) &&
-      !window.confirm("Tạo dự án mới và thay phiên hiện tại?")
+  function sessionHasContent() {
+    return Boolean(
+      projectName || state.pages.length || state.queue.length ||
+      revision !== diskRevision || state.styleGuide || state.templateId ||
+      (state.defaultFont && state.defaultFont !== "Arial") ||
+      history.past?.length || history.future?.length || qaReview?.size || translationMemory?.size ||
+      projectSettings.some(({ value }, index) => value !== defaultProjectSettings[index])
     )
-      return
+  }
+
+  function blockPractice() {
+    status(t("learn.practiceBlocked"), true)
+    return false
+  }
+
+  function resetProjectData(projectId) {
     history.clear()
     state.pages = []
     state.queue = []
     state.presets = loadGlobalPresets()
     state.zoom = null
     state.selectedBoxIds?.clear()
-    state.projectId = crypto.randomUUID()
+    state.projectId = projectId
     projectName = undefined
     translationMemory?.clear?.()
     state.styleGuide = null
@@ -571,6 +599,72 @@ export function setupProjects({
     projectSettings.forEach((field, index) => {
       field.value = defaultProjectSettings[index]
     })
+  }
+
+  async function switchPractice(reason, createPages) {
+    const start = reason === "practice"
+    const exit = reason === "practice-exit"
+    if (closing || projectBusy() || hasGesture() || manualSave || autosaving || webAutosaving) return false
+    commitLiveForm?.()
+    if (start ? state.practiceMode || sessionHasContent() : !state.practiceMode) return blockPractice()
+    if (!start && !window.confirm(t("learn.practiceConfirm"))) return false
+    const token = currentRevision()
+    const projectId = crypto.randomUUID()
+    const canSwitch = () => isCurrentRevision(token) && !closing && !hasGesture()
+    state.openingProject = true
+    renderPages()
+    try {
+      const result = exit ? [] : await createPages()
+      const pages = Array.isArray(result) ? result : result?.pages
+      if (!Array.isArray(pages) || (!exit && !pages.length)) throw new Error("Missing practice pages")
+      if (!canSwitch() || (start && sessionHasContent()))
+        return blockPractice()
+      if (exit && nativeReady) {
+        await desktop.projectActivate(projectId)
+        commitLiveForm?.()
+        if (!canSwitch()) return blockPractice()
+      }
+      if (start) practiceReturnFit = state.fit
+      resetProjectData(projectId)
+      state.practiceMode = !exit
+      state.fit = exit ? practiceReturnFit : true
+      if (exit) practiceReturnFit = undefined
+      state.pages = pages
+      if (!exit) {
+        diskRevision = -1
+        const settings = { "translation-glossary": result.glossary, ...result.settings }
+        for (const field of projectSettings) {
+          const value = settings[field.id]
+          if (typeof value !== "string") continue
+          if (field.options && ![...field.options].some((option) => option.value === value)) continue
+          field.value = value
+        }
+      }
+      updateFitLabel()
+      selectPage(pages[0])
+      refreshDirty()
+      onProjectSwitch?.({ reason })
+      return true
+    } catch {
+      status(t("learn.practiceFailed"), true)
+      return false
+    } finally {
+      state.openingProject = false
+      releaseUnusedImages()
+      renderPages()
+    }
+  }
+
+  async function startNewProject(template = null) {
+    if (state.practiceMode) return blockPractice()
+    if (projectBusy()) return
+    commitLiveForm?.()
+    if (
+      (state.pages.length || revision !== diskRevision) &&
+      !window.confirm("Tạo dự án mới và thay phiên hiện tại?")
+    )
+      return
+    resetProjectData(crypto.randomUUID())
     if (nativeReady) await desktop.projectActivate(state.projectId)
     selectPage()
     releaseUnusedImages()
@@ -715,6 +809,7 @@ export function setupProjects({
 
   async function autosave() {
     if (
+      state.practiceMode ||
       !nativeReady ||
       autosaving ||
       projectBusy() ||
@@ -765,6 +860,13 @@ export function setupProjects({
     setNativeStatus("Đang kiểm tra worker C#…")
     nativeStartup = nativeCapabilities()
       .then(async (capabilities) => {
+        if (capabilities) {
+          let projectId
+          while (!state.practiceMode && projectId !== state.projectId) {
+            projectId = state.projectId
+            await desktop.projectActivate(projectId)
+          }
+        }
         nativeReady = Boolean(capabilities)
         const nativeLanguages = capabilities?.languages ?? []
         onCapabilities(nativeReady, nativeLanguages)
@@ -782,7 +884,6 @@ export function setupProjects({
         if (nativeReady) {
           // The C# worker owns autosave again, so a stale browser note is noise.
           webStorageNote = ""
-          await desktop.projectActivate(state.projectId)
           await refreshRecovery()
           byId("autosave-status").textContent =
             "Tự lưu mỗi 20 giây và khi đóng app."
@@ -914,7 +1015,7 @@ export function setupProjects({
   }
 
   async function webAutosave({ fallback = false } = {}) {
-    if (nativeReady && !fallback) return false
+    if (state.practiceMode || (nativeReady && !fallback)) return false
     if (
       webAutosaving ||
       projectBusy() ||
@@ -929,7 +1030,7 @@ export function setupProjects({
   // Writes the form state that is on screen right now and only claims the
   // revision that was actually written.
   async function writeWebSnapshot() {
-    if (webAutosaving) return null
+    if (state.practiceMode || webAutosaving) return null
     webAutosaving = true
     const snapshot = { revision, projectId: state.projectId, generation }
     try {
@@ -1010,6 +1111,7 @@ export function setupProjects({
   const recoverWebBtn = byId("recover-web")
   if (recoverWebBtn) {
     recoverWebBtn.onclick = async () => {
+      if (state.practiceMode) return blockPractice()
       if (projectBusy()) return
       const file = await loadWebSnapshot(byId("web-recovery-select")?.value || undefined)
       if (!file) return status("Không còn bản lưu tạm trên trình duyệt.", true)
@@ -1089,9 +1191,9 @@ export function setupProjects({
   }
 
   async function createUpdateBackup() {
-    if (projectBusy() || hasGesture()) throw new Error("updateBusy")
+    if (state.practiceMode || projectBusy() || hasGesture()) throw new Error("updateBusy")
     commitLiveForm?.()
-    if (!(await waitForWrites()) || projectBusy() || hasGesture()) throw new Error("updateBusy")
+    if (!(await waitForWrites()) || state.practiceMode || projectBusy() || hasGesture()) throw new Error("updateBusy")
     if (!nativeReady) throw new Error("updateBackupFailed")
     commitLiveForm?.()
     const snapshot = { revision, generation, projectId: state.projectId }
@@ -1112,17 +1214,25 @@ export function setupProjects({
     if (closing) return
     closing = true
     try {
-      const outcome = await flushForClose()
+      let outcome
+      if (state.practiceMode) {
+        commitLiveForm?.()
+        outcome = await waitForWrites() && !projectBusy() && !hasGesture() ? "practice" : "busy"
+      } else {
+        outcome = await flushForClose()
+      }
       if (outcome === "busy") {
         status("Hãy chờ tác vụ hiện tại hoàn tất trước khi đóng app.", true)
         closing = false
         return
       }
       if (
-        (outcome !== "saved" || !currentSaved()) &&
-        !window.confirm(
-          "Chưa lưu được thay đổi vào máy hay trình duyệt. Vẫn đóng app và bỏ các thay đổi chưa lưu?",
-        )
+        outcome === "practice"
+          ? !window.confirm(t("learn.practiceConfirm"))
+          : (outcome !== "saved" || !currentSaved()) &&
+            !window.confirm(
+              "Chưa lưu được thay đổi vào máy hay trình duyệt. Vẫn đóng app và bỏ các thay đổi chưa lưu?",
+            )
       ) {
         status("Đã hủy đóng app; các thay đổi vẫn còn trên màn hình.")
         closing = false
@@ -1141,11 +1251,18 @@ export function setupProjects({
 
   return {
     projectInfo,
+    save,
+    practice: {
+      start: (createPages) => switchPractice("practice", createPages),
+      exit: () => switchPractice("practice-exit"),
+      reset: (createPages) => switchPractice("practice-reset", createPages),
+    },
     createUpdateBackup,
     resumeAfterUpdate,
     changed() {
       revision++
       refreshDirty()
+      if (state.practiceMode) return
       const unsavedEdits = revision - diskRevision
       const sinceLast = revision - lastSaveReminderRev
       const now = Date.now()

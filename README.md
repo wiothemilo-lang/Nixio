@@ -8,6 +8,13 @@ Nixio là dự án độc lập, lấy cảm hứng từ Lilyzono; workspace the
 
 ---
 
+## Bắt đầu với trang truyện đầu tiên
+
+Chọn **Bắt đầu hướng dẫn** hoặc **Thử với truyện mẫu** ở màn hình chào. Bạn có thể dàn chữ, rà lỗi và xuất PNG trên hai trang mẫu ngoại tuyến, hoặc chọn hướng dẫn dùng ảnh của bạn trong **Trung tâm học tập**. Không cần tài khoản hay khóa API để làm các bước đó.
+
+- [Bắt đầu nhanh](docs/getting-started.md): thực hành, dùng ảnh của bạn, tiếp tục hoặc tắt hướng dẫn.
+- [Trung tâm học tập và hướng dẫn đóng góp](docs/onboarding.md): nội dung, giới hạn và cách thêm bước hướng dẫn.
+
 ## Tính năng chính
 
 | Nhóm | Bản Web | Bản Desktop (Electron + C#/.NET 10) |

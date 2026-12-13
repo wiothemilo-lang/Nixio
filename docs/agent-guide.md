@@ -8,12 +8,16 @@ Tài liệu này dành cho người dùng Nixio và cũng được viết để 
 
 ## 1. Mở Agent và gửi yêu cầu đầu tiên
 
+Nếu mới dùng Nixio, mở **Thiết lập và tìm hiểu Agent** ở bảng Agent, hoặc chọn **Trợ lý AI** trong [Trung tâm học tập](getting-started.md#tìm-hướng-dẫn-và-tùy-chọn). Hướng dẫn giới thiệu bảng làm việc, phần thiết lập, ngữ cảnh và quyền; nó không tự đăng nhập, kiểm tra kết nối hay gửi yêu cầu AI. Bạn có thể [tập dàn chữ và xuất trang](getting-started.md) trước mà không cần cấu hình AI.
+
 1. Cấu hình một nhà cung cấp AI (menu **AI → Cấu hình nhà cung cấp AI**, xem [providers.md](providers.md)). Chưa có khóa thì Agent báo, ví dụ: `Chưa có khóa API Gemini trong kho bảo mật. Hãy lưu khóa ở mục Dịch ảnh & LLM.`
 2. Mở một dự án có ít nhất một trang truyện.
 3. Mở bảng **Agent**: `Ctrl/Cmd + I`, bấm chỉ báo AI ở thanh trạng thái, hoặc dùng Bảng lệnh (`Ctrl+Shift+P`) → *Bật/tắt bảng Trợ lý AI*. `Esc` đóng bảng khi không có popover hay hộp thoại nào đang mở.
 4. Gõ yêu cầu rồi bấm **Gửi** hoặc nhấn `Enter` (`Shift+Enter` xuống dòng; `Enter` khi đang gõ tiếng Việt/Nhật bằng bộ gõ chỉ xác nhận ký tự, không gửi).
 
-Màn hình trống của bảng gợi ý sẵn bốn việc: rà soát chương trước khi xuất (`/qc`), kiểm tra thuật ngữ & xưng hô, khớp chữ tràn khung (`/autofit`) và lập kế hoạch biên tập (`/plan …`).
+Model cục bộ xử lý trên máy nếu bạn đã cài và chọn endpoint cục bộ; với endpoint từ xa, nội dung gửi có thể gồm lời nhắc, ngữ cảnh dự án hoặc ảnh đã đính kèm, tùy yêu cầu và công cụ. Kiểm tra model, vật đính kèm `@` và chế độ ở đầu bảng trước khi gửi. Mức suy luận chỉ xuất hiện với model được hỗ trợ; các lựa chọn quyền và duyệt đề xuất vẫn có hiệu lực khi làm theo hướng dẫn.
+
+Màn hình trống gợi ý rà khung tràn chữ, kiểm tra tên nhân vật, tìm câu chưa dịch hoặc đề xuất cách căn chữ. Chọn một gợi ý chỉ điền lời nhắc; bạn vẫn quyết định có gửi hay không.
 
 ## 2. Agent làm được gì?
 

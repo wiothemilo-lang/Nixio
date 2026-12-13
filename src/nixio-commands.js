@@ -244,6 +244,9 @@ export function buildNixioCommands({
     ...Object.values(LOCALES).map(language),
 
     // Help
+    button("help.learning", "learn.center", "help", "help-learning", { keywords: ["learn", "tutorial", "getting started"] }),
+    button("help.firstPage", "learn.start", "help", "help-first-page", { keywords: ["walkthrough", "first page"] }),
+    button("help.practice", "learn.practice", "help", "empty-practice", { when: (context) => !context.hasPage, keywords: ["demo", "sample", "offline"] }),
     button("help.shortcuts", "palette.cmd.shortcuts", "help", "open-shortcuts", { shortcut: "?", keywords: ["keyboard shortcuts"] }),
     button("help.notifications", "palette.cmd.notifications", "help", "open-notifications", { keywords: ["notifications"] }),
     button("help.checkUpdate", "palette.cmd.checkUpdate", "help", "check-update", { keywords: ["check for updates", "version"] }),

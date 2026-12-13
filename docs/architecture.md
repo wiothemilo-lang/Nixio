@@ -100,6 +100,14 @@ Apply tạo checkpoint trên cùng `EditHistory` với chỉnh sửa tay, kèm t
 
 **Raw gốc chỉ sống trong phiên:** xử lý raw giữ `originalFile`, `originalImage`, `originalUrl` dùng chung tham chiếu cho so sánh nguồn và lịch sử trong bộ nhớ. Writer `.khungthoai` chỉ ghi `page.file` hiện tại, không serialize bộ raw gốc riêng; autosave/recovery dùng cùng định dạng và cũng không lưu toàn bộ timeline. Vì vậy không hứa phục hồi scan trước xử lý sau khi đóng/mở lại dự án. Người dùng vẫn cần giữ file scan nguồn; draft/preview dùng chung asset không làm giới hạn này biến mất.
 
+### 1.4 Hướng dẫn trong workspace
+
+Onboarding là mô-đun của renderer dùng chung cho Web và Desktop, không thêm RPC hay định dạng dự án. [`src/controllers/onboarding.js`](../src/controllers/onboarding.js) nối màn hình chào, Trung tâm học tập, bộ điều khiển hướng dẫn, lệnh của ứng dụng và các sự kiện kết quả. [`src/learning-content.js`](../src/learning-content.js) giữ định nghĩa bài/bước/đích và tải catalogue học tập theo ngôn ngữ khi mở. [`src/controllers/walkthrough.js`](../src/controllers/walkthrough.js) chỉ trình bày một hướng dẫn tại một thời điểm; nó lấy trạng thái qua callback, không sửa nội dung dự án. Việc cập nhật vị trí/focus theo vòng đời hướng dẫn, không có polling thường trực. Xem [hợp đồng thêm hướng dẫn và sự kiện](onboarding.md#thêm-hướng-dẫn-và-bước).
+
+[`src/onboarding-progress.js`](../src/onboarding-progress.js) chỉ lưu ID và tùy chọn học tập trong `localStorage`; không lưu ảnh, lời thoại, lời nhắc hay khóa API, và không ghi vào `.khungthoai`. Thiếu storage hoặc dữ liệu lỗi thì phiên hiện tại vẫn dùng được. Định nghĩa có thể phát lại bằng cách mở bài trong danh mục; tiến độ là vị trí học tập, không phải bản lưu hay lịch sử chỉnh sửa của dự án.
+
+Mô-đun [trang mẫu](../src/practice-fixture.js) chỉ được tải khi cần; SVG nội bộ được raster hóa thành các tệp PNG rồi mở qua luồng ảnh thường. [Bộ điều khiển dự án](../src/controllers/project.js) giữ ranh giới phiên thực hành: chỉ bắt đầu ở workspace trống, chặn tự lưu/phục hồi và không đăng ký bản sao là dự án đang mở. Xuất ảnh và lưu bản sao là thao tác do người dùng yêu cầu. Reset hoặc thoát không chuyển dữ liệu thực hành sang phiên thật; việc lưu, phục hồi và quyền bên ngoài phiên vẫn theo các luồng có sẵn.
+
 ## 2. Khung RPC KTR1
 
 Giao tiếp renderer ↔ C# không đi qua JSON-RPC mà qua frame nhị phân trên stdio của tiến trình con. Mỗi frame (cả request lẫn reply) có cùng bố cục:

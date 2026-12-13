@@ -72,6 +72,8 @@ import { setupUpdates } from "./controllers/updates.js"
 
 import { defaultLayers, layerLocked, pageLayers } from "./layers.js"
 import { setupTasks } from "./controllers/tasks.js"
+import { setupOnboarding } from "./controllers/onboarding.js"
+import { tutorialEditEvent } from "./onboarding-progress.js"
 import { setupProjects } from "./controllers/project.js"
 import { setupTranslation } from "./controllers/translation.js"
 import { setupOcr } from "./controllers/ocr.js"
@@ -170,6 +172,7 @@ let cancelPendingExports = () => {}
 // #79: the interface locale is applied before any text is rendered. `t` is the only way a message
 // reaches the screen, and a switch re-renders the status line and the theme label in place.
 let refreshLocaleViews = () => {}
+let onboarding
 const i18n = setupLocale({
   byId,
   onChange: () => {
@@ -300,6 +303,13 @@ function checkpoint(snapshot, meta) {
   }
   projects.changed()
   const token = history.record(snapshot, meta)
+  if (onboarding?.isActive() && ["gesture", "nudge", "resize"].includes(meta?.kind)) {
+    const box = selectedBox()
+    const before = snapshot.pages.find(({ id }) => id === state.pageId)?.boxes.find(({ id }) => id === box?.id)
+    if (before && (before.x !== box.x || before.y !== box.y || before.w !== box.w || before.h !== box.h)) {
+      onboarding.record("layout-changed")
+    }
+  }
   syncProjectActions()
   return token
 }
@@ -708,7 +718,7 @@ for (const field of projectSettings) {
       checkpoint(before, { label: `Đổi cài đặt ${settingLabels.get(field.id) ?? field.id}`, kind: "settings" })
     }
     before = editorSnapshot()
-    if (field === exportProfileField) rememberExportProfileId(field.value, defaultProjectSettings, exportProfileIndex)
+    if (field === exportProfileField && !state.practiceMode) rememberExportProfileId(field.value, defaultProjectSettings, exportProfileIndex)
     syncTranslationActions()
   })
 }
@@ -951,6 +961,9 @@ function syncProjectActions() {
   byId("redo").disabled = projectBusy() || !history.future.length
   byId("open-project").disabled = projectBusy()
   byId("save-project").disabled = projectBusy()
+  for (const id of ["practice-save-copy", "practice-reset", "practice-exit"]) {
+    byId(id).disabled = projectBusy()
+  }
   byId("new-project").disabled = projectBusy()
   byId("open-comic-page").disabled = projectBusy() || state.pages.length >= pageLimit
   byId("empty-create-comic").disabled = byId("open-comic-page").disabled
@@ -1434,7 +1447,7 @@ byId("save-preset").onclick = () => {
   const index = state.presets.findIndex((item) => item.name.toLowerCase() === name.toLowerCase())
   if (index < 0) state.presets.push(preset)
   else state.presets[index] = preset
-  state.presets = saveGlobalPresets(state.presets)
+  if (!state.practiceMode) state.presets = saveGlobalPresets(state.presets)
   renderPresets()
   const savedIndex = state.presets.findIndex((item) => item.name.toLowerCase() === name.toLowerCase())
   byId("style-preset").value = String(savedIndex >= 0 ? savedIndex : 0)
@@ -1471,7 +1484,7 @@ byId("delete-preset").onclick = () => {
   commitLiveFormCheckpoint()
   checkpoint(undefined, { label: `Xóa mẫu dàn chữ "${state.presets[index]?.name ?? ""}"`, kind: "preset" })
   state.presets.splice(index, 1)
-  saveGlobalPresets(state.presets)
+  if (!state.practiceMode) saveGlobalPresets(state.presets)
   renderPresets()
 }
 
@@ -1494,7 +1507,8 @@ byId("presets-file")?.addEventListener("change", async (event) => {
     const imported = parsePresetsJson(await file.text())
     commitLiveFormCheckpoint()
     checkpoint(undefined, { label: `Nhập ${imported.length} mẫu dàn chữ`, kind: "preset" })
-    state.presets = saveGlobalPresets(mergePresets(state.presets, imported))
+    state.presets = mergePresets(state.presets, imported)
+    if (!state.practiceMode) saveGlobalPresets(state.presets)
     for (const preset of imported) registerFontName(preset.style.font)
     renderFontOptions()
     renderPresets()
@@ -1975,6 +1989,7 @@ function syncGeometryFields() {
 let inspectedFrame = null
 
 function renderInspector() {
+  onboarding?.sync()
   const restoreFocus = holdFocus(byId("boxes"), byId("queue"), byId("layers-panel"))
   const page = selectedPage()
   const box = selectedBox()
@@ -2200,6 +2215,7 @@ async function importPages(files, { signal, requireAll = false, comicLayout } = 
     } else if (loaded.length) {
       status(msg("status.images.added", { count: loaded.length }))
     }
+    if (loaded.length) onboarding?.record("page-loaded")
     return loaded
   } finally {
     state.importing = false
@@ -2438,6 +2454,7 @@ function addBox(rectangle, line, record = true) {
   renderCanvas()
   renderInspector()
   status(msg("status.box.added"))
+  onboarding?.record("box-created")
 }
 
 byId("add-box").onclick = () => {
@@ -2445,6 +2462,7 @@ byId("add-box").onclick = () => {
   syncToolControls()
   state.placing = !state.placing
   renderCanvas()
+  onboarding?.sync()
   if (state.placing) {
     stage.focus()
     status(msg("status.box.placing"))
@@ -2537,12 +2555,19 @@ function liveUpdateForm() {
   const page = selectedPage()
   if (!box || !page || projectBusy()) return
   if (!formEditSnapshot) formEditSnapshot = editorSnapshot()
+  const before = onboarding?.isActive() ? tutorialBoxState(box) : null
   applyFormToBox(box)
   projects.changed()
   syncBalloonControls(box.fillShape)
   const outline = overlays.querySelector('[aria-current="true"]')
   if (outline) rectStyle(outline, box)
   paintPreview(page)
+  const action = before && tutorialEditEvent(before, tutorialBoxState(box))
+  if (action) onboarding.record(action)
+}
+
+function tutorialBoxState(box) {
+  return { id: box.id, text: box.text, size: box.size, font: box.font, align: box.align, geometry: [box.x, box.y, box.w, box.h].join() }
 }
 
 // Direction presets move the tail tip to a named compass point; a thought trail reaches further
@@ -2630,12 +2655,14 @@ byId("autofit-box").onclick = () => {
   if (!page || !box || projectBusy()) return
   commitLiveFormCheckpoint()
   checkpoint(undefined, { label: "Tự khớp cỡ chữ khung", kind: "text" })
+  const previous = box.size
   const next = autoFitBox(page, box)
   box.size = next
   byId("box-size").value = next
   renderCanvas()
   renderInspector()
   status(msg("status.fit.auto", { size: next }))
+  if (next !== previous) onboarding?.record("typography-changed")
 }
 
 byId("autofit-page").onclick = () => {
@@ -2775,6 +2802,7 @@ refreshLocaleViews = () => {
   settingsModels?.render()
   localAgentSettings?.render()
   settingsView?.applyFilter()
+  onboarding?.renderLocale()
 }
 const notify = (options) => notifications.notify(options)
 
@@ -2905,7 +2933,9 @@ const projects = setupProjects({
   renderFontOptions,
   translationMemory,
   qaReview,
+  onProjectSaved: () => onboarding?.record("project-saved"),
   onProjectSwitch: ({ reason } = {}) => {
+    onboarding?.projectSwitched(reason)
     cancelPendingExports()
     chat?.syncProjectSession()
     translation.refreshGlossaryStatus()
@@ -2962,6 +2992,8 @@ const exportUi = setupExports({
   changed: () => projects.changed(),
   revision: () => projects.revision,
   reloadFont: reloadFontForFamily,
+  onQaComplete: () => onboarding?.record("qa-complete"),
+  onPngExported: () => onboarding?.record("png-exported"),
   onFixFonts: () => {
     workbench?.revealBottom("problems")
     workbench?.refreshProblems?.()
@@ -3102,16 +3134,24 @@ render()
 
 // Command palette (Ctrl/Cmd+Shift+P, F1): commands press the existing buttons or call the
 // controllers above, so it adds no new state or guards of its own.
-setupCommandPalette({
-  document,
-  t,
-  getContext: () => nixioCommandContext({ state, selectedPage, projectBusy, locale: () => i18n.locale }),
-  commands: buildNixioCommands({
-    byId,
-    setLocale: (code) => i18n.setLocale(code),
-    openZipExport: (pages) => exportUi.openZipExport(pages),
-    selectedPage,
-  }),
+const commandContext = () => nixioCommandContext({ state, selectedPage, projectBusy, locale: () => i18n.locale })
+const commands = buildNixioCommands({
+  byId,
+  setLocale: (code) => i18n.setLocale(code),
+  openZipExport: (pages) => exportUi.openZipExport(pages),
+  selectedPage,
+})
+setupCommandPalette({ document, t, getContext: commandContext, commands })
+onboarding = setupOnboarding({
+  byId, state, t, locale: () => i18n.locale, projects, selectedPage, selectedBox,
+  openImage, releaseImage: releasePageImage, status, textOverflows,
+  executeCommand: (id) => {
+    const command = commands.find((entry) => entry.id === id)
+    const context = commandContext()
+    if (command?.when(context)) return command.run(context) ?? true
+    status(t("learn.commandUnavailable"), true)
+    return false
+  },
 })
 
 updates.start()

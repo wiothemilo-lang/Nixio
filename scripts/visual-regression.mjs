@@ -4,6 +4,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { chromium } from "playwright"
+import { onboardingStorageKey } from "../src/onboarding-progress.js"
 import { decodePng } from "./lib/png.mjs"
 import { BASELINE_APPROVAL_ENV, compareImages, createDiffImage, resolvePlatform, updateRefusal } from "./lib/visual-diff.mjs"
 import { CANONICAL_FAMILIES, CANONICAL_MONO_FAMILY, CANONICAL_SANS_FAMILY, FONT_CONFIG_FILE, formatFamilies } from "./lib/visual-fonts.mjs"
@@ -150,8 +151,10 @@ async function capture(browser, view) {
       const url = new URL(route.request().url())
       return url.origin === new URL(base).origin ? route.continue() : route.abort()
     })
-    await context.addInitScript(({ theme, sans, mono }) => {
+    await context.addInitScript(({ theme, sans, mono, onboardingKey }) => {
       try { localStorage.setItem("khung-thoai-theme", theme) } catch { /* ignore storage errors */ }
+      // These baselines cover the established workspace. First-run UI has its own browser captures.
+      localStorage.setItem(onboardingKey, JSON.stringify({ version: 1, tips: false }))
       // Keep autosave and recovery state out of the screenshot: a fresh context already has no
       // snapshot, and this also removes the 20s autosave timer as a variance source on slow runners.
       try { Object.defineProperty(globalThis, "indexedDB", { value: undefined, configurable: true }) } catch { /* ignore */ }
@@ -173,7 +176,7 @@ async function capture(browser, view) {
         document.head?.append(style)
         pin()
       }, { once: true })
-    }, { theme: view.theme, sans: CANONICAL_SANS_FAMILY, mono: CANONICAL_MONO_FAMILY })
+    }, { theme: view.theme, sans: CANONICAL_SANS_FAMILY, mono: CANONICAL_MONO_FAMILY, onboardingKey: onboardingStorageKey })
     const page = await context.newPage()
     const pageErrors = []
     page.on("pageerror", (error) => pageErrors.push(error.message))
