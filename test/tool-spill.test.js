@@ -67,7 +67,9 @@ test("recallSpilledOutput pages with a next offset and returns null for unknown 
   })
   assert.equal(recallSpilledOutput(store, { id, offset: 8, limit: 99 }).nextOffset, null)
   assert.equal(recallSpilledOutput(store, { id: "nope" }), null)
-  // An explicit zero is the smallest page, not "use the default".
+  // Omitted or null means the default page; an explicit zero is the smallest page instead.
+  assert.equal(recallSpilledOutput(store, { id, limit: null }).text, "abcdefghij")
+  assert.equal(recallSpilledOutput(store, { id, limit: undefined }).text, "abcdefghij")
   assert.equal(recallSpilledOutput(store, { id, limit: 0 }).text.length, 1)
   assert.equal(recallSpilledOutput(store, { id, limit: -1 }).text.length, 1)
   assert.equal(recallSpilledOutput(store, { id, limit: 4 }).text.length, 4)
