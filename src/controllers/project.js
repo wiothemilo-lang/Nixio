@@ -526,7 +526,7 @@ export function setupProjects({
   function applyTemplate(template) {
     if (!template || projectBusy() || hasGesture?.()) return false
     commitLiveForm?.()
-    if (checkpoint) checkpoint(undefined, { label: `Áp dụng mẫu dự án "${template.name}"`, kind: "template" })
+    if (checkpoint) checkpoint(undefined, { label: t("project.history.applyTemplate", { name: template.name }), kind: "template" })
     for (const field of projectSettings) {
       const value = template.settings?.[field.id]
       if (value === undefined) continue

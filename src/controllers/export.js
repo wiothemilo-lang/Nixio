@@ -248,17 +248,17 @@ export function setupExports({
       if (page.translationJob?.state === "error")
         issues.push({
           page,
-          text: prefix + "Lỗi dịch. " + page.translationJob.error,
+          text: prefix + t("export.issue.translationError", { error: page.translationJob.error }),
         })
       if (page.translationJob?.state === "pending")
-        issues.push({ page, text: prefix + "Chưa xử lý xong lượt dịch." })
+        issues.push({ page, text: prefix + t("export.issue.translationPending") })
       if (
         page.translationJob?.state === "done" &&
         page.translationJob.signature !== signature
       ) {
         issues.push({
           page,
-          text: prefix + "Thiết lập dịch đã đổi sau lần xử lý gần nhất.",
+          text: prefix + t("export.issue.translationOutdated"),
         })
       }
       for (const box of page.boxes) {
@@ -266,7 +266,7 @@ export function setupExports({
           issues.push({
             page,
             box,
-            text: prefix + "Chữ tràn khung · " + box.text.slice(0, 70),
+            text: prefix + t("export.issue.textOverflow", { text: box.text.slice(0, 70) }),
           })
       }
     }

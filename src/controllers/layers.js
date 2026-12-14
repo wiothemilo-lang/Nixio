@@ -131,7 +131,7 @@ export function setupLayers({
     eye.dataset.focusKey = "layer-visible:" + layer.id
     eye.setAttribute("aria-label", `Hiện lớp ${layer.name}`)
     eye.onchange = () => edit(
-      `${eye.checked ? "Hiện" : "Ẩn"} lớp "${layer.name}"`,
+      t(eye.checked ? "layers.history.show" : "layers.history.hide", { name: layer.name }),
       () => setLayerHidden(layer, !eye.checked),
       `Đã ${eye.checked ? "hiện" : "ẩn"} lớp "${layer.name}".`,
     )
@@ -146,7 +146,7 @@ export function setupLayers({
     name.setAttribute("aria-label", `Tên lớp ${layer.name}`)
     name.onchange = () => {
       const previous = layer.name
-      if (edit(`Đổi tên lớp "${previous}"`, () => renameLayer(layer, name.value))) {
+      if (edit(t("layers.history.rename", { name: previous }), () => renameLayer(layer, name.value))) {
         status(t("status.layer.renamed", { name: layer.name }))
       } else {
         name.value = previous
@@ -165,28 +165,28 @@ export function setupLayers({
     opacity.setAttribute("aria-label", `Độ đục lớp ${layer.name} (%)`)
     opacity.title = "Độ đục của lớp (%)"
     opacity.onchange = () => edit(
-      `Đổi độ đục lớp "${layer.name}"`,
+      t("layers.history.opacity", { name: layer.name }),
       () => setLayerOpacity(layer, Number(opacity.value) / 100),
       `Độ đục lớp "${layer.name}": ${opacity.value}%.`,
     )
 
     const up = actionButton("↑", `Đưa lớp ${layer.name} lên`, "layer-up:" + layer.id,
-      () => edit(`Đưa lớp "${layer.name}" lên`, () => moveLayer(page, layer.id, 1), `Đã đưa lớp "${layer.name}" lên trên.`))
+      () => edit(t("layers.history.raise", { name: layer.name }), () => moveLayer(page, layer.id, 1), `Đã đưa lớp "${layer.name}" lên trên.`))
     up.disabled = editable(index >= total - 1)
     const down = actionButton("↓", `Đưa lớp ${layer.name} xuống`, "layer-down:" + layer.id,
-      () => edit(`Đưa lớp "${layer.name}" xuống`, () => moveLayer(page, layer.id, -1), `Đã đưa lớp "${layer.name}" xuống dưới.`))
+      () => edit(t("layers.history.lower", { name: layer.name }), () => moveLayer(page, layer.id, -1), `Đã đưa lớp "${layer.name}" xuống dưới.`))
     down.disabled = editable(index <= 0)
     // A cleanup or text layer owns nothing of its own (it paints every patch or every box), so a
     // second copy would paint that content twice; only a brush layer can be duplicated.
     const copy = layer.kind === "retouch"
       ? actionButton(layerActionIcon("copy"), `Nhân bản lớp ${layer.name}`, "layer-copy:" + layer.id,
-        () => edit(`Nhân bản lớp "${layer.name}"`, () => Boolean(duplicateLayer(page, layer.id)), `Đã nhân bản lớp "${layer.name}".`))
+        () => edit(t("layers.history.duplicate", { name: layer.name }), () => Boolean(duplicateLayer(page, layer.id)), `Đã nhân bản lớp "${layer.name}".`))
       : actionButton(layerActionIcon("copy"), t("layers.action.copyUnsupported", { name: layer.name }), "layer-copy:" + layer.id, () =>
         status(t("layers.status.copyUnsupported", { name: layer.name }), true))
     copy.disabled = editable(layer.kind !== "retouch")
     const remove = actionButton(layerActionIcon("remove"), `Xoá lớp ${layer.name}`, "layer-remove:" + layer.id, () => {
       if (pageLayers(page).length <= 1) return status(t("status.layer.lastLayer"), true)
-      edit(`Xoá lớp "${layer.name}"`, () => removeLayer(page, layer.id), `Đã xoá lớp "${layer.name}".`)
+      edit(t("layers.history.remove", { name: layer.name }), () => removeLayer(page, layer.id), `Đã xoá lớp "${layer.name}".`)
     })
     remove.disabled = editable()
 
@@ -237,12 +237,12 @@ export function setupLayers({
 
     const eye = actionButton(stroke.hidden === true ? "Hiện" : "Ẩn", `${stroke.hidden === true ? "Hiện" : "Ẩn"} nét ${index + 1}`, "stroke-visible:" + strokeToken(stroke),
       () => edit(
-        `${stroke.hidden === true ? "Hiện" : "Ẩn"} nét cọ #${index + 1}`,
+        t(stroke.hidden === true ? "layers.history.showStroke" : "layers.history.hideStroke", { index: index + 1 }),
         () => setStrokeHidden(page, stroke, stroke.hidden !== true),
         `Đã ${stroke.hidden === true ? "hiện" : "ẩn"} nét cọ #${index + 1}.`,
       ))
     const remove = actionButton("×", `Xoá nét ${index + 1}`, "stroke-remove:" + strokeToken(stroke),
-      () => edit(`Xoá nét cọ #${index + 1}`, () => removeStroke(page, stroke), `Đã xoá nét cọ #${index + 1}.`))
+      () => edit(t("layers.history.removeStroke", { index: index + 1 }), () => removeStroke(page, stroke), `Đã xoá nét cọ #${index + 1}.`))
     eye.disabled = projectBusy() || lockedStroke
     remove.disabled = projectBusy() || lockedStroke
     if (lockedStroke) {
@@ -266,7 +266,7 @@ export function setupLayers({
       select.onchange = () => {
         const target = retouchLayers(page).find((layer) => layer.id === select.value)
         edit(
-          `Chuyển nét cọ #${index + 1} sang lớp "${target?.name ?? ""}"`,
+          t("layers.history.moveStroke", { index: index + 1, name: target?.name ?? "" }),
           () => retargetStroke(page, stroke, select.value),
           `Đã chuyển nét cọ #${index + 1} sang lớp "${target?.name ?? ""}".`,
         )
@@ -332,14 +332,14 @@ export function setupLayers({
   function undoLastStroke(page) {
     const stroke = lastEditableStroke(page)
     if (!stroke) return false
-    return edit("Hoàn tác nét cọ gần nhất", () => removeStroke(page, stroke))
+    return edit(t("layers.history.undoStroke"), () => removeStroke(page, stroke))
   }
 
   function clearStrokes(page) {
     const strokes = page.retouchStrokes ?? []
     const kept = strokes.filter((stroke) => strokeLocked(page, stroke))
     if (kept.length === strokes.length) return false
-    return edit(`Xóa toàn bộ nét vẽ tay trang ${page.name}`, () => {
+    return edit(t("layers.history.clearStrokes", { page: page.name }), () => {
       page.retouchStrokes = kept
       return true
     })
@@ -350,7 +350,7 @@ export function setupLayers({
     if (!page) return
     if (pageLayers(page).length >= layerLimit) return status(t("status.layer.limit", { limit: layerLimit }), true)
     let created = null
-    const added = edit("Thêm lớp cọ", () => {
+    const added = edit(t("layers.history.addBrushLayer"), () => {
       created = addLayer(page, "retouch")
       if (created) state.layerId = created.id
       return Boolean(created)

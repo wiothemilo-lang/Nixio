@@ -109,7 +109,7 @@ export function setupOcr({
         byId("ocr-preview").showModal()
         status(t("status.ocr.previewReady"))
         // Nixio #107: the modal makes the status line inert, so the result is announced separately.
-        announce("Đã tạo ảnh tiền xử lý OCR.")
+        announce(t("ocr.announce.previewReady"))
       } else {
         const lines = await recognize(page, crop, settings)
         if (state.projectId !== projectId || selectedPage() !== page || page.image !== sourceImage) return
@@ -163,8 +163,8 @@ export function setupOcr({
         // here instead of only on the status line behind the dialog.
         announce(
           review.lines.length
-            ? `Đã nhận dạng ${review.lines.length} vùng chữ trên máy. Sửa nội dung trước khi đặt lên trang.`
-            : "Không tìm thấy chữ trong vùng này.",
+            ? t("ocr.announce.recognized", { count: review.lines.length })
+            : t("ocr.announce.empty"),
         )
       }
     } catch (error) {
