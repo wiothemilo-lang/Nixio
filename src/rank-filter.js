@@ -19,15 +19,19 @@ export function rankRowSpans(radius, shape) {
 }
 
 function normalizeRadius(radius) {
+  // An empty control (`null`, `""`) means "unset", exactly like NaN; Number(null) is 0, which would
+  // silently turn the median into a min filter.
+  if (radius === null || radius === "") return 0
   const value = Number(radius)
   if (!Number.isFinite(value)) return 0
   return Math.min(Math.max(Math.round(value), 0), rankRadiusLimit)
 }
 
 export function normalizeRankOptions({ radius = 1, shape = "disc", percentile = 50 } = {}) {
-  const rank = Number(percentile)
+  const unset = (value) => value === null || value === ""
+  const rank = unset(percentile) ? 50 : Number(percentile)
   return {
-    radius: normalizeRadius(radius),
+    radius: normalizeRadius(unset(radius) ? 1 : radius),
     shape: rankShapes.includes(shape) ? shape : "disc",
     percentile: Number.isFinite(rank) ? Math.min(Math.max(rank, 0), 100) : 50,
   }

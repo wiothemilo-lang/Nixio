@@ -134,7 +134,9 @@ export function applyPageTone(rgba, mode, options = {}) {
     }
     return
   }
-  if (mode !== "grayscale" && mode !== "invert") return
+  // Native rejects an unknown mode (`Invalid tone mode`), so the worker must not silently no-op:
+  // a typo would otherwise export unfiltered pixels while the log claimed the tone was applied.
+  if (mode !== "grayscale" && mode !== "invert") throw new RangeError("Invalid tone mode")
   for (let i = 0; i < rgba.length; i += 4) {
     if (!rgba[i + 3]) continue
     if (mode === "invert") {

@@ -20,9 +20,76 @@ const MAX_FENCES = 16
 const invalidJson = (label) => retryableContentError(label + " trả dữ liệu JSON không hợp lệ.")
 
 // Reasoning blocks emitted by local reasoning models (DeepSeek/Qwen) are dropped before extraction,
-// because their prose routinely contains braces that are not the answer.
+// because their prose routinely contains braces that are not the answer. The scan is string-aware:
+// a block quoted inside a JSON string is answer text and is kept verbatim, a real block before the
+// answer is removed, and an unterminated opener is left for the object scanner to skip.
+const thinkOpen = /^<think\b[^>]*>/i
+const thinkClose = /<\/think\s*>/i
+
+// Where a closing tag sits outside a JSON string literal, or null. A tag inside a quoted answer is
+// text the model wrote, not a delimiter.
+function outsideStringClose(text) {
+  let inString = false
+  let escaped = false
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index]
+    if (inString) {
+      if (escaped) escaped = false
+      else if (char === "\\") escaped = true
+      else if (char === '"') inString = false
+      continue
+    }
+    if (char === '"') {
+      inString = true
+      continue
+    }
+    if (char === "<") {
+      const close = thinkClose.exec(text.slice(index, index + 16))
+      if (close) return { start: index, end: index + close[0].length }
+    }
+  }
+  return null
+}
+
+function dropReasoningPrefix(text) {
+  const close = outsideStringClose(text)
+  if (!close) return text
+  const before = text.slice(0, close.start)
+  const after = text.slice(close.end)
+  // A draft object before the tag followed by the real answer means the tag ended reasoning; an
+  // answer that merely mentions the tag after its payload stays whole.
+  if (after.includes("{")) return after.trim()
+  if (!before.includes("{")) return after.trim()
+  return text
+}
+
 function stripReasoning(rawText) {
-  return rawText.replace(/[\s\S]*?<\/think>/gi, "").trim()
+  let out = ""
+  let inString = false
+  let escaped = false
+  for (let index = 0; index < rawText.length;) {
+    const char = rawText[index]
+    if (!inString && char === "<") {
+      const open = thinkOpen.exec(rawText.slice(index, index + 64))
+      if (open) {
+        const rest = rawText.slice(index + open[0].length)
+        const close = thinkClose.exec(rest)
+        // An unterminated opener is left alone: a payload after it must stay visible.
+        if (close) {
+          index += open[0].length + close.index + close[0].length
+          continue
+        }
+      }
+    }
+    out += char
+    if (inString) {
+      if (escaped) escaped = false
+      else if (char === "\\") escaped = true
+      else if (char === '"') inString = false
+    } else if (char === '"') inString = true
+    index++
+  }
+  return dropReasoningPrefix(out.trim())
 }
 
 // Visit every balanced `{...}` run that starts at the top level of `text`. A brace inside a string
@@ -95,14 +162,19 @@ export function extractJsonObject(rawText, { label = "LLM" } = {}) {
   if (!cleaned) throw retryableContentError(label + " không trả dữ liệu.")
 
   // A fence says which text the model meant as its answer, so fences are read before the surrounding
-  // prose. Scanning every fence, not only the first, is what lets a reasoning fence precede the JSON.
-  const fencePattern = /```(?:json)?\s*([\s\S]*?)\s*```/gi
+  // prose. Scanning every fence, not only the first, is what lets a reasoning fence precede the JSON —
+  // but a fence labelled anything other than `json` is prose (a `thinking` block, a shell paste), so
+  // its contents must never win over the labelled answer that follows.
+  const fencePattern = /```([^\n`]*)\n([\s\S]*?)\s*```/gi
   let match = fencePattern.exec(cleaned)
   let examined = 0
   while (match && examined < MAX_FENCES) {
-    examined += 1
-    const fenced = firstObject(match[1].trim())
-    if (fenced) return fenced
+    const language = match[1].trim().toLowerCase()
+    if (!language || language === "json") {
+      examined += 1
+      const fenced = firstObject(match[2].trim())
+      if (fenced) return fenced
+    }
     match = fencePattern.exec(cleaned)
   }
 

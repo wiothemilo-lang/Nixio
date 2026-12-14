@@ -30,7 +30,9 @@ export function mentionToken(kind) {
 }
 
 function clip(text, max = mentionLimits.boxText) {
-  const clean = String(text ?? "").replace(/\s+/g, " ").trim()
+  // Page and glossary text reaches the model as data. A literal `<` is escaped so the text can never
+  // close the `<nixio-context>` block early and have the rest of the dialogue read as instructions.
+  const clean = String(text ?? "").replace(/\s+/g, " ").trim().replaceAll("<", "\\u003c")
   return clean.length > max ? `${clean.slice(0, max)}…` : clean
 }
 

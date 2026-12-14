@@ -95,20 +95,23 @@ export async function withLlmRetry(
     onRetry,
   } = {},
 ) {
+  // A fractional budget (2.5) used to round the loop up to four attempts while `onRetry` reported
+  // "2", and NaN silently disabled every retry. The budget is whole retries, computed once.
+  const budget = Number.isFinite(Number(maxRetries)) ? Math.max(0, Math.floor(Number(maxRetries))) : 2
   let attempt = 0
   while (true) {
     signal?.throwIfAborted()
     try {
       return await operation(attempt)
     } catch (error) {
-      if (signal?.aborted || attempt >= maxRetries || !isRetryableError(error)) {
+      if (signal?.aborted || attempt >= budget || !isRetryableError(error)) {
         throw error
       }
       attempt++
       const delayMs = Number.isFinite(error.retryAfterMs) && error.retryAfterMs > 0
         ? Math.min(error.retryAfterMs, maxDelayMs)
         : computeBackoffDelay(attempt, { initialDelayMs, maxDelayMs, jitterRatio, random })
-      onRetry?.({ attempt, maxRetries, delayMs, error })
+      onRetry?.({ attempt, maxRetries: budget, delayMs, error })
       const waited = await delayFn(delayMs, signal)
       if (!waited) signal?.throwIfAborted()
     }

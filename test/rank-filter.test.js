@@ -5,6 +5,7 @@ import {
   maxFilter,
   medianFilter,
   minFilter,
+  normalizeRankOptions,
   rankFilter,
   rankRadiusLimit,
   rankRowSpans,
@@ -111,6 +112,9 @@ test("radius, shape and percentile inputs are sanitised", () => {
   assert.deepEqual(rankFilter(data, 6, 6, { radius: 1, shape: "hexagon" }), oracle(data, 6, 6, 1, "disc", 50))
   assert.deepEqual(rankFilter(data, 6, 6, { radius: 1, percentile: 500 }), oracle(data, 6, 6, 1, "disc", 100))
   assert.deepEqual(rankFilter(data, 6, 6, { radius: 1, percentile: "x" }), oracle(data, 6, 6, 1, "disc", 50))
+  // An empty control (`null`) means "unset", exactly like NaN: it must not collapse to the min rank.
+  assert.deepEqual(normalizeRankOptions({ radius: null, percentile: null }), { radius: 1, shape: "disc", percentile: 50 })
+  assert.deepEqual(rankFilter(data, 6, 6, { radius: 1, percentile: null }), oracle(data, 6, 6, 1, "disc", 50))
 })
 
 test("invalid buffers return an empty array", () => {

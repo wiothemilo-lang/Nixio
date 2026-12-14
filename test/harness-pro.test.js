@@ -60,6 +60,30 @@ test("withLlmRetry retries transient 429/503 errors with backoff and respects Ab
   assert.ok(computeBackoffDelay(2, { initialDelayMs: 500, random: () => 0.5 }) >= 500)
 })
 
+test("withLlmRetry treats the budget as whole retries, never rounding a fractional one up", async () => {
+  let calls = 0
+  const attempts = []
+  await assert.rejects(withLlmRetry(
+    async () => {
+      calls++
+      throw Object.assign(new Error("Busy"), { status: 503 })
+    },
+    { maxRetries: 2.5, delayFn: async () => true, onRetry: ({ maxRetries }) => attempts.push(maxRetries) },
+  ))
+  assert.equal(calls, 3, "2.5 means two retries, i.e. three attempts")
+  assert.deepEqual(attempts, [2, 2], "the retry callback reports the same budget the loop enforces")
+
+  let badCalls = 0
+  await assert.rejects(withLlmRetry(
+    async () => {
+      badCalls++
+      throw Object.assign(new Error("Busy"), { status: 503 })
+    },
+    { maxRetries: NaN, delayFn: async () => true },
+  ))
+  assert.equal(badCalls, 3, "an unusable budget falls back to the documented two retries")
+})
+
 test("RepeatToolGuard canonicalizes object keys and escalates gentle -> detailed reminders", () => {
   assert.equal(canonicalizeArgs({ b: 2, a: 1 }), canonicalizeArgs({ a: 1, b: 2 }))
   const guard = new RepeatToolGuard({ thresholds: [2, 4] })

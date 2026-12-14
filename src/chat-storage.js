@@ -29,44 +29,43 @@ function writeAll(map, storage = globalThis.localStorage, key = SESSIONS_KEY) {
       .sort((a, b) => (Number(b[1]?.updatedAt) || 0) - (Number(a[1]?.updatedAt) || 0))
       .slice(0, MAX_PROJECTS)
     storage?.setItem(key, JSON.stringify(Object.fromEntries(entries)))
+    return true
   } catch {
-    // Ignore storage quota errors in private browsing.
+    // Storage can be full or blocked in private browsing. The caller is told the write did not
+    // land instead of believing the transcript was saved.
+    return false
   }
 }
+
+const MAX_TODOS = 20
+const cleanHistory = (history) => (Array.isArray(history) ? history : [])
+  .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.text === "string" && m.text.trim())
+  .slice(-MAX_MESSAGES)
+  .map((m) => ({ role: m.role, text: m.text.slice(0, 6000), ...(m.compacted && { compacted: true }) }))
+const cleanTodos = (todos) => (Array.isArray(todos) ? todos : [])
+  .filter((t) => t && typeof t.content === "string" && ["pending", "in_progress", "completed"].includes(t.status))
+  .slice(0, MAX_TODOS)
 
 export function loadProjectChatSession(projectId, storage = globalThis.localStorage) {
   if (!projectId) return { history: [], todos: [] }
   const all = readAll(storage)
   const entry = all[projectId]
   if (!entry || typeof entry !== "object") return { history: [], todos: [] }
-  const history = Array.isArray(entry.history)
-    ? entry.history
-      .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.text === "string" && m.text.trim())
-      .slice(-MAX_MESSAGES)
-    : []
-  const todos = Array.isArray(entry.todos)
-    ? entry.todos.filter((t) => t && typeof t.content === "string" && ["pending", "in_progress", "completed"].includes(t.status))
-    : []
-  return { history, todos, updatedAt: entry.updatedAt || 0 }
+  // Load applies the same caps as save: a hand-made or corrupt record cannot blow the session up.
+  return { history: cleanHistory(entry.history), todos: cleanTodos(entry.todos), updatedAt: entry.updatedAt || 0 }
 }
 
 export function saveProjectChatSession(projectId, { history = [], todos = [] } = {}, storage = globalThis.localStorage) {
   if (!projectId) return false
   const all = readAll(storage)
-  const cleanHistory = history
-    .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.text === "string" && m.text.trim())
-    .slice(-MAX_MESSAGES)
-    .map((m) => ({ role: m.role, text: m.text.slice(0, 6000), ...(m.compacted && { compacted: true }) }))
-  const cleanTodos = todos
-    .filter((t) => t && typeof t.content === "string" && ["pending", "in_progress", "completed"].includes(t.status))
-    .slice(0, 20)
-  if (!cleanHistory.length && !cleanTodos.length) {
+  const kept = cleanHistory(history)
+  const keptTodos = cleanTodos(todos)
+  if (!kept.length && !keptTodos.length) {
     delete all[projectId]
   } else {
-    all[projectId] = { history: cleanHistory, todos: cleanTodos, updatedAt: Date.now() }
+    all[projectId] = { history: kept, todos: keptTodos, updatedAt: Date.now() }
   }
-  writeAll(all, storage)
-  return true
+  return writeAll(all, storage)
 }
 
 export function clearProjectChatSession(projectId, storage = globalThis.localStorage) {
@@ -101,14 +100,16 @@ export function saveProjectTurnRecord(projectId, record, storage = globalThis.lo
       continue
     }
     if (size > MAX_TURN_RECORD_CHARS) continue
-    if (kept.length >= MAX_TURN_RECORDS || (kept.length && used + size > MAX_TURN_RECORD_CHARS)) break
+    if (kept.length >= MAX_TURN_RECORDS) break
+    // A record that no longer fits the byte budget is skipped, not the end of the list: breaking
+    // here would hide every older transcript behind one large record.
+    if (kept.length && used + size > MAX_TURN_RECORD_CHARS) continue
     kept.push(item)
     used += size
   }
   if (!kept.length) return false
   all[projectId] = { records: kept, updatedAt: Date.now() }
-  writeAll(all, storage, TURN_RECORDS_KEY)
-  return true
+  return writeAll(all, storage, TURN_RECORDS_KEY)
 }
 
 export function loadProjectTurnRecords(projectId, storage = globalThis.localStorage) {

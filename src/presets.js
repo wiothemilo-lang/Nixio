@@ -92,17 +92,20 @@ export function mergePresets(existing = [], incoming = [], limit = MAX_GLOBAL_PR
   return result
 }
 
+const starterPresets = () => DEFAULT_STARTER_PRESETS.map((p) => validatePreset(p)).filter(Boolean)
+
+// Unreadable or hand-edited storage falls back to the shipped presets, exactly like a first run:
+// returning [] would leave the preset picker empty with no way to recover the starters.
 export function loadGlobalPresets(storage = globalThis.localStorage) {
   try {
     const raw = storage?.getItem(GLOBAL_PRESETS_KEY)
-    if (raw === null || raw === undefined) {
-      return DEFAULT_STARTER_PRESETS.map((p) => validatePreset(p)).filter(Boolean)
-    }
+    if (raw === null || raw === undefined) return starterPresets()
     const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return mergePresets([], parsed)
+    // An explicit `[]` is the user having deleted everything; keep it empty.
+    if (Array.isArray(parsed)) return mergePresets([], parsed)
+    return starterPresets()
   } catch {
-    return []
+    return starterPresets()
   }
 }
 
