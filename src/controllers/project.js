@@ -167,8 +167,10 @@ export function setupProjects({
         await refreshWebRecovery()
         notify?.({
           kind: backupKept ? "info" : "success",
-          title: "Đã lưu dự án",
-          message: backupKept ? t("update.backupKept") : `${name}${projectExtension} đã được lưu an toàn.`,
+          title: t("project.save.title"),
+          message: backupKept
+            ? t("update.backupKept")
+            : t("project.save.message", { name: name + projectExtension }),
           key: "project-save",
         })
         return { kind: "native", practice: false }
@@ -180,8 +182,8 @@ export function setupProjects({
       refreshDirty()
       notify?.({
         kind: "success",
-        title: "Đã tạo tệp dự án",
-        message: `Đã tạo ${name}${projectExtension} để tải xuống. Bản tự lưu trên trình duyệt vẫn được giữ để phục hồi.`,
+        title: t("project.save.createdTitle"),
+        message: t("project.save.createdMessage", { name: name + projectExtension }),
         key: "project-save",
       })
       return { kind: "download", practice: false }
@@ -236,7 +238,7 @@ export function setupProjects({
             ({ value }) => value === project.settings[field.id],
           )
         ) {
-          throw new Error("Tệp dự án chứa thiết lập chưa được hỗ trợ.")
+          throw new Error(t("project.open.unsupportedSettings"))
         }
       }
       for (const saved of project.pages) {
@@ -244,7 +246,7 @@ export function setupProjects({
         try {
           page = await openImage(saved.file)
         } catch {
-          throw new Error("Không đọc được ảnh trong dự án: " + saved.file.name)
+          throw new Error(t("project.open.unreadableImage", { name: saved.file.name }))
         }
         page.boxes = saved.boxes.map((box) => {
           registerFontName?.(box.font)
@@ -286,7 +288,7 @@ export function setupProjects({
       if (
         hasContent &&
         !window.confirm(
-          "Mở dự án này sẽ thay thế phiên biên tập hiện tại. Tiếp tục?",
+          t("project.open.confirmReplace"),
         )
       ) {
         status(t("status.project.openCancelled"))
@@ -373,7 +375,7 @@ export function setupProjects({
   byId("recover-backup").onclick = () => openNativeProject("backup")
 
   function displayName() {
-    return projectName ?? filenameStem(state.pages[0]?.name ?? "Dự án mới")
+    return projectName ?? filenameStem(state.pages[0]?.name ?? t("project.name.default"))
   }
 
   function refreshDirty() {
@@ -381,7 +383,7 @@ export function setupProjects({
     // snapshot never turns it into "saved", and a download only does outside the
     // desktop shell where no save dialog can cancel it.
     const saved = revision === diskRevision || downloadSaved()
-    const label = displayName() + " · " + (saved ? "Đã lưu" : "Còn thay đổi chưa lưu")
+    const label = t(saved ? "project.name.saved" : "project.name.dirty", { name: displayName() })
     byId("project-dirty").textContent = label
     // The command center shows only the name; the save state is its dot, with the full sentence
     // kept as the tooltip.
@@ -661,7 +663,7 @@ export function setupProjects({
     commitLiveForm?.()
     if (
       (state.pages.length || revision !== diskRevision) &&
-      !window.confirm("Tạo dự án mới và thay phiên hiện tại?")
+      !window.confirm(t("project.new.confirmReplace"))
     )
       return
     resetProjectData(crypto.randomUUID())
@@ -698,7 +700,7 @@ export function setupProjects({
     const selected = templateSelect.value
     templateSelect.replaceChildren(
       ...projectTemplates.map((template) =>
-        new Option(template.name + (template.builtin ? " · dựng sẵn" : ""), template.name)),
+        new Option(template.name + (template.builtin ? t("project.template.builtinSuffix") : ""), template.name)),
     )
     templateSelect.value = projectTemplates.some((template) => template.name === selected)
       ? selected
@@ -769,7 +771,7 @@ export function setupProjects({
   byId("delete-template").onclick = () => {
     if (projectBusy()) return
     const name = templateSelect.value
-    if (!window.confirm(`Xóa mẫu dự án "${name}"?`)) return
+    if (!window.confirm(t("project.template.confirmRemove", { name }))) return
     try {
       persistTemplates(removeTemplate(projectTemplates, name))
       status(t("status.template.removed", { name }))
@@ -835,12 +837,13 @@ export function setupProjects({
       savedRevision = snapshot.revision
       savedKind = "native"
       savedWebId = null
-      byId("autosave-status").textContent =
-        "Đã tự lưu lúc " + new Date().toLocaleTimeString(dateLocale(locale()))
+      byId("autosave-status").textContent = t("project.autosave.savedAt", {
+        time: new Date().toLocaleTimeString(dateLocale(locale())),
+      })
       await refreshRecovery()
       return true
     } catch (error) {
-      byId("autosave-status").textContent = "Tự lưu thất bại. " + error.message
+      byId("autosave-status").textContent = t("project.autosave.failed", { error: error.message })
       return false
     } finally {
       autosaving = false
@@ -857,7 +860,7 @@ export function setupProjects({
       element.setAttribute("aria-live", error ? "assertive" : "polite")
       element.textContent = text
     }
-    setNativeStatus("Đang kiểm tra worker C#…")
+    setNativeStatus(t("project.native.checking"))
     nativeStartup = nativeCapabilities()
       .then(async (capabilities) => {
         if (capabilities) {
@@ -872,8 +875,8 @@ export function setupProjects({
         onCapabilities(nativeReady, nativeLanguages)
         setNativeStatus(
           capabilities
-            ? (capabilities.ocrError ?? "OCR cục bộ sẵn sàng.")
-            : "Chạy npm run desktop:native để bật xử lý C#.",
+            ? (capabilities.ocrError ?? t("project.native.ocrReady"))
+            : t("project.native.notBuilt"),
           Boolean(capabilities?.ocrError),
         )
         byId("local-ocr-language").replaceChildren(
@@ -885,8 +888,7 @@ export function setupProjects({
           // The C# worker owns autosave again, so a stale browser note is noise.
           webStorageNote = ""
           await refreshRecovery()
-          byId("autosave-status").textContent =
-            "Tự lưu mỗi 20 giây và khi đóng app."
+          byId("autosave-status").textContent = t("project.autosave.interval")
         }
         await refreshWebRecovery()
         renderPages()
@@ -895,15 +897,12 @@ export function setupProjects({
   }
 
   function webStorageMessage(reason) {
-    if (reason === "blocked")
-      return "Tab khác đang giữ kho lưu trên trình duyệt. Đóng tab đó rồi thử lại."
-    if (reason === "unsupported") return "Trình duyệt này không lưu được bản tạm."
-    if (reason === "unavailable") return "Không mở được kho lưu trên trình duyệt."
-    if (reason === "project-capacity")
-      return "Dự án này đã có 3 bản tự lưu trên trình duyệt. Bỏ bớt một bản trong danh sách bản tự lưu rồi lưu lại."
-    if (reason === "capacity")
-      return "Kho lưu trên trình duyệt đã đầy 8 bản. Bỏ bớt một bản trong danh sách bản tự lưu rồi lưu lại."
-    return "Không ghi được bản tạm trên trình duyệt."
+    if (reason === "blocked") return t("project.webStorage.blocked")
+    if (reason === "unsupported") return t("project.webStorage.unsupported")
+    if (reason === "unavailable") return t("project.webStorage.unavailable")
+    if (reason === "project-capacity") return t("project.webStorage.projectCapacity")
+    if (reason === "capacity") return t("project.webStorage.capacity")
+    return t("project.webStorage.writeFailed")
   }
 
   function snapshotLabel(snapshot) {
@@ -911,8 +910,8 @@ export function setupProjects({
       snapshot.name,
       `${snapshot.pageCount} trang`,
       new Date(snapshot.savedAt).toLocaleString(dateLocale(locale())),
-      snapshot.legacy ? "bản cũ" : null,
-      snapshot.mine ? null : "phiên khác",
+      snapshot.legacy ? t("project.snapshot.legacy") : null,
+      snapshot.mine ? null : t("project.snapshot.otherSession"),
     ]
       .filter(Boolean)
       .join(" · ")
@@ -963,19 +962,23 @@ export function setupProjects({
     const time = new Date(newest.savedAt).toLocaleTimeString(dateLocale(locale()))
     statusLine.textContent =
       snapshots.length === 1
-        ? `Bản tự lưu trên trình duyệt (${newest.pageCount} trang) lúc ${time}.`
-        : `Có ${snapshots.length} bản tự lưu trên trình duyệt; mới nhất ${time}.`
+        ? t("project.webRecovery.one", { pages: newest.pageCount, time })
+        : t("project.webRecovery.many", { count: snapshots.length, time })
     if (!notifiedWebRecovery && !state.pages.length) {
       notifiedWebRecovery = true
       notify?.({
         kind: "info",
-        title: "Có bản tự lưu trên trình duyệt",
-        message: `Tìm thấy ${snapshots.length} bản tự lưu; mới nhất ${newest.pageCount} trang lúc ${time}.`,
+        title: t("project.webRecovery.title"),
+        message: t("project.webRecovery.message", {
+          count: snapshots.length,
+          pages: newest.pageCount,
+          time,
+        }),
         key: "web-recovery",
         silentToast: true,
         actions: [
           {
-            label: "Khôi phục",
+            label: t("project.webRecovery.restore"),
             primary: true,
             onClick: () => byId("recover-web")?.click(),
           },
@@ -1135,8 +1138,8 @@ export function setupProjects({
       refreshDirty()
       status(
         cleared
-          ? "Đã xóa bản tự lưu trên trình duyệt."
-          : "Không xóa được bản tự lưu trên trình duyệt.",
+          ? t("project.webRecovery.cleared")
+          : t("project.webRecovery.clearFailed"),
         !cleared,
       )
     }
@@ -1230,9 +1233,7 @@ export function setupProjects({
         outcome === "practice"
           ? !window.confirm(t("learn.practiceConfirm"))
           : (outcome !== "saved" || !currentSaved()) &&
-            !window.confirm(
-              "Chưa lưu được thay đổi vào máy hay trình duyệt. Vẫn đóng app và bỏ các thay đổi chưa lưu?",
-            )
+            !window.confirm(t("project.close.confirmDiscard"))
       ) {
         status(t("status.project.closeCancelled"))
         closing = false
@@ -1276,11 +1277,14 @@ export function setupProjects({
         lastSaveReminderRev = revision
         notify?.({
           kind: "info",
-          title: "Nhắc lưu dự án",
-          message: `Bạn có ${unsavedEdits} thay đổi chưa lưu ra tệp ${projectExtension}.`,
+          title: t("project.reminder.title"),
+          message: t("project.reminder.message", {
+            count: unsavedEdits,
+            extension: projectExtension,
+          }),
           key: "unsaved-reminder",
           actions: [
-            { label: "Lưu dự án", primary: true, onClick: () => byId("save-project")?.click() },
+            { label: t("project.reminder.save"), primary: true, onClick: () => byId("save-project")?.click() },
           ],
         })
       }
