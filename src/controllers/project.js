@@ -1,4 +1,4 @@
-import { dateLocale, DEFAULT_LOCALE } from "../i18n.js"
+import { dateLocale, defaultTranslate, DEFAULT_LOCALE } from "../i18n.js"
 import { readProject, writeProject, projectExtension } from "../project.js"
 import { defaultLayers } from "../layers.js"
 import { filenameStem, saveFile } from "../io.js"
@@ -47,7 +47,7 @@ export function setupProjects({
   render,
   checkpoint,
   status,
-  t = (key) => key,
+  t = defaultTranslate,
   projectBusy,
   hasGesture,
   onCapabilities,
@@ -154,11 +154,11 @@ export function setupProjects({
         renderPages()
         const saved = await saveDesktopProject(file, "project", name + projectExtension, state.projectId)
         if (!saved) {
-          status("Đã hủy lưu dự án.", true)
+          status(t("status.project.saveCancelled"), true)
           return false
         }
         const backupKept = saved.backup === "kept"
-        status(backupKept ? t("update.backupKept") : "Đã lưu dự án vào máy.", backupKept)
+        status(backupKept ? t("update.backupKept") : t("status.project.saved"), backupKept)
         diskRevision = snapshotRevision
         lastSaveReminderRev = snapshotRevision
         refreshDirty()
@@ -174,7 +174,7 @@ export function setupProjects({
         return { kind: "native", practice: false }
       }
       saveFile(file, name + projectExtension)
-      status("Đã tạo tệp dự án.")
+      status(t("status.project.created"))
       downloadedRevision = snapshotRevision
       lastSaveReminderRev = snapshotRevision
       refreshDirty()
@@ -186,7 +186,7 @@ export function setupProjects({
       })
       return { kind: "download", practice: false }
     } catch (error) {
-      status("Không lưu được dự án. " + error.message, true)
+      status(t("status.project.saveFailed", { error: error.message }), true)
       return false
     } finally {
       state.savingProject = false
@@ -226,7 +226,7 @@ export function setupProjects({
     const loaded = []
     state.openingProject = true
     renderPages()
-    status("Đang mở dự án…")
+    status(t("status.project.opening"))
     try {
       const project = await readProject(file)
       for (const field of projectSettings) {
@@ -289,7 +289,7 @@ export function setupProjects({
           "Mở dự án này sẽ thay thế phiên biên tập hiện tại. Tiếp tục?",
         )
       ) {
-        status("Đã hủy mở dự án.")
+        status(t("status.project.openCancelled"))
         return false
       }
       const projectId =
@@ -330,10 +330,10 @@ export function setupProjects({
       projectName = file.projectTitle || filenameStem(file.name)
       selectPage(loaded[project.currentPage])
       onProjectSwitch?.({ reason: "open" })
-      status(`Đã mở dự án với ${loaded.length} trang.`)
+      status(t("status.project.opened", { count: loaded.length }))
       return true
     } catch (error) {
-      status("Không mở được dự án. " + error.message, true)
+      status(t("status.project.openFailed", { error: error.message }), true)
       return false
     } finally {
       if (file.nativeOpenId) await desktop.projectDiscardOpen(file.nativeOpenId).catch(() => {})
@@ -345,14 +345,14 @@ export function setupProjects({
 
   async function openNativeProject(mode) {
     if (state.practiceMode) return blockPractice()
-    if (projectBusy()) return status("Hãy chờ tác vụ hiện tại hoàn tất.", true)
+    if (projectBusy()) return status(t("status.busy"), true)
     state.openingProject = true
     renderPages()
     let file
     try {
       file = await openDesktopProject(mode)
     } catch (error) {
-      status("Không mở được dự án. " + error.message, true)
+      status(t("status.project.openFailed", { error: error.message }), true)
       return false
     } finally {
       state.openingProject = false
@@ -367,7 +367,7 @@ export function setupProjects({
       if (info.projects) showLibrary()
       else openNativeProject("recovery")
     } catch (error) {
-      status("Không mở được dự án. " + error.message, true)
+      status(t("status.project.openFailed", { error: error.message }), true)
     }
   }
   byId("recover-backup").onclick = () => openNativeProject("backup")
@@ -557,7 +557,7 @@ export function setupProjects({
     state.templateId = template.id ?? null
     ;(render ?? renderPages)?.()
     onProjectSwitch?.({ reason: "template" })
-    status(`Đã áp dụng mẫu dự án "${template.name}".`)
+    status(t("status.template.applied", { name: template.name }))
     return true
   }
 
@@ -714,12 +714,12 @@ export function setupProjects({
 
   byId("apply-template").onclick = () => {
     const template = selectedTemplate()
-    if (!template) return status("Hãy chọn một mẫu dự án.", true)
+    if (!template) return status(t("status.template.needSelect"), true)
     applyTemplate(template)
   }
   byId("new-project-template").onclick = () => {
     const template = selectedTemplate()
-    if (!template) return status("Hãy chọn một mẫu dự án.", true)
+    if (!template) return status(t("status.template.needSelect"), true)
     templateDialog.close()
     startNewProject(template)
   }
@@ -734,12 +734,12 @@ export function setupProjects({
   }
 
   byId("save-template").onclick = () => {
-    if (projectBusy()) return status("Hãy chờ tác vụ hiện tại hoàn tất.", true)
+    if (projectBusy()) return status(t("status.busy"), true)
     const name = templateNameInput?.value.trim() ?? ""
-    if (!name) return status("Nhập tên cho mẫu dự án.", true)
+    if (!name) return status(t("status.template.needName"), true)
     try {
       persistTemplates(upsertTemplate(projectTemplates, currentTemplateDraft(name)), name)
-      status(`Đã lưu mẫu dự án "${name}".`)
+      status(t("status.template.saved", { name }))
     } catch (error) {
       status(error.message, true)
     }
@@ -749,7 +749,7 @@ export function setupProjects({
     if (projectBusy()) return
     try {
       persistTemplates(renameTemplate(projectTemplates, templateSelect.value, templateNameInput?.value ?? ""), templateNameInput?.value.trim())
-      status("Đã đổi tên mẫu dự án.")
+      status(t("status.template.renamed"))
     } catch (error) {
       status(error.message, true)
     }
@@ -760,7 +760,7 @@ export function setupProjects({
     const name = templateSelect.value
     try {
       persistTemplates(overwriteTemplate(projectTemplates, name, currentTemplateDraft(name)), name)
-      status(`Đã ghi đè mẫu dự án "${name}".`)
+      status(t("status.template.overwritten", { name }))
     } catch (error) {
       status(error.message, true)
     }
@@ -772,7 +772,7 @@ export function setupProjects({
     if (!window.confirm(`Xóa mẫu dự án "${name}"?`)) return
     try {
       persistTemplates(removeTemplate(projectTemplates, name))
-      status(`Đã xóa mẫu dự án "${name}".`)
+      status(t("status.template.removed", { name }))
     } catch (error) {
       status(error.message, true)
     }
@@ -781,7 +781,7 @@ export function setupProjects({
   byId("export-templates").onclick = () => {
     const json = serializeProjectTemplatesJson(projectTemplates)
     saveFile(new Blob([json], { type: "application/json;charset=utf-8" }), "nixio-templates.json")
-    status("Đã xuất danh sách mẫu dự án ra tệp JSON.")
+    status(t("status.template.exported"))
   }
 
   byId("import-templates").onclick = () => {
@@ -795,9 +795,9 @@ export function setupProjects({
       const imported = parseProjectTemplatesJson(await file.text())
       projectTemplates = saveProjectTemplates(mergeTemplates(projectTemplates, imported))
       refreshTemplateDialog()
-      status(`Đã nhập ${imported.length} mẫu dự án (tổng ${projectTemplates.filter((item) => !item.builtin).length} mẫu của bạn).`)
+      status(t("status.template.imported", { imported: imported.length, total: projectTemplates.filter((item) => !item.builtin).length }))
     } catch (error) {
-      status("Không nhập được tệp mẫu dự án. " + error.message, true)
+      status(t("status.template.importFailed", { error: error.message }), true)
     }
   })
 
@@ -1114,7 +1114,7 @@ export function setupProjects({
       if (state.practiceMode) return blockPractice()
       if (projectBusy()) return
       const file = await loadWebSnapshot(byId("web-recovery-select")?.value || undefined)
-      if (!file) return status("Không còn bản lưu tạm trên trình duyệt.", true)
+      if (!file) return status(t("status.project.noRecovery"), true)
       await loadProject(file)
     }
   }
@@ -1222,7 +1222,7 @@ export function setupProjects({
         outcome = await flushForClose()
       }
       if (outcome === "busy") {
-        status("Hãy chờ tác vụ hiện tại hoàn tất trước khi đóng app.", true)
+        status(t("status.project.closeBusy"), true)
         closing = false
         return
       }
@@ -1234,14 +1234,14 @@ export function setupProjects({
               "Chưa lưu được thay đổi vào máy hay trình duyệt. Vẫn đóng app và bỏ các thay đổi chưa lưu?",
             )
       ) {
-        status("Đã hủy đóng app; các thay đổi vẫn còn trên màn hình.")
+        status(t("status.project.closeCancelled"))
         closing = false
         return
       }
       await desktop.closeWindow()
     } catch (error) {
       closing = false
-      status("Không đóng được app. " + error.message, true)
+      status(t("status.project.closeFailed", { error: error.message }), true)
     }
   }
 

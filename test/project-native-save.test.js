@@ -292,7 +292,7 @@ test("project library lets the user create a verified backup snapshot on demand"
   backupBtn.onclick()
   await waitFor(() => harness.calls.commits.includes("update-backup"))
   assert.equal(harness.lastStatus().isError, false)
-  assert.equal(harness.lastStatus().text, "projectLibrary.backupCreated")
+  assert.equal(harness.lastStatus().text, "Đã tạo và xác minh bản sao lưu dự án.")
 
   const section = harness.byId("recent-projects").children[0]
   const updateSnapshotBtn = section.children.find((child) => child.dataset?.snapshotId === "snap-update-1")

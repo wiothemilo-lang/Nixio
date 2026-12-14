@@ -361,7 +361,7 @@ export function setupTranslation({
     const page = selectedPage()
     if (!page || projectBusy()) return
     const plan = pageMemoryPlan(page)
-    if (!plan.suggestions.length) return status("Không có bản gần đúng nào trong bộ nhớ dịch cho trang này.", true)
+    if (!plan.suggestions.length) return status(t("status.memory.none"), true)
     checkpoint(undefined, { label: `Dùng bộ nhớ dịch cho trang ${page.name}`, kind: "translate" })
     const accepted = memory.accept(plan.suggestions, { scope: memoryScope(), page: page.name })
     const applied = memory.apply(plan.suggestions)
@@ -371,7 +371,7 @@ export function setupTranslation({
     for (const suggestion of plan.suggestions) {
       if (suggestion.box) recordBoxTranslation(suggestion.box, { source: suggestion.source, settings, page })
     }
-    status(`Đã dùng ${applied} bản từ bộ nhớ dịch cho trang ${page.name} và duyệt ${accepted.length} cặp.`)
+    status(t("status.memory.applied", { applied, name: page.name, accepted: accepted.length }))
     render()
   }
 
@@ -573,7 +573,7 @@ export function setupTranslation({
     renderPages()
     if (!plan.pending.length) {
       page.translationJob = { kind: "translate", signature, state: "done" }
-      status(`Đã dùng bộ nhớ dịch cho ${reused}/${boxes.length} khung chữ, không gọi API.`)
+      status(t("status.memory.reusedAll", { reused, total: boxes.length }))
       return { updated: 0, kept: Math.max(0, page.boxes.length - reused), reused }
     }
     const report = (message) => status(page.name + " · " + message)
@@ -638,7 +638,7 @@ export function setupTranslation({
         refreshed = true
       }
       if (refreshed) renderPages()
-      status("Không có khung nào cần dịch lại: mọi khung đã khớp thiết lập hiện tại.")
+      status(t("status.translate.nothingStale"))
       return true
     }
     checkpoint(undefined, {
@@ -676,10 +676,10 @@ export function setupTranslation({
       // A run the memory answered on its own says so: the user did not spend a call for it.
       const budgetMessage = budgetStopped ? budgetStopMessage() : ""
       if (budgetMessage) {
-        status(`${budgetMessage} Đã dừng sau ${completed}/${plan.length} trang.`, true)
+        status(t("status.translate.budgetStopped", { budget: budgetMessage, completed, total: plan.length }), true)
         notify?.({ kind: "error", title: "Đã chặn lượt dịch AI", message: budgetMessage, key: "usage-budget-stop" })
       } else if (!updated && reusedMemory) {
-        status(`Đã dùng bộ nhớ dịch cho ${reusedMemory} khung chữ, không gọi API.`)
+        status(t("status.memory.reused", { reused: reusedMemory }))
       } else {
         status(
           plan.length === 1
@@ -718,7 +718,7 @@ export function setupTranslation({
   async function translateExistingBoxes() {
     const page = selectedPage()
     if (projectBusy() || !page) return
-    if (!page.boxes.length) return status("Trang hiện tại chưa có khung chữ nào để dịch.", true)
+    if (!page.boxes.length) return status(t("status.translate.emptyPage"), true)
     await translateChangedBoxes([page])
   }
 
@@ -729,7 +729,7 @@ export function setupTranslation({
     if (projectBusy()) return
     const work = resumeWork(state.pages, readTranslationSettings())
     if (!work.full.length && !work.delta.length) {
-      status("Không còn trang nào cần dịch.")
+      status(t("status.translate.nothingToDo"))
       return
     }
     if (work.delta.length && !(await translateChangedBoxes(work.delta))) return
@@ -771,7 +771,7 @@ export function setupTranslation({
     const lines = groupDialogue(byId("script-text").value)
       .filter(({ reference }) => pageForScript(reference, page) === page)
       .flatMap(({ lines }) => lines)
-    if (!lines.length) return status("Hãy nhập kịch bản cho trang này.", true)
+    if (!lines.length) return status(t("status.script.needContent"), true)
     processPages(
       [page],
       (selected, settings) => scriptAligner(selected, settings, lines),

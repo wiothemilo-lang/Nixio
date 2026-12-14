@@ -8,7 +8,7 @@ import {
   fontsStartupPending,
   waitForStartupFonts,
 } from "../fonts.js"
-import { createTranslator, DEFAULT_LOCALE } from "../i18n.js"
+import { defaultTranslate } from "../i18n.js"
 import { filenameStem, saveFile } from "../io.js"
 import { translationSignature } from "../translation.js"
 import { exportDialogueScript } from "../tools.js"
@@ -39,8 +39,6 @@ import {
 } from "../export-presets.js"
 import { renderExportSlices } from "../webtoon.js"
 import { desktop, nativeCapabilities, saveDesktopProfileZip } from "../native.js"
-
-const defaultTranslate = createTranslator(DEFAULT_LOCALE).t
 
 export function setupExports({
   state,
@@ -103,7 +101,7 @@ export function setupExports({
     const plans = []
     let order = 1
     for (const [index, page] of pages.entries()) {
-      status(`Đang xuất trang ${index + 1}/${pages.length} theo hồ sơ ${profile.name}…`)
+      status(t("status.export.pageProfile", { index: index + 1, pages: pages.length, profile: profile.name }))
       const bitmap = await decodePageImage(await exportPage(page, "png"))
       try {
         const plan = planExportSlices(profile, {
@@ -115,7 +113,7 @@ export function setupExports({
         await renderExportSlices(bitmap, plan, {
           writeSlice: file => writeEntry(file.name, file),
           onSlice: ({ index: sliceIndex, total, fileName, width, height }) => {
-            status(`Trang ${index + 1}/${pages.length} · mảnh ${sliceIndex}/${total}: ${fileName} (${width}×${height} px).`)
+            status(t("status.export.sliceProgress", { index: index + 1, pages: pages.length, slice: sliceIndex, slices: total, file: fileName, width, height }))
           },
         })
         plans.push({ pageName: page.name, plan })
@@ -148,7 +146,7 @@ export function setupExports({
       const outcome = await action()
       if (outcome === false) return
       const label = typeof summaryLabel === "function" ? summaryLabel() : summaryLabel
-      status("Đã tạo tệp xuất.")
+      status(t("status.export.done"))
       if (label) {
         notify?.({
           kind: "success",
@@ -159,7 +157,7 @@ export function setupExports({
       }
     } catch (error) {
       const detail = error.message === "PROFILE_ZIP_FAILED" ? t("export.profileWriteFailed") : error.message
-      status("Xuất thất bại. " + detail, true)
+      status(t("status.export.failed", { error: detail }), true)
       notify?.({
         kind: "error",
         title: "Xuất tệp thất bại",
@@ -555,7 +553,7 @@ export function setupExports({
   }
 
   function applySuggestion(finding) {
-    if (projectBusy()) return status("Hãy chờ tác vụ hiện tại hoàn tất.", true)
+    if (projectBusy()) return status(t("status.busy"), true)
     if (!isSessionValid(boardSession)) return
     const page = findingPage(finding)
     const box = page ? qaFindingBox(state.pages, finding) : null
@@ -571,7 +569,7 @@ export function setupExports({
     boardLint = lintPages(boardPages)
     qaReview?.reconcile?.(boardLint)
     paintBoard()
-    status("Đã sửa khung và đánh dấu mục QA là đã xử lý.")
+    status(t("status.qa.applied"))
   }
 
   function showBoard(session, prepared, action) {
@@ -685,7 +683,7 @@ export function setupExports({
         () =>
           performExport(
             async () => {
-              status("Đang xuất trang…")
+              status(t("status.export.page"))
               const snapshot = copyEditor({ pages: [page] }).pages[0]
               saveFile(
                 await exportPage(snapshot, format),
@@ -771,7 +769,7 @@ export function setupExports({
             if (!transfer) return false
             try {
               for (const [index, page] of snapshot.entries()) {
-                status(`Đang xuất PNG bằng C# ${index + 1}/${snapshot.length}…`)
+                status(t("status.export.pngProgress", { index: index + 1, total: snapshot.length }))
                 const { options, data } = await nativePageLayers(page)
                 const name =
                   String(index + 1).padStart(2, "0") +
@@ -797,7 +795,7 @@ export function setupExports({
           const { default: JSZip } = await import("jszip")
           const zip = new JSZip()
           for (const [index, page] of snapshot.entries()) {
-            status(`Đang xuất trang ${index + 1} / ${snapshot.length}…`)
+            status(t("status.export.pageProgress", { index: index + 1, total: snapshot.length }))
             const name =
               String(index + 1).padStart(2, "0") + "-" + filenameStem(page.name)
             writeArchiveEntry(zip, name + "." + extensionFor(format), await exportPage(page, format))
@@ -828,7 +826,7 @@ export function setupExports({
       commitLiveForm?.()
       const format = byId("export-script-format").value
       const content = exportDialogueScript(state.pages, format)
-      if (!content) return status("Chưa có lời thoại nào để xuất.", true)
+      if (!content) return status(t("status.export.noDialogue"), true)
       const mime =
         format === "json"
           ? "application/json;charset=utf-8"
@@ -837,7 +835,7 @@ export function setupExports({
             : "text/plain;charset=utf-8"
       const stem = filenameStem(state.pages[0]?.name ?? "kich-ban")
       saveFile(new Blob([content], { type: mime }), `${stem}-kich-ban.${format}`)
-      status(`Đã xuất kịch bản (${format.toUpperCase()}).`)
+      status(t("status.export.scriptDone", { format: format.toUpperCase() }))
     }
   }
 

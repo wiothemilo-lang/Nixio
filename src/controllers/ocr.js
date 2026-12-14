@@ -1,3 +1,4 @@
+import { defaultTranslate } from "../i18n.js"
 import { imagePixels, runNativeTask } from "../native.js"
 import { makeBox } from "../canvas.js"
 import { overlapScore, toCoordinates, toRectangle } from "../placement.js"
@@ -15,6 +16,7 @@ export function setupOcr({
   selectedBox,
   projectBusy,
   notifyOverflowIfAny,
+  t = defaultTranslate,
 }) {
   let review
   const dialog = byId("ocr-review")
@@ -70,12 +72,12 @@ export function setupOcr({
     if (!page || projectBusy()) return
     const crop = byId("ocr-crop").checked ? selectedBox() : null
     if (byId("ocr-crop").checked && !crop)
-      return status("Hãy chọn khung để cắt vùng OCR.", true)
+      return status(t("status.ocr.needCrop"), true)
     const projectId = state.projectId
     const sourceImage = page.image
     state.processingNative = true
     renderPages()
-    status(preview ? "Đang tiền xử lý ảnh…" : "Đang nhận dạng chữ trên máy…")
+    status(preview ? t("status.ocr.preprocessing") : t("status.ocr.recognizing"))
     try {
       const settings = panelSettings()
       if (preview) {
@@ -105,7 +107,7 @@ export function setupOcr({
             0,
           )
         byId("ocr-preview").showModal()
-        status("Đã tạo ảnh tiền xử lý.")
+        status(t("status.ocr.previewReady"))
         // Nixio #107: the modal makes the status line inert, so the result is announced separately.
         announce("Đã tạo ảnh tiền xử lý OCR.")
       } else {

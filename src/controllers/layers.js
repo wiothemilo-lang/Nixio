@@ -4,6 +4,7 @@ import {
   retargetStroke, setLayerHidden, setLayerLocked, setLayerOpacity, setStrokeHidden, strokeLabel,
   strokeLayer, strokeLocked, strokeTarget,
 } from "../layers.js"
+import { defaultTranslate } from "../i18n.js"
 
 // The copy and close actions are drawn instead of written: no installed UI font has a glyph for
 // either, so Chromium picked a fallback per distribution and the same button rendered as a thin
@@ -52,7 +53,7 @@ function strokeToken(stroke) {
 export function setupLayers({
   onLayerTarget = () => {},
   state, byId, status, checkpoint, editorSnapshot, render, selectedPage, projectBusy, commitLiveForm, restoreOriginal,
-  t = (key) => key,
+  t = defaultTranslate,
 }) {
   const panel = byId("layers-panel")
   const layerList = byId("layer-list")
@@ -146,7 +147,7 @@ export function setupLayers({
     name.onchange = () => {
       const previous = layer.name
       if (edit(`Đổi tên lớp "${previous}"`, () => renameLayer(layer, name.value))) {
-        status(`Đã đổi tên lớp thành "${layer.name}".`)
+        status(t("status.layer.renamed", { name: layer.name }))
       } else {
         name.value = previous
       }
@@ -184,7 +185,7 @@ export function setupLayers({
         status(t("layers.status.copyUnsupported", { name: layer.name }), true))
     copy.disabled = editable(layer.kind !== "retouch")
     const remove = actionButton(layerActionIcon("remove"), `Xoá lớp ${layer.name}`, "layer-remove:" + layer.id, () => {
-      if (pageLayers(page).length <= 1) return status("Một trang luôn cần ít nhất một lớp.", true)
+      if (pageLayers(page).length <= 1) return status(t("status.layer.lastLayer"), true)
       edit(`Xoá lớp "${layer.name}"`, () => removeLayer(page, layer.id), `Đã xoá lớp "${layer.name}".`)
     })
     remove.disabled = editable()
@@ -347,14 +348,14 @@ export function setupLayers({
   addButton.onclick = () => {
     const page = selectedPage()
     if (!page) return
-    if (pageLayers(page).length >= layerLimit) return status(`Mỗi trang tối đa ${layerLimit} lớp.`, true)
+    if (pageLayers(page).length >= layerLimit) return status(t("status.layer.limit", { limit: layerLimit }), true)
     let created = null
     const added = edit("Thêm lớp cọ", () => {
       created = addLayer(page, "retouch")
       if (created) state.layerId = created.id
       return Boolean(created)
     })
-    if (added) status(`Đã thêm lớp cọ "${created.name}". Nét cọ mới sẽ vẽ vào lớp này.`)
+    if (added) status(t("status.layer.brushAdded", { name: created.name }))
   }
   restoreButton.onclick = () => restoreOriginal?.()
 
