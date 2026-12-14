@@ -92,7 +92,7 @@ export function setupExports({
   // message names the reason instead of failing on an undefined global.
   async function decodePageImage(blob) {
     if (typeof createImageBitmap !== "function") {
-      throw new Error("Trình duyệt này không giải mã được ảnh để chia mảnh theo hồ sơ.")
+      throw new Error(t("export.decodeUnsupported"))
     }
     return createImageBitmap(blob)
   }
@@ -150,7 +150,7 @@ export function setupExports({
       if (label) {
         notify?.({
           kind: "success",
-          title: "Xuất tệp hoàn tất",
+          title: t("export.doneTitle"),
           message: label,
           key: "export-done",
         })
@@ -160,7 +160,7 @@ export function setupExports({
       status(t("status.export.failed", { error: detail }), true)
       notify?.({
         kind: "error",
-        title: "Xuất tệp thất bại",
+        title: t("export.failedTitle"),
         message: detail,
         key: "export-done",
       })
@@ -374,9 +374,9 @@ export function setupExports({
         ? t("preflight.fontWarningAndIssues", { fonts: fontCount, others: otherCount })
         : t("preflight.fontWarningSummary", { count: fontCount })
     }
-    if (pageIssues.length) return `Có ${pageIssues.length} mục cần kiểm tra ngoài QA.`
-    if (board.counts.total) return "Không có lỗi trang, câu chưa đặt hay chữ tràn khung."
-    return "Các trang đã sẵn sàng để xuất."
+    if (pageIssues.length) return t("preflight.otherIssues", { count: pageIssues.length })
+    if (board.counts.total) return t("preflight.noIssues")
+    return t("preflight.ready")
   }
 
   function paintBoard() {
@@ -397,7 +397,7 @@ export function setupExports({
     const continueButton = byId("continue-export")
     continueButton.hidden = !pendingExport
     continueButton.textContent = board.counts.blocking
-      ? "Duyệt cảnh báo & xuất"
+      ? t("preflight.acceptWarnings")
       : boardHasFontAlert
         ? t("preflight.continueExport")
         : t("preflight.continue")
@@ -405,10 +405,10 @@ export function setupExports({
 
   function renderFilters() {
     const selects = [
-      ["qa-filter-state", "state", "Mọi trạng thái", board.options.states],
-      ["qa-filter-severity", "severity", "Mọi mức độ", board.options.severities],
-      ["qa-filter-page", "page", "Mọi trang", board.options.pages],
-      ["qa-filter-type", "type", "Mọi loại", board.options.types],
+      ["qa-filter-state", "state", t("qa.filter.state"), board.options.states],
+      ["qa-filter-severity", "severity", t("qa.filter.severity"), board.options.severities],
+      ["qa-filter-page", "page", t("qa.filter.page"), board.options.pages],
+      ["qa-filter-type", "type", t("qa.filter.type"), board.options.types],
     ]
     for (const [id, key, allLabel, options] of selects) {
       const choices = [{ value: "all", label: allLabel }, ...options]
@@ -491,13 +491,17 @@ export function setupExports({
     const severity = qaReviewSeverityLabels[finding.severity] ?? finding.severity
     row.append(
       listButton(
-        `${finding.pageName ?? `Trang ${finding.pageIndex}`} · ${severity} — ${finding.message}`,
+        t("qa.rowLabel", {
+          page: finding.pageName ?? t("qa.pageName", { index: finding.pageIndex }),
+          severity,
+          message: finding.message,
+        }),
         () => revealFinding(finding),
       ),
     )
     const stateSelect = document.createElement("select")
     stateSelect.dataset.qaFinding = finding.id
-    stateSelect.setAttribute("aria-label", `Trạng thái rà soát: ${finding.message}`)
+    stateSelect.setAttribute("aria-label", t("qa.stateAria", { message: finding.message }))
     for (const state of qaReviewStates) {
       const option = document.createElement("option")
       option.value = state
@@ -508,9 +512,9 @@ export function setupExports({
     const noteInput = document.createElement("input")
     noteInput.type = "text"
     noteInput.value = finding.note
-    noteInput.placeholder = "Lý do hoặc ghi chú…"
+    noteInput.placeholder = t("qa.notePlaceholder")
     noteInput.dataset.qaFinding = finding.id
-    noteInput.setAttribute("aria-label", `Ghi chú rà soát: ${finding.message}`)
+    noteInput.setAttribute("aria-label", t("qa.noteAria", { message: finding.message }))
     const error = document.createElement("p")
     error.className = "qa-error"
     error.setAttribute("role", "alert")
@@ -545,7 +549,11 @@ export function setupExports({
     controls.append(stateSelect, noteInput)
     if (finding.suggestion) {
       controls.append(
-        listButton("Áp dụng & tiếp", () => applySuggestion(finding), `Áp dụng gợi ý: ${finding.message}`),
+        listButton(
+          t("qa.applyNext"),
+          () => applySuggestion(finding),
+          t("qa.applyHint", { message: finding.message }),
+        ),
       )
     }
     row.append(controls, error)
@@ -559,7 +567,7 @@ export function setupExports({
     const box = page ? qaFindingBox(state.pages, finding) : null
     if (!box || typeof finding.suggestion !== "string" || finding.suggestion === box.text) return
     commitLiveForm?.()
-    checkpoint(undefined, { label: "Áp gợi ý QA", kind: "qa" })
+    checkpoint(undefined, { label: t("qa.applyCheckpoint"), kind: "qa" })
     box.text = finding.suggestion
     qaReview?.set?.(finding.id, { state: "fixed", note: finding.note, boxStamp: finding.boxStamp })
     render()
@@ -719,8 +727,8 @@ export function setupExports({
     zipProjectId = state.projectId
     byId("zip-name").value = ""
     byId("zip-dialog-title").textContent = pages?.length
-      ? `Xuất ${pages.length} trang đã chọn`
-      : "Xuất toàn bộ trang"
+      ? t("export.zipTitleSelected", { count: pages.length })
+      : t("export.zipTitleAll")
     zipDialog.returnValue = ""
     syncProfileSummary()
     syncZipPsdHint()
@@ -807,8 +815,8 @@ export function setupExports({
         },
         () => {
           const base = format === "profile"
-            ? `Đã xuất ${sliceCount} mảnh theo hồ sơ ${profile.name}.`
-            : `Đã xuất gói ZIP ${format.toUpperCase()} gồm ${pages.length} trang.`
+            ? t("export.summaryProfile", { slices: sliceCount, profile: profile.name })
+            : t("export.summaryZip", { format: format.toUpperCase(), count: pages.length })
           if (format !== "psd") return base
           const note = formatPsdFontNote(auditPagesFonts(pages, { onlyVisibleText: true }))
           return note ? `${base} ${note}` : base

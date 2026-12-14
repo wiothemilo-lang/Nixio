@@ -346,13 +346,15 @@ export function setupTranslation({
     // instead of letting the new count hide it behind a number that never changes.
     const evicted = memory.evicted ?? 0
     byId("translation-memory-status").textContent = summary.total
-      ? `Bộ nhớ dịch: ${summary.total} cặp đã lưu (${summary.reviewed} cặp đã duyệt)` +
-        (suggestions ? ` · ${suggestions} gợi ý từ bộ nhớ cho trang này.` : ".") +
+      ? t("translation.memory.status", { total: summary.total, reviewed: summary.reviewed }) +
+        (suggestions ? t("translation.memory.suggestions", { count: suggestions }) : ".") +
         (evicted ? " " + t("translation.memory.evicted", { count: evicted, limit: translationMemoryEntryLimit }) : "")
-      : "Bộ nhớ dịch: chưa có cặp nào trong dự án."
+      : t("translation.memory.statusEmpty")
     const button = byId("use-approved-translation")
     button.disabled = !suggestions || projectBusy()
-    button.textContent = suggestions ? `Dùng bản đã duyệt (${suggestions})` : "Dùng bản đã duyệt"
+    button.textContent = suggestions
+      ? t("translation.memory.use", { count: suggestions })
+      : t("translation.memory.usePlain")
   }
 
   // Accepting a suggestion writes the pair into the boxes and records it as reviewed, so the next
@@ -362,7 +364,7 @@ export function setupTranslation({
     if (!page || projectBusy()) return
     const plan = pageMemoryPlan(page)
     if (!plan.suggestions.length) return status(t("status.memory.none"), true)
-    checkpoint(undefined, { label: `Dùng bộ nhớ dịch cho trang ${page.name}`, kind: "translate" })
+    checkpoint(undefined, { label: t("translation.memory.useCheckpoint", { name: page.name }), kind: "translate" })
     const accepted = memory.accept(plan.suggestions, { scope: memoryScope(), page: page.name })
     const applied = memory.apply(plan.suggestions)
     // A box that took a remembered translation is stamped like one the provider answered: the
@@ -418,7 +420,7 @@ export function setupTranslation({
     const message = budgetStopMessage()
     if (!message) return false
     status(message, true)
-    notify?.({ kind: "error", title: "Đã chặn lượt dịch AI", message, key: "usage-budget-stop" })
+    notify?.({ kind: "error", title: t("translation.aiBlocked"), message, key: "usage-budget-stop" })
     return true
   }
 
@@ -438,7 +440,7 @@ export function setupTranslation({
     let completed = 0
     let placed = 0
     let skipped = 0
-    checkpoint(undefined, { label: `Dịch ${pages.length} trang`, kind: "translate" })
+    checkpoint(undefined, { label: t("translation.checkpoint.pages", { count: pages.length }), kind: "translate" })
     translationController = new AbortController()
     state.translating = true
     for (const page of pages)
@@ -503,22 +505,33 @@ export function setupTranslation({
       const budgetMessage = budgetStopped ? budgetStopMessage() : ""
       status(
         budgetMessage
-          ? `${budgetMessage} Đã dừng sau ${completed}/${pages.length} trang.`
-          : `Đã ${action} ${completed}/${pages.length} trang. ${placed} câu đã đặt và ${skipped} câu chờ đặt.`,
+          ? t("status.translate.budgetStopped", { budget: budgetMessage, completed, total: pages.length })
+          : t("translation.progress.done", {
+              action,
+              completed,
+              total: pages.length,
+              placed,
+              skipped,
+            }),
         Boolean(budgetMessage),
       )
       if (budgetMessage) {
-        notify?.({ kind: "error", title: "Đã chặn lượt dịch AI", message: budgetMessage, key: "usage-budget-stop" })
+        notify?.({ kind: "error", title: t("translation.aiBlocked"), message: budgetMessage, key: "usage-budget-stop" })
       } else if (pages.length > 1) {
         notify?.({
           kind: "success",
-          title: `Hoàn tất ${action} chương`,
-          message: `Đã xử lý ${completed}/${pages.length} trang (${placed} câu đã đặt, ${skipped} câu chờ đặt).`,
+          title: t("translation.batch.doneTitle", { action }),
+          message: t("translation.batch.done", {
+            completed,
+            total: pages.length,
+            placed,
+            skipped,
+          }),
           key: "batch-translate",
         })
       }
       const active = selectedPage()
-      if (active && pages.includes(active)) notifyOverflowIfAny?.(active, "sau khi dịch")
+      if (active && pages.includes(active)) notifyOverflowIfAny?.(active, t("translation.after.batch"))
       return true
     } catch (error) {
       const stopped = translationController.signal.aborted
@@ -532,15 +545,24 @@ export function setupTranslation({
         }
       status(
         stopped
-          ? `Đã dừng sau ${completed} trang. Có thể tiếp tục dịch chương.`
-          : `Đã ${action} ${completed}/${pages.length} trang. ${reason}`,
+          ? t("translation.progress.stopped", { completed })
+          : t("translation.progress.failed", {
+              action,
+              completed,
+              total: pages.length,
+              error: reason,
+            }),
         !stopped,
       )
       if (!stopped && pages.length > 1) {
         notify?.({
           kind: "error",
-          title: `Lỗi khi ${action} chương`,
-          message: `Hoàn tất ${completed}/${pages.length} trang. ${reason}`,
+          title: t("translation.batch.errorTitle", { action }),
+          message: t("translation.batch.error", {
+            completed,
+            total: pages.length,
+            error: reason,
+          }),
           key: "batch-translate",
         })
       }
@@ -642,7 +664,9 @@ export function setupTranslation({
       return true
     }
     checkpoint(undefined, {
-      label: plan.length === 1 ? `Dịch trang ${plan[0].page.name}` : `Dịch ${plan.length} trang thay đổi`,
+      label: plan.length === 1
+        ? t("translation.checkpoint.page", { name: plan[0].page.name })
+        : t("translation.checkpoint.changedPages", { count: plan.length }),
       kind: "translate",
     })
     translationController = new AbortController()
@@ -677,19 +701,23 @@ export function setupTranslation({
       const budgetMessage = budgetStopped ? budgetStopMessage() : ""
       if (budgetMessage) {
         status(t("status.translate.budgetStopped", { budget: budgetMessage, completed, total: plan.length }), true)
-        notify?.({ kind: "error", title: "Đã chặn lượt dịch AI", message: budgetMessage, key: "usage-budget-stop" })
+        notify?.({ kind: "error", title: t("translation.aiBlocked"), message: budgetMessage, key: "usage-budget-stop" })
       } else if (!updated && reusedMemory) {
         status(t("status.memory.reused", { reused: reusedMemory }))
       } else {
+        const reused = reusedMemory ? " " + t("translation.boxes.reused", { count: reusedMemory }) : ""
         status(
-          plan.length === 1
-            ? `Đã dịch ${updated} khung thay đổi, giữ nguyên ${kept} khung trên trang.` +
-              (reusedMemory ? ` Dùng lại ${reusedMemory} cặp từ bộ nhớ dịch.` : "")
-            : `Đã dịch ${updated} khung thay đổi trên ${completed}/${pages.length} trang, giữ nguyên ${kept} khung.` +
-              (reusedMemory ? ` Dùng lại ${reusedMemory} cặp từ bộ nhớ dịch.` : ""),
+          (plan.length === 1
+            ? t("translation.boxes.done", { updated, kept })
+            : t("translation.boxes.doneBatch", {
+                updated,
+                completed,
+                total: pages.length,
+                kept,
+              })) + reused,
         )
       }
-      for (const { page } of plan) notifyOverflowIfAny?.(page, "sau khi dịch khung chữ")
+      for (const { page } of plan) notifyOverflowIfAny?.(page, t("translation.after.boxes"))
       return true
     } catch (error) {
       const stopped = translationController.signal.aborted
@@ -703,8 +731,12 @@ export function setupTranslation({
         }
       status(
         stopped
-          ? "Đã dừng dịch khung chữ."
-          : `Không dịch được khung chữ. ${completed}/${plan.length} trang đã xong. ${reason}`,
+          ? t("translation.boxes.stopped")
+          : t("translation.boxes.failed", {
+              completed,
+              total: plan.length,
+              error: reason,
+            }),
         !stopped,
       )
       return false
@@ -733,7 +765,7 @@ export function setupTranslation({
       return
     }
     if (work.delta.length && !(await translateChangedBoxes(work.delta))) return
-    if (work.full.length) await processPages(work.full, imageTranslator, "dịch")
+    if (work.full.length) await processPages(work.full, imageTranslator, t("translation.action.translate"))
   }
 
   const imageTranslator = (page, settings) => imageTranslatorForProvider(settings.provider)(page, settings)
@@ -754,15 +786,15 @@ export function setupTranslation({
   // selected subset: per-page job states, the stop button, budget gate and resume all behave
   // exactly as they do for the full chapter.
   function translatePages(pages) {
-    return processPages(pages ?? [], imageTranslator, "dịch")
+    return processPages(pages ?? [], imageTranslator, t("translation.action.translate"))
   }
 
   byId("translate-boxes").onclick = translateExistingBoxes
   byId("use-approved-translation").onclick = useApprovedTranslation
   byId("translate").onclick = () =>
-    processPages([selectedPage()].filter(Boolean), imageTranslator, "dịch")
+    processPages([selectedPage()].filter(Boolean), imageTranslator, t("translation.action.translate"))
   byId("translate-all").onclick = () =>
-    processPages([...state.pages], imageTranslator, "dịch")
+    processPages([...state.pages], imageTranslator, t("translation.action.translate"))
   byId("resume-translation").onclick = resumeTranslation
   byId("stop-translation").onclick = () => translationController?.abort()
   byId("align-script").onclick = () => {
@@ -775,7 +807,7 @@ export function setupTranslation({
     processPages(
       [page],
       (selected, settings) => scriptAligner(selected, settings, lines),
-      "ghép",
+      t("translation.action.align"),
       "align",
     )
   }
