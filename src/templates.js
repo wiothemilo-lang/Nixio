@@ -79,7 +79,8 @@ export function mergeTemplates(existing = [], incoming = [], limit = MAX_PROJECT
     if (userCount >= limit) continue
     indexByName.set(key, result.length)
     result.push(valid)
-    userCount++
+    // Only a user template spends the budget; a catalog entry added through `existing` does not.
+    if (!valid.builtin) userCount++
   }
   return result
 }
@@ -330,12 +331,18 @@ export function saveProjectTemplates(templates, storage = globalThis.localStorag
   return [...BUILTIN_PROJECT_TEMPLATES, ...user]
 }
 
+// A JSON export is transport, not storage: it carries the catalog *and* every user template, so the
+// cap must allow both. Keeping the storage cap here silently dropped the last four user templates of
+// a full library on export and again on import.
+const transportTemplateLimit = () => MAX_PROJECT_TEMPLATES + BUILTIN_PROJECT_TEMPLATES.length
+
 export function serializeProjectTemplatesJson(templates) {
   const clean = mergeTemplates(
     [],
     (Array.isArray(templates) ? templates : []).map((item) =>
       item?.builtin ? { ...item, builtin: undefined } : item,
     ),
+    transportTemplateLimit(),
   )
   return JSON.stringify(
     {
@@ -358,7 +365,8 @@ export function parseProjectTemplatesJson(text) {
   }
   const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.templates) ? parsed.templates : null
   if (!list) throw new Error("Tệp JSON không chứa danh sách mẫu dự án (templates).")
-  const valid = mergeTemplates([], list)
+  // Import accepts everything a matching export can carry; saving into the library applies its own cap.
+  const valid = mergeTemplates([], list, transportTemplateLimit())
   if (!valid.length) throw new Error("Không tìm thấy mẫu dự án hợp lệ nào trong tệp.")
   return valid
 }

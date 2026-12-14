@@ -156,19 +156,38 @@ export function responsesTools(toolDefs) {
   }]
 }
 
-// Provider usage is untrusted arithmetic input: a stringified or negative counter must never reach
-// the ledger as NaN (which billing reads as a free, estimated call). Non-numeric and negative counts
-// are 0, so the total stays consistent and the caller can still see whether it was measured.
+// Provider usage is untrusted arithmetic input. A field that is not a non-negative finite number is
+// *unmeasured* rather than zero: `normalizeUsage` then estimates it from the text, where a clamped
+// zero would have booked a billable call as free and marked it measured.
 const usageCount = (value) => {
   const number = Number(value)
   return Number.isFinite(number) && number > 0 ? Math.round(number) : 0
 }
+// A required counter (input/output) must be present and valid; an optional one (cache) may be absent,
+// which means zero cache rather than an unknown total.
+const usageValid = (value) => {
+  const number = Number(value)
+  return value !== null && value !== undefined && value !== "" && Number.isFinite(number) && number >= 0
+}
+const usageOptional = (value) => value === null || value === undefined || usageValid(value)
 
 function anthropicUsage(usage) {
   if (!usage) return null
-  const prompt = usageCount(usage.input_tokens) + usageCount(usage.cache_read_input_tokens) + usageCount(usage.cache_creation_input_tokens)
-  const output = usageCount(usage.output_tokens)
-  return { promptTokens: prompt, outputTokens: output, cachedTokens: usageCount(usage.cache_read_input_tokens), totalTokens: prompt + output }
+  const promptValid =
+    usageValid(usage.input_tokens) &&
+    usageOptional(usage.cache_read_input_tokens) &&
+    usageOptional(usage.cache_creation_input_tokens)
+  const outputValid = usageValid(usage.output_tokens)
+  const measured = {}
+  if (promptValid) {
+    const prompt = usageCount(usage.input_tokens) + usageCount(usage.cache_read_input_tokens) + usageCount(usage.cache_creation_input_tokens)
+    measured.promptTokens = prompt
+  }
+  if (outputValid) measured.outputTokens = usageCount(usage.output_tokens)
+  if (usageOptional(usage.cache_read_input_tokens)) measured.cachedTokens = usageCount(usage.cache_read_input_tokens)
+  // A total built from a partly invalid aggregate would look measured, so only a complete one ships.
+  if (promptValid && outputValid) measured.totalTokens = measured.promptTokens + measured.outputTokens
+  return measured
 }
 
 function finishAnthropicBlocks(blocks) {

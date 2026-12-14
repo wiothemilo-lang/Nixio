@@ -46,6 +46,21 @@ test("extractJsonObject keeps reasoning fences and reasoning blocks out of the a
   assert.deepEqual(extractJsonObject(thinkBlock), { lines: [{ id: "B2", text: "Đi thôi" }] })
 })
 
+test("extractJsonObject keeps think tags inside a JSON string and drops a draft before a close tag", () => {
+  const open = String.fromCharCode(60, 116, 104, 105, 110, 107, 62)
+  const close = String.fromCharCode(60, 47, 116, 104, 105, 110, 107, 62)
+  // The tags are the model's own text: they must arrive byte for byte, not be stripped as reasoning.
+  assert.deepEqual(
+    extractJsonObject(`{"lines":[{"id":"B1","text":"before ${open}keep${close} after"}]}`),
+    { lines: [{ id: "B1", text: `before ${open}keep${close} after` }] },
+  )
+  // An unterminated opener followed by a close tag and the real answer: the draft must not win.
+  assert.deepEqual(
+    extractJsonObject(`{"lines":[{"id":"B1","text":"draft"}]}\n${close}\n{"lines":[{"id":"B1","text":"answer"}]}`),
+    { lines: [{ id: "B1", text: "answer" }] },
+  )
+})
+
 test("extractJsonObject keeps an answer that merely mentions a closing think tag", () => {
   // A lone `</think>` used to cut everything before it, so an answer quoting the tag lost its JSON.
   const close = String.fromCharCode(60, 47, 116, 104, 105, 110, 107, 62)

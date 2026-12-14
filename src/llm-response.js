@@ -20,16 +20,76 @@ const MAX_FENCES = 16
 const invalidJson = (label) => retryableContentError(label + " trả dữ liệu JSON không hợp lệ.")
 
 // Reasoning blocks emitted by local reasoning models (DeepSeek/Qwen) are dropped before extraction,
-// because their prose routinely contains braces that are not the answer. Only a *paired* block is
-// removed: a lone `</think>` tag in prose or inside a JSON string is text the answer needs, and an
-// unterminated ` thinking` is left in place so the object scanner still sees the whole answer.
-const reasoningBlock = /<think\b[^>]*>[\s\S]*?<\/think\s*>/gi
-const reasoningPrefix = /[\s\S]*?<\/think\s*>/i
+// because their prose routinely contains braces that are not the answer. The scan is string-aware:
+// a block quoted inside a JSON string is answer text and is kept verbatim, a real block before the
+// answer is removed, and an unterminated opener is left for the object scanner to skip.
+const thinkOpen = /^<think\b[^>]*>/i
+const thinkClose = /<\/think\s*>/i
+
+// Where a closing tag sits outside a JSON string literal, or null. A tag inside a quoted answer is
+// text the model wrote, not a delimiter.
+function outsideStringClose(text) {
+  let inString = false
+  let escaped = false
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index]
+    if (inString) {
+      if (escaped) escaped = false
+      else if (char === "\\") escaped = true
+      else if (char === '"') inString = false
+      continue
+    }
+    if (char === '"') {
+      inString = true
+      continue
+    }
+    if (char === "<") {
+      const close = thinkClose.exec(text.slice(index, index + 16))
+      if (close) return { start: index, end: index + close[0].length }
+    }
+  }
+  return null
+}
+
+function dropReasoningPrefix(text) {
+  const close = outsideStringClose(text)
+  if (!close) return text
+  const before = text.slice(0, close.start)
+  const after = text.slice(close.end)
+  // A draft object before the tag followed by the real answer means the tag ended reasoning; an
+  // answer that merely mentions the tag after its payload stays whole.
+  if (after.includes("{")) return after.trim()
+  if (!before.includes("{")) return after.trim()
+  return text
+}
+
 function stripReasoning(rawText) {
-  const stripped = rawText.replace(reasoningBlock, "").trim()
-  // A lone close tag still ends an unterminated reasoning prefix, but only when it is not the start
-  // of the answer: a payload that mentions the tag inside a JSON string must stay visible.
-  return stripped.startsWith("{") ? stripped : stripped.replace(reasoningPrefix, "").trim()
+  let out = ""
+  let inString = false
+  let escaped = false
+  for (let index = 0; index < rawText.length;) {
+    const char = rawText[index]
+    if (!inString && char === "<") {
+      const open = thinkOpen.exec(rawText.slice(index, index + 64))
+      if (open) {
+        const rest = rawText.slice(index + open[0].length)
+        const close = thinkClose.exec(rest)
+        // An unterminated opener is left alone: a payload after it must stay visible.
+        if (close) {
+          index += open[0].length + close.index + close[0].length
+          continue
+        }
+      }
+    }
+    out += char
+    if (inString) {
+      if (escaped) escaped = false
+      else if (char === "\\") escaped = true
+      else if (char === '"') inString = false
+    } else if (char === '"') inString = true
+    index++
+  }
+  return dropReasoningPrefix(out.trim())
 }
 
 // Visit every balanced `{...}` run that starts at the top level of `text`. A brace inside a string

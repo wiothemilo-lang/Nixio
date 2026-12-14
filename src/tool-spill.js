@@ -111,8 +111,9 @@ export function recallSpilledOutput(store, { id, offset = 0, limit = recallDefau
   if (value === null || value === undefined) return null
   let start = Math.min(Math.max(0, Math.floor(Number(offset) || 0)), value.length)
   if (splitsSurrogatePair(value, start)) start--
-  // An explicit 0 asks for the smallest page, not for the default; `||` would have returned 6000.
-  const requested = Number(limit)
+  // An omitted or `null` limit means "the default page"; only an explicit number is clamped. `||`
+  // would have turned an explicit 0 into the whole default page, and `null` into a single character.
+  const requested = limit === null || limit === undefined ? recallDefaultLimit : Number(limit)
   const size = Math.min(recallMaxLimit, Math.max(1, Math.floor(Number.isFinite(requested) ? requested : recallDefaultLimit)))
   let end = Math.min(start + size, value.length)
   // A one-unit page can start on a surrogate pair. Return that whole code point so paging advances.

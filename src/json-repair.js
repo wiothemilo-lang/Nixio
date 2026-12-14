@@ -103,14 +103,18 @@ export function repairJson(text) {
 
     const fenced = fencePattern.exec(source)
     if (fenced) source = fenced[1].trim()
-    // Tool arguments are an object. When the answer's first structure is an array, the wrapper is
-    // part of the answer: unwrapping `[{"a":1}]` into `{"a":1}` invented an object the model never
-    // sent, which is exactly what the array rejection above is meant to prevent.
-    const firstBrace = source.indexOf("{")
+    // Tool arguments are an object. A bracket that is still open when the first object begins wraps
+    // that object (`[{"a":1}]`), so the model sent a list and unwrapping it would invent arguments.
+    // A bracket that closes before the object (`Arguments [JSON]: {"a":1}`, `[note]`) is chatter,
+    // and the object behind it is still recovered.
+    const start = source.indexOf("{")
+    if (start < 0) return failure()
     const firstBracket = source.indexOf("[")
-    if (firstBrace < 0 || (firstBracket >= 0 && firstBracket < firstBrace)) return failure()
+    if (firstBracket >= 0 && firstBracket < start && !source.slice(firstBracket, start).includes("]")) {
+      return failure()
+    }
 
-    const value = tryParseObject(rebuild(source.slice(firstBrace)))
+    const value = tryParseObject(rebuild(source.slice(start)))
     return value ? { ok: true, value, repaired: true } : failure()
   } catch {
     return failure()

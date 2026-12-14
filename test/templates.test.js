@@ -170,6 +170,14 @@ test("template JSON export/import round-trips and rejects bad payloads", () => {
   assert.throws(() => parseProjectTemplatesJson(JSON.stringify({ templates: [{ name: "" }] })), /hợp lệ/)
 })
 
+test("a full template library survives JSON export and import without losing its last entries", () => {
+  const users = Array.from({ length: MAX_PROJECT_TEMPLATES }, (_, index) => draft(`Mẫu ${index + 1}`))
+  const library = [...BUILTIN_PROJECT_TEMPLATES, ...users]
+  const parsed = parseProjectTemplatesJson(serializeProjectTemplatesJson(library))
+  assert.equal(parsed.length, library.length, "the export is transport, not a new storage cap")
+  assert.ok(parsed.some((item) => item.name === `Mẫu ${MAX_PROJECT_TEMPLATES}`), "the last user template is kept")
+})
+
 test("every user template slot survives a reload instead of being spent on builtins", () => {
   const storage = memoryStorage()
   const many = Array.from({ length: MAX_PROJECT_TEMPLATES }, (_, index) => draft(`Mẫu ${index + 1}`))

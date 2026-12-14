@@ -124,6 +124,17 @@ test("text typed after a closing quote survives instead of vanishing", () => {
   assert.deepEqual(parseCsv('"a","b"\n'), [["a", "b"]], "clean quoting is unaffected")
 })
 
+test("padding between a closing quote and the delimiter is noise, not cell text", () => {
+  // Spreadsheets pad a quoted cell before the comma. Treating the padding as content produced a
+  // header named `Translation" `, so the import silently read the wrong column.
+  assert.deepEqual(parseCsv('"Translation" ,Text\nBonjour,Hello\n'), [["Translation", "Text"], ["Bonjour", "Hello"]])
+  assert.deepEqual(parseCsv('a,b\n"x" ,y\n'), [["a", "b"], ["x", "y"]])
+  assert.deepEqual(parseCsv('a,b\n"x"\t,y\n'), [["a", "b"], ["x", "y"]])
+  assert.deepEqual(parseCsv('a\n"x"  \n'), [["a"], ["x"]])
+  // A non-whitespace tail is still content, padding included.
+  assert.deepEqual(parseCsv('a\n"x"  y\n'), [["a"], ['x"  y']])
+})
+
 test("parseCsv follows the delimiter of the header row", () => {
   // A locale whose spreadsheet writes semicolons between columns.
   assert.deepEqual(parseCsv("Page;Translation\n1;Xin chào\n"), [["Page", "Translation"], ["1", "Xin chào"]])

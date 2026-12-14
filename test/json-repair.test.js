@@ -38,3 +38,14 @@ test("repairJson fails without throwing when no object can be recovered", () => 
   }
   assert.equal(repairJson([1]).ok, false)
 })
+
+test("repairJson refuses a root array without losing an object behind bracketed chatter", () => {
+  // A list of tool calls is not one set of arguments: unwrapping `[{"a":1}]` invented an object.
+  assert.equal(repairJson('[{"a":1}]').ok, false)
+  assert.equal(repairJson('[ {"a":1} ]').ok, false)
+  // The same wrapper behind prose is still a root array, not an object to scavenge.
+  assert.equal(repairJson('Here is the list: [{"a":1}]').ok, false)
+  // Brackets before the payload are prose, and surrounding-chatter recovery still applies.
+  assert.deepEqual(repairJson('Arguments [JSON]: {"a":1}').value, { a: 1 })
+  assert.deepEqual(repairJson('Here: [note] {"a":1}').value, { a: 1 })
+})
