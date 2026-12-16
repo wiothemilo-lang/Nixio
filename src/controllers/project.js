@@ -1,3 +1,4 @@
+import { linkKey } from "../series.js"
 import { dateLocale, defaultTranslate, DEFAULT_LOCALE } from "../i18n.js"
 import { readProject, writeProject, projectExtension } from "../project.js"
 import { defaultLayers } from "../layers.js"
@@ -295,10 +296,14 @@ export function setupProjects({
         status(t("status.project.openCancelled"))
         return false
       }
-      const projectId =
-        project.projectId ?? file.projectId ?? crypto.randomUUID()
+      const suppliedId = project.projectId ?? file.projectId ?? crypto.randomUUID()
+      // A file can copy a UUID, but it cannot grant access to a local profile or its save path.
+      let linked
+      try { linked = globalThis.localStorage?.getItem(linkKey + suppliedId) } catch { linked = true }
+      const isolated = linked && !window.confirm(t("prod.reuseSeries"))
+      const projectId = isolated ? crypto.randomUUID() : suppliedId
       if (nativeReady)
-        await desktop.projectActivate(projectId, file.nativeOpenId)
+        await desktop.projectActivate(projectId, isolated ? undefined : file.nativeOpenId)
       commitLiveForm?.()
       generation++
       lastWebSnapshot = null
@@ -308,7 +313,7 @@ export function setupProjects({
       revision++
       history.clear()
       state.projectId = projectId
-      diskRevision = file.recovery ? -1 : revision
+      diskRevision = file.recovery || isolated ? -1 : revision
       savedRevision = -1
       state.pages = loaded
       state.queue = project.queue

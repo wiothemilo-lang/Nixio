@@ -18,7 +18,12 @@ export function seriesView(ui) {
   const linkStatus = el("p", localStorage.getItem(link) ? linked?.title || tr("conflict") : tr("unlinked"))
   function edit(item, imported = false) {
     const key = seriesKey + item.id
-    const original = localStorage.getItem(key)
+    let original = localStorage.getItem(key)
+    if (!imported && item.title) {
+      requireData(original, "stale")
+      item = profile(JSON.parse(original))
+      requireData(seriesKey + item.id === key, "stale")
+    }
     const controls = profileFields.map(k => field(k === "title" ? "name" : k, item[k],
       ["notes", "glossary", "summary"].includes(k) ? "area" : k === "direction" ? [["rtl","RTL"],["ltr","LTR"]] : null))
     const people = group("section")
@@ -51,7 +56,12 @@ export function seriesView(ui) {
         if (localStorage.getItem(link) !== data.id && !confirm(tr("share"))) return
       }
       if (imported && original && !confirm(tr("replaceSeries") + "\n" + profile(JSON.parse(original)).title + " → " + data.title)) return
-      localStorage.setItem(key, JSON.stringify(data))
+      requireData(original === localStorage.getItem(key) && originalLink === localStorage.getItem(link), "stale")
+      const serialized = JSON.stringify(data)
+      localStorage.setItem(key, serialized)
+      // A quota error saving the link can be retried against this exact profile revision.
+      original = serialized
+      imported = false
       if (connect) localStorage.setItem(link, data.id)
       ui.show("series")
       say(tr("done"))
@@ -83,8 +93,9 @@ export function seriesView(ui) {
         const result = field("decision", decisions.get(issue.stamp) || "open",
           ["open", "accepted", "ignored", "fixed"].map(v => [v, tr(v)]))
         result.node.onchange = () => ui.handle(() => {
-          decisions.set(issue.stamp, result.node.value)
-          localStorage.setItem(decisionsKey, JSON.stringify([...decisions].slice(-500)))
+          const current = new Map(JSON.parse(localStorage.getItem(decisionsKey) || "[]"))
+          current.set(issue.stamp, result.node.value)
+          localStorage.setItem(decisionsKey, JSON.stringify([...current].slice(-500)))
         })
         const row = group("row", el("p", tr(issue.kind) + " · " + issue.detail), result.label)
         if (issue.page >= 0) row.append(button("↗ " + (issue.page + 1), () => {
@@ -103,7 +114,7 @@ export function seriesView(ui) {
         ...(imported && original ? [button(tr("copy"), () => edit({ ...read(), id: crypto.randomUUID() }))] : [])), report)
     if (item.title) inspect()
   }
-  choose.node.onchange = () => edit(entries.find(e => e.id === choose.node.value) || create())
+  choose.node.onchange = () => ui.handle(() => edit(entries.find(e => e.id === choose.node.value) || create()))
   body.append(group("row", choose.label, linkStatus, button(tr("unlink"), () => {
     requireData(originalLink === localStorage.getItem(link), "stale")
     localStorage.removeItem(link)

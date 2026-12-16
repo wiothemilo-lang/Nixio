@@ -1,4 +1,4 @@
-import { seriesContext, seriesReader } from "../series.js"
+import { pageSeriesSettings, seriesContext, seriesReader } from "../series.js"
 import {
   imageTranslatorForProvider,
   scriptAlignerForProvider,
@@ -312,7 +312,10 @@ export function setupTranslation({
       glossary: byId("translation-glossary").value.trim(),
     }
     const linked = readSeries(state.projectId, settings)
-    if (linked) settings.seriesRevision = linked.revision
+    if (linked) {
+      settings.seriesRevision = linked.revision
+      settings.seriesProject = state.projectId
+    }
     return settings
   }
 
@@ -322,7 +325,7 @@ export function setupTranslation({
   // pairs themselves are applied by `translateExistingBoxes` below, so the count and the action here
   // describe the same store the translation path reads.
   function memoryScope() {
-    return translationMemoryScope(readTranslationSettings())
+    return translationMemoryScope(pageSeriesSettings(readTranslationSettings(), selectedPage()))
   }
 
   // A plan is recomputed only when something that can change its answer changed: the store, the
@@ -331,8 +334,9 @@ export function setupTranslation({
   let memoryPlan = { hits: [], suggestions: [], pending: [] }
 
   function pageMemoryPlan(page) {
-    const settings = readTranslationSettings()
+    const settings = pageSeriesSettings(readTranslationSettings(), page)
     const key = [
+      settings.seriesRevision, settings.seriesSelection,
       memory.revision, page?.id ?? "", settings.source, settings.target, settings.glossary,
       (page?.boxes ?? []).map((box) => box.text).join("\u0000"),
     ].join("\u0001")
@@ -352,7 +356,7 @@ export function setupTranslation({
     // Reaching the cap is data loss the user did not ask for; say how many pairs the store dropped
     // instead of letting the new count hide it behind a number that never changes.
     const evicted = memory.evicted ?? 0
-    byId("translation-memory-status").textContent = summary.total
+    byId("translation-memory-status").textContent = summary.total || suggestions
       ? t("translation.memory.status", { total: summary.total, reviewed: summary.reviewed }) +
         (suggestions ? t("translation.memory.suggestions", { count: suggestions }) : ".") +
         (evicted ? " " + t("translation.memory.evicted", { count: evicted, limit: translationMemoryEntryLimit }) : "")
@@ -376,7 +380,7 @@ export function setupTranslation({
     const applied = memory.apply(plan.suggestions)
     // A box that took a remembered translation is stamped like one the provider answered: the
     // next run then knows which line this text came from instead of treating it as a new source.
-    const settings = readTranslationSettings()
+    const settings = pageSeriesSettings(readTranslationSettings(), page)
     for (const suggestion of plan.suggestions) {
       if (suggestion.box) recordBoxTranslation(suggestion.box, { source: suggestion.source, settings, page })
     }
@@ -472,7 +476,6 @@ export function setupTranslation({
       return false
     }
     const signature = translationSignature(settings)
-    const scope = translationMemoryScope(settings)
     let context = carriedContext(pages[0], signature)
     let completed = 0
     let placed = 0
@@ -492,8 +495,10 @@ export function setupTranslation({
           budgetStopped = true
           break
         }
-        operation.check(page)
         activePage = page
+        operation.check(page)
+        const pageSettings = pageSeriesSettings(settings, page)
+        const scope = translationMemoryScope(pageSettings)
         page.translationJob = { kind, signature, state: "running" }
         renderPages()
         const report = (message) => status(page.name + " · " + message)
@@ -512,7 +517,7 @@ export function setupTranslation({
           // could not place join the ones other features left on the page (OCR overlaps, an earlier
           // script alignment) instead of replacing them.
           placed += applyTranslation(page, lines, (box, line) =>
-            recordBoxTranslation(box, { source: line.source, settings, page }))
+            recordBoxTranslation(box, { source: line.source, settings: pageSettings, page }))
           skipped += page.unplaced.length
           // Page translation learns the same pairs the box path does, so a later identical line is
           // already in the memory when the user asks for it there.
@@ -619,6 +624,7 @@ export function setupTranslation({
     // The memory is keyed on the source text, and a translation overwrites that text, so the sources
     // are read before anything writes to a box. An approved pair is applied without a provider call
     // and only the boxes the memory cannot answer are sent.
+    settings = pageSeriesSettings(settings, page)
     const scope = translationMemoryScope(settings)
     // A box that already shows a translation is re-translated from the line its stamp records,
     // not from the translation on screen.
@@ -730,9 +736,9 @@ export function setupTranslation({
           budgetStopped = true
           break
         }
-        operation.check(page)
         activePage = page
         previousJob = page.translationJob
+        operation.check(page)
         const applied = await translateBoxesOnPage(page, boxes, settings, signature, operation)
         updated += applied.updated
         kept += applied.kept

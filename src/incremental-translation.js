@@ -1,3 +1,4 @@
+import { pageSeriesSettings } from "./series.js"
 import { citesGlossaryTerm, isPlaceholderText } from "./linter.js"
 import { parseTerminologyGraph } from "./terminology-graph.js"
 import { remainingTranslations, translationNotes, translationSignature } from "./translation.js"
@@ -93,6 +94,7 @@ export function boxFingerprint(box, settings, page) {
     notes: textual(translationNotes(settings ?? {})),
     // Omit the field for unlinked chapters to preserve pre-series stamps.
     series: settings?.seriesRevision || undefined,
+    selection: pageSeriesSettings(settings, page)?.seriesSelection,
     provider: textual(settings?.provider, "gemini"),
     model: textual(settings?.model),
     endpoint: textual(settings?.baseUrl),
@@ -155,6 +157,7 @@ function hasSourceLine(box) {
 }
 
 export function staleBoxes(page, settings) {
+  settings = pageSeriesSettings(settings, page)
   return (page?.boxes ?? []).filter((box) => hasSourceLine(box) && boxIsStale(box, settings, page))
 }
 

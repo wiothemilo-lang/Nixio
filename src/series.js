@@ -1,6 +1,6 @@
 import { estimateTokens, truncateWithoutSplittingSurrogatePair } from "./agent-context.js"
 import { inspectPrivate, fields, requireData, string, uuid } from "./production-data.js"
-import { parseTerminologyGraph } from "./terminology-graph.js"
+import { parseTerminologyGraph, termRenderings } from "./terminology-graph.js"
 import { sourceTextOf } from "./translation-memory.js"
 import { boxTextStamp } from "./qa-review.js"
 
@@ -58,6 +58,8 @@ export function reviewedTerms(memory, item) {
   for (const entry of memory.entries) {
     if (!entry.reviewed || entry.sourceLanguage !== item.source || entry.targetLanguage !== item.target) continue
     if (![entry.source, entry.target].every(t => t && t.length <= 240 && !/[\r\n=]/.test(t) && !/^\s*[@#]/.test(t))) continue
+    const [parsed] = parseTerminologyGraph(entry.source + " = " + entry.target).terms
+    if (parsed?.source !== entry.source || parsed.target !== entry.target) continue
     const key = normalize(entry.source)
     const previous = known.get(key)
     if (previous && normalize(previous) !== normalize(entry.target)) {
@@ -77,7 +79,7 @@ function indexOf(item) {
     const records = [...item.characters.map(c => ({
       ...c, source: c.canonical, target: c.preferred, forms: [c.canonical, ...c.aliases.split(",")],
     })), ...parseTerminologyGraph(item.glossary).terms.slice(0, 240).map(t => ({
-      source: t.source, target: t.target, forms: [t.source, ...t.aliases], forbidden: t.forbidden, origin: "approved",
+      source: t.source, target: t.target, forms: [t.source, ...t.aliases], ...termRenderings(t), origin: "approved",
     }))]
     for (const row of records) row.forms = row.forms.map(normalize).filter(Boolean).slice(0, 12)
     indices.set(item, records)
@@ -127,6 +129,12 @@ export function seriesContext(project, page, settings) {
   return seriesSelection(linkedSeries(project, settings), page).text
 }
 
+// Only a digest travels with box stamps and translation memory, never the profile text.
+export function pageSeriesSettings(settings, page) {
+  if (!settings?.seriesProject || !page || settings.seriesSelection !== undefined) return settings
+  return { ...settings, seriesSelection: boxTextStamp(seriesContext(settings.seriesProject, page, settings)) }
+}
+
 export function continuity(item, pages, glossary) {
   const records = indexOf(item)
   const chapter = parseTerminologyGraph(glossary).terms
@@ -153,7 +161,7 @@ export function continuity(item, pages, glossary) {
       seen.set(form, row)
     }
     const local = chapter.find(t => row.forms.includes(normalize(t.source)))
-    if (local && row.target && local.target !== row.target) add("conflict", label + " · " + local.target + " ≠ " + row.target)
+    if (local && row.target && !(row.accepted ?? [row.target]).includes(local.target)) add("conflict", label + " · " + local.target + " ≠ " + row.target)
     if (issues.length >= 200) return issues.slice(0, 200)
   }
   for (const [i, p] of pages.entries()) for (const [j, b] of p.boxes.slice(0, 300).entries()) {
@@ -176,7 +184,7 @@ export function continuity(item, pages, glossary) {
             found + " → " + alternatives[0] + " · " + (row.chapter || item.title), i, j)
         }
       }
-      if (row.forbidden?.some(term => text.includes(normalize(term))) || (mentions && row.target && !text.includes(normalize(row.target)))) {
+      if (row.forbidden?.some(term => text.includes(normalize(term))) || (mentions && row.target && !(row.accepted ?? [row.target]).some(term => text.includes(normalize(term))))) {
         add("conflict", p.name + " · " + row.source + " → " + row.target, i, j)
       }
     }

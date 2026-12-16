@@ -7,7 +7,7 @@ import { assignDialogue, openBubbleSlots, toRectangle, toCoordinates, queuePlace
 import { layerLocked, pageLayers } from "./layers.js"
 import { translationMemoryScope } from "./translation-memory.js"
 import { recordBoxTranslation, staleBoxes } from "./incremental-translation.js"
-import { linkedSeries } from "./series.js"
+import { linkedSeries, pageSeriesSettings } from "./series.js"
 import { completeRedraw } from "./redraw.js"
 import { waitForStartupFonts } from "./fonts.js"
 
@@ -18,7 +18,7 @@ function actions(ui) {
     const page = state.pages.find(p => p.id === id)
     const valid = isCurrent(state, projects, page)
     requireData(!ui.projectBusy() && (!id || page), "stale")
-    const settings = translation.settings()
+    const settings = pageSeriesSettings(translation.settings(), page)
     function approve(message) {
       requireData(window.confirm(message + "\n" + tr("approve")), "declined")
     }

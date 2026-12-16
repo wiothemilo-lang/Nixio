@@ -6,7 +6,7 @@ const person = { canonical: "雪", aliases: "Yuki", preferred: "Tuyết", pronou
 const item = { version: 1, id: crypto.randomUUID(), title: "Winter", source: "Japanese", target: "Vietnamese", direction: "rtl",
   glossary: "森 = rừng", typography: "", summary: "", notes: "", characters: [person] }
 
-test("series revisions invalidate translation stamps without storing profile notes in jobs", async () => {
+test("series revisions invalidate box stamps and translation signatures", async () => {
   const { recordBoxTranslation, staleBoxes } = await import("../src/incremental-translation.js")
   const { translationSignature } = await import("../src/translation.js")
   const page = { boxes: [{ text: "Tuyết" }] }
@@ -60,4 +60,63 @@ test("reviewed terms stay scoped and speaker checks flag only declared variants"
   for (const kind of ["pronoun", "honorific", "speech"]) assert.ok(continuity(speaker, [page], "").some(i => i.kind === kind))
   assert.throws(() => profile({ ...item, notes: "api_key=DO_NOT_SHARE" }), /private/)
   assert.doesNotThrow(() => profile({ ...item, notes: "https://example.org/" }))
+})
+
+test("series memory requires renewed approval for an older glossary or speaker context", async () => {
+  const { translationMemoryScope, createTranslationMemoryStore } = await import("../src/translation-memory.js")
+  const memory = createTranslationMemoryStore()
+  const box = { id: "a", text: "Hero" }
+  const original = { source: "en", target: "vi", glossary: "" }
+  memory.record({ source: "Hero", target: "Old" }, { scope: translationMemoryScope(original) }, { reviewed: true })
+  for (const [seriesRevision, seriesSelection] of [["a","1"], ["b","1"], ["b","2"]]) {
+    const scope = translationMemoryScope({ ...original, seriesRevision, seriesSelection })
+    const plan = memory.plan([box], { scope })
+    assert.equal(plan.hits.length, 0)
+    assert.deepEqual(plan.pending, [box])
+    assert.equal(plan.suggestions.length, 1)
+    memory.accept(plan.suggestions, { scope })
+    assert.equal(memory.plan([box], { scope }).hits.length, 1)
+  }
+})
+
+test("speaker edits invalidate linked stamps and jobs persist only a digest of the profile", async t => {
+  const { seriesReader } = await import("../src/series.js")
+  const { recordBoxTranslation, staleBoxes } = await import("../src/incremental-translation.js")
+  const { translationSignature } = await import("../src/translation.js")
+  const { writeProject, readProject, projectSettingIds } = await import("../src/project.js")
+  const projectId = crypto.randomUUID()
+  const linked = { ...item, notes: "distinctive note from the profile" }
+  const prior = globalThis.localStorage
+  t.after(() => { globalThis.localStorage = prior })
+  globalThis.localStorage = { getItem: key => key === linkKey + projectId ? item.id : JSON.stringify(linked) }
+  const settings = () => ({ source: item.source, target: item.target, seriesProject: projectId,
+    seriesRevision: seriesReader()(projectId, item).revision })
+  const box = { text: "Hello", script: { source: "Hi", speaker: "" } }
+  const page = { boxes: [box] }
+  recordBoxTranslation(box, { source: "Hi", settings: settings(), page })
+  assert.equal(staleBoxes(page, settings()).length, 0)
+  box.script.speaker = "Yuki"
+  assert.deepEqual(staleBoxes(page, settings()), [box])
+  async function savedJob() {
+    const data = writeProject({ projectId, queue: [], currentPage: 0, fit: true,
+      settings: Object.fromEntries(projectSettingIds.map(key => [key, ""])),
+      pages: [{ name: "a.png", file: new File(["a"], "a.png"), boxes: [], unplaced: [],
+        translationJob: { kind: "translate", state: "done", signature: translationSignature(settings()) } }] })
+    assert.ok(!(await data.text()).includes(linked.notes))
+    return (await readProject(data)).pages[0].translationJob
+  }
+  const first = await savedJob()
+  linked.notes += " updated"
+  assert.notEqual(first.signature, (await savedJob()).signature)
+})
+
+test("continuity accepts glossary variants and import excludes comment lines", async () => {
+  const { reviewedTerms } = await import("../src/series.js")
+  const entries = ["// note", "note"].map(source => ({ source, target: "note",
+    reviewed: true, sourceLanguage: item.source, targetLanguage: item.target }))
+  assert.deepEqual(reviewedTerms({ entries }, item).lines, ["note = note"])
+  const series = { ...item, glossary: "Dragon = Wyrm\n@variant Drake\n@forbid Lizard" }
+  const issues = text => continuity(series, [{ boxes: [{ script: { source: "Dragon" }, text }] }], "")
+  assert.ok(!issues("Drake").some(i => i.kind === "conflict"))
+  assert.ok(issues("Drake Lizard").some(i => i.kind === "conflict"))
 })
