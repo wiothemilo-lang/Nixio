@@ -1,3 +1,4 @@
+import { seriesContext } from "../series.js"
 import {
   imageTranslatorForProvider,
   scriptAlignerForProvider,
@@ -459,7 +460,7 @@ export function setupTranslation({
         const report = (message) => status(page.name + " · " + message)
         const lines = await read(page, {
           ...settings,
-          notes: translationNotes(settings),
+          notes: [translationNotes(settings), seriesContext(state.projectId, page, settings)].filter(Boolean).join("\n"),
           context,
           report,
           signal: translationController.signal,
@@ -580,7 +581,7 @@ export function setupTranslation({
     const requestBoxes = plan.pending.map((box) => ({ id: box.id, text: sources.get(box.id) ?? "" }))
     const translated = await translateBoxesForProvider(settings.provider, page, requestBoxes, {
       ...settings,
-      notes: translationNotes(settings),
+      notes: [translationNotes(settings), seriesContext(state.projectId, page, settings)].filter(Boolean).join("\n"),
       context,
       report,
       signal: translationController.signal,
