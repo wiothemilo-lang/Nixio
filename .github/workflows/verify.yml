@@ -68,6 +68,9 @@ jobs:
       - name: Compare visual baselines
         if: runner.os == 'Linux'
         run: npm run test:visual
+      - name: Exercise chapter production in the built preview
+        if: runner.os == 'Linux'
+        run: node scripts/chapter-browser.mjs
       - name: Exercise browser autosave storage across tabs
         if: runner.os == 'Linux'
         run: npm run test:autosave
