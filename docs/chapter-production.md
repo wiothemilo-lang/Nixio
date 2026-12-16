@@ -48,6 +48,7 @@ Mức độ bên dưới là đánh giá tác động tới công việc. Các d
 | Vừa · khi tích hợp mẫu | Đặt tên mẫu giống khóa API hoặc đường dẫn máy. Kiểm tra độ dài đơn thuần vẫn cho xuất | Kiểm tra tên như dữ liệu chia sẻ. `chapter-workflow.test.js` thử ba trường hợp |
 | Vừa · môi trường phát triển | Vite theo dõi cả cây SDK sinh ra cục bộ. Thời gian điều hướng từng tăng tới khoảng 13 giây | Bỏ qua cây sinh bởi công cụ trong watcher. Đo riêng bằng `scripts/chapter-perf.mjs`, không chỉnh snapshot |
 | Thấp · `scripts/settings-tools-browser.mjs` | Chạy trong thư mục Windows có khoảng trắng. Dùng URL pathname cho tệp ảnh làm lặp ổ đĩa và giữ mã hóa khoảng trắng | Dùng `fileURLToPath`. Chạy lại bốn phần kịch bản trên Windows |
+| Vừa · khi tích hợp cảnh báo phông | Mở trực tiếp Thư viện khi IndexedDB bị tắt. Cảnh báo khôi phục phông thay thế trạng thái của Thư viện, làm lệch 1.525 pixel trên Ubuntu | `main.js` hoãn cảnh báo đến lúc vào trình biên tập. `chapter-browser.mjs` kiểm tra cả hai trạng thái, giữ nguyên ảnh chuẩn và ngưỡng |
 
 ## D. Hiệu năng
 
@@ -82,3 +83,46 @@ Máy Windows 10 Pro, Intel Core i5-5200U hai nhân, RAM khoảng 8 GB. Node 26.1
 - Gói dùng ZIP STORE, thời gian cố định, tên phẳng cho phép rõ ràng và thứ tự ổn định. So hai thư mục ZIP, kích thước, tên trùng, offset, CRC, SHA-256, kiểu nội dung, cấu trúc dự án và chữ ký đầu tệp PNG/JPEG/WebP. Phông đóng gói phải trùng với byte đi kèm ứng dụng và có giấy phép. Tệp không tin cậy không được giải nén thành đường dẫn tùy ý. Hash phát hiện hỏng dữ liệu, không ký hay mã hóa gói.
 - Dựng lại dự án từ trường cho phép, bỏ trạng thái và ngữ cảnh dịch có thể mang endpoint hoặc thông báo lỗi. Không đọc vault, OAuth, thông tin CLI, lịch sử chat hoặc dự án khác. Kiểm tra chuỗi giống thông tin xác thực hay đường dẫn phổ biến là lớp bảo vệ bổ sung. Văn bản tùy ý, hình ảnh và metadata bên trong tệp ảnh vẫn có thể chứa nội dung riêng tư. Người gửi cần kiểm tra trước khi chia sẻ.
 - Thử nghiệm đã bao phủ đổi dự án lúc dịch, chờ font trước xuất, dữ liệu cũ khi khôi phục, hủy khi giữ lượt dịch và tự lưu nhiều tab. Chưa chứng minh an toàn cho mọi tổ hợp mất điện, tab ghi đồng thời, hết đĩa, thay provider giữa luồng hoặc khởi động lại worker. Đã giới hạn hàng ảnh và vòng đời bản xem trước. Chưa có phép đo đủ dài để khẳng định mọi tài nguyên được giải phóng trong mọi nhánh lỗi.
+
+## F. Kiểm chứng cục bộ
+
+Thực hiện trên Windows với worker win-x64, Bash của Git for Windows trong PATH và hai bộ dữ liệu OCR `eng`, `jpn_vert`. Đặt `REQUIRE_NATIVE=1` khi chạy test và coverage. Định nghĩa CI dùng Node 24, khác phiên bản Node trên máy này.
+
+| Lệnh hoặc kịch bản | Kết quả ghi nhận |
+|---|---|
+| `npm run desktop:native`, `npm run build` | Qua. Vite cảnh báo chunk Agent lớn hơn 500 kB |
+| `npm test` | 1.678 bài, 1.668 đạt, 0 lỗi, 10 bỏ qua, 86,98 giây. Sau khi sửa cảnh báo ở Thư viện, cùng kết quả với 63,08 giây |
+| `npm run test:coverage -- --test-concurrency=1` | Cùng số bài đạt và bỏ qua, 185,50 giây. Controller 11.149/13.694 dòng, 81,42%. Qua sàn 25% tổng và từng controller |
+| `npm run eval:agent` | 7/7 mẫu ngoại tuyến, không gọi API trả phí |
+| `npm run benchmark` | 8/8 vùng redraw đạt ngưỡng, tỷ lệ đổi nền bằng 0. Hai vùng thử chế độ bảo toàn giữ nguyên sai số. CER bằng 0 cho HELLO WORLD và こんにちは |
+| `npm run test:autosave` | 6/6 trên Chromium, kể cả hai tab cùng dự án và nâng phiên bản IndexedDB bị chặn |
+| `npm run test:onboarding` | 9/9 với BASE_URL trỏ vào Vite preview của bản build. Lần chạy dev trước đó từng quá hạn |
+| `node scripts/image-processing-browser.mjs`, `node scripts/settings-tools-browser.mjs` | Qua xử lý ảnh Worker, undo, cài đặt, chỉnh hình học, panel, lưu lại và giao diện cập nhật |
+| `node scripts/chapter-browser.mjs` | 12/12. Mỗi khổ 1100 × 700, 1280 × 800, 1366 × 768, 1920 × 1080 chạy lần lượt sáng/vi, tối/en và hệ thống/ja, giảm chuyển động. Mọi lần mở năm tab và kiểm tra tràn ngang. Thao tác đầy đủ trên 1100 × 700 tối/en |
+| `npm run test:desktop`, `npm run desktop:package`, `npm run test:desktop -- --packaged` | Qua trên Windows từ mã nguồn và gói Electron, gồm mở soát trang, kiểm tra tải tài sản OFL và mở quy trình |
+| `npm run test:visual` | Lệnh tự bỏ qua trên win32, không tính là so khớp ảnh. Chỉ Linux có baseline. Không sửa ảnh chuẩn |
+| Kiểm tra bổ sung sau khi mở PR | Sau `9faa82b`, build và kịch bản Chromium qua cả tình huống mất IndexedDB và 12 tổ hợp hiển thị. Sau khi thêm kịch bản vào CI Linux, 29 bài trong `ci-gates`, `agent-eval`, `visual-diff` đạt |
+| `git diff --check origin/main...HEAD` | Sạch trước khi mở PR |
+
+Mười bài bỏ qua gồm hai phép tiêm lỗi giới hạn ghi tệp POSIX, ba bài cần xóa tệp đang mở, hai bài quyền Unix, hai bài cần GNU tar/stat và một bài kiểm tra phát hành RPM bằng Bash trên Linux. Chưa kiểm chứng trực tiếp trên Fedora hay macOS tại máy này. Cảnh báo hiệu năng và thử nghiệm hình ảnh trong phần D không thay thế kiểm thử ảnh chuẩn Linux.
+
+## G. Pull request và trạng thái duyệt
+
+[PR #223](https://github.com/wiothemilo-lang/Nixio/pull/223) từ `feat/chapter-production` vào `main` được mở dạng nháp tại [117d688](https://github.com/wiothemilo-lang/Nixio/commit/117d688813e6cb31a7a28362429057c4380cf72b). [Danh sách commit](https://github.com/wiothemilo-lang/Nixio/pull/223/commits) ghi nhận cả cập nhật báo cáo sau mốc đó. Một PR giữ cùng một bộ kiểm thử xuyên suốt vì các tab dùng chung trạng thái dự án và định danh.
+
+| Nhóm | Commit tiêu biểu |
+|---|---|
+| Tác vụ, font, cô lập dịch và giới hạn | `564774f`, `792f87b`, `13f9b25`, `7c8e1d7` |
+| Quy trình, tài nguyên và giao diện | `f75a4a1`, `b5e449e`, `a5fd74a` |
+| Bộ truyện và Harness | `40a9d64`, `0df8b16`, `20acfe4`, `3593e3e` |
+| Đồng bộ và đặt thoại | `a461af8`, `5d453d5`, `89d4799`, `9d78232` |
+| Soát trang, đo đạc và thử trên Windows | `04488b0`, `0241687`, `edd574c`, `7590130` |
+| Bàn giao và kiểm tra tài sản | `854f9a9`, `0c5076d`, `21d43b1` |
+
+[Lượt CI đầu](https://github.com/wiothemilo-lang/Nixio/actions/runs/49768070032) tại `117d688` qua Windows và macOS. Ubuntu báo lệch ảnh Thư viện, cả hai ảnh editor lệch 0 pixel. [9faa82b](https://github.com/wiothemilo-lang/Nixio/commit/9faa82b285a18097d3d1d5ddd5348709e714a11f) là mốc mã ứng dụng sau khi sửa lỗi. `588828b` thêm bài thử Chromium trên Linux. Xem [kiểm tra tại HEAD hiện tại](https://github.com/wiothemilo-lang/Nixio/pull/223/checks) và phần **Kiểm chứng** trong PR để đối chiếu kết quả cuối. Chưa có review lúc lập báo cáo. Chưa hợp nhất. Cần ba job xanh, trạng thái CLEAN, xử lý mọi yêu cầu sửa và có ủy quyền trước khi hợp nhất.
+
+## H. Đánh giá sử dụng
+
+Người dịch có thể tạm dừng để duyệt nguyên văn, dùng lại quy ước bộ truyện và trả bảng thoại có mã. Người dàn chữ xem được câu nào đã đổi ở cả hai phía và hoàn tác cả lần nhập. Người soát có thể đi thẳng tới khung, đối chiếu bản gốc và chuyển một bản sao có kiểm tra toàn vẹn sang máy khác.
+
+Trước khi dùng với một chương lớn có dữ liệu thật, ưu tiên thử gián đoạn trong lúc lưu, đo RAM với 50 ảnh khác nhau và xác nhận quy ước phông trên máy nhận. Hạn mức chi phí có thể bị vượt bởi lượt cuối. Lượt đã dự trù có thể bị tính vào ngân sách khi kết nối hoặc thông tin đăng nhập thất bại. Cần đối chiếu lịch sử nhà cung cấp nếu ứng dụng dừng giữa chừng. Chưa kiểm chứng API trả phí trực tiếp hoặc chất lượng dịch trên một bộ truyện thực tế.
