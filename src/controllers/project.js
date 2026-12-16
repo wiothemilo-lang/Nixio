@@ -246,11 +246,12 @@ export function setupProjects({
         } catch {
           throw new Error("Không đọc được ảnh trong dự án: " + saved.file.name)
         }
-        page.boxes = saved.boxes.map((box) => {
+        if (saved.exchangeId) page.id = saved.exchangeId
+        page.boxes = saved.boxes.map(({ exchangeId, ...box }) => {
           registerFontName?.(box.font)
           return {
             ...box,
-            id: crypto.randomUUID(),
+            id: exchangeId ?? crypto.randomUUID(),
           }
         })
         page.unplaced = saved.unplaced
@@ -1251,6 +1252,8 @@ export function setupProjects({
 
   return {
     projectInfo,
+    projectBlob,
+    loadProject,
     save,
     practice: {
       start: (createPages) => switchPractice("practice", createPages),

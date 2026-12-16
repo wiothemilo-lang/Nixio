@@ -891,6 +891,18 @@ export function setupExports({
 
   return {
     openZipExport,
+    lintPages,
+    prepareBoard,
+    async exportWorkflow() {
+      if (projectBusy()) return false
+      state.exporting = true
+      try {
+        return Boolean(await exportProfileZip([...state.pages], activeProfile()))
+      } finally {
+        state.exporting = false
+        renderPages()
+      }
+    },
     syncProfileSummary,
     collectProblems,
     revealProblem,

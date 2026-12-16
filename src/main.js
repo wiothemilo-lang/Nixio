@@ -1,3 +1,4 @@
+import { setupProduction } from "./production-workspace.js"
 import { setupPersonalization } from "./controllers/personalization.js"
 import { setupComicPage } from "./controllers/comic-page.js"
 import { setupScanGeometry } from "./controllers/scan-geometry.js"
@@ -3159,4 +3160,9 @@ onboarding = setupOnboarding({
   },
 })
 
+setupProduction({
+  ...shared, projects, translation, translationMemory, usageLedger, exportUi, ocr, qaReview,
+  importPages, openImage, replaceScan, releasePageImage, selectPage, selectBox, textLayerLocked,
+  commitLiveForm: commitLiveFormCheckpoint, pageThumbnailSrc, hasOcr: () => nativeReady && nativeLanguages.length > 0,
+})
 updates.start()
