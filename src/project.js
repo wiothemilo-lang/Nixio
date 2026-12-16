@@ -119,6 +119,13 @@ function exchangeIdentity(value) {
   return { exchangeId: value }
 }
 
+function scriptFields(value) {
+  if (value === undefined) return {}
+  const { speaker, status, notes, source } = value ?? {}
+  if (![speaker, status, notes].every(v => isText(v) && v.length <= 1000) || !isText(source) || source.length > 16000) throw invalidProject()
+  return { script: { speaker, status, notes, source } }
+}
+
 function projectBox(box) {
   const { text, cleanup = false, cleanupMode = "auto", originalBox, cleanupRect, cleanupStrokes, cleanupExpand = 0, cleanupFeather = 0, translationStamp } = box ?? {}
   if (!isText(text) || typeof cleanup !== "boolean" || !["auto", "content-aware"].includes(cleanupMode) ||
@@ -127,7 +134,7 @@ function projectBox(box) {
       (cleanupStrokes !== undefined && !Array.isArray(cleanupStrokes))) throw invalidProject()
   const stamp = projectStamp(translationStamp)
   return {
-    ...exchangeIdentity(box.exchangeId), ...rectangle(box), ...projectStyle(box), text, cleanup,
+    ...scriptFields(box.script), ...exchangeIdentity(box.exchangeId), ...rectangle(box), ...projectStyle(box), text, cleanup,
     ...(cleanupMode !== "auto" && { cleanupMode }),
     ...(originalBox && { originalBox: rectangle(originalBox) }),
     ...(cleanupRect && { cleanupRect: rectangle(cleanupRect) }),

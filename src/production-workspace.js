@@ -1,10 +1,11 @@
 import "./production.css"
 import { saveFile } from "./io.js"
 import { isCurrent, requireData } from "./production-data.js"
+import { scriptView } from "./script-view.js"
 import { seriesView } from "./series-view.js"
 import { workflowView } from "./workflow-view.js"
 
-const views = { flow: workflowView, series: seriesView }
+const views = { flow: workflowView, series: seriesView, sync: scriptView }
 
 export function setupProduction(deps) {
   const { state, projects, byId, projectBusy, commitLiveForm, t } = deps

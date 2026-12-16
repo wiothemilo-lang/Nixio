@@ -6,6 +6,23 @@ export const meta = {
 }
 
 export const messages = {
+  "prod.unchanged": "Không thay đổi",
+  "prod.identical": "Hai bên sửa giống nhau",
+  "prod.incoming": "Bản gửi tới",
+  "prod.local": "Bản hiện tại",
+  "prod.concurrent": "Hai bên sửa khác nhau",
+  "prod.added": "Thoại mới, đưa vào mục chưa đặt",
+  "prod.missing": "Thiếu thoại, giữ nguyên dự án",
+  "prod.ambiguous": "Không xác định được khung",
+  "prod.edit": "Dùng nội dung sửa tay",
+  "prod.original": "Nguyên văn",
+  "prod.accept": "Nhận bản gửi tới",
+  "prod.keep": "Giữ bản hiện tại",
+  "prod.select": "Chọn dòng",
+  "prod.selected": "Nhận các dòng đã chọn",
+  "prod.safe": "Nhận thay đổi không xung đột",
+  "prod.rejectRest": "Bỏ các đề xuất còn lại",
+  "prod.scriptHelp": "Lưu dự án trước khi trao đổi. Chỉ sửa text, speaker, notes và status. CSV cần giữ nguyên ID, thứ tự cột và xuống dòng. Các dòng chưa đặt chỉ để đối chiếu.",
   "prod.new": "Tạo mới",
   "prod.source": "Ngôn ngữ nguồn",
   "prod.target": "Bản dịch / ngôn ngữ đích",

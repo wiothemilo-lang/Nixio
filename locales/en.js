@@ -6,6 +6,23 @@ export const meta = {
 }
 
 export const messages = {
+  "prod.unchanged": "Unchanged",
+  "prod.identical": "Identical edits",
+  "prod.incoming": "Incoming",
+  "prod.local": "Local",
+  "prod.concurrent": "Conflicting edits",
+  "prod.added": "New line, add to unplaced",
+  "prod.missing": "Missing line, preserve project",
+  "prod.ambiguous": "Ambiguous match",
+  "prod.edit": "Use manual edit",
+  "prod.original": "Source text",
+  "prod.accept": "Accept incoming",
+  "prod.keep": "Keep local",
+  "prod.select": "Select line",
+  "prod.selected": "Accept selected",
+  "prod.safe": "Accept nonconflicting edits",
+  "prod.rejectRest": "Reject remaining",
+  "prod.scriptHelp": "Save the project before sharing. Edit text, speaker, notes and status only. Keep CSV IDs, column order and newlines intact. Unplaced lines are reference only.",
   "prod.new": "New",
   "prod.source": "Source language",
   "prod.target": "Translation / target",

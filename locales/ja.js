@@ -6,6 +6,23 @@ export const meta = {
 }
 
 export const messages = {
+  "prod.unchanged": "変更なし",
+  "prod.identical": "同一の編集",
+  "prod.incoming": "受信側",
+  "prod.local": "現在",
+  "prod.concurrent": "編集の競合",
+  "prod.added": "新規・未配置に追加",
+  "prod.missing": "欠落・現状を維持",
+  "prod.ambiguous": "照合不可",
+  "prod.edit": "手動編集を使用",
+  "prod.original": "原文",
+  "prod.accept": "受信側を採用",
+  "prod.keep": "現在の内容を維持",
+  "prod.select": "行を選択",
+  "prod.selected": "選択分を採用",
+  "prod.safe": "競合なしを採用",
+  "prod.rejectRest": "残りを却下",
+  "prod.scriptHelp": "共有前に保存してください。text、speaker、notes、status のみ編集し、CSV の ID、列順、改行を保持してください。未配置の行は参照専用です。",
   "prod.new": "新規",
   "prod.source": "原文言語",
   "prod.target": "訳文・翻訳先",
