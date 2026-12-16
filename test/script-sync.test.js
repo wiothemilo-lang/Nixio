@@ -129,3 +129,19 @@ test("a duplicate with queued dialogue can be saved alongside its source", async
   assert.notEqual(opened.pages[2].unplaced[0].exchangeId, id)
   assert.equal(opened.pages[2].unplaced[0].text, "queued")
 })
+
+test("proof decisions survive omitted defaults on disk and expire on lettering changes", async () => {
+  const { inspectLayout } = await import("../src/visual-proof.js")
+  const state = project()
+  const page = state.pages[0]
+  Object.assign(page.boxes[0], { strokeWidth: 0, shadowBlur: 0, lineHeight: 1.15, bold: false, fillShape: "rect" })
+  const id = p => inspectLayout(p, 1, { overflow: () => true, font: () => ({}) })[0].id
+  const before = id(page)
+  const saved = (await readProject(writeProject(state))).pages[0]
+  saved.id = saved.exchangeId
+  saved.boxes[0].id = saved.boxes[0].exchangeId
+  assert.equal(id(saved), before)
+  for (const edit of [{ uppercase: true }, { italic: true }, { fillShape: "ellipse" }, { w: .2 }]) {
+    assert.notEqual(id({ ...saved, boxes: [{ ...saved.boxes[0], ...edit }] }), before)
+  }
+})

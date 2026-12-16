@@ -8,7 +8,7 @@ import { layerLocked, pageLayers } from "./layers.js"
 import { translationMemoryScope } from "./translation-memory.js"
 import { recordBoxTranslation, staleBoxes } from "./incremental-translation.js"
 import { linkedSeries } from "./series.js"
-import { redrawLayout } from "./redraw.js"
+import { completeRedraw } from "./redraw.js"
 import { waitForStartupFonts } from "./fonts.js"
 
 function actions(ui) {
@@ -104,9 +104,8 @@ function actions(ui) {
       const boxes = page.boxes.map(box => box.text && !box.cleanup ?
         { ...box, cleanup: true, cleanupMode: record.config.steps.includes("raw") ? "content-aware" : "auto" } : box)
       requireData(!locked(), "locked")
-      const layout = redrawLayout({ ...page, boxes })
-      await layout.pending
-      requireData(valid() && !layout.superseded, "stale")
+      await completeRedraw({ ...page, boxes })
+      requireData(valid(), "stale")
       if (boxes.some((b, i) => b !== page.boxes[i])) apply(() => { page.boxes = boxes })
     } else if (stage === "place") {
       const regions = page.boxes.filter(b => !b.text).map(b => ({ box: toCoordinates(b), target: b }))
@@ -242,7 +241,7 @@ export function workflowView(ui) {
     meter.value = cursor
     const page = state.pages.find(p => p.id === job?.page)
     const stats = [tr(mode), cursor + "/" + total, job && tr(job.stage), page?.name, eta && tr("eta", { n: eta }),
-      used.tokens + " " + tr("tokens"), "$" + (used.cents / 100).toFixed(4), used.unpriced && "?", error && tr(["storage", "failed", "invalid", "stale", "locked", "empty", "declined", "budget", "overMemory", "noSource"].includes(error) ? error : "failed")].filter(Boolean)
+      used.tokens + " " + tr("tokens"), "$" + (used.cents / 100).toFixed(4), used.unpriced && "?", error && tr(["storage", "failed", "invalid", "stale", "locked", "empty", "declined", "budget", "overMemory", "incompleteCleanup", "noSource"].includes(error) ? error : "failed")].filter(Boolean)
     if (mode === "paused" && running.pending && job?.stage === "translate") stats.push(tr("interrupted"))
     say(stats.join(" · "))
     const jobs = planJobs(running.config, running.pages)

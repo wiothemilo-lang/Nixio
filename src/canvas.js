@@ -372,13 +372,13 @@ export function scanSourceImage(page, { showCleanup = true } = {}) {
   return (!showCleanup || !hasVisibleLayer(page, "cleanup")) && page.originalImage ? page.originalImage : page.image
 }
 
-function paintCleanupLayer(canvas, patches, opacity) {
+export function paintCleanupLayer(canvas, patches, opacity) {
   if (!patches.length || opacity <= 0) return false
   if (opacity >= 1) {
     paintRedraw(canvas, patches)
     return true
   }
-  let left = canvas.width, top = canvas.height, right = 0, bottom = 0
+  let left = Infinity, top = Infinity, right = 0, bottom = 0
   for (const { patch, left: x, top: y } of patches) {
     left = Math.min(left, x)
     top = Math.min(top, y)
@@ -417,15 +417,14 @@ export function drawLetteringPreview(canvas, page, maxDim, { patches = [], befor
   context.scale(canvas.width / width, canvas.height / height)
   context.drawImage(scanSourceImage(page, { showCleanup: !before }), 0, 0, width, height)
   const layers = before ? [] : compositedLayers(page)
-  const cleanup = layers.find(({ layer }) => layer.kind === "cleanup")
-  if (cleanup?.opacity > 0 && patches.length) {
-    context.globalAlpha = cleanup.opacity
-    paintRedraw(canvas, patches)
-  }
-  const text = layers.find(({ layer }) => layer.kind === "text")
-  if (text?.opacity > 0) {
-    context.globalAlpha = text.opacity
-    for (const box of page.boxes) drawBox(canvas, box, { width, height })
+  for (const { layer, opacity } of layers) {
+    if (layer.kind === "cleanup") paintCleanupLayer(canvas, patches, opacity)
+    if (layer.kind === "text" && opacity > 0) {
+      context.save()
+      context.globalAlpha = opacity
+      for (const box of page.boxes) drawBox(canvas, box, { width, height })
+      context.restore()
+    }
   }
   context.restore()
 }

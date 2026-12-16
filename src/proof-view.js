@@ -19,6 +19,7 @@ export async function proofView(ui) {
   const sample = el("canvas")
   const raw = []
   const tiles = []
+  let scanned = 0
   let index = 0
   let selected = 0
   const all = [["", tr("all")]]
@@ -30,7 +31,7 @@ export async function proofView(ui) {
     index += n
     draw()
   }
-  const describe = issue => [tr(issue.type), issue.detail, issue.suggestion].filter(Boolean).join(" · ")
+  const describe = issue => [tr(issue.type), issue.message || issue.detail, issue.suggestion].filter(Boolean).join(" · ")
   let painting = 0
   const proof = el("canvas")
   const preview = el("div", "", "prod-preview")
@@ -48,8 +49,14 @@ export async function proofView(ui) {
       " · " + tr("open") + " " + open.length + " · " + tr("unplaced") + " " + state.queue.length
     const perPage = Map.groupBy(open, issue => issue.pageIndex)
     info.textContent += " · " + tr("readyPages") + " " +
-      pages.filter((_, i) => !perPage.get(i + 1)?.some(f => f.severity === "warning")).length + "/" + pages.length
+      pages.slice(0, scanned).filter((_, i) => !perPage.get(i + 1)?.some(f => f.severity === "warning")).length + "/" + pages.length
     tiles.forEach((node,i) => {
+      if (i >= scanned) {
+        node.lastChild.textContent = (i+1) + " · …"
+        node.title = tr("proof") + "…"
+        node.setAttribute("aria-label", pages[i].name + " · " + node.title)
+        return
+      }
       const pageIssues = perPage.get(i + 1) || []
       node.lastChild.textContent = (i+1) + " · " + (pageIssues.length ? "! " + pageIssues.length : "✓")
       node.title = [...new Set(pageIssues.map(f => tr(f.type)))].join("\n") || tr("ready")
@@ -122,7 +129,7 @@ export async function proofView(ui) {
           if (resolution.node.value === "ignored" && !note.node.value.trim()) return say(tr("reason"))
           if (note.node.value.length > 400) return say(tr("invalid"))
           const review = qaReview.review()
-          const cleaned = pruneProof(review, raw)
+          const cleaned = pruneProof(review, raw, scanned === pages.length)
           if (cleaned !== review) qaReview.replace(cleaned)
           const result = qaReview.set(finding.id, { state: resolution.node.value, note: note.node.value, boxStamp: finding.boxStamp })
           requireData(!result.error, "invalid")
@@ -151,9 +158,18 @@ export async function proofView(ui) {
     tiles.push(tile)
     sheet.append(tile)
     const lint = ui.exportUi.lintPages([page])
-    const cleaned = page.boxes.some(b => b.cleanup) ? await proofImage(sample, page) : null
+    let cleaned = null
+    if (page.boxes.some(b => b.cleanup)) {
+      try {
+        cleaned = await proofImage(sample, page)
+      } catch (error) {
+        if (error.message !== "incompleteCleanup") throw error
+        raw.push({ id: "proof:" + page.id + ":incomplete", type: "incompleteCleanup", pageIndex: i+1, severity: "warning" })
+      }
+    }
     raw.push(...lint.issues, ...inspectLayout(page, i+1, { sample: cleaned }))
     if (lint.total > lint.issues.length) raw.push({ id: "proof:" + page.id + ":limit", type: "truncated", pageIndex: i+1, severity: "warning" })
+    scanned++
     await new Promise(resolve => requestAnimationFrame(resolve))
   }
   if (!ui.live()) return

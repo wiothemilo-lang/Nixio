@@ -193,6 +193,8 @@ export const messages = {
   "prod.approve": "承認して続けますか？",
   "prod.eta": "残り約 {n} 秒",
   "prod.readOnly": "閉じる前に次の区切りで一時停止してください。",
+  "prod.incompleteCleanup": "消去範囲が小さすぎるか大きすぎます。範囲を調整するか、この手順をスキップしてください。",
+  "prod.reuseSeries": "ファイルの ID が連携済みの章と一致します。翻訳やチャットでローカルのシリーズ情報を使用しますか？キャンセルすると独立したコピーとして開きます。",
   "prod.overMemory": "メモリ目安を超えました。画像を縮小するか上限を増やしてください。",
   "prod.cancel": "キャンセル",
   "prod.cancelling": "キャンセル中…",

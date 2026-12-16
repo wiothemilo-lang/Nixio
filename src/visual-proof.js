@@ -1,10 +1,10 @@
-import { textOverflows } from "./canvas.js"
+import { paintCleanupLayer, textOverflows } from "./canvas.js"
 import { cleanupRectangle } from "./cleanup.js"
 import { fontStatus } from "./fonts.js"
 import { boxTextStamp, qaFindingBox } from "./qa-review.js"
 import { measureMaskBorderContrast } from "./agent-manga-tools.js"
 import { compositedLayers } from "./layers.js"
-import { paintRedraw, redrawLayout } from "./redraw.js"
+import { completeRedraw } from "./redraw.js"
 
 export function targetFor(pages, finding) {
   const page = pages[finding.pageIndex - 1]
@@ -20,9 +20,13 @@ export function inspectLayout(page, pageIndex, { overflow = textOverflows, font 
   const median = sizes[Math.floor(sizes.length / 2)]
   function add(type, boxIndex, severity = "warning", detail = "", related = null) {
     const box = boxes[boxIndex]
+    const region = box && (type === "seam" || type === "residue") ? cleanupRectangle(box) : null
+    const mask = region && [region.x, region.y, region.w, region.h, box.cleanupMode ?? "auto",
+      box.cleanupStrokes ?? [], box.cleanupExpand ?? 0, box.cleanupFeather ?? 0]
     const stamp = boxTextStamp(JSON.stringify([box?.text, box?.x, box?.y, box?.w, box?.h, box?.size,
-      box?.font, box?.strokeWidth, box?.shadowBlur, box?.lineHeight, box?.align, box?.rotation, box?.bold,
-      box?.vertical, box?.bubbleFit, box?.cleanupRect, box?.cleanupExpand, box?.cleanupFeather, detail, related]))
+      box?.font, box?.strokeWidth ?? 0, box?.shadowBlur ?? 0, box?.lineHeight ?? 1.15, box?.align, box?.rotation,
+      !!box?.bold, !!box?.italic, !!box?.vertical, !!box?.uppercase, !!box?.bubbleFit, box?.fillShape ?? "rect",
+      page.image?.naturalWidth, page.image?.naturalHeight, mask, detail, related]))
     issues.push({ id: ["proof", page.id, box?.id || "-", type, stamp].join(":"), type,
       pageId: page.id, pageIndex, boxIndex, boxId: box?.id, boxStamp: stamp, severity, detail })
   }
@@ -86,8 +90,8 @@ export function darkStrokes(canvas, rect) {
   return light / total > .7 && ink >= 3 && ink / total < .18
 }
 
-export function pruneProof(review, findings) {
-  if (findings.some(f => f.type === "truncated")) return review
+export function pruneProof(review, findings, complete = true) {
+  if (!complete || findings.some(f => f.type === "truncated")) return review
   const current = new Set(findings.map(f => f.id))
   const entries = review.entries.filter(e => !e.id.startsWith("proof:") || current.has(e.id))
   return entries.length === review.entries.length ? review : { ...review, entries }
@@ -103,10 +107,7 @@ export async function proofImage(canvas, page) {
   ctx.drawImage(page.image, 0, 0)
   const cleanup = compositedLayers(page).find(({ layer }) => layer.kind === "cleanup")
   if (!cleanup?.opacity) return null
-  ctx.globalAlpha = cleanup.opacity
-  const layout = redrawLayout(page)
-  await layout.pending
-  paintRedraw(canvas, layout.patches)
+  paintCleanupLayer(canvas, await completeRedraw(page), cleanup.opacity)
   ctx.resetTransform()
   return canvas
 }

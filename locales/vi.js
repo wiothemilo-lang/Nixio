@@ -193,6 +193,8 @@ export const messages = {
   "prod.approve": "Duyệt để tiếp tục?",
   "prod.eta": "Còn khoảng {n} giây",
   "prod.readOnly": "Tạm dừng trang kế tiếp để đóng cửa sổ.",
+  "prod.incompleteCleanup": "Vùng xóa quá nhỏ hoặc quá lớn. Chỉnh kích thước hoặc bỏ qua bước này.",
+  "prod.reuseSeries": "Mã dự án trong tệp trùng với chương đã liên kết. Cho phép sử dụng hồ sơ bộ truyện cục bộ khi dịch hoặc trò chuyện? Chọn Hủy để mở bản sao độc lập.",
   "prod.overMemory": "Vượt mức bộ nhớ ước tính. Giảm kích thước ảnh hoặc tăng hạn mức.",
   "prod.cancel": "Hủy",
   "prod.cancelling": "Đang hủy…",
