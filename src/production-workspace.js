@@ -40,18 +40,24 @@ export function setupProduction(deps) {
   async function handle(action) {
     try { await action() } catch (error) {
       const known = ["invalid", "busy", "stale", "empty", "storage", "dependency", "noOcr", "locked", "exhausted", "budget", "conflict", "overMemory", "saveFirst"]
-      const code = known.includes(error?.message) ? error.message : "failed"
+      const storage = ["QuotaExceededError", "SecurityError"].includes(error?.name)
+      const code = storage ? "storage" : known.includes(error?.message) ? error.message : "failed"
       const message = tr(code)
       say(message && !message.includes("prod.") ? message : tr("failed"))
     }
   }
   function button(label, action, primary = false) {
     const node = el("button", label, primary ? "button primary" : "button")
+    let running = false
     node.type = "button"
     node.onclick = () => handle(async () => {
-      if (node.disabled) return
-      node.disabled = true
-      try { await action() } finally { node.disabled = false }
+      if (node.disabled || running) return
+      running = true
+      node.setAttribute("aria-busy", "true")
+      try { await action() } finally {
+        running = false
+        node.removeAttribute("aria-busy")
+      }
     })
     return node
   }
@@ -113,6 +119,7 @@ export function setupProduction(deps) {
   dialog.onclose = () => {
     token++
     body.replaceChildren()
+    if (document.activeElement === document.body) byId("menu-file-trigger").focus()
     session.cleanup?.()
     for (const key of Object.keys(session)) delete session[key]
   }

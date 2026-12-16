@@ -8,22 +8,27 @@
   background: var(--surface-raised);
   color: var(--ink);
 }
-.production[open] { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto }
+.production[open] { display: grid; gap: 0; grid-template-rows: auto auto minmax(0, 1fr) auto }
 .production :is(header, nav, footer) { padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border) }
 .production header { justify-content: space-between }
 .production header strong { font-size: 15px }
-.production nav button[aria-pressed=true] { box-shadow: inset 0 -2px var(--action-primary); color: var(--ink); background: var(--surface-selected) }
-.production .prod-body { overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0 }
+.production nav button.button[aria-pressed=true] { border-color: var(--action-primary); font-weight: 650; color: var(--action-primary-ink); background: var(--action-primary) }
+.production .prod-body { overflow: auto; padding: 12px 16px; display: flex; flex-direction: column; gap: 9px; min-width: 0 }
 .production .prod-body > * { flex-shrink: 0 }
 .production .prod-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px }
 .production .prod-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(190px,1fr)); gap: 8px }
 .production .prod-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px }
 .production :is(label, .prod-section) { display: grid; align-content: start; gap: 5px; min-width: 0; overflow-wrap: anywhere }
 .production label:has(input[type=checkbox]) { display: flex; align-items: center; padding: 6px; background: var(--surface) }
-.production .prod-section { border-top: 1px solid var(--border); padding: 10px 0; gap: 9px }
-.production :is(input:not([type=checkbox]),textarea,select) { min-width: 0; max-width: 100%; padding: 6px 8px; border-radius: 4px; border: 1px solid var(--border-strong); color: var(--ink); background: var(--surface) }
+.production .prod-section { margin: 0; border: 0; border-top: 1px solid var(--border); padding: 10px 0; gap: 9px }
+.production :is(input:not([type=checkbox]),textarea,select) { min-width: 0; max-width: 100%; height: auto; min-height: 30px; line-height: 1.35; padding: 4px 8px; border-radius: 4px; border: 1px solid var(--border-strong); color: var(--ink); background: var(--surface) }
+.production .prod-body :is(.prod-section, p):empty { display: none }
+.production .prod-body .prod-row:has(select) { align-items: end }
+.production .prod-body .prod-row > label:has(select) { flex: 1; min-width: 132px }
+.production fieldset:disabled { opacity: .72 }
+.production .prod-body select { width: 100%; padding-right: 22px }
 .production textarea { min-height: 66px; resize: vertical; width: 100% }
-.production :is(p,pre) { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; line-height: 1.55; font: inherit }
+.production :is(p,pre) { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font: inherit; line-height: 1.45 }
 .production :focus-visible { outline: 2px solid var(--action-primary); outline-offset: 2px }
 .production footer { min-height: 38px; border-top: 1px solid var(--border) }
 .production .prod-preview { position: relative; width: fit-content; max-width: 100%; margin: auto }
@@ -34,7 +39,7 @@
 .production .proof-strip button { flex: none; display: grid; justify-items: center; gap: 3px }
 .production .proof-strip img { width: 44px; height: 58px }
 .production .prod-preview canvas { width: auto; height: auto; max-height: 36vh; max-width: 100%; display: block }
-.production progress { width: 100% }
-.production .button { max-width: 100%; white-space: normal; height: auto; min-height: 28px; overflow-wrap: anywhere }
+.production progress { width: 100%; height: 7px; accent-color: var(--action-primary) }
+.production .button { max-width: 100%; white-space: normal; height: auto; min-height: 30px; padding-block: 5px; line-height: 1.25; overflow-wrap: anywhere }
 .production del { text-decoration: line-through; background: #ca39443d }
 .production ins { text-decoration: underline; background: #209b5945 }
