@@ -40,6 +40,7 @@ async function externalCompletion(settings, messages, { expectedIds = null } = {
   const label = settings.provider === "anthropic" ? "Anthropic" : "ChatGPT"
   return withLlmRetry(
     async () => {
+      if (settings.beforeDispatch) await settings.beforeDispatch()
       const answer = await completeProviderText({ settings, messages, signal })
       onUsage?.({
         provider: settings.provider,
@@ -67,7 +68,7 @@ async function chatCompletion(settings, messages, options = {}) {
   return openAiChatCompletion(settings, messages, options)
 }
 
-async function openAiChatCompletion({ baseUrl, apiKey, llmModel, signal, report, maxRetries = 2, retryDelayMs = 800, onUsage }, messages, { expectedIds = null } = {}) {
+async function openAiChatCompletion({ baseUrl, apiKey, llmModel, signal, report, maxRetries = 2, retryDelayMs = 800, onUsage, beforeDispatch }, messages, { expectedIds = null } = {}) {
   const endpoint = validateEndpointUrl(baseUrl)
   const model = String(llmModel || "").trim()
   if (!model) throw new Error("Hãy nhập tên Model (ví dụ: qwen2.5:7b, hy-mt2-manga, gpt-4o-mini).")
@@ -81,6 +82,7 @@ async function openAiChatCompletion({ baseUrl, apiKey, llmModel, signal, report,
     async () => {
       // The adapter owns the URL, the auth header and the timeout: in the desktop app main attaches
       // the stored key, so this call never carries one.
+      if (beforeDispatch) await beforeDispatch()
       const response = await callProvider({
         provider: "openai",
         endpoint,

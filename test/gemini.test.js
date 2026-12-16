@@ -326,3 +326,26 @@ test("workflow translation issues a single request on a temporary provider failu
   }), /503/)
   assert.equal(calls, 1)
 })
+
+test("Gemini Auto advances only on the next approved single attempt", async t => {
+  const urls = []
+  let approvals = 0
+  let next
+  t.after(installMocks("data:image/png;base64,AAAA", async url => {
+    urls.push(String(url))
+    return { ok: false, status: 404 }
+  }))
+  const page = { file: { name: "a.png", size: 1 } }
+  const request = () => translateBoxesGemini(page, [{ id: "a", text: "hi" }], {
+    key: "test", model: "auto", modelIndex: next, singleAttempt: true,
+    beforeDispatch() { approvals++ }, onFallback(index) { next = index },
+  })
+  await assert.rejects(request(), /404/)
+  assert.equal(approvals, 1)
+  assert.equal(urls.length, 1)
+  assert.equal(next, 1)
+  await assert.rejects(request(), /404/)
+  assert.equal(approvals, 2)
+  assert.equal(urls.length, 2)
+  assert.notEqual(urls[0], urls[1])
+})

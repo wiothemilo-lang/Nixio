@@ -637,7 +637,8 @@ export function setupTranslation({
       }
       return reused
     }
-    page.translationJob = { kind: "translate", signature, state: "running" }
+    // Keep the durable project unchanged until the single approved request is complete.
+    if (!settings.singleAttempt) page.translationJob = { kind: "translate", signature, state: "running" }
     renderPages()
     if (!plan.pending.length) {
       const reused = applyMemory()
@@ -646,6 +647,18 @@ export function setupTranslation({
       return { updated: 0, kept: Math.max(0, page.boxes.length - reused), reused }
     }
     const report = (message) => status(page.name + " · " + message)
+    if (settings.singleAttempt) {
+      settings.checkBudget?.()
+      const beforeDispatch = settings.beforeDispatch
+      const check = () => {
+        operation.check(page)
+        if (usageLedger?.gate?.().blocked) throw Error("budget")
+      }
+      settings = prepareCredentials({ ...settings, beforeDispatch: async () => {
+        check()
+        await beforeDispatch?.(check)
+      } })
+    }
     const requestBoxes = plan.pending.map((box) => ({ id: box.id, text: sources.get(box.id) ?? "" }))
     const translated = await translateBoxesForProvider(settings.provider, page, requestBoxes, {
       ...settings,
@@ -656,6 +669,12 @@ export function setupTranslation({
       onUsage: (call) => operation.usage(page, call),
     })
     operation.check(page)
+    if (settings.singleAttempt) {
+      const answered = new Set(translated.filter(item => item.text?.trim()).map(item => item.boxId))
+      if (translated.length !== plan.pending.length || !plan.pending.every(box => answered.has(box.id))) {
+        throw Error("failed")
+      }
+    }
     const reused = applyMemory()
     const applied = applyBoxTranslations(page, plan.pending, translated, settings, { reused })
     // A provider answer is remembered unreviewed: it is offered next time, never trusted silently.
@@ -684,18 +703,19 @@ export function setupTranslation({
   // sent, so a second press costs no request at all and a glossary edit re-translates just the boxes
   // that cite the term. Pages are still walked in page order and keep the same job states, progress
   // checkpoint and stop button as the whole-page job.
-  async function translateChangedBoxes(pages, { singleAttempt = false } = {}) {
+  async function translateChangedBoxes(pages, options = {}) {
+    const { singleAttempt = false, checkBudget, beforeDispatch, modelIndex, onFallback } = options
     if (projectBusy() || !pages.length) return false
-    if (stopForBudget()) return false
+    if (!singleAttempt && stopForBudget()) return false
     let settings
     try {
-      settings = prepareCredentials(readTranslationSettings())
+      settings = singleAttempt ? readTranslationSettings() : prepareCredentials(readTranslationSettings())
     } catch (error) {
       status(error.message, true)
       return false
     }
     const signature = translationSignature(settings)
-    if (singleAttempt) settings = { ...settings, maxRetries: 0, singleAttempt: true }
+    if (singleAttempt) settings = { ...settings, maxRetries: 0, singleAttempt, checkBudget, beforeDispatch, modelIndex, onFallback }
     const plan = pages
       .map((page) => ({ page, boxes: staleBoxes(page, settings) }))
       .filter(({ boxes }) => boxes.length)
@@ -704,7 +724,7 @@ export function setupTranslation({
       // its text already matches the current settings, so the job signature can catch up for free.
       let refreshed = false
       for (const page of pages) {
-        if (!hasFingerprints(page) || page.translationJob?.signature === signature) continue
+        if (!hasFingerprints(page) || (page.translationJob?.signature === signature && page.translationJob.state === "done")) continue
         page.translationJob = { kind: "translate", signature, state: "done" }
         refreshed = true
       }
@@ -775,8 +795,10 @@ export function setupTranslation({
       if (!operation.active()) return false
       const stopped = operation.controller.signal.aborted
       const reason = providerFailureText(error, settings.provider)
-      if (activePage && singleAttempt) activePage.translationJob = previousJob
-      else if (activePage)
+      if (activePage && singleAttempt) {
+        activePage.translationJob = previousJob
+        if (["declined", "budget", "storage", "stale"].includes(error.message)) throw error
+      } else if (activePage)
         activePage.translationJob = {
           kind: "translate",
           signature,

@@ -1,4 +1,4 @@
-import { recipes, recipe, stages, defaults, workflow, planJobs, recover, imageBatch, optional, limits } from "./chapter-workflow.js"
+import { checkBudget, recipes, recipe, stages, defaults, workflow, planJobs, recover, imageBatch, optional, limits } from "./chapter-workflow.js"
 import { digest, projectFingerprint, requireData, isCurrent } from "./production-data.js"
 import { autoFitBox, textOverflows, makeBox } from "./canvas.js"
 import { detectLetteringBubbles } from "./bubble-processing.js"
@@ -11,7 +11,7 @@ import { linkedSeries, pageSeriesSettings } from "./series.js"
 import { completeRedraw } from "./redraw.js"
 import { waitForStartupFonts } from "./fonts.js"
 
-function actions(ui) {
+export function workflowActions(ui) {
   const { state, projects, translation, translationMemory, exportUi, tr, ocr } = ui
   const batches = new Map()
   async function execute({ stage, page: id }, record, reserve) {
@@ -86,16 +86,17 @@ function actions(ui) {
     } else if (stage === "translate") {
       requireData(!locked(), "locked")
       requireData(page.boxes.some(box => box.text.trim()), "noSource")
-      const boxes = staleBoxes(page, settings)
-      if (!boxes.length) return
-      const { pending } = translationMemory.plan(boxes, { scope: translationMemoryScope(settings), page: page.name })
-      if (pending.length) {
-        approve(page.name + "\n" + tr("paid"))
-        await reserve()
-        requireData(valid(), "stale")
-      }
-      requireData(await translation.translateChangedBoxes([page], { singleAttempt: true }) && page.translationJob?.state === "done" &&
-        !staleBoxes(page, settings).length, "failed")
+      const done = await translation.translateChangedBoxes([page], {
+        singleAttempt: true,
+        checkBudget: () => checkBudget(record),
+        beforeDispatch(check) {
+          approve(page.name + "\n" + tr("paid"))
+          return reserve(check)
+        },
+        modelIndex: record.modelIndex ?? 0,
+        onFallback(index) { record.modelIndex = index },
+      })
+      requireData(done && !staleBoxes(page, settings).length, "failed")
     } else if (stage === "terms" || stage === "qa") {
       const { issues } = exportUi.lintPages([page])
       const found = issues.filter(item => stage === "qa" || /term|glossary/.test(item.type))
@@ -218,18 +219,20 @@ export function workflowView(ui) {
   let cancelReview
   let expected = localStorage.getItem(key)
   let cached
-  const identify = async () => {
-    const valid = isCurrent(state, projects)
+  const externalContext = () => {
     const settings = ui.translation.settings()
-    const context = JSON.stringify([settings, linkedSeries(state.projectId, settings),
+    return JSON.stringify([settings, linkedSeries(state.projectId, settings),
       ...["ocr-scale", "ocr-denoise", "local-ocr-language", "local-ocr-layout", "ocr-rotation", "ocr-group", "export-profile"].map(id => {
         const input = ui.byId(id)
         return input.type === "checkbox" ? input.checked : input.value
       })])
+  }
+  const identify = async (context = externalContext()) => {
+    const valid = isCurrent(state, projects)
     const cacheKey = [projects.revision, ui.qaReview.revision, context].join(":")
     if (cached?.key === cacheKey && cached.valid()) return cached.identity
     const fingerprint = await projectFingerprint(projects.projectBlob(), state.pages, context)
-    requireData(valid(), "stale")
+    requireData(valid() && context === externalContext(), "stale")
     const identity = { project: state.projectId, generation: projects.generation, fingerprint, pages: state.pages.map(p => p.id) }
     cached = { key: cacheKey, valid, identity }
     return identity
@@ -295,7 +298,9 @@ export function workflowView(ui) {
     return guarded(async () => {
       requireData(state.pages.length && state.projectId, "empty")
       requireData(expected === localStorage.getItem(key), "stale")
-      const identity = await identify()
+      // Stage edits change the page snapshot, never the settings and linked series of this run.
+      const context = externalContext()
+      const identity = await identify(context)
       requireData(key === "nixio.workflow.1." + identity.project, "stale")
       if (resume) {
         requireData(expected.length <= 32768)
@@ -308,7 +313,7 @@ export function workflowView(ui) {
         running = { ...identity, config: read(), version: 1, cursor: 0, attempts: 0, history: [], pending: false,
           used: { calls: 0, tokens: 0, cents: 0, unpriced: 0 } }
       }
-      work = actions({ ...ui, review: (page, valid) => new Promise((resolve, reject) => {
+      work = workflowActions({ ...ui, review: (page, valid) => new Promise((resolve, reject) => {
         const edits = page.boxes.map(box => field("original", box.text, "area"))
         const locked = ui.textLayerLocked(page)
         edits.forEach(({ node }) => { node.readOnly = locked })
@@ -336,19 +341,23 @@ export function workflowView(ui) {
       engine = workflow({
         record: running, update, execute: work.execute,
         current: async data => data.generation === projects.generation && expected === localStorage.getItem(key) &&
-          data.fingerprint === (await identify()).fingerprint,
+          context === externalContext() && data.fingerprint === (await identify(context)).fingerprint,
         usage() {
           const { calls, totalTokens, costUsd, unpricedCalls } = ui.usageLedger.snapshot().totals
           return { calls, tokens: totalTokens, cents: costUsd * 100, unpriced: unpricedCalls }
         },
         async save(record, committed) {
           requireData(projects.generation === record.generation && record.project === state.projectId &&
-            expected === localStorage.getItem(key), "stale")
+            context === externalContext() && expected === localStorage.getItem(key), "stale")
           const valid = isCurrent(state, projects)
-          if (committed) record.fingerprint = (await identify()).fingerprint
+          if (committed) {
+            // A reservation can read the revision after the undo checkpoint, before data is applied.
+            cached = null
+            record.fingerprint = (await identify(context)).fingerprint
+          }
           const hash = await digest(JSON.stringify(record))
           const next = JSON.stringify({ record, hash })
-          requireData(valid() && expected === localStorage.getItem(key), "stale")
+          requireData(valid() && context === externalContext() && expected === localStorage.getItem(key), "stale")
           try { localStorage.setItem(key, next) } catch { throw Error("storage") }
           expected = next
         },

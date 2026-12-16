@@ -1974,3 +1974,51 @@ test("late box replies respect project generation, page edits and changed provid
     adapter.boxes = original
   }
 })
+
+test("workflow translation validates credentials first and rejects partial results atomically", async t => {
+  const { setupTranslation } = await controllers("translation")
+  const { translationAdapter } = await import("../src/translation.js")
+  const { byId } = createById()
+  const boxes = ["a", "b"].map(id => ({ id, text: id }))
+  const page = { id: "p", name: "p.png", boxes, unplaced: [] }
+  const state = { pages: [page], projectId: crypto.randomUUID() }
+  byId("translation-provider").value = "gemini"
+  const api = setupTranslation({ ...baseArguments(byId, state), renderInspector() {} })
+  const reserve = t.mock.fn()
+  const adapter = t.mock.method(translationAdapter("gemini"), "boxes", async (_, boxes, settings) => {
+    await settings.beforeDispatch()
+    return [{ boxId: boxes[0].id, source: "a", text: "late" }]
+  })
+  const run = () => api.translateChangedBoxes([page], { singleAttempt: true, beforeDispatch: reserve })
+  assert.equal(await run(), false)
+  assert.equal(reserve.mock.callCount(), 0)
+  assert.equal(adapter.mock.callCount(), 0)
+  byId("gemini-key").value = "test"
+  assert.equal(await run(), false)
+  assert.equal(reserve.mock.callCount(), 1)
+  assert.deepEqual(boxes.map(b => b.text), ["a", "b"])
+  assert.equal(boxes[0].translationStamp, undefined)
+  assert.equal(page.translationJob, undefined)
+})
+
+test("a locked second page does not undo the first page job and memory-only jobs need no key", async t => {
+  const { setupTranslation } = await controllers("translation")
+  const { translationAdapter } = await import("../src/translation.js")
+  const { recordBoxTranslation } = await import("../src/incremental-translation.js")
+  const { byId } = createById()
+  const pages = ["a", "b"].map(id => ({ id, name: id, boxes: [{ id, text: "source" }], unplaced: [] }))
+  const state = { pages, projectId: crypto.randomUUID() }
+  byId("translation-provider").value = "gemini"
+  const api = setupTranslation({ ...baseArguments(byId, state), renderInspector() {}, textLayerLocked: page => page === pages[1] })
+  const adapter = t.mock.method(translationAdapter("gemini"), "image", async () => [])
+  byId("gemini-key").value = "test"
+  assert.equal(await api.translatePages(pages), false)
+  assert.equal(adapter.mock.callCount(), 1)
+  assert.equal(pages[0].translationJob.state, "done")
+  assert.equal(pages[1].translationJob.state, "error")
+  byId("gemini-key").value = ""
+  pages[0].translationJob.signature = "old"
+  recordBoxTranslation(pages[0].boxes[0], { source: "source", page: pages[0], settings: api.settings() })
+  assert.equal(await api.translateChangedBoxes([pages[0]], { singleAttempt: true, beforeDispatch: assert.fail }), true)
+  assert.notEqual(pages[0].translationJob.signature, "old")
+})

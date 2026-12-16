@@ -42,7 +42,7 @@ export function planJobs(config, ids) {
 }
 
 export function recover(record, identity, nativeOcr) {
-  fields(record, ["version", "project", "generation", "fingerprint", "pages", "config", "cursor", "attempts", "history", "used", "pending"])
+  fields(record, [...(Object.hasOwn(record, "modelIndex") ? ["modelIndex"] : []), "version", "project", "generation", "fingerprint", "pages", "config", "cursor", "attempts", "history", "used", "pending"])
   requireData(record.version === 1 && uuid(record.project) === identity.project && record.fingerprint === identity.fingerprint &&
     Number.isSafeInteger(record.generation) && record.generation >= 0 &&
     JSON.stringify(record.pages) === JSON.stringify(identity.pages), "stale")
@@ -52,11 +52,20 @@ export function recover(record, identity, nativeOcr) {
     Number.isInteger(record.attempts) && record.attempts >= 0 && record.attempts <= config.limits.retries + 1 &&
     typeof record.pending === "boolean" && Array.isArray(record.history) && record.history.length === record.cursor &&
     record.history.every((status, i) => status === "done" || (status === "skip" && optional(jobs[i].stage))))
+  if (Object.hasOwn(record, "modelIndex")) {
+    requireData(jobs[record.cursor].stage === "translate" && Number.isInteger(record.modelIndex) &&
+      record.modelIndex >= 0 && record.modelIndex <= record.attempts)
+  }
   fields(record.used, ["tokens", "calls", "cents", "unpriced"])
   requireData(Object.values(record.used).every(n => Number.isFinite(n) && n >= 0))
   requireData(Number.isInteger(record.used.calls) && record.used.calls <= config.limits.calls &&
     Number.isInteger(record.used.tokens) && Number.isInteger(record.used.unpriced))
   return structuredClone({ ...record, config, generation: identity.generation })
+}
+
+export function checkBudget({ used, config: { limits } }) {
+  requireData(used.calls < limits.calls && used.cents < limits.cents &&
+    used.tokens < limits.tokens && !used.unpriced, "budget")
 }
 
 export const optional = stage => !["validate", "review", "preflight", "export"].includes(stage)
@@ -85,6 +94,7 @@ export function workflow({ record, execute, save, update, usage = () => ({}), cu
     requireData(!skip || !unsaved, "storage")
     request = null
     error = ""
+    let executing = false
     transition("running", ["paused", "failed"])
     try {
       if (unsaved) {
@@ -103,17 +113,21 @@ export function workflow({ record, execute, save, update, usage = () => ({}), cu
         if (!skipped) {
           const used = record.used
           let reserved = false
-          async function reserve() {
-            requireData(paid && !reserved && used.calls < cap.calls && used.cents < cap.cents &&
-              used.tokens < cap.tokens && !used.unpriced, "budget")
-            // Count an attempted request before dispatch, even when the connection drops.
+          async function reserve(check = () => {}) {
+            requireData(paid && !reserved, "budget")
+            checkBudget(record)
             reserved = true
             used.calls++
-            await save(record)
-            requireData(await current(record), "stale")
-            if (request) {
+            try {
+              await save(record)
+              requireData(await current(record), "stale")
+              if (request) throw Error("declined")
+              check()
+            } catch (error) {
+              // Only a dispatched request consumes an attempt. Persist the rollback below.
               used.calls--
-              throw Error("declined")
+              executing = false
+              throw error
             }
           }
           record.pending = true
@@ -122,7 +136,9 @@ export function workflow({ record, execute, save, update, usage = () => ({}), cu
           if (request) break
           const before = usage()
           try {
+            executing = true
             await execute(job(), record, reserve)
+            executing = false
           } finally {
             const after = usage()
             for (const key of ["tokens", "cents", "unpriced"]) used[key] += Math.max(0, (after[key] || 0) - (before[key] || 0))
@@ -132,6 +148,7 @@ export function workflow({ record, execute, save, update, usage = () => ({}), cu
         record.pending = false
         record.cursor++
         record.attempts = 0
+        delete record.modelIndex
         unsaved = true
         await save(record, true)
         unsaved = false
@@ -146,7 +163,7 @@ export function workflow({ record, execute, save, update, usage = () => ({}), cu
       error = failure.message
       if (unsaved && error !== "stale") error = "storage"
       if (error === "declined") record.pending = false
-      else if (!unsaved && !["stale", "budget"].includes(error)) record.attempts++
+      else if (executing && !unsaved && !["stale", "budget", "storage"].includes(error)) record.attempts++
       if (!unsaved && error !== "stale") {
         try { await save(record) } catch { error = "storage" }
       }

@@ -102,7 +102,7 @@ test("same project reopened or input edited invalidates a pending async commit",
   assert.equal(valid(), false)
 })
 
-test("pausing at source review never consumes retries and interrupted paid work requires confirmation", async () => {
+test("source review pauses freely and a failed dispatch exhausts a one-call budget", async () => {
   const data = record()
   data.config = { ...config, steps: ["validate", "review", "translate"], limits: { ...defaults, calls: 1 } }
   let sends = 0
@@ -190,4 +190,67 @@ test("bounded image work respects page, native and memory ceilings and preserves
     await assert.rejects(batch.take(pages[1]), /stop/)
     await batch.drain()
   }
+})
+
+test("checkpoint and reservation storage failures do not exhaust a zero-retry stage", async () => {
+  for (const duringReservation of [false, true]) {
+    const data = record()
+    data.config = { ...config, steps: ["validate", "review", "translate"], limits: { ...defaults, retries: 0 } }
+    let offline = true
+    let sends = 0
+    const run = workflow({ record: data, current: () => true, update() {},
+      save() {
+        if (offline && data.cursor === 2 && data.pending && !!data.used.calls === duringReservation) throw Error("storage")
+      },
+      async execute(job, record, reserve) {
+        if (job.stage === "translate") {
+          await reserve()
+          sends++
+        }
+      } })
+    await run.run()
+    assert.equal(run.info().error, "storage")
+    assert.equal(data.attempts, 0)
+    assert.equal(data.used.calls, 0)
+    offline = false
+    await run.run("retry")
+    assert.equal(run.info().state, "done")
+    assert.equal(sends, 1)
+  }
+})
+
+test("recovered paid work with budget remaining requires fresh approval before dispatch", async t => {
+  const { workflowActions } = await import("../src/workflow-view.js")
+  const data = record()
+  data.config = { ...config, steps: ["validate", "review", "translate"] }
+  Object.assign(data, { pending: true, cursor: 2, history: ["done", "done"] })
+  data.used.calls = 1
+  const saved = recover(data, identity)
+  let approved = false
+  let sends = 0
+  const previous = globalThis.window
+  t.after(() => { globalThis.window = previous })
+  globalThis.window = { confirm: () => approved }
+  const page = { id: data.pages[0], boxes: [{ text: "source" }] }
+  const { execute } = workflowActions({
+    state: { pages: [page] }, projects: { generation: 2 }, tr: key => key, projectBusy: () => false,
+    textLayerLocked: () => false,
+    translation: { settings: () => ({}), async translateChangedBoxes(_, options) {
+      await options.beforeDispatch(() => {})
+      sends++
+      const { recordBoxTranslation } = await import("../src/incremental-translation.js")
+      recordBoxTranslation(page.boxes[0], { page, source: "source", settings: {} })
+      return true
+    } },
+  })
+  const run = workflow({ record: saved, execute, current: () => true, update() {}, save() {} })
+  await run.run()
+  assert.equal(run.info().state, "paused")
+  assert.equal(sends, 0)
+  assert.equal(saved.used.calls, 1)
+  approved = true
+  await run.run()
+  assert.equal(sends, 1)
+  assert.equal(saved.used.calls, 2)
+  assert.equal(run.info().state, "done")
 })
