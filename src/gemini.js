@@ -206,7 +206,7 @@ export async function translateBoxesGemini(page, boxes, settings) {
   const models = providerModels("gemini", settings)
   const request = {
     key: settings.key,
-    models,
+    models: settings.singleAttempt ? models.slice(0, 1) : models,
     modelIndex: 0,
     report: settings.report ?? (() => {}),
     signal: settings.signal,

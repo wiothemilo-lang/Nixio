@@ -314,3 +314,15 @@ test("a safety refusal without candidate content parts reports usage and throws 
   assert.equal(usage.length, 1)
   assert.equal(usage[0].tokens.completionTokens, 0)
 })
+
+test("workflow translation issues a single request on a temporary provider failure", async t => {
+  let calls = 0
+  t.after(installMocks("data:image/png;base64,AAAA", async () => {
+    calls++
+    return { ok: false, status: 503 }
+  }))
+  await assert.rejects(translateBoxesGemini({ file: { name: "p.png", size: 4 } }, [{ id: "b", text: "hello" }], {
+    key: "test", model: "auto", maxRetries: 0, singleAttempt: true,
+  }), /503/)
+  assert.equal(calls, 1)
+})

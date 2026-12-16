@@ -890,6 +890,7 @@ export function setupExports({
 
   return {
     openZipExport,
+    syncProfileSummary,
     lintPages,
     prepareBoard,
     async exportWorkflow() {
@@ -902,7 +903,6 @@ export function setupExports({
         renderPages()
       }
     },
-    syncProfileSummary,
     collectProblems,
     revealProblem,
     refreshOpenPreflight,

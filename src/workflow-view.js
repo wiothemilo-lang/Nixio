@@ -74,7 +74,7 @@ function actions(ui) {
       requireData(!locked(), "locked")
       if (!staleBoxes(page, settings).length) return
       approve(page.name + "\n" + tr("paid"))
-      requireData(await translation.translateChangedBoxes([page]) && page.translationJob?.state === "done" &&
+      requireData(await translation.translateChangedBoxes([page], { singleAttempt: true }) && page.translationJob?.state === "done" &&
         !staleBoxes(page, settings).length, "failed")
     } else if (stage === "terms" || stage === "qa") {
       const { issues } = exportUi.lintPages([page])

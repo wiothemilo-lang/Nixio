@@ -2906,6 +2906,8 @@ const gestures = setupGestures({
 })
 const translation = setupTranslation({
   ...shared,
+  textLayerLocked,
+  projectVersion: () => ({ generation: projects.generation, revision: projects.revision }),
   pageForScript,
   applyTranslation,
   translationMemory,

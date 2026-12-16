@@ -1873,3 +1873,51 @@ test("export lifecycle drops stale requests when project switches, closes, or is
     resetFontTrackingForTests()
   }
 })
+
+test("late box replies respect project generation, page edits and changed provider settings", async () => {
+  const { setupTranslation } = await controllers("translation")
+  const { translationAdapter } = await import("../src/translation.js")
+  const adapter = translationAdapter("gemini")
+  const original = adapter.boxes
+  try {
+    for (const change of ["switch", "reopen", "edit", "settings", "lock"]) {
+      const { byId } = createById()
+      const box = { id: "b", text: "source" }
+      const page = { id: "p", name: "page", boxes: [box], unplaced: [] }
+      const state = { pages: [page], projectId: "one", translating: false }
+      let generation = 1
+      let revision = 0
+      let locked = false
+      const calls = []
+      byId("translation-provider").value = "gemini"
+      const api = setupTranslation({
+        ...baseArguments(byId, state),
+        projectVersion: () => ({ generation, revision }),
+        textLayerLocked: () => locked,
+        selectedPage: () => page,
+        renderInspector() {},
+        renderCanvas() {},
+        usageLedger: { record: call => calls.push(call) },
+      })
+      byId("gemini-key").value = "test"
+      adapter.boxes = async (_, boxes, settings) => {
+        if (change === "switch") state.projectId = "two"
+        if (change === "reopen") generation++
+        if (change === "edit") {
+          box.text = "manual"
+          revision++
+        }
+        if (change === "settings") byId("target-language").value = "other"
+        if (change === "lock") locked = true
+        settings.onUsage({ tokens: 10 })
+        return [{ boxId: "b", source: "source", text: "late" }]
+      }
+      assert.equal(await api.translateChangedBoxes([page]), false, change)
+      assert.equal(box.text, change === "edit" ? "manual" : "source")
+      assert.equal(calls.length, ["switch", "reopen"].includes(change) ? 0 : 1)
+      assert.equal(state.translating, false)
+    }
+  } finally {
+    adapter.boxes = original
+  }
+})

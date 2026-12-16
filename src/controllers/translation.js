@@ -59,6 +59,8 @@ export function setupTranslation({
   notifyOverflowIfAny,
   translationMemory,
   usageLedger,
+  projectVersion = () => ({}),
+  textLayerLocked = () => false,
   t = (key, params) => translate("vi", key, params),
 }) {
   let translationController
@@ -423,6 +425,36 @@ export function setupTranslation({
     return true
   }
 
+  // A late reply belongs to the operation, generation and inputs that issued it.
+  // Account for a billed response even if the user has since edited this project.
+  function startOperation(signature) {
+    const project = state.projectId
+    const { generation, revision } = projectVersion()
+    const controller = new AbortController()
+    translationController = controller
+    const sameProject = () => state.projectId === project && generation === projectVersion().generation
+    const active = () => translationController === controller && sameProject()
+    return {
+      controller, active,
+      usage(page, call) {
+        if (sameProject()) recordUsage(page, call)
+      },
+      check(page) {
+        controller.signal.throwIfAborted()
+        if (!active() || revision !== projectVersion().revision || !state.pages.includes(page) ||
+            textLayerLocked(page) || signature !== translationSignature(readTranslationSettings())) {
+          throw new Error(t("prod.stale"))
+        }
+      },
+      finish() {
+        if (translationController !== controller) return
+        state.translating = false
+        translationController = null
+        render()
+      },
+    }
+  }
+
   async function processPages(pages, read, action, kind = "translate") {
     if (projectBusy() || !pages.length) return false
     if (stopForBudget()) return false
@@ -440,7 +472,7 @@ export function setupTranslation({
     let placed = 0
     let skipped = 0
     checkpoint(undefined, { label: `Dịch ${pages.length} trang`, kind: "translate" })
-    translationController = new AbortController()
+    const operation = startOperation(signature)
     state.translating = true
     for (const page of pages)
       page.translationJob = { kind, signature, state: "pending" }
@@ -454,6 +486,7 @@ export function setupTranslation({
           budgetStopped = true
           break
         }
+        operation.check(page)
         activePage = page
         page.translationJob = { kind, signature, state: "running" }
         renderPages()
@@ -463,10 +496,10 @@ export function setupTranslation({
           notes: [translationNotes(settings), seriesContext(state.projectId, page, settings)].filter(Boolean).join("\n"),
           context,
           report,
-          signal: translationController.signal,
-          onUsage: (call) => recordUsage(page, call),
+          signal: operation.controller.signal,
+          onUsage: (call) => operation.usage(page, call),
         })
-        translationController.signal.throwIfAborted()
+        operation.check(page)
         if (lines.length) {
           // A whole-page pass rewrites every box it places, so each one is stamped with the input it
           // came from and a later box job knows it does not have to send it again. Lines this pass
@@ -522,7 +555,8 @@ export function setupTranslation({
       if (active && pages.includes(active)) notifyOverflowIfAny?.(active, "sau khi dịch")
       return true
     } catch (error) {
-      const stopped = translationController.signal.aborted
+      if (!operation.active()) return false
+      const stopped = operation.controller.signal.aborted
       const reason = providerFailureText(error, settings.provider)
       if (activePage)
         activePage.translationJob = {
@@ -547,16 +581,14 @@ export function setupTranslation({
       }
       return false
     } finally {
-      state.translating = false
-      translationController = null
-      render()
+      operation.finish()
     }
   }
 
   // One page of a box job: only the boxes that were stale are sent, and only the boxes that answered
   // are written back and stamped. The job signature becomes the current one, so the page stops
   // reporting "settings changed" once its boxes are up to date.
-  async function translateBoxesOnPage(page, boxes, settings, signature) {
+  async function translateBoxesOnPage(page, boxes, settings, signature, operation) {
     const context = carriedContext(page, signature)
     // The memory is keyed on the source text, and a translation overwrites that text, so the sources
     // are read before anything writes to a box. An approved pair is applied without a provider call
@@ -566,13 +598,17 @@ export function setupTranslation({
     // not from the translation on screen.
     const sources = new Map(boxes.map((box) => [box.id, normalizeSourceText(sourceTextOf(box))]))
     const plan = memory.plan(boxes, { scope, page: page.name })
-    const reused = memory.apply(plan.hits)
-    for (const hit of plan.hits) {
-      recordBoxTranslation(hit.box, { source: sources.get(hit.boxId) ?? "", settings, page })
+    function applyMemory() {
+      const reused = memory.apply(plan.hits)
+      for (const hit of plan.hits) {
+        recordBoxTranslation(hit.box, { source: sources.get(hit.boxId) ?? "", settings, page })
+      }
+      return reused
     }
     page.translationJob = { kind: "translate", signature, state: "running" }
     renderPages()
     if (!plan.pending.length) {
+      const reused = applyMemory()
       page.translationJob = { kind: "translate", signature, state: "done" }
       status(`Đã dùng bộ nhớ dịch cho ${reused}/${boxes.length} khung chữ, không gọi API.`)
       return { updated: 0, kept: Math.max(0, page.boxes.length - reused), reused }
@@ -584,10 +620,11 @@ export function setupTranslation({
       notes: [translationNotes(settings), seriesContext(state.projectId, page, settings)].filter(Boolean).join("\n"),
       context,
       report,
-      signal: translationController.signal,
-      onUsage: (call) => recordUsage(page, call),
+      signal: operation.controller.signal,
+      onUsage: (call) => operation.usage(page, call),
     })
-    translationController.signal.throwIfAborted()
+    operation.check(page)
+    const reused = applyMemory()
     const applied = applyBoxTranslations(page, plan.pending, translated, settings, { reused })
     // A provider answer is remembered unreviewed: it is offered next time, never trusted silently.
     const byBoxId = new Map(translated.map((item) => [item.boxId, item]))
@@ -615,7 +652,7 @@ export function setupTranslation({
   // sent, so a second press costs no request at all and a glossary edit re-translates just the boxes
   // that cite the term. Pages are still walked in page order and keep the same job states, progress
   // checkpoint and stop button as the whole-page job.
-  async function translateChangedBoxes(pages) {
+  async function translateChangedBoxes(pages, { singleAttempt = false } = {}) {
     if (projectBusy() || !pages.length) return false
     if (stopForBudget()) return false
     let settings
@@ -626,6 +663,7 @@ export function setupTranslation({
       return false
     }
     const signature = translationSignature(settings)
+    if (singleAttempt) settings = { ...settings, maxRetries: 0, singleAttempt: true }
     const plan = pages
       .map((page) => ({ page, boxes: staleBoxes(page, settings) }))
       .filter(({ boxes }) => boxes.length)
@@ -646,11 +684,12 @@ export function setupTranslation({
       label: plan.length === 1 ? `Dịch trang ${plan[0].page.name}` : `Dịch ${plan.length} trang thay đổi`,
       kind: "translate",
     })
-    translationController = new AbortController()
+    const operation = startOperation(signature)
     state.translating = true
     renderInspector()
     let updated = 0
     let kept = 0
+    let previousJob
     let reusedMemory = 0
     let completed = 0
     let activePage
@@ -663,8 +702,10 @@ export function setupTranslation({
           budgetStopped = true
           break
         }
+        operation.check(page)
         activePage = page
-        const applied = await translateBoxesOnPage(page, boxes, settings, signature)
+        previousJob = page.translationJob
+        const applied = await translateBoxesOnPage(page, boxes, settings, signature, operation)
         updated += applied.updated
         kept += applied.kept
         reusedMemory += applied.reused
@@ -693,9 +734,11 @@ export function setupTranslation({
       for (const { page } of plan) notifyOverflowIfAny?.(page, "sau khi dịch khung chữ")
       return true
     } catch (error) {
-      const stopped = translationController.signal.aborted
+      if (!operation.active()) return false
+      const stopped = operation.controller.signal.aborted
       const reason = providerFailureText(error, settings.provider)
-      if (activePage)
+      if (activePage && singleAttempt) activePage.translationJob = previousJob
+      else if (activePage)
         activePage.translationJob = {
           kind: "translate",
           signature,
@@ -710,9 +753,7 @@ export function setupTranslation({
       )
       return false
     } finally {
-      state.translating = false
-      translationController = null
-      render()
+      operation.finish()
     }
   }
 
