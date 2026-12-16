@@ -1,0 +1,113 @@
+import { paintCleanupLayer, textOverflows } from "./canvas.js"
+import { cleanupRectangle } from "./cleanup.js"
+import { fontStatus } from "./fonts.js"
+import { boxTextStamp, qaFindingBox } from "./qa-review.js"
+import { measureMaskBorderContrast } from "./agent-manga-tools.js"
+import { compositedLayers } from "./layers.js"
+import { completeRedraw } from "./redraw.js"
+
+export function targetFor(pages, finding) {
+  const page = pages[finding.pageIndex - 1]
+  const box = qaFindingBox(pages, finding)
+  if (!page || (finding.pageId && finding.pageId !== page.id) || (finding.boxId && box?.id !== finding.boxId)) return null
+  return { page, box }
+}
+
+export function inspectLayout(page, pageIndex, { overflow = textOverflows, font = fontStatus, sample } = {}) {
+  const issues = []
+  const boxes = page.boxes.slice(0, 300)
+  const sizes = boxes.map(b => b.size).sort((a,b) => a-b)
+  const median = sizes[Math.floor(sizes.length / 2)]
+  function add(type, boxIndex, severity = "warning", detail = "", related = null) {
+    const box = boxes[boxIndex]
+    const region = box && (type === "seam" || type === "residue") ? cleanupRectangle(box) : null
+    const mask = region && [region.x, region.y, region.w, region.h, box.cleanupMode ?? "auto",
+      box.cleanupStrokes ?? [], box.cleanupExpand ?? 0, box.cleanupFeather ?? 0]
+    const stamp = boxTextStamp(JSON.stringify([box?.text, box?.x, box?.y, box?.w, box?.h, box?.size,
+      box?.font, box?.strokeWidth ?? 0, box?.shadowBlur ?? 0, box?.lineHeight ?? 1.15, box?.align, box?.rotation,
+      !!box?.bold, !!box?.italic, !!box?.vertical, !!box?.uppercase, !!box?.bubbleFit, box?.fillShape ?? "rect",
+      page.image?.naturalWidth, page.image?.naturalHeight, mask, detail, related]))
+    issues.push({ id: ["proof", page.id, box?.id || "-", type, stamp].join(":"), type,
+      pageId: page.id, pageIndex, boxIndex, boxId: box?.id, boxStamp: stamp, severity, detail })
+  }
+  if (page.unplaced.length) add("unplaced", -1, "warning", String(page.unplaced.length))
+  if (boxes.length < page.boxes.length) add("truncated", -1)
+  for (const [i, b] of boxes.entries()) {
+    if (issues.length >= 300) { add("truncated", -1); break }
+    if (overflow(page, b)) add("overflow", i)
+    else if (page.image && b.text.trim() && b.bubbleFit) {
+      const area = page.image.naturalWidth * b.w * page.image.naturalHeight * b.h
+      const ratio = b.size ** 2 * Array.from(b.text.trim()).length / area
+      if (ratio < .07) add("balance", i, "info")
+    }
+    if (font(b.font).fallback) add("font", i, "warning", b.font)
+    if (b.ocrConfidence < 70) add("confidence", i, "info", String(Math.round(b.ocrConfidence)))
+    if (b.size > median * 1.8 || b.size < median * .55 || b.lineHeight < 1 || b.lineHeight > 1.8 ||
+        b.strokeWidth > b.size * .16 || b.shadowBlur > b.size * .5 || /\n\s*\n/.test(b.text) ||
+        (b.bubbleFit && b.align !== "center")) add("typeCheck", i, "info")
+    for (let j = 0; j < i; j++) {
+      const a = boxes[j]
+      const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)
+      const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y)
+      if (w > 0 && h > 0 && w*h > Math.min(a.w*a.h, b.w*b.h) * .08) {
+        add("collision", i, "warning", "#" + (j + 1), [a.id, a.x, a.y, a.w, a.h, a.rotation])
+        break
+      }
+    }
+    if (b.cleanup && sample) {
+      const rect = cleanupRectangle(b)
+      const metric = measureMaskBorderContrast(sample, rect)
+      if (metric && metric.interiorStdDev >= 18 && darkStrokes(sample, rect)) add("residue", i, "info")
+      if (metric && (metric.borderDelta >= 28 || metric.interiorStdDev >= 55)) {
+        add("seam", i, "info", "Δ " + metric.borderDelta + " · σ " + metric.interiorStdDev)
+      }
+    }
+  }
+  return issues
+}
+
+// Sample at most 48 x 48 points. Sparse dark runs on a bright background
+// warrant a second look. Line art, halftones and deliberate ink can trigger it.
+export function darkStrokes(canvas, rect) {
+  const x = Math.max(0, Math.floor(rect.x * canvas.width))
+  const y = Math.max(0, Math.floor(rect.y * canvas.height))
+  const w = Math.min(canvas.width - x, Math.ceil(rect.w * canvas.width))
+  const h = Math.min(canvas.height - y, Math.ceil(rect.h * canvas.height))
+  if (w < 6 || h < 6) return false
+  const { data } = canvas.getContext("2d").getImageData(x, y, w, h)
+  let ink = 0
+  let light = 0
+  let total = 0
+  for (let iy = 1; iy < h - 1; iy += Math.ceil(h / 48)) {
+    for (let ix = 1; ix < w - 1; ix += Math.ceil(w / 48)) {
+      const offset = (iy * w + ix) * 4
+      const level = (data[offset] + data[offset + 1] + data[offset + 2]) / 3
+      total++
+      if (level < 90) ink++
+      if (level > 210) light++
+    }
+  }
+  return light / total > .7 && ink >= 3 && ink / total < .18
+}
+
+export function pruneProof(review, findings, complete = true) {
+  if (!complete || findings.some(f => f.type === "truncated")) return review
+  const current = new Set(findings.map(f => f.id))
+  const entries = review.entries.filter(e => !e.id.startsWith("proof:") || current.has(e.id))
+  return entries.length === review.entries.length ? review : { ...review, entries }
+}
+
+// Rasterize cleanup at proof resolution, retaining only one downsampled page at a time.
+export async function proofImage(canvas, page) {
+  const scale = Math.min(1, 768 / Math.max(page.image.naturalWidth, page.image.naturalHeight))
+  canvas.width = Math.round(page.image.naturalWidth * scale) || 1
+  canvas.height = Math.round(page.image.naturalHeight * scale) || 1
+  const ctx = canvas.getContext("2d", { willReadFrequently: true })
+  ctx.setTransform(scale, 0, 0, scale, 0, 0)
+  ctx.drawImage(page.image, 0, 0)
+  const cleanup = compositedLayers(page).find(({ layer }) => layer.kind === "cleanup")
+  if (!cleanup?.opacity) return null
+  paintCleanupLayer(canvas, await completeRedraw(page), cleanup.opacity)
+  ctx.resetTransform()
+  return canvas
+}

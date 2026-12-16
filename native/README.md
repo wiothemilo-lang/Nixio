@@ -4,7 +4,7 @@ The Electron renderer calls a narrow preload API. The main process validates the
 
 ## Build and OCR
 
-Use .NET 10 SDK and run `npm run desktop:native`. The published executable includes its .NET runtime. `KHUNG_THOAI_DOTNET` can point to a specific SDK executable.
+Install the .NET 10 SDK specified in [`global.json`](../global.json) and run `npm run desktop:native` from the repository root. The SDK selects the ILLink version checked by the locked restore. The published executable includes its .NET runtime. `KHUNG_THOAI_DOTNET` can point to a specific SDK executable.
 
 Local OCR uses Tesseract CLI. Install Tesseract and the language data needed by the project. The UI lists installed languages. Set `KHUNG_THOAI_TESSERACT` to override the executable and `TESSDATA_PREFIX` to select a data directory. Missing OCR dependencies leave the other native operations available.
 

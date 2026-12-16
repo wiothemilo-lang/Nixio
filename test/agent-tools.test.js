@@ -45,6 +45,24 @@ const box = (id, text, extra = {}) => ({
   id, text, x: .1, y: .1, w: .2, h: .1, size: 24, font: "Arial", color: "#000000", align: "center", ...extra,
 })
 
+test("production summary uses the existing read gate and rejects unknown arguments", async () => {
+  const { tools, state } = setup({ pages: [page("p1", [box("a", "hello")])] })
+  tools.beginReview({ changes: [] })
+  const result = await tools.execute("get_project_state", {}, { allowEdits: false, planMode: true })
+  assert.ok(result.ok)
+  assert.equal(result.data.production.seriesReference, "")
+  assert.equal(result.data.production.reviewedFindings, 0)
+  state.exporting = true
+  const live = await tools.execute("get_project_state", {})
+  assert.equal(live.data.production.exporting, true)
+  assert.equal(live.data.production.activeTranslation, false)
+  assert.equal((await tools.execute("get_project_state", { edit: true })).ok, false)
+  const { validateToolArgs } = await import("../src/tool-registry.js")
+  for (const field of ["constructor", "__proto__", "toString"]) {
+    assert.equal(validateToolArgs(tools.parametersOf("get_project_state"), { [field]: true }).ok, false)
+  }
+})
+
 test("search_chapter_text reports 1-based page numbers like every other tool", async () => {
   const { tools } = setup({
     pages: [page("p1", [box("b1", "Tạm biệt")]), page("p2", [box("b2", "Chào nhé")]), page("p3", [box("b3", "Chào lần nữa")])],

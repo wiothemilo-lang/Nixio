@@ -62,7 +62,7 @@ try {
   await page.locator("#preference-bubbleClickTolerance").blur()
   await page.locator("#preference-processingEngine").selectOption("worker")
   await mkdir(new URL("../artifacts", import.meta.url), { recursive: true })
-  await page.screenshot({ path: new URL("../artifacts/settings-window.png", import.meta.url).pathname })
+  await page.screenshot({ path: fileURLToPath(new URL("../artifacts/settings-window.png", import.meta.url)) })
   await page.keyboard.press("Escape")
   assert.equal(await page.locator("#settings-dialog").isVisible(), false)
   await page.reload()

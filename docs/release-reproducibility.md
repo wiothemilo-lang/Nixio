@@ -7,6 +7,7 @@ Mục tiêu: hai lần build Linux từ cùng một commit nguồn phải cho ar
 | Đầu vào | Cơ chế pin |
 |---|---|
 | Dependency JS | `package-lock.json` + `npm ci` trong CI |
+| SDK .NET | [`global.json`](../global.json) ghim chính xác phiên bản SDK dùng cho build cục bộ, CI và đóng gói. Khi nâng SDK, đối chiếu phiên bản `Microsoft.NET.ILLink.Tasks` với `native/packages.lock.json` và kiểm tra lại `npm run desktop:native` trên cả ba nền tảng. |
 | Dependency .NET | `native/packages.lock.json` (committed) + `<RestorePackagesWithLockFile>` + `<RestoreLockedMode>` trong `KhungThoai.Redraw.csproj`; `desktop-build.mjs` truyền thêm `-p:RestoreLockedMode=true`. Locked restore **fail** khi dependency thay đổi mà lock file chưa cập nhật |
 | Builder .NET | `<ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>` + `<Deterministic>true</Deterministic>` — tắt timestamp/đường dẫn tuyệt đối trong PE/assembly |
 | Timestamp archive | `SOURCE_DATE_EPOCH` (giây Unix). Nếu không set, fallback về commit time của `git HEAD` — cùng nguồn luôn ra cùng epoch. `resolveSourceDateEpoch()` throw nếu cả hai đều không có |
@@ -18,7 +19,7 @@ Mục tiêu: hai lần build Linux từ cùng một commit nguồn phải cho ar
 
 ## Manifest & kiểm chứng
 
-- `scripts/package-release.mjs` (qua `packageRelease()`) luôn ghi `release-manifest.json` vào thư mục output: danh sách input (`package.json`, `package-lock.json`, csproj, `packages.lock.json`, toàn bộ `native/*.cs`, scripts build, workflow release…) kèm `sha256` + kích thước, `sourceDateEpoch`, git commit và phiên bản builder.
+- `scripts/package-release.mjs` (qua `packageRelease()`) luôn ghi `release-manifest.json` vào thư mục output: danh sách input (`package.json`, `package-lock.json`, `global.json`, csproj, `packages.lock.json`, toàn bộ `native/*.cs`, scripts build, workflow release…) kèm `sha256` + kích thước, `sourceDateEpoch`, git commit và phiên bản builder.
 - `scripts/verify-release-repro.mjs <rid> [version] [--app] [--keep]` build hai lần liên tiếp (tuỳ chọn build lại cả app Electron bằng `--app`) rồi so `diffArtifactSets()` trên SHA-256 từng artifact. Kết quả ghi `release-verify/reproducibility-report.json`; exit code khác 0 khi có artifact thiếu hoặc digest lệch — digest lệch **chặn publish**.
 - `.github/workflows/release.yml` có job `verify-linux-repro` chạy `verify-release-repro.mjs linux-x64 --app`; job `publish` phụ thuộc job này.
 
@@ -38,7 +39,6 @@ Với bản ổn định trùng phiên bản nguồn, mỗi nền tảng/kiến 
 ## Phần còn chưa tái lập (và lý do)
 
 - **Electron binary**: `@electron/packager` tải zip Electron từ GitHub Releases theo version trong `package-lock.json`. Version được pin nhưng nội dung zip phụ thuộc upstream (trên thực tế release GitHub bất biến, song repo không hash-pin zip).
-- **.NET SDK patch version**: CI dùng `dotnet-version: 10.0.x` (floating). Hai job cách nhau có thể resolve hai patch SDK khác nhau → worker native khác byte. Manifest ghi `dotnet --version` để phát hiện; muốn gate chặt cần pin exact version.
 - **`.deb` internals**: thứ tự member trong `data.tar`/`control.tar` và header `ar` phụ thuộc phiên bản `dpkg-deb`. Đã chuẩn hoá mtime/owner của cây file và `SOURCE_DATE_EPOCH`, nhưng đổi phiên bản dpkg vẫn có thể đổi byte.
 - **`.rpm` internals**: payload ordering và nén xz phụ thuộc phiên bản `rpmbuild`; build time, build host và mtime mọi tệp trong buildroot đã được pin theo `SOURCE_DATE_EPOCH`.
 - **Windows**: Inno Setup (`ISCC.exe`) và `7z`/`Compress-Archive` chưa được chuẩn hoá timestamp/ordering — artifact Windows **không** cam kết byte-identical (acceptance chỉ yêu cầu Linux).

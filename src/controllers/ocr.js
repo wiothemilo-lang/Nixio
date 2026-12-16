@@ -195,7 +195,7 @@ export function setupOcr({
           overlapping.text !== line.text &&
           !review.page.unplaced.some((item) => item.text === line.text)
         )
-          review.page.unplaced.push(line)
+          review.page.unplaced.push({ ...line, exchangeId: crypto.randomUUID() })
       } else {
         const box = makeBox(review.page, toRectangle(line.box), line.text, state.defaultFont)
         box.fill = false

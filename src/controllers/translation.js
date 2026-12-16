@@ -1,3 +1,4 @@
+import { pageSeriesSettings, seriesContext, seriesReader } from "../series.js"
 import {
   imageTranslatorForProvider,
   scriptAlignerForProvider,
@@ -58,6 +59,8 @@ export function setupTranslation({
   notifyOverflowIfAny,
   translationMemory,
   usageLedger,
+  projectVersion = () => ({}),
+  textLayerLocked = () => false,
   t = (key, params) => translate("vi", key, params),
 }) {
   let translationController
@@ -290,9 +293,10 @@ export function setupTranslation({
     byId(credentialInputIds[provider] + "-remove").onclick = () => removeCredential(provider)
   }
 
+  const readSeries = seriesReader()
   function readTranslationSettings() {
     const provider = byId("translation-provider").value
-    return {
+    const settings = {
       provider,
       model: byId("gemini-model").value,
       baseUrl: byId("llm-base-url").value.trim(),
@@ -307,6 +311,12 @@ export function setupTranslation({
       direction: byId("direction").value,
       glossary: byId("translation-glossary").value.trim(),
     }
+    const linked = readSeries(state.projectId, settings)
+    if (linked) {
+      settings.seriesRevision = linked.revision
+      settings.seriesProject = state.projectId
+    }
+    return settings
   }
 
   // --- Translation memory panel (Nixio #63) ----------------------------------------------------
@@ -315,7 +325,7 @@ export function setupTranslation({
   // pairs themselves are applied by `translateExistingBoxes` below, so the count and the action here
   // describe the same store the translation path reads.
   function memoryScope() {
-    return translationMemoryScope(readTranslationSettings())
+    return translationMemoryScope(pageSeriesSettings(readTranslationSettings(), selectedPage()))
   }
 
   // A plan is recomputed only when something that can change its answer changed: the store, the
@@ -324,8 +334,9 @@ export function setupTranslation({
   let memoryPlan = { hits: [], suggestions: [], pending: [] }
 
   function pageMemoryPlan(page) {
-    const settings = readTranslationSettings()
+    const settings = pageSeriesSettings(readTranslationSettings(), page)
     const key = [
+      settings.seriesRevision, settings.seriesSelection,
       memory.revision, page?.id ?? "", settings.source, settings.target, settings.glossary,
       (page?.boxes ?? []).map((box) => box.text).join("\u0000"),
     ].join("\u0001")
@@ -345,7 +356,7 @@ export function setupTranslation({
     // Reaching the cap is data loss the user did not ask for; say how many pairs the store dropped
     // instead of letting the new count hide it behind a number that never changes.
     const evicted = memory.evicted ?? 0
-    byId("translation-memory-status").textContent = summary.total
+    byId("translation-memory-status").textContent = summary.total || suggestions
       ? t("translation.memory.status", { total: summary.total, reviewed: summary.reviewed }) +
         (suggestions ? t("translation.memory.suggestions", { count: suggestions }) : ".") +
         (evicted ? " " + t("translation.memory.evicted", { count: evicted, limit: translationMemoryEntryLimit }) : "")
@@ -369,7 +380,7 @@ export function setupTranslation({
     const applied = memory.apply(plan.suggestions)
     // A box that took a remembered translation is stamped like one the provider answered: the
     // next run then knows which line this text came from instead of treating it as a new source.
-    const settings = readTranslationSettings()
+    const settings = pageSeriesSettings(readTranslationSettings(), page)
     for (const suggestion of plan.suggestions) {
       if (suggestion.box) recordBoxTranslation(suggestion.box, { source: suggestion.source, settings, page })
     }
@@ -424,6 +435,36 @@ export function setupTranslation({
     return true
   }
 
+  // A late reply belongs to the operation, generation and inputs that issued it.
+  // Account for a billed response even if the user has since edited this project.
+  function startOperation(signature) {
+    const project = state.projectId
+    const { generation, revision } = projectVersion()
+    const controller = new AbortController()
+    translationController = controller
+    const sameProject = () => state.projectId === project && generation === projectVersion().generation
+    const active = () => translationController === controller && sameProject()
+    return {
+      controller, active,
+      usage(page, call) {
+        if (sameProject()) recordUsage(page, call)
+      },
+      check(page) {
+        controller.signal.throwIfAborted()
+        if (!active() || revision !== projectVersion().revision || !state.pages.includes(page) ||
+            textLayerLocked(page) || signature !== translationSignature(readTranslationSettings())) {
+          throw new Error(t("prod.stale"))
+        }
+      },
+      finish() {
+        if (translationController !== controller) return
+        state.translating = false
+        translationController = null
+        render()
+      },
+    }
+  }
+
   async function processPages(pages, read, action, kind = "translate") {
     if (projectBusy() || !pages.length) return false
     if (stopForBudget()) return false
@@ -435,13 +476,12 @@ export function setupTranslation({
       return false
     }
     const signature = translationSignature(settings)
-    const scope = translationMemoryScope(settings)
     let context = carriedContext(pages[0], signature)
     let completed = 0
     let placed = 0
     let skipped = 0
     checkpoint(undefined, { label: t("translation.checkpoint.pages", { count: pages.length }), kind: "translate" })
-    translationController = new AbortController()
+    const operation = startOperation(signature)
     state.translating = true
     for (const page of pages)
       page.translationJob = { kind, signature, state: "pending" }
@@ -456,25 +496,28 @@ export function setupTranslation({
           break
         }
         activePage = page
+        operation.check(page)
+        const pageSettings = pageSeriesSettings(settings, page)
+        const scope = translationMemoryScope(pageSettings)
         page.translationJob = { kind, signature, state: "running" }
         renderPages()
         const report = (message) => status(page.name + " · " + message)
         const lines = await read(page, {
           ...settings,
-          notes: translationNotes(settings),
+          notes: [translationNotes(settings), seriesContext(state.projectId, page, settings)].filter(Boolean).join("\n"),
           context,
           report,
-          signal: translationController.signal,
-          onUsage: (call) => recordUsage(page, call),
+          signal: operation.controller.signal,
+          onUsage: (call) => operation.usage(page, call),
         })
-        translationController.signal.throwIfAborted()
+        operation.check(page)
         if (lines.length) {
           // A whole-page pass rewrites every box it places, so each one is stamped with the input it
           // came from and a later box job knows it does not have to send it again. Lines this pass
           // could not place join the ones other features left on the page (OCR overlaps, an earlier
           // script alignment) instead of replacing them.
           placed += applyTranslation(page, lines, (box, line) =>
-            recordBoxTranslation(box, { source: line.source, settings, page }))
+            recordBoxTranslation(box, { source: line.source, settings: pageSettings, page }))
           skipped += page.unplaced.length
           // Page translation learns the same pairs the box path does, so a later identical line is
           // already in the memory when the user asks for it there.
@@ -534,7 +577,8 @@ export function setupTranslation({
       if (active && pages.includes(active)) notifyOverflowIfAny?.(active, t("translation.after.batch"))
       return true
     } catch (error) {
-      const stopped = translationController.signal.aborted
+      if (!operation.active()) return false
+      const stopped = operation.controller.signal.aborted
       const reason = providerFailureText(error, settings.provider)
       if (activePage)
         activePage.translationJob = {
@@ -568,47 +612,71 @@ export function setupTranslation({
       }
       return false
     } finally {
-      state.translating = false
-      translationController = null
-      render()
+      operation.finish()
     }
   }
 
   // One page of a box job: only the boxes that were stale are sent, and only the boxes that answered
   // are written back and stamped. The job signature becomes the current one, so the page stops
   // reporting "settings changed" once its boxes are up to date.
-  async function translateBoxesOnPage(page, boxes, settings, signature) {
+  async function translateBoxesOnPage(page, boxes, settings, signature, operation) {
     const context = carriedContext(page, signature)
     // The memory is keyed on the source text, and a translation overwrites that text, so the sources
     // are read before anything writes to a box. An approved pair is applied without a provider call
     // and only the boxes the memory cannot answer are sent.
+    settings = pageSeriesSettings(settings, page)
     const scope = translationMemoryScope(settings)
     // A box that already shows a translation is re-translated from the line its stamp records,
     // not from the translation on screen.
     const sources = new Map(boxes.map((box) => [box.id, normalizeSourceText(sourceTextOf(box))]))
     const plan = memory.plan(boxes, { scope, page: page.name })
-    const reused = memory.apply(plan.hits)
-    for (const hit of plan.hits) {
-      recordBoxTranslation(hit.box, { source: sources.get(hit.boxId) ?? "", settings, page })
+    function applyMemory() {
+      const reused = memory.apply(plan.hits)
+      for (const hit of plan.hits) {
+        recordBoxTranslation(hit.box, { source: sources.get(hit.boxId) ?? "", settings, page })
+      }
+      return reused
     }
-    page.translationJob = { kind: "translate", signature, state: "running" }
+    // Keep the durable project unchanged until the single approved request is complete.
+    if (!settings.singleAttempt) page.translationJob = { kind: "translate", signature, state: "running" }
     renderPages()
     if (!plan.pending.length) {
+      const reused = applyMemory()
       page.translationJob = { kind: "translate", signature, state: "done" }
       status(t("status.memory.reusedAll", { reused, total: boxes.length }))
       return { updated: 0, kept: Math.max(0, page.boxes.length - reused), reused }
     }
     const report = (message) => status(page.name + " · " + message)
+    if (settings.singleAttempt) {
+      settings.checkBudget?.()
+      const beforeDispatch = settings.beforeDispatch
+      const check = () => {
+        operation.check(page)
+        if (usageLedger?.gate?.().blocked) throw Error("budget")
+      }
+      check()
+      settings = prepareCredentials({ ...settings, beforeDispatch: async () => {
+        check()
+        await beforeDispatch?.(check)
+      } })
+    }
     const requestBoxes = plan.pending.map((box) => ({ id: box.id, text: sources.get(box.id) ?? "" }))
     const translated = await translateBoxesForProvider(settings.provider, page, requestBoxes, {
       ...settings,
-      notes: translationNotes(settings),
+      notes: [translationNotes(settings), seriesContext(state.projectId, page, settings)].filter(Boolean).join("\n"),
       context,
       report,
-      signal: translationController.signal,
-      onUsage: (call) => recordUsage(page, call),
+      signal: operation.controller.signal,
+      onUsage: (call) => operation.usage(page, call),
     })
-    translationController.signal.throwIfAborted()
+    operation.check(page)
+    if (settings.singleAttempt) {
+      const answered = new Set(translated.filter(item => item.text?.trim()).map(item => item.boxId))
+      if (translated.length !== plan.pending.length || !plan.pending.every(box => answered.has(box.id))) {
+        throw Error("failed")
+      }
+    }
+    const reused = applyMemory()
     const applied = applyBoxTranslations(page, plan.pending, translated, settings, { reused })
     // A provider answer is remembered unreviewed: it is offered next time, never trusted silently.
     const byBoxId = new Map(translated.map((item) => [item.boxId, item]))
@@ -636,17 +704,19 @@ export function setupTranslation({
   // sent, so a second press costs no request at all and a glossary edit re-translates just the boxes
   // that cite the term. Pages are still walked in page order and keep the same job states, progress
   // checkpoint and stop button as the whole-page job.
-  async function translateChangedBoxes(pages) {
+  async function translateChangedBoxes(pages, options = {}) {
+    const { singleAttempt = false, checkBudget, beforeDispatch, modelIndex, onFallback } = options
     if (projectBusy() || !pages.length) return false
-    if (stopForBudget()) return false
+    if (!singleAttempt && stopForBudget()) return false
     let settings
     try {
-      settings = prepareCredentials(readTranslationSettings())
+      settings = singleAttempt ? readTranslationSettings() : prepareCredentials(readTranslationSettings())
     } catch (error) {
       status(error.message, true)
       return false
     }
     const signature = translationSignature(settings)
+    if (singleAttempt) settings = { ...settings, maxRetries: 0, singleAttempt, checkBudget, beforeDispatch, modelIndex, onFallback }
     const plan = pages
       .map((page) => ({ page, boxes: staleBoxes(page, settings) }))
       .filter(({ boxes }) => boxes.length)
@@ -655,7 +725,7 @@ export function setupTranslation({
       // its text already matches the current settings, so the job signature can catch up for free.
       let refreshed = false
       for (const page of pages) {
-        if (!hasFingerprints(page) || page.translationJob?.signature === signature) continue
+        if (!hasFingerprints(page) || (page.translationJob?.signature === signature && page.translationJob.state === "done")) continue
         page.translationJob = { kind: "translate", signature, state: "done" }
         refreshed = true
       }
@@ -669,11 +739,12 @@ export function setupTranslation({
         : t("translation.checkpoint.changedPages", { count: plan.length }),
       kind: "translate",
     })
-    translationController = new AbortController()
+    const operation = startOperation(signature)
     state.translating = true
     renderInspector()
     let updated = 0
     let kept = 0
+    let previousJob
     let reusedMemory = 0
     let completed = 0
     let activePage
@@ -682,12 +753,15 @@ export function setupTranslation({
       for (const { page, boxes } of plan) {
         // The gate is read per page: one press can spend across several pages, so a limit reached
         // mid-job must stop the next page rather than only the next press.
-        if (usageLedger?.gate?.().blocked) {
+        // Workflow calls check the ledger after resolving free memory hits and again at dispatch.
+        if (!singleAttempt && usageLedger?.gate?.().blocked) {
           budgetStopped = true
           break
         }
         activePage = page
-        const applied = await translateBoxesOnPage(page, boxes, settings, signature)
+        previousJob = page.translationJob
+        operation.check(page)
+        const applied = await translateBoxesOnPage(page, boxes, settings, signature, operation)
         updated += applied.updated
         kept += applied.kept
         reusedMemory += applied.reused
@@ -720,9 +794,13 @@ export function setupTranslation({
       for (const { page } of plan) notifyOverflowIfAny?.(page, t("translation.after.boxes"))
       return true
     } catch (error) {
-      const stopped = translationController.signal.aborted
+      if (!operation.active()) return false
+      const stopped = operation.controller.signal.aborted
       const reason = providerFailureText(error, settings.provider)
-      if (activePage)
+      if (activePage && singleAttempt) {
+        activePage.translationJob = previousJob
+        if (["declined", "budget", "storage", "stale"].includes(error.message)) throw error
+      } else if (activePage)
         activePage.translationJob = {
           kind: "translate",
           signature,
@@ -741,9 +819,7 @@ export function setupTranslation({
       )
       return false
     } finally {
-      state.translating = false
-      translationController = null
-      render()
+      operation.finish()
     }
   }
 
@@ -816,5 +892,5 @@ export function setupTranslation({
   refreshGlossaryStatus()
   syncMemory()
 
-  return { settings: readTranslationSettings, refreshGlossaryStatus, syncMemory, translatePages }
+  return { settings: readTranslationSettings, refreshGlossaryStatus, syncMemory, translateChangedBoxes, translatePages }
 }

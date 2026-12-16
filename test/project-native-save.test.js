@@ -319,3 +319,21 @@ test("the recovery library translates saved-project and snapshot actions", async
   assert.equal(section.children[1].textContent, "Open saved file")
   assert.match(section.children[2].textContent, /^Restore /)
 })
+
+test("opening a file with a linked UUID requires consent before reusing the local profile", async t => {
+  const api = await boot()
+  const { writeProject } = await import("../src/project.js")
+  const projectId = crypto.randomUUID()
+  const data = writeProject({
+    projectId, pages: harness.pages(1), queue: [], currentPage: 0, fit: true,
+    settings: Object.fromEntries(api.projectSettings.map(({ id, value }) => [id, value])),
+  })
+  t.mock.method(globalThis.localStorage, "getItem", key => key === "nixio.chapter.1." + projectId ? "linked" : null)
+  const open = () => harness.resolve(api.loadProject(new File([data], "copy.khungthoai")))
+  harness.confirm.value = false
+  assert.equal(await open(), true)
+  assert.notEqual(harness.state.projectId, projectId)
+  harness.confirm.value = true
+  assert.equal(await open(), true)
+  assert.equal(harness.state.projectId, projectId)
+})

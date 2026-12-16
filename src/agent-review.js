@@ -582,6 +582,8 @@ function applyOne(pages, change, glossaryField) {
     if (change.queuedDialogue) {
       const index = queuedDialogueIndex(page, change.queuedDialogue)
       if (index < 0 || !box.text?.trim()) return false
+      if (change.queuedDialogue.exchangeId) box.id = change.queuedDialogue.exchangeId
+      if (change.queuedDialogue.script) box.script = structuredClone(change.queuedDialogue.script)
       if (change.queuedDialogue.box) box.originalBox = toRectangle(change.queuedDialogue.box)
       page.unplaced.splice(index, 1)
     }

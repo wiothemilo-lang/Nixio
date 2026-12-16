@@ -4,10 +4,16 @@
 const POLITE_REGION = "live-region"
 const ASSERTIVE_REGION = "live-region-alert"
 
-export function announce(message, { assertive = false } = {}) {
+export function announce(message, { assertive = false, repeat = false } = {}) {
   const text = String(message ?? "").trim()
   if (!text) return
   const node = globalThis.document?.getElementById?.(assertive ? ASSERTIVE_REGION : POLITE_REGION)
-  // Writing the same sentence again leaves the node untouched, so it is not repeated.
-  if (node && node.textContent !== text) node.textContent = text
+  if (!node) return
+  if (node.textContent !== text) node.textContent = text
+  else if (repeat) {
+    node.textContent = ""
+    setTimeout(() => {
+      if (!node.textContent) node.textContent = text
+    }, 0)
+  }
 }

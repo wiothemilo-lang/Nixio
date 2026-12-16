@@ -239,6 +239,10 @@ export function redrawLayout(page, { cancellable = true } = {}) {
           if (layout.superseded && layout.cancellable) return
           completed.set(key, await nativeMaskCleanup(maskInput(base, mask), mask, image))
         }
+      } catch (error) {
+        // A rejected render is incomplete. The next request must run it again.
+        if (cachedRedraw.get(image) === layout) cachedRedraw.delete(image)
+        throw error
       } finally {
         layout.patches = orderedPatches()
         layout.pending = null
@@ -256,6 +260,14 @@ export function redrawLayout(page, { cancellable = true } = {}) {
   cachedRedraw.set(image, layout)
   if (cachedRedraw.size > 2) releaseRedraw(cachedRedraw.keys().next().value)
   return layout
+}
+
+export async function completeRedraw(page) {
+  const layout = redrawLayout(page, { cancellable: false })
+  await layout.pending
+  if (layout.superseded) throw Error("stale")
+  if (layout.patches.length !== page.boxes.filter(box => box.cleanup).length) throw Error("incompleteCleanup")
+  return layout.patches
 }
 
 export function paintRedraw(canvas, patches, offset = { left: 0, top: 0 }) {

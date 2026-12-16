@@ -19,6 +19,11 @@ Chọn **Bắt đầu hướng dẫn** hoặc **Thử với truyện mẫu** ở
 
 | Nhóm | Bản Web | Bản Desktop (Electron + C#/.NET 10) |
 |---|---|---|
+| [Sản xuất chương](#sản-xuất-chương) | Quy trình theo trang, duyệt nguồn, dịch tăng dần, xuất ZIP | Có thêm OCR cục bộ khi đã cài Tesseract và ngôn ngữ |
+| Bộ truyện và tính nhất quán | Hồ sơ cục bộ, nhân vật, từ đã duyệt, gợi ý theo cặp ngôn ngữ | Có |
+| Đồng bộ thoại | JSON/CSV, so sánh ba phiên bản, duyệt và hoàn tác cả lượt | Có |
+| Soát trang | Ảnh thu nhỏ, dấu lỗi, duyệt kết quả và báo cáo JSON | Có |
+| Bàn giao | ZIP kèm dự án, bảng thoại, tổng hợp QA và lựa chọn phông OFL | Có |
 | **Giao diện Pro Workstation** (Light/Dark Mode trung tính phong cách Figma/Clip Studio, **Thanh công cụ dọc 44px** với 11 icon SVG nét mảnh, bàn vẽ lưới chấm tối đa diện tích, Inspector thu gọn dạng Accordion), biên tập khung thoại, co giãn 8 tay cầm (kể cả khung xoay), xoay theo nấc 15°, chọn nhiều khung & căn hàng 6 hướng / chia đều khoảng cách, hút lưới tự động, **Chấm bong bóng tự động** (`bubble`) & **Quét toàn bộ bong bóng trên trang**, **Ghép & Cắt Webtoon thông minh** (dọc khoảng trống không đứt tranh), zoom 25%–400%, kéo bàn vẽ, so sánh gốc (`\`) & **Thanh kéo so sánh gốc Before/After (`Shift + \`)** | Có | Có |
 | Dàn chữ nâng cao (viền chữ `stroke`, đổ bóng `shadow`, đậm/nghiêng/IN HOA/chữ dọc, **dàn chữ ôm bong bóng bầu dục**, **uốn chữ SFX** vòng cung/lượn sóng, giãn dòng `0.8–2.2`, hình nền chữ nhật/bầu dục/bo góc, **bong bóng thoại/suy nghĩ/hét kèm đuôi chỉnh được** (kéo tay cầm, phím mũi tên hoặc nút hướng), **4 font lettering đóng gói sẵn hỗ trợ tiếng Việt** (Baloo 2, Patrick Hand, Mali, Be Vietnam Pro) cộng 4 font hệ thống, tự khớp cỡ chữ cho khung/trang, **ngắt dòng giữ nguyên dấu ghép Unicode và emoji** (ngang/dọc/SFX), **Bộ Mẫu dàn chữ toàn cục + Xuất/Nhập JSON**, nạp & tự lưu font `.ttf`/`.otf`/`.woff`/`.woff2` vào IndexedDB) | Có | Có |
 | Cọ retouch thủ công (Hút màu, Cọ vẽ che chữ, Cọ sao chép nền Clone Stamp có **Hòa biên Poisson Seamless**, **Cọ tẩy chữ thông minh Inpaint**, **Cọ tẩy nét redraw**, **Xem trước Xử lý Raw 60fps** & **Làm sạch ảnh Raw từng trang / cả chương**, hoàn tác nét cọ gần nhất, cache offscreen) & mặt nạ vùng xóa cửa sổ trượt, **Đũa thần chọn vùng cùng màu** (dung sai, liền kề, khử răng cưa), **Làm mềm biên vùng xóa (feather Gauss)**, **Khử lốm đốm median** trong Làm sạch raw | Có (Inpaint JS; Raw, median, feather và đũa thần dùng **Web Worker**) | Có (**Inpaint C# Multi-Scale Gradient-Aware SIMD PatchMatch + Poisson Seamless Clone/Blend**, **Làm sạch ảnh raw + median C# đa luồng**, feather và đũa thần C#) |
@@ -45,6 +50,19 @@ Chọn **Bắt đầu hướng dẫn** hoặc **Thử với truyện mẫu** ở
 | Xuất tệp | PNG, PSD lớp chữ (kèm Photoshop Layer Style `stroke`/`dropShadow`), PSD lớp ảnh, ZIP theo hồ sơ nền tảng (chia mảnh + `manifest.json`) | Như Web + dựng trang và mã hóa PNG trực tiếp bằng C# kèm bảng Tác vụ tiến độ & Hủy |
 
 ---
+
+## Sản xuất chương
+
+Mở **Tệp → Sản xuất chương**. Với một chương đã có lời dịch, hãy thử **Dàn thoại ngoại tuyến** để đặt lời và kiểm tra bố cục trước khi xuất. Giữ riêng ảnh quét gốc nếu dùng bước làm sạch ảnh. Lưu dự án trước lần trao đổi đầu tiên để giữ mã trang và mã thoại khi mở lại.
+
+1. **Quy trình** có sáu mẫu. Chọn mẫu, bật các bước cần chạy, đặt giới hạn rồi nhấn **Bắt đầu**. Dùng **Nhân bản**, sửa tên rồi **Lưu** để tạo mẫu riêng. Có thể nhập và xuất cấu hình JSON. **Máy cấu hình thấp** đặt một trang và một tác vụ ảnh mỗi lần, với ngân sách ảnh ước tính 160 MiB. Dịch cần duyệt nguồn và xác nhận từng yêu cầu có phí. Token và chi phí là ngưỡng dừng trước lượt kế tiếp. Một lượt có thể vượt ngưỡng. Khi Gemini Auto gặp lỗi cho phép đổi mô hình, lượt thử lại tiếp theo sẽ yêu cầu xác nhận trước khi dùng mô hình kế tiếp.
+2. **Hủy** giữ các thay đổi đã áp dụng và xóa mốc tiến độ. Sau đó cần bắt đầu quy trình mới. Để tiếp tục về sau, chọn **Tạm dừng**, đợi đến khi quy trình dừng ở ranh giới an toàn, lưu chương rồi mở lại trên cùng thiết bị và chọn **Khôi phục quy trình**. Kiểm tra bước hiện tại và chi phí trước khi tiếp tục. Nếu dấu kiểm tra khác, hãy mở đúng bản đã lưu hoặc bắt đầu quy trình mới. Mốc tiến độ trong bộ nhớ cục bộ không thay thế tệp dự án hoặc bản tự lưu.
+3. Trong **Bộ truyện**, nhập cặp ngôn ngữ khớp với chương, tên, bí danh cách nhau bằng dấu phẩy và thuật ngữ dạng `gốc = đích`. Chọn **Lưu và liên kết chương** cho từng chương. Gợi ý chưa duyệt được loại khỏi ngữ cảnh. Khi dịch hoặc dùng trợ lý, nhà cung cấp có thể nhận các mục khớp cùng trích đoạn ghi chú và tóm tắt. Dùng **Rà tính nhất quán** để xem từ khớp, quyết định cách xử lý hoặc mở khung cần sửa. Gỡ liên kết giữ lại hồ sơ dùng chung. Khi mở một tệp có mã chương đã liên kết, chỉ xác nhận nếu bạn tin tệp đó. Từ chối sẽ mở bản sao độc lập. Khi hồ sơ hoặc ngữ cảnh nhân vật thay đổi, hãy duyệt lại các gợi ý từ bộ nhớ dịch.
+4. Trong **Đồng bộ thoại**, xuất JSON để dịch giả sửa `text`, `speaker`, `status` và `notes`. Giữ nguyên mã, nguồn, bản gốc và dấu phiên bản. CSV dùng đúng tiêu đề và thứ tự cột khi xuất. Trình bảng tính có thể đổi dấu nháy, xuống dòng hoặc kiểu dữ liệu. Khi nhập lại, so sánh hai cột, chọn bản gửi tới, giữ bản hiện tại hoặc sửa tay. **Nhận thay đổi không xung đột** chỉ chọn dòng chỉ sửa ở phía gửi. **Áp dụng** ghi các lựa chọn trong một lượt hoàn tác. Dòng thiếu mã hoặc có mã trùng cần đối chiếu thủ công.
+5. **Soát trang** cho phép lọc trang, mức độ, đánh dấu kết quả và xuất báo cáo JSON. Dùng nút mở trên bàn vẽ để đến khung. Dấu kiểm tra biến mất khi vẽ lại và không in vào ảnh. Kiểm tra vùng xóa bằng mắt trên canvas, nhất là khi có nét cọ sửa tay. Quy trình kiểm tra lại phông và QA ngay trước khi xuất ZIP. Duyệt các cảnh báo sẽ lưu quyết định trong QA. Đóng hộp thoại lưu trên Desktop sẽ tạm dừng bước xuất.
+6. **Bàn giao** luôn chứa toàn bộ dự án, kể cả ảnh, ghi chú, bộ nhớ dịch và bảng thuật ngữ của chương. Hồ sơ vai trò chỉ thay đổi tệp đính kèm. Kiểm tra nội dung riêng tư và quyền chia sẻ trước khi gửi. Chỉ phông đi kèm Nixio có thể được gói với giấy phép OFL. Nếu ứng dụng báo phông tự nạp chỉ dùng được trong phiên, giữ tệp gốc và nạp lại khi có dung lượng. Người nhận chọn **Kiểm tra gói ZIP**, lưu công việc đang mở rồi **Mở thành bản sao mới**. Bản sao có mã dự án riêng. Để trả bản dịch cho chủ dự án, dùng bảng thoại có mã dự án ban đầu.
+
+Các giới hạn và cách kiểm chứng được ghi trong [báo cáo kỹ thuật sản xuất chương](docs/chapter-production.md). Phiên bản cũ có thể bỏ mã trao đổi và thông tin người nói khi lưu lại. Hãy giữ một bản trước khi hạ phiên bản.
 
 ## Workspace, Harness và xử lý ảnh thống nhất
 
@@ -227,7 +245,7 @@ Gỡ cài đặt không tự xóa dữ liệu người dùng (bản tự lưu, k
 #### Yêu cầu
 
 - **Node.js 22.12+** và npm (CI dùng Node.js 24 LTS).
-- **.NET 10 SDK** (`net10.0`) để biên dịch lõi xử lý ảnh C# trên Desktop. Có thể bỏ qua nếu chỉ chạy bản Web; khi đó các test cần worker native có thể bị bỏ qua.
+- **.NET 10 SDK** đúng phiên bản trong [`global.json`](global.json) để biên dịch lõi xử lý ảnh C# trên Desktop. Chạy `dotnet --version` tại thư mục gốc để kiểm tra. Có thể bỏ qua nếu chỉ chạy bản Web; khi đó các test cần worker native có thể bị bỏ qua.
 - Tesseract (tùy chọn) cho OCR cục bộ.
 - Để tạo gói cài đặt: Linux cần `dpkg-deb`, `rpmbuild`, `tar`; Windows cần Inno Setup 6 (`ISCC.exe`); macOS cần `ditto`, `hdiutil`, `codesign`, `xcrun notarytool`.
 
@@ -569,7 +587,9 @@ Chọn truyện và chương để đọc, chuyển ảnh vào trình biên tậ
 Chạy toàn bộ bộ test bằng Node.js 22.12+:
 
 ```sh
-npm test                 # 1395 test khi có native worker
+npm test                 # Node báo số bài đạt và bỏ qua theo môi trường
+node scripts/chapter-browser.mjs  # Chạy sau npm run build với Chromium của Playwright
+node scripts/chapter-perf.mjs     # Đo thao tác trên chương tổng hợp bằng Chromium
 npm run test:coverage    # Báo cáo độ phủ + luật phủ controller/tool registry
 npm run test:autosave    # Harness tự lưu trên Chromium thật (Playwright + IndexedDB giả)
 npm run test:visual      # So khớp ảnh chụp giao diện với baseline đã commit

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { redrawLayout, releaseRedraw } from "../src/redraw.js"
+import { completeRedraw, redrawLayout, releaseRedraw } from "../src/redraw.js"
 import { EditHistory } from "../src/history.js"
 
 function installCanvasMocks(redrawTexture, { native, paperSpeckles = false, drawImage = () => {} } = {}) {
@@ -257,9 +257,12 @@ test("content-aware filled:0 stays an intentional no-op without touching fallbac
   })
   t.after(restore)
 
-  const layout = redrawLayout(cleanupPage(freshImage()))
+  const page = cleanupPage(freshImage())
+  const layout = redrawLayout(page)
   await layout.pending
   assert.equal(layout.patches.length, 0)
+  // A preview may have nothing to paint. An automated stage must flag that region for review.
+  await assert.rejects(completeRedraw(page), /incompleteCleanup/)
   assert.equal(redrawCalls, 0)
 })
 
@@ -337,3 +340,20 @@ for (const key of [null, "cleanupRect", "originalBox"]) {
     assert.equal(redrawLayout(restored.pages[0]), layout, "undo must not reuse a patch computed with the mutated geometry")
   })
 }
+
+test("required redraws reject missing regions and retry failed layouts after eviction", async t => {
+  let fail = true
+  const render = async ({ inner }) => new Uint8Array((inner.right - inner.left) * (inner.bottom - inner.top) * 4)
+  t.after(installCanvasMocks(render, { drawImage() {
+    if (fail) throw Error("temporary")
+  } }))
+  const image = { naturalWidth: 1000, naturalHeight: 1000 }
+  const box = { x: .05, y: .05, w: .9, h: .9, cleanup: true }
+  await assert.rejects(completeRedraw({ image, boxes: [box] }), /incompleteCleanup/)
+  const page = { image, boxes: [{ ...box, w: .1, h: .1 }] }
+  await assert.rejects(completeRedraw(page), /temporary/)
+  fail = false
+  const result = completeRedraw(page)
+  releaseRedraw(image)
+  assert.equal((await result).length, 1)
+})

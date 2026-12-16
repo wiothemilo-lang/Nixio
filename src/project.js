@@ -112,6 +112,20 @@ function projectStamp(stamp) {
   return { hash: stamp.hash, source: stamp.source, output: stamp.output, terms: stamp.terms.map((pair) => [pair[0], pair[1]]) }
 }
 
+// Optional UUIDs travel with pages and lettering. Legacy writers simply omit them.
+function exchangeIdentity(value) {
+  if (value === undefined) return {}
+  if (typeof value !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(value)) throw invalidProject()
+  return { exchangeId: value }
+}
+
+function scriptFields(value) {
+  if (value === undefined) return {}
+  const { speaker, status, notes, source } = value ?? {}
+  if (![speaker, status, notes].every(v => isText(v) && v.length <= 1000) || !isText(source) || source.length > 16000) throw invalidProject()
+  return { script: { speaker, status, notes, source } }
+}
+
 function projectBox(box) {
   const { text, cleanup = false, cleanupMode = "auto", originalBox, cleanupRect, cleanupStrokes, cleanupExpand = 0, cleanupFeather = 0, translationStamp } = box ?? {}
   if (!isText(text) || typeof cleanup !== "boolean" || !["auto", "content-aware"].includes(cleanupMode) ||
@@ -120,7 +134,7 @@ function projectBox(box) {
       (cleanupStrokes !== undefined && !Array.isArray(cleanupStrokes))) throw invalidProject()
   const stamp = projectStamp(translationStamp)
   return {
-    ...rectangle(box), ...projectStyle(box), text, cleanup,
+    ...scriptFields(box.script), ...exchangeIdentity(box.exchangeId), ...rectangle(box), ...projectStyle(box), text, cleanup,
     ...(cleanupMode !== "auto" && { cleanupMode }),
     ...(originalBox && { originalBox: rectangle(originalBox) }),
     ...(cleanupRect && { cleanupRect: rectangle(cleanupRect) }),
@@ -147,7 +161,7 @@ function projectLine(line) {
         box[2] <= box[0] || box[3] <= box[1]))) {
     throw invalidProject()
   }
-  return { id, text, source, box }
+  return { id, text, source, box, ...exchangeIdentity(line.exchangeId), ...scriptFields(line.script) }
 }
 
 function projectContext(context) {
@@ -234,7 +248,7 @@ function projectPage(page) {
     }
   }
   return {
-    name, type, size,
+    ...exchangeIdentity(page.exchangeId), name, type, size,
     ...(layout && { comicLayout: layout }),
     boxes: boxes.map(projectBox),
     unplaced: unplaced.map(projectLine),
@@ -269,7 +283,16 @@ function projectData({ pages, queue, settings, currentPage, fit, presets = [], p
   const memory = projectTranslationMemory(translationMemory)
   const guide = projectStyleGuide(styleGuide)
   const review = projectQaReview(qaReview)
-  return { pages: pages.map(projectPage), queue, settings: Object.fromEntries(projectSettingIds.map((id) => [id, settings[id]])), currentPage, fit,
+  const identities = new Set()
+  const checked = pages.map(projectPage)
+  for (const page of checked) {
+    for (const item of [page, ...page.boxes, ...page.unplaced]) {
+      if (!item.exchangeId) continue
+      if (identities.has(item.exchangeId)) throw invalidProject()
+      identities.add(item.exchangeId)
+    }
+  }
+  return { pages: checked, queue, settings: Object.fromEntries(projectSettingIds.map((id) => [id, settings[id]])), currentPage, fit,
     ...(projectId && { projectId }),
     ...(templateId && { templateId }),
     ...(defaultFont && { defaultFont: defaultFont.trim() }),
@@ -280,9 +303,15 @@ function projectData({ pages, queue, settings, currentPage, fit, presets = [], p
   }
 }
 
+function runtimeUuid(id) {
+  return typeof id === "string" && /^[a-f0-9-]{36}$/i.test(id) ? id : undefined
+}
+
 export function writeProject(project) {
-  const pages = project.pages.map(({ file, name, boxes, unplaced, retouchStrokes, layers, translationContext, translationJob, comicLayout }) => ({
-    name, type: imageMimeType(name, file.type), size: file.size, boxes, unplaced,
+  const pages = project.pages.map(({ id, exchangeId, file, name, boxes, unplaced, retouchStrokes, layers, translationContext, translationJob, comicLayout }) => ({
+    exchangeId: exchangeId ?? runtimeUuid(id),
+    name, type: imageMimeType(name, file.type), size: file.size,
+    boxes: boxes.map(box => ({ ...box, exchangeId: box.exchangeId ?? runtimeUuid(box.id) })), unplaced,
     ...(retouchStrokes?.length && { retouchStrokes }),
     ...(layers?.length && { layers }),
     translationContext, translationJob,

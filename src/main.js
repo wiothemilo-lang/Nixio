@@ -1,3 +1,4 @@
+import { setupProduction } from "./production-workspace.js"
 import { setupPersonalization } from "./controllers/personalization.js"
 import { setupComicPage } from "./controllers/comic-page.js"
 import { setupScanGeometry } from "./controllers/scan-geometry.js"
@@ -8,7 +9,7 @@ import { filenameStem, groupDialogue, isImageFile, readDialogueFile, saveFile } 
 import { readPsdPageAsync } from "./image-processing.js"
 import { isPsdFile, psdHeader } from "./psd-import.js"
 import { setupLibrary } from "./library.js"
-import { importedScriptSlots, localLetteringLimit, matchDialogue, openBubbleSlots, reusableScriptBoxes, toCoordinates, toRectangle } from "./placement.js"
+import { assignDialogue, importedScriptSlots, localLetteringLimit, matchDialogue, openBubbleSlots, queuePlacements, reusableScriptBoxes, toCoordinates, toRectangle } from "./placement.js"
 import { releaseRedraw } from "./redraw.js"
 import { releaseRetouchLayers } from "./retouch.js"
 import { cleanupFeatherLimit, projectPageLimit as pageLimit, projectSettingIds, projectStyle } from "./project.js"
@@ -60,6 +61,7 @@ import {
   auditPagesFonts,
   ensureBundledFonts,
   loadCustomFont,
+  fontPersistence,
   onFontStateChange,
   registerFontName,
   restoreCustomFonts,
@@ -644,11 +646,13 @@ byId("font-file").onchange = async (event) => {
   event.target.value = ""
   if (!file || projectBusy()) return
   try {
+    const target = selectedBox()
+    const generation = projects.generation
     const family = await loadCustomFont(file)
     resetMeasureContext()
     renderFontOptions()
     const box = selectedBox()
-    if (box) {
+    if (box && target === box && projects.generation === generation && !projectBusy() && !textLayerLocked(selectedPage())) {
       commitLiveFormCheckpoint()
       checkpoint(undefined, { label: "Đổi phông chữ khung", kind: "form" })
       box.font = family
@@ -657,7 +661,8 @@ byId("font-file").onchange = async (event) => {
     render()
     workbench?.refreshProblems?.()
     exportUi?.refreshOpenPreflight?.()
-    status(msg("status.font.loaded", { family: family }))
+    if (fontPersistence(family) === "session") status(msg("prod.sessionFont", { family }), true)
+    else status(msg("status.font.loaded", { family: family }))
   } catch (error) {
     workbench?.refreshProblems?.()
     exportUi?.refreshOpenPreflight?.()
@@ -687,7 +692,8 @@ if (fontReloadFile) {
       workbench?.refreshProblems?.()
       exportUi?.refreshOpenPreflight?.()
       const overflowCount = countOverflowingBoxesForFont(loadedFamily)
-      if (overflowCount > 0) {
+      if (fontPersistence(family) === "session") status(msg("prod.sessionFont", { family }), true)
+      else if (overflowCount > 0) {
         status(msg("status.font.reloadedOverflow", { family: loadedFamily, count: overflowCount }), true)
         notifyOverflowIfAny(selectedPage(), loadedFamily)
       } else {
@@ -746,10 +752,20 @@ function listButton(text, onClick, label = text) {
   return button
 }
 
+let pendingFontWarning = false
+
+function reportFontRestoreFailure() {
+  // Font recovery belongs to lettering. Do not replace the status of a
+  // library session that has not opened the editor yet.
+  pendingFontWarning = location.hash === "#library"
+  if (!pendingFontWarning) status(msg("prod.restoreFont"), true)
+}
+
 function setView() {
   const library = location.hash === "#library"
   byId("editor").hidden = library
   byId("library").hidden = !library
+  if (!library && pendingFontWarning) reportFontRestoreFailure()
   document.querySelectorAll("nav a[data-view]").forEach((link) => {
     if ((link.dataset.view === "library") === library) link.setAttribute("aria-current", "page")
     else link.removeAttribute("aria-current")
@@ -1892,19 +1908,15 @@ byId("detect-bubbles")?.addEventListener("click", async () => {
     commitLiveFormCheckpoint()
     checkpoint(undefined, { label: `Quét bong bóng trang ${page.name} (${chosen.length} khung)`, kind: "ocr" })
     const regions = chosen.map(rectangle => ({ box: toCoordinates(rectangle), rectangle }))
-    const anchored = matchDialogue(page.unplaced, regions).placed
-    const byRectangle = new Map(anchored.map(({ line, region }) => [region.rectangle, line]))
-    const loose = page.unplaced.filter(line => !line.box)
-    const consumed = new Set()
-    for (const rectangle of chosen) {
-      const line = byRectangle.get(rectangle) ?? loose.shift()
+    const { assigned, unplaced } = queuePlacements(page.unplaced, regions)
+    for (const region of regions) {
+      const line = assigned.get(region)
       const text = line?.text ?? state.queue.shift() ?? `Thoại ${page.boxes.length + 1}`
-      const box = makeLetteredBox(page, rectangle, text, true)
-      if (line?.box) box.originalBox = toRectangle(line.box)
-      if (line) consumed.add(line)
+      const box = makeLetteredBox(page, region.rectangle, text, true)
+      if (line) assignDialogue(box, line)
       page.boxes.push(box)
     }
-    page.unplaced = page.unplaced.filter(line => !consumed.has(line))
+    page.unplaced = unplaced
     state.boxId = page.boxes.at(-1).id
     state.selectedBoxIds.clear()
     state.selectedBoxIds.add(state.boxId)
@@ -2116,7 +2128,7 @@ function renderInspector() {
       commitLiveFormCheckpoint()
       checkpoint(undefined, { label: "Đặt lời thoại từ hàng chờ", kind: "box" })
       line.remove()
-      addBox({ x: .32, y: .4, w: .36, h: .16 }, line.text, false)
+      addBox({ x: .32, y: .4, w: .36, h: .16 }, line.text, false, line)
       renderPages()
       stage.focus({ preventScroll: true })
     })
@@ -2440,12 +2452,13 @@ byId("apply-script").onclick = async () => {
   }
 }
 
-function addBox(rectangle, line, record = true) {
+function addBox(rectangle, line, record = true, queued = null) {
   const page = selectedPage()
   if (!page || projectBusy()) return
   commitLiveFormCheckpoint()
   if (record) checkpoint(undefined, { label: "Thêm khung thoại", kind: "box" })
   const box = makeBox(page, rectangle, line, state.defaultFont)
+  if (queued) assignDialogue(box, queued)
   page.boxes.push(box)
   state.boxId = box.id
   state.selectedBoxIds.clear()
@@ -2768,7 +2781,7 @@ function applyTranslation(page, lines, onPlaced) {
     }
     onPlaced?.(box, line)
   }
-  page.unplaced = [...kept, ...unplaced]
+  page.unplaced = [...kept, ...unplaced.map(line => ({ ...line, exchangeId: crypto.randomUUID() }))]
   return placed.length
 }
 
@@ -2900,6 +2913,8 @@ const gestures = setupGestures({
 })
 const translation = setupTranslation({
   ...shared,
+  textLayerLocked,
+  projectVersion: () => ({ generation: projects.generation, revision: projects.revision }),
   pageForScript,
   applyTranslation,
   translationMemory,
@@ -2974,7 +2989,7 @@ shortcuts = setupShortcuts({
     owns: (target) => Boolean(target?.closest?.("#pages")),
   },
 })
-setupTasks(byId, { onActivity: (active) => workbench?.onTasks(active) })
+setupTasks(byId, { t, onActivity: (active) => workbench?.onTasks(active) })
 const ocr = setupOcr(shared)
 const layers = setupLayers({
   ...shared, editorSnapshot,
@@ -3115,7 +3130,7 @@ onFontStateChange(() => {
   exportUi?.refreshOpenPreflight?.()
 })
 
-restoreCustomFonts().then((restored) => {
+restoreCustomFonts({ onFailure: reportFontRestoreFailure }).then((restored) => {
   if (!restored.length) return
   resetMeasureContext()
   renderFontOptions()
@@ -3154,4 +3169,9 @@ onboarding = setupOnboarding({
   },
 })
 
+setupProduction({
+  ...shared, projects, translation, translationMemory, usageLedger, exportUi, ocr, qaReview,
+  importPages, openImage, replaceScan, releasePageImage, selectPage, selectBox, textLayerLocked,
+  commitLiveForm: commitLiveFormCheckpoint, pageThumbnailSrc, hasOcr: () => nativeReady && nativeLanguages.length > 0,
+})
 updates.start()

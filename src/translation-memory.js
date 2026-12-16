@@ -140,7 +140,8 @@ export function translationMemoryScope(settings) {
   return {
     sourceLanguage: String(settings?.source ?? ""),
     targetLanguage: String(settings?.target ?? ""),
-    glossaryKey: glossaryVersion(settings?.glossary ?? ""),
+    glossaryKey: glossaryVersion(settings?.glossary ?? "") +
+      (settings?.seriesRevision ? ":" + settings.seriesRevision + ":" + (settings.seriesSelection ?? "") : ""),
   }
 }
 
@@ -308,13 +309,18 @@ export function lookupTranslation(memory, query = {}, options = {}) {
   const profile = bigramProfile(folded)
   let best = null
   for (const entry of memory?.entries ?? []) {
-    if (!sameScope(entry, scope)) continue
+    const current = sameScope(entry, scope)
+    const previousSeries = !current && entry.reviewed &&
+      entry.sourceLanguage === scope.sourceLanguage && entry.targetLanguage === scope.targetLanguage &&
+      entry.glossaryKey.split(":")[0] === scope.glossaryKey.split(":")[0]
+    if (!current && !previousSeries) continue
     const keys = keysOf(entry)
+    if (previousSeries && keys.sourceKey !== text) continue
     let kind = ""
     let similarity = 0
     if (keys.sourceKey === text) {
-      kind = "exact"
-      similarity = 1
+      kind = previousSeries ? "near" : "exact"
+      similarity = previousSeries ? foldedSimilarity : 1
     } else if (keys.foldKey === folded) {
       kind = "near"
       similarity = foldedSimilarity

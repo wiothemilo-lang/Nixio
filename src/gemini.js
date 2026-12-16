@@ -34,7 +34,7 @@ function inlineImage(file) {
   })
 }
 
-async function requestLines({ key, models, modelIndex, report, signal, maxRetries = 2, retryDelayMs = 800, onUsage }, image, prompt, pageData, schema, { expectedIds = null } = {}) {
+async function requestLines({ key, models, modelIndex, report, signal, maxRetries = 2, retryDelayMs = 800, onUsage, singleAttempt, onFallback, beforeDispatch }, image, prompt, pageData, schema, { expectedIds = null } = {}) {
   const payload = {
     contents: [{ parts: [{ text: prompt + "\n\nDữ liệu trang (JSON):\n" + JSON.stringify(pageData) }, image] }],
     generationConfig: { responseMimeType: "application/json", responseJsonSchema: schema },
@@ -44,6 +44,7 @@ async function requestLines({ key, models, modelIndex, report, signal, maxRetrie
       let response
       for (let index = modelIndex; index < models.length; index++) {
         const model = models[index]
+        if (beforeDispatch) await beforeDispatch()
         response = await callProvider({
           provider: "gemini",
           model,
@@ -87,6 +88,10 @@ async function requestLines({ key, models, modelIndex, report, signal, maxRetrie
         }
         const canFallback = [404, 429, 500, 502, 503, 504].includes(response.status) && index + 1 < models.length
         if (!canFallback) break
+        if (singleAttempt) {
+          onFallback?.(index + 1)
+          break
+        }
         report?.("Đang thử " + models[index + 1] + "…")
       }
       const error = new Error(`Gemini trả lỗi ${response.status}. Kiểm tra khóa API, hạn mức và khu vực sử dụng.`)
@@ -207,10 +212,13 @@ export async function translateBoxesGemini(page, boxes, settings) {
   const request = {
     key: settings.key,
     models,
-    modelIndex: 0,
+    modelIndex: settings.singleAttempt ? Math.min(settings.modelIndex ?? 0, models.length - 1) : 0,
+    singleAttempt: settings.singleAttempt,
+    onFallback: settings.onFallback,
+    beforeDispatch: settings.beforeDispatch,
     report: settings.report ?? (() => {}),
     signal: settings.signal,
-    maxRetries: settings.maxRetries,
+    maxRetries: settings.singleAttempt ? 0 : settings.maxRetries,
     retryDelayMs: settings.retryDelayMs,
     onUsage: settings.onUsage,
   }

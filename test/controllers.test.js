@@ -131,7 +131,7 @@ const baseArguments = (byId, state) => ({
   isNativeReady: () => false,
 })
 
-test("task panel renders native progress, hides cancel for finished work, and keeps ten rows", async () => {
+test("task panel renders native progress, hides cancel for finished work, and keeps every active row", async () => {
   const { byId } = createById()
   const { setupTasks } = await controllers("tasks")
   setupTasks(byId)
@@ -165,7 +165,43 @@ test("task panel renders native progress, hides cancel for finished work, and ke
   for (let index = 0; index < 11; index++) {
     emit({ id: `job-${index}`, operation: "redraw", stage: "chạy", progress: index, state: "running" })
   }
-  assert.equal(list.children.length, 10, "the panel keeps only the ten most recent tasks")
+  assert.equal(list.children.length, 11, "every active task remains cancellable")
+  assert.ok(list.children.every(row => row.children[2]?.tagName === "BUTTON"))
+})
+
+test("old active tasks outlive history and a failed cancel can be retried", async () => {
+  const { byId } = createById()
+  const { setupTasks } = await controllers("tasks")
+  let count
+  setupTasks(byId, { onActivity: n => { count = n } })
+  const emit = desktopCalls.tasks.at(-1)
+  const update = (id, state) => emit({ id, operation: "ocr", stage: id, state, progress: Infinity })
+  update("old", "running")
+  for (let i = 0; i < 15; i++) update(String(i), "done")
+  assert.equal(byId("task-panel").hidden, false)
+  assert.equal(count, 1)
+  const rows = () => byId("task-list").children
+  assert.equal(rows().length, 10)
+  assert.equal(rows()[0].children[1].value, 0)
+  const api = globalThis.khungThoaiDesktop
+  const original = api.cancelTask
+  const attempts = []
+  try {
+    for (const cancel of [async () => false, async () => { throw Error() }]) {
+      api.cancelTask = id => { attempts.push(id); return cancel() }
+      rows()[0].children[2].click()
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(rows()[0].children[2].textContent, "Hủy")
+    }
+    assert.deepEqual(attempts, ["old", "old"])
+  } finally {
+    api.cancelTask = original
+  }
+  update("old", "done")
+  update("old", "running")
+  update("old", "error")
+  assert.equal(count, 0)
+  assert.equal(byId("task-panel").hidden, true)
 })
 
 test("a cancel press keeps the caret on the button and the panel leaves once the work ends", async () => {
@@ -1838,4 +1874,183 @@ test("export lifecycle drops stale requests when project switches, closes, or is
     globalThis.document.fonts = prevFonts
     resetFontTrackingForTests()
   }
+})
+
+test("whole-page translation localizes its checkpoint and discards replies after edits", async (context) => {
+  const { setupTranslation } = await controllers("translation")
+  const { translationAdapter } = await import("../src/translation.js")
+  const { translate } = await import("../src/i18n.js")
+  const { byId } = createById()
+  const pages = ["a", "b"].map(id => ({ id, name: id, boxes: [], unplaced: [] }))
+  const state = { pages, projectId: crypto.randomUUID(), translating: false }
+  const checkpoints = []
+  let revision = 1
+  const request = context.mock.method(translationAdapter("gemini"), "image", async () => {
+    revision++
+    return [{ source: "original", text: "late" }]
+  })
+  const applyTranslation = context.mock.fn()
+  byId("translation-provider").value = "gemini"
+  const api = setupTranslation({
+    ...baseArguments(byId, state),
+    t: (key, params) => translate("en", key, params),
+    checkpoint: (_, entry) => checkpoints.push(entry),
+    projectVersion: () => ({ generation: 1, revision }),
+    selectedPage: () => pages[0],
+    renderInspector() {},
+    renderCanvas() {},
+    applyTranslation,
+  })
+  byId("gemini-key").value = "test"
+  assert.equal(await api.translatePages(pages), false)
+  assert.deepEqual(checkpoints, [{ label: "Translate 2 pages", kind: "translate" }])
+  assert.equal(request.mock.callCount(), 1)
+  assert.equal(applyTranslation.mock.callCount(), 0)
+  assert.equal(pages[1].translationJob.state, "pending")
+  assert.equal(state.translating, false)
+})
+
+test("late box replies respect project generation, page edits and changed provider settings", async () => {
+  const { setupTranslation } = await controllers("translation")
+  const { translationAdapter } = await import("../src/translation.js")
+  const adapter = translationAdapter("gemini")
+  const original = adapter.boxes
+  try {
+    for (const change of ["switch", "reopen", "edit", "settings", "lock", "series"]) {
+      const { byId } = createById()
+      const box = { id: "b", text: "source" }
+      const page = { id: "p", name: "page", boxes: [box], unplaced: [] }
+      const state = { pages: [page], projectId: crypto.randomUUID(), translating: false }
+      const series = { version: 1, id: crypto.randomUUID(), title: "Series", source: "ja", target: "vi", direction: "rtl",
+        notes: "", glossary: "source = text", typography: "", summary: "", characters: [] }
+      const storage = globalThis.localStorage
+      byId("source-language").value = series.source
+      byId("target-language").value = series.target
+      if (change === "series") globalThis.localStorage = {
+        ...storage, getItem: key => key === "nixio.chapter.1." + state.projectId ? series.id :
+          key === "nixio.series.1." + series.id ? JSON.stringify(series) : null,
+      }
+      let generation = 1
+      let revision = 0
+      let locked = false
+      const calls = []
+      byId("translation-provider").value = "gemini"
+      const api = setupTranslation({
+        ...baseArguments(byId, state),
+        projectVersion: () => ({ generation, revision }),
+        textLayerLocked: () => locked,
+        selectedPage: () => page,
+        renderInspector() {},
+        renderCanvas() {},
+        usageLedger: { record: call => calls.push(call) },
+      })
+      byId("gemini-key").value = "test"
+      let dispatches = 0
+      adapter.boxes = async (_, boxes, settings) => {
+        dispatches++
+        if (change === "switch") state.projectId = "two"
+        if (change === "reopen") generation++
+        if (change === "edit") {
+          box.text = "manual"
+          revision++
+        }
+        if (change === "settings") byId("target-language").value = "other"
+        if (change === "lock") locked = true
+        if (change === "series") series.glossary = "source = different"
+        settings.onUsage({ tokens: 10 })
+        return [{ boxId: "b", source: "source", text: "late" }]
+      }
+      try {
+        assert.equal(await api.translateChangedBoxes([page]), false, change)
+      } finally {
+        globalThis.localStorage = storage
+      }
+      assert.equal(dispatches, 1, change)
+      assert.equal(box.text, change === "edit" ? "manual" : "source")
+      assert.equal(calls.length, ["switch", "reopen"].includes(change) ? 0 : 1)
+      assert.equal(state.translating, false)
+    }
+  } finally {
+    adapter.boxes = original
+  }
+})
+
+test("workflow translation validates credentials first and rejects partial results atomically", async t => {
+  const { setupTranslation } = await controllers("translation")
+  const { translationAdapter } = await import("../src/translation.js")
+  const { byId } = createById()
+  const boxes = ["a", "b"].map(id => ({ id, text: id }))
+  const page = { id: "p", name: "p.png", boxes, unplaced: [] }
+  const state = { pages: [page], projectId: crypto.randomUUID() }
+  byId("translation-provider").value = "gemini"
+  let blocked = true
+  const api = setupTranslation({ ...baseArguments(byId, state), renderInspector() {},
+    usageLedger: { gate: () => ({ blocked }) } })
+  const reserve = t.mock.fn()
+  const adapter = t.mock.method(translationAdapter("gemini"), "boxes", async (_, boxes, settings) => {
+    await settings.beforeDispatch()
+    return [{ boxId: boxes[0].id, source: "a", text: "late" }]
+  })
+  const run = () => api.translateChangedBoxes([page], { singleAttempt: true, beforeDispatch: reserve })
+  await assert.rejects(run(), /budget/)
+  blocked = false
+  assert.equal(await run(), false)
+  assert.equal(reserve.mock.callCount(), 0)
+  assert.equal(adapter.mock.callCount(), 0)
+  byId("gemini-key").value = "test"
+  assert.equal(await run(), false)
+  assert.equal(reserve.mock.callCount(), 1)
+  assert.deepEqual(boxes.map(b => b.text), ["a", "b"])
+  assert.equal(boxes[0].translationStamp, undefined)
+  assert.equal(page.translationJob, undefined)
+})
+
+test("a locked second page does not undo the first page job and memory-only jobs need no key", async t => {
+  const { setupTranslation } = await controllers("translation")
+  const { translationAdapter } = await import("../src/translation.js")
+  const { recordBoxTranslation } = await import("../src/incremental-translation.js")
+  const { byId } = createById()
+  const pages = ["a", "b"].map(id => ({ id, name: id, boxes: [{ id, text: "source" }], unplaced: [] }))
+  const state = { pages, projectId: crypto.randomUUID() }
+  byId("translation-provider").value = "gemini"
+  const api = setupTranslation({ ...baseArguments(byId, state), renderInspector() {}, textLayerLocked: page => page === pages[1] })
+  const adapter = t.mock.method(translationAdapter("gemini"), "image", async () => [])
+  byId("gemini-key").value = "test"
+  assert.equal(await api.translatePages(pages), false)
+  assert.equal(adapter.mock.callCount(), 1)
+  assert.equal(pages[0].translationJob.state, "done")
+  assert.equal(pages[1].translationJob.state, "error")
+  byId("gemini-key").value = ""
+  pages[0].translationJob.signature = "old"
+  recordBoxTranslation(pages[0].boxes[0], { source: "source", page: pages[0], settings: api.settings() })
+  assert.equal(await api.translateChangedBoxes([pages[0]], { singleAttempt: true, beforeDispatch: assert.fail }), true)
+  assert.notEqual(pages[0].translationJob.signature, "old")
+})
+
+test("workflow export rechecks fresh warnings and only records approved QA findings", async () => {
+  const { byId } = createById()
+  const page = { id: "p1", name: "one.png", image: { naturalWidth: 800, naturalHeight: 1200 },
+    boxes: [{ id: "b1", text: "", x: .1, y: .1, w: .5, h: .25, size: 24, font: "Arial",
+      color: "#171717", align: "center", rotation: 0, fill: true }], unplaced: [] }
+  const state = { pages: [page], queue: [], exporting: false }
+  const store = createQaReviewStore()
+  let changes = 0
+  const { setupExports } = await controllers("export")
+  const api = setupExports({ ...baseArguments(byId, state), qaReview: store, changed: () => { changes++ } })
+  const valid = () => true
+  const decline = () => { throw Error("declined") }
+  await assert.rejects(api.preflightWorkflow(decline, valid), /declined/)
+  assert.equal(changes, 0)
+  await api.preflightWorkflow(() => {}, valid)
+  const decision = store.entry("1:0:empty_or_placeholder")
+  assert.equal(decision.state, "accepted")
+  assert.equal(decision.note, qaExportOverrideNote)
+  assert.equal(changes, 1)
+  page.boxes[0].font = "Missing Session Font"
+  page.boxes[0].text = "Updated"
+  let seen
+  await assert.rejects(api.exportWorkflow(message => { seen = message; decline() }, valid), /declined/)
+  assert.match(seen, /Missing Session Font/)
+  assert.equal(state.exporting, false)
+  assert.equal(changes, 1)
 })

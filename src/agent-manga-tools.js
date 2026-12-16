@@ -227,7 +227,7 @@ function applyBoxPatch(box, patch, { draft, normalizeFontName, registerFontName,
   }
 }
 
-function measureMaskBorderContrast(canvas, rect) {
+export function measureMaskBorderContrast(canvas, rect) {
   try {
     const ctx = canvas.getContext("2d")
     const x = Math.max(1, Math.floor(rect.x * canvas.width))
