@@ -98,6 +98,30 @@ export function matchDialogue(lines, regions) {
   return { placed, unplaced }
 }
 
+// Reserve confident spatial matches first. Only lines without coordinates
+// can fall back to reading order, so ambiguous OCR stays in the queue.
+export function queuePlacements(lines, regions) {
+  const matches = matchDialogue(lines, regions)
+  const assigned = new Map(matches.placed.map(({ region, line }) => [region, line]))
+  const loose = matches.unplaced.filter(line => !line.box)
+  let next = 0
+  for (const region of regions) {
+    if (!assigned.has(region) && next < loose.length) assigned.set(region, loose[next++])
+  }
+  const used = new Set(assigned.values())
+  return { assigned, unplaced: lines.filter(line => !used.has(line)) }
+}
+
+export function assignDialogue(box, line) {
+  box.text = line.text
+  if (line.exchangeId) box.id = line.exchangeId
+  if (line.script) box.script = { ...line.script }
+  else if (line.source) box.script = { source: line.source, speaker: "", notes: "", status: "draft" }
+  else delete box.script
+  delete box.translationStamp
+  if (line.box) box.originalBox = toRectangle(line.box)
+}
+
 export const localLetteringLimit = 24
 
 function intersects(a, b) {

@@ -3,7 +3,7 @@ import { digest, projectFingerprint, requireData, isCurrent } from "./production
 import { autoFitBox, textOverflows, makeBox } from "./canvas.js"
 import { detectLetteringBubbles } from "./bubble-processing.js"
 import { cleanRawPageImage } from "./raw-cleanup.js"
-import { openBubbleSlots, toRectangle, toCoordinates, matchDialogue, overlapScore } from "./placement.js"
+import { assignDialogue, openBubbleSlots, toRectangle, toCoordinates, queuePlacements, overlapScore } from "./placement.js"
 import { layerLocked, pageLayers } from "./layers.js"
 import { translationMemoryScope } from "./translation-memory.js"
 import { recordBoxTranslation, staleBoxes } from "./incremental-translation.js"
@@ -110,14 +110,18 @@ function actions(ui) {
       if (boxes.some((b, i) => b !== page.boxes[i])) apply(() => { page.boxes = boxes })
     } else if (stage === "place") {
       const regions = page.boxes.filter(b => !b.text).map(b => ({ box: toCoordinates(b), target: b }))
-      const { placed, unplaced } = matchDialogue(page.unplaced, regions)
-      if (placed.length || (regions.length && state.queue.length)) apply(() => {
-        for (const { line, region } of placed) {
-          region.target.text = line.text
-          if (line.script) region.target.script = line.script
+      const { assigned, unplaced } = queuePlacements(page.unplaced, regions)
+      if (assigned.size || (regions.length && state.queue.length)) apply(() => {
+        for (const region of regions) {
+          const target = region.target
+          const oldId = target.id
+          const line = assigned.get(region) ?? (state.queue.length ? { text: state.queue.shift() } : null)
+          if (!line) continue
+          assignDialogue(target, line)
+          if (state.boxId === oldId) state.boxId = target.id
+          if (state.selectedBoxIds.delete(oldId)) state.selectedBoxIds.add(target.id)
         }
         page.unplaced = unplaced
-        for (const { target } of regions) if (!target.text && state.queue.length) target.text = state.queue.shift()
       })
     } else if (stage === "fit" || stage === "layout") {
       await waitForStartupFonts()

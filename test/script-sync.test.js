@@ -3,6 +3,7 @@ import test from "node:test"
 import { scriptData, parseScript, scriptCsv, compareScript, mergeScript, classify } from "../src/script-sync.js"
 import { EditHistory } from "../src/history.js"
 import { defaultLayers } from "../src/layers.js"
+import { assignDialogue, queuePlacements } from "../src/placement.js"
 import { readProject, writeProject, projectSettingIds } from "../src/project.js"
 
 const project = () => ({ projectId: crypto.randomUUID(), fit: true, currentPage: 0,
@@ -22,6 +23,22 @@ test("script JSON and quoted CSV survive Unicode, multiline and formula prefixes
   }
   assert.throws(() => parseScript(csv.slice(0, -12), true))
   assert.throws(() => parseScript("a".repeat(4194305)))
+})
+
+test("queue placement preserves spatial matches, script identity and unresolved OCR", async () => {
+  const state = project()
+  const [page] = state.pages
+  const areas = [{ box: [0,0,100,100] }, { box: [500,500,700,700] }]
+  const line = { text: "雪", exchangeId: crypto.randomUUID(), script: { source: "雪", speaker: "A", notes: "keep", status: "draft" } }
+  const spatial = { text: "anchored", box: areas[0].box }
+  const leftover = { text: "other", box: [800,800,900,900] }
+  const { assigned, unplaced } = queuePlacements([line, spatial, leftover], areas)
+  assert.equal(assigned.get(areas[0]), spatial)
+  assert.deepEqual(unplaced, [leftover])
+  assignDialogue(page.boxes[0], assigned.get(areas[1]))
+  const row = scriptData(await readProject(writeProject(state))).rows[0]
+  assert.equal(row.id, line.exchangeId)
+  assert.equal(row.notes, "keep")
 })
 
 test("stable identities survive reordering, reopening and concurrent edits with one undo", async () => {

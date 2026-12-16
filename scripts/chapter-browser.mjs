@@ -138,6 +138,26 @@ try {
             await button("Accept nonconflicting edits").click()
             await modal.getByRole("button", { name: /Apply \(1\)/ }).click()
             await modal.locator("footer").filter({ hasText: "Done" }).waitFor()
+            // Turn the box into an empty placement slot and add an unanchored
+            // page line. Its exchange identity must follow it onto the page.
+            const incoming = JSON.parse(await readFile(await download("Export JSON"), "utf8"))
+            const queued = { ...incoming.rows[0], id: crypto.randomUUID(), base: "", revision: "", order: 2, notes: "letterer" }
+            incoming.rows[0].text = ""
+            incoming.rows.push(queued)
+            await upload("Import", { name: "new.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(incoming)) })
+            await button("Accept incoming").click()
+            await button("Accept incoming").click()
+            await modal.getByRole("button", { name: /Apply \(2\)/ }).click()
+            await select("flow")
+            await modal.locator("select").first().selectOption("4")
+            await modal.getByLabel("Detect bubbles").uncheck()
+            await button("Start").click()
+            await modal.locator("footer").filter({ hasText: "Done" }).waitFor()
+            await select("sync")
+            const placed = JSON.parse(await readFile(await download("Export JSON"), "utf8"))
+            assert.equal(placed.rows.length, 1)
+            assert.equal(placed.rows[0].id, queued.id)
+            assert.equal(placed.rows[0].notes, queued.notes)
           }
           if (key === "proof") {
             await modal.getByLabel("Safe margins").check()
