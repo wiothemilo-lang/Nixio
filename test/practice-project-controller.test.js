@@ -55,7 +55,10 @@ test("practice does not replace a real session containing pages, a script, setti
   const rejectEntry = async () => {
     assert.equal(await projects.practice.start(createPages), false)
     assert.equal(harness.state.projectId, id)
-    assert.deepEqual(harness.lastStatus(), { text: "learn.practiceBlocked", isError: true })
+    assert.deepEqual(harness.lastStatus(), {
+      text: "Chế độ thực hành cần một phiên trống. Hãy lưu và đóng dự án trước, hoặc thoát thực hành để mở dự án khác.",
+      isError: true,
+    })
   }
   const script = projects.projectSettings.find(({ id }) => id === "script-text")
   script.value = "Unsaved script"
@@ -163,10 +166,13 @@ test("cancelled or failed practice reset preserves edits; reset and exit discard
   harness.confirm.value = false
   assert.equal(await projects.practice.reset(async () => assert.fail("reset was cancelled")), false)
   assert.equal(await projects.practice.exit(), false)
-  assert.deepEqual(harness.confirm.calls, [["learn.practiceConfirm"], ["learn.practiceConfirm"]])
+  assert.deepEqual(harness.confirm.calls, [
+    ["Bỏ các thay đổi chưa lưu trong bài thực hành?"],
+    ["Bỏ các thay đổi chưa lưu trong bài thực hành?"],
+  ])
   harness.confirm.value = true
   assert.equal(await projects.practice.reset(async () => { throw new Error("image decode failed") }), false)
-  assert.deepEqual(harness.lastStatus(), { text: "learn.practiceFailed", isError: true })
+  assert.deepEqual(harness.lastStatus(), { text: "Không thể tải trang thực hành. Hãy thử lại.", isError: true })
   assert.equal(harness.state.projectId, id)
   assert.equal(harness.state.pages, original)
   assert.equal(glossary.value, "my new glossary")

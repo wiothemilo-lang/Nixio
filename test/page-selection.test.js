@@ -180,7 +180,7 @@ test("keyboard support: Space toggles the focused page, Escape clears, Ctrl+A se
 })
 
 test("bulk translate and export reuse the existing page-array paths (#74)", () => {
-  assert.match(translation, /function translatePages\(pages\) \{\s*return processPages\(pages \?\? \[\], imageTranslator, "dịch"\)/)
+  assert.match(translation, /function translatePages\(pages\) \{\s*return processPages\(pages \?\? \[\], imageTranslator, t\("translation\.action\.translate"\)\)/)
   assert.match(translation, /translatePages \}/)
   assert.match(exports, /function openZipExport\(pages = null\)/)
   assert.match(exports, /zipPages = pages \? \[\.\.\.pages\] : null/)

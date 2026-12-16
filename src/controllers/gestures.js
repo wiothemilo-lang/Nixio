@@ -1,4 +1,5 @@
 import { clamp } from "../canvas.js"
+import { defaultTranslate } from "../i18n.js"
 import { cleanupRectangle } from "../cleanup.js"
 import { detectImageBubbles } from "../bubble-processing.js"
 import { addStroke, canPaint, paintTarget } from "../layers.js"
@@ -20,7 +21,7 @@ export function setupGestures({
   pageCanvas,
   viewport,
   status,
-  t = (key) => key,
+  t = defaultTranslate,
   checkpoint,
   editorSnapshot,
   commitLiveForm,
@@ -224,9 +225,9 @@ export function setupGestures({
         selectedBox().color = color
         byId("box-color").value = color
         renderCanvas()
-        status(`Đã hút màu ${color.toUpperCase()} cho màu chữ.`)
+        status(t("status.eyedropper.text", { color: color.toUpperCase() }))
       } else {
-        status(`Đã hút màu ${color.toUpperCase()} cho cọ vẽ (giữ Shift+bấm để đổi màu chữ).`)
+        status(t("status.eyedropper.paint", { color: color.toUpperCase() }))
       }
       return
     }
@@ -293,11 +294,11 @@ export function setupGestures({
       if (tool === "clone" && event.altKey) {
         state.cloneSource = origin
         renderCloneMarker()
-        status("Đã đặt điểm nguồn sao chép nền. Giờ kéo cọ để che chữ.")
+        status(t("status.clone.sourceSet"))
         return
       }
       if (tool === "clone" && !state.cloneSource) {
-        status("Giữ Alt + bấm vào vùng nền mẫu trước khi dùng cọ sao chép.", true)
+        status(t("status.clone.needSource"), true)
         return
       }
       const painting = paintTarget(page, state.layerId)
@@ -609,12 +610,12 @@ export function setupGestures({
         prepareNativeInpaint(page, completed.stroke).then((usedNative) => {
           if (usedNative && selectedPage() === page) {
             paintPreview(page)
-            status("Đã tái tạo nền sắc nét bằng C# PatchMatch Inpaint.")
+            status(t("status.inpaint.sharpDone"))
           }
         })
       }
       render()
-      status("Đã tẩy chữ và tái tạo nền bằng Inpaint.")
+      status(t("status.inpaint.done"))
       return
     }
     if (completed.kind === "retouch") {
@@ -624,7 +625,7 @@ export function setupGestures({
         prepareNativeClone(page, completed.stroke).then((usedNative) => {
           if (usedNative && selectedPage() === page) {
             paintPreview(page)
-            status("Đã hòa biên sao chép nền bằng C# Poisson Seamless Clone.")
+            status(t("status.clone.seamlessDone"))
           }
         })
       }

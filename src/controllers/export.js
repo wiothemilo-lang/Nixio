@@ -8,7 +8,7 @@ import {
   fontsStartupPending,
   waitForStartupFonts,
 } from "../fonts.js"
-import { createTranslator, DEFAULT_LOCALE } from "../i18n.js"
+import { defaultTranslate } from "../i18n.js"
 import { filenameStem, saveFile } from "../io.js"
 import { translationSignature } from "../translation.js"
 import { exportDialogueScript } from "../tools.js"
@@ -39,8 +39,6 @@ import {
 } from "../export-presets.js"
 import { renderExportSlices } from "../webtoon.js"
 import { desktop, nativeCapabilities, saveDesktopProfileZip } from "../native.js"
-
-const defaultTranslate = createTranslator(DEFAULT_LOCALE).t
 
 export function setupExports({
   state,
@@ -94,7 +92,7 @@ export function setupExports({
   // message names the reason instead of failing on an undefined global.
   async function decodePageImage(blob) {
     if (typeof createImageBitmap !== "function") {
-      throw new Error("Trình duyệt này không giải mã được ảnh để chia mảnh theo hồ sơ.")
+      throw new Error(t("export.decodeUnsupported"))
     }
     return createImageBitmap(blob)
   }
@@ -103,7 +101,7 @@ export function setupExports({
     const plans = []
     let order = 1
     for (const [index, page] of pages.entries()) {
-      status(`Đang xuất trang ${index + 1}/${pages.length} theo hồ sơ ${profile.name}…`)
+      status(t("status.export.pageProfile", { index: index + 1, pages: pages.length, profile: profile.name }))
       const bitmap = await decodePageImage(await exportPage(page, "png"))
       try {
         const plan = planExportSlices(profile, {
@@ -115,7 +113,7 @@ export function setupExports({
         await renderExportSlices(bitmap, plan, {
           writeSlice: file => writeEntry(file.name, file),
           onSlice: ({ index: sliceIndex, total, fileName, width, height }) => {
-            status(`Trang ${index + 1}/${pages.length} · mảnh ${sliceIndex}/${total}: ${fileName} (${width}×${height} px).`)
+            status(t("status.export.sliceProgress", { index: index + 1, pages: pages.length, slice: sliceIndex, slices: total, file: fileName, width, height }))
           },
         })
         plans.push({ pageName: page.name, plan })
@@ -148,21 +146,21 @@ export function setupExports({
       const outcome = await action()
       if (outcome === false) return
       const label = typeof summaryLabel === "function" ? summaryLabel() : summaryLabel
-      status("Đã tạo tệp xuất.")
+      status(t("status.export.done"))
       if (label) {
         notify?.({
           kind: "success",
-          title: "Xuất tệp hoàn tất",
+          title: t("export.doneTitle"),
           message: label,
           key: "export-done",
         })
       }
     } catch (error) {
       const detail = error.message === "PROFILE_ZIP_FAILED" ? t("export.profileWriteFailed") : error.message
-      status("Xuất thất bại. " + detail, true)
+      status(t("status.export.failed", { error: detail }), true)
       notify?.({
         kind: "error",
-        title: "Xuất tệp thất bại",
+        title: t("export.failedTitle"),
         message: detail,
         key: "export-done",
       })
@@ -249,17 +247,17 @@ export function setupExports({
       if (page.translationJob?.state === "error")
         issues.push({
           page,
-          text: prefix + "Lỗi dịch. " + page.translationJob.error,
+          text: prefix + t("export.issue.translationError", { error: page.translationJob.error }),
         })
       if (page.translationJob?.state === "pending")
-        issues.push({ page, text: prefix + "Chưa xử lý xong lượt dịch." })
+        issues.push({ page, text: prefix + t("export.issue.translationPending") })
       if (
         page.translationJob?.state === "done" &&
         page.translationJob.signature !== signature
       ) {
         issues.push({
           page,
-          text: prefix + "Thiết lập dịch đã đổi sau lần xử lý gần nhất.",
+          text: prefix + t("export.issue.translationOutdated"),
         })
       }
       for (const box of page.boxes) {
@@ -267,7 +265,7 @@ export function setupExports({
           issues.push({
             page,
             box,
-            text: prefix + "Chữ tràn khung · " + box.text.slice(0, 70),
+            text: prefix + t("export.issue.textOverflow", { text: box.text.slice(0, 70) }),
           })
       }
     }
@@ -375,9 +373,9 @@ export function setupExports({
         ? t("preflight.fontWarningAndIssues", { fonts: fontCount, others: otherCount })
         : t("preflight.fontWarningSummary", { count: fontCount })
     }
-    if (pageIssues.length) return `Có ${pageIssues.length} mục cần kiểm tra ngoài QA.`
-    if (board.counts.total) return "Không có lỗi trang, câu chưa đặt hay chữ tràn khung."
-    return "Các trang đã sẵn sàng để xuất."
+    if (pageIssues.length) return t("preflight.otherIssues", { count: pageIssues.length })
+    if (board.counts.total) return t("preflight.noIssues")
+    return t("preflight.ready")
   }
 
   function paintBoard() {
@@ -398,7 +396,7 @@ export function setupExports({
     const continueButton = byId("continue-export")
     continueButton.hidden = !pendingExport
     continueButton.textContent = board.counts.blocking
-      ? "Duyệt cảnh báo & xuất"
+      ? t("preflight.acceptWarnings")
       : boardHasFontAlert
         ? t("preflight.continueExport")
         : t("preflight.continue")
@@ -406,10 +404,10 @@ export function setupExports({
 
   function renderFilters() {
     const selects = [
-      ["qa-filter-state", "state", "Mọi trạng thái", board.options.states],
-      ["qa-filter-severity", "severity", "Mọi mức độ", board.options.severities],
-      ["qa-filter-page", "page", "Mọi trang", board.options.pages],
-      ["qa-filter-type", "type", "Mọi loại", board.options.types],
+      ["qa-filter-state", "state", t("qa.filter.state"), board.options.states],
+      ["qa-filter-severity", "severity", t("qa.filter.severity"), board.options.severities],
+      ["qa-filter-page", "page", t("qa.filter.page"), board.options.pages],
+      ["qa-filter-type", "type", t("qa.filter.type"), board.options.types],
     ]
     for (const [id, key, allLabel, options] of selects) {
       const choices = [{ value: "all", label: allLabel }, ...options]
@@ -492,13 +490,17 @@ export function setupExports({
     const severity = qaReviewSeverityLabels[finding.severity] ?? finding.severity
     row.append(
       listButton(
-        `${finding.pageName ?? `Trang ${finding.pageIndex}`} · ${severity} — ${finding.message}`,
+        t("qa.rowLabel", {
+          page: finding.pageName ?? t("qa.pageName", { index: finding.pageIndex }),
+          severity,
+          message: finding.message,
+        }),
         () => revealFinding(finding),
       ),
     )
     const stateSelect = document.createElement("select")
     stateSelect.dataset.qaFinding = finding.id
-    stateSelect.setAttribute("aria-label", `Trạng thái rà soát: ${finding.message}`)
+    stateSelect.setAttribute("aria-label", t("qa.stateAria", { message: finding.message }))
     for (const state of qaReviewStates) {
       const option = document.createElement("option")
       option.value = state
@@ -509,9 +511,9 @@ export function setupExports({
     const noteInput = document.createElement("input")
     noteInput.type = "text"
     noteInput.value = finding.note
-    noteInput.placeholder = "Lý do hoặc ghi chú…"
+    noteInput.placeholder = t("qa.notePlaceholder")
     noteInput.dataset.qaFinding = finding.id
-    noteInput.setAttribute("aria-label", `Ghi chú rà soát: ${finding.message}`)
+    noteInput.setAttribute("aria-label", t("qa.noteAria", { message: finding.message }))
     const error = document.createElement("p")
     error.className = "qa-error"
     error.setAttribute("role", "alert")
@@ -546,7 +548,11 @@ export function setupExports({
     controls.append(stateSelect, noteInput)
     if (finding.suggestion) {
       controls.append(
-        listButton("Áp dụng & tiếp", () => applySuggestion(finding), `Áp dụng gợi ý: ${finding.message}`),
+        listButton(
+          t("qa.applyNext"),
+          () => applySuggestion(finding),
+          t("qa.applyHint", { message: finding.message }),
+        ),
       )
     }
     row.append(controls, error)
@@ -554,13 +560,13 @@ export function setupExports({
   }
 
   function applySuggestion(finding) {
-    if (projectBusy()) return status("Hãy chờ tác vụ hiện tại hoàn tất.", true)
+    if (projectBusy()) return status(t("status.busy"), true)
     if (!isSessionValid(boardSession)) return
     const page = findingPage(finding)
     const box = page ? qaFindingBox(state.pages, finding) : null
     if (!box || typeof finding.suggestion !== "string" || finding.suggestion === box.text) return
     commitLiveForm?.()
-    checkpoint(undefined, { label: "Áp gợi ý QA", kind: "qa" })
+    checkpoint(undefined, { label: t("qa.applyCheckpoint"), kind: "qa" })
     box.text = finding.suggestion
     qaReview?.set?.(finding.id, { state: "fixed", note: finding.note, boxStamp: finding.boxStamp })
     render()
@@ -570,7 +576,7 @@ export function setupExports({
     boardLint = lintPages(boardPages)
     qaReview?.reconcile?.(boardLint)
     paintBoard()
-    status("Đã sửa khung và đánh dấu mục QA là đã xử lý.")
+    status(t("status.qa.applied"))
   }
 
   function showBoard(session, prepared, action) {
@@ -684,7 +690,7 @@ export function setupExports({
         () =>
           performExport(
             async () => {
-              status("Đang xuất trang…")
+              status(t("status.export.page"))
               const snapshot = copyEditor({ pages: [page] }).pages[0]
               saveFile(
                 await exportPage(snapshot, format),
@@ -720,8 +726,8 @@ export function setupExports({
     zipProjectId = state.projectId
     byId("zip-name").value = ""
     byId("zip-dialog-title").textContent = pages?.length
-      ? `Xuất ${pages.length} trang đã chọn`
-      : "Xuất toàn bộ trang"
+      ? t("export.zipTitleSelected", { count: pages.length })
+      : t("export.zipTitleAll")
     zipDialog.returnValue = ""
     syncProfileSummary()
     syncZipPsdHint()
@@ -770,7 +776,7 @@ export function setupExports({
             if (!transfer) return false
             try {
               for (const [index, page] of snapshot.entries()) {
-                status(`Đang xuất PNG bằng C# ${index + 1}/${snapshot.length}…`)
+                status(t("status.export.pngProgress", { index: index + 1, total: snapshot.length }))
                 const { options, data } = await nativePageLayers(page)
                 const name =
                   String(index + 1).padStart(2, "0") +
@@ -796,7 +802,7 @@ export function setupExports({
           const { default: JSZip } = await import("jszip")
           const zip = new JSZip()
           for (const [index, page] of snapshot.entries()) {
-            status(`Đang xuất trang ${index + 1} / ${snapshot.length}…`)
+            status(t("status.export.pageProgress", { index: index + 1, total: snapshot.length }))
             const name =
               String(index + 1).padStart(2, "0") + "-" + filenameStem(page.name)
             writeArchiveEntry(zip, name + "." + extensionFor(format), await exportPage(page, format))
@@ -808,8 +814,8 @@ export function setupExports({
         },
         () => {
           const base = format === "profile"
-            ? `Đã xuất ${sliceCount} mảnh theo hồ sơ ${profile.name}.`
-            : `Đã xuất gói ZIP ${format.toUpperCase()} gồm ${pages.length} trang.`
+            ? t("export.summaryProfile", { slices: sliceCount, profile: profile.name })
+            : t("export.summaryZip", { format: format.toUpperCase(), count: pages.length })
           if (format !== "psd") return base
           const note = formatPsdFontNote(auditPagesFonts(pages, { onlyVisibleText: true }))
           return note ? `${base} ${note}` : base
@@ -827,7 +833,7 @@ export function setupExports({
       commitLiveForm?.()
       const format = byId("export-script-format").value
       const content = exportDialogueScript(state.pages, format)
-      if (!content) return status("Chưa có lời thoại nào để xuất.", true)
+      if (!content) return status(t("status.export.noDialogue"), true)
       const mime =
         format === "json"
           ? "application/json;charset=utf-8"
@@ -836,7 +842,7 @@ export function setupExports({
             : "text/plain;charset=utf-8"
       const stem = filenameStem(state.pages[0]?.name ?? "kich-ban")
       saveFile(new Blob([content], { type: mime }), `${stem}-kich-ban.${format}`)
-      status(`Đã xuất kịch bản (${format.toUpperCase()}).`)
+      status(t("status.export.scriptDone", { format: format.toUpperCase() }))
     }
   }
 

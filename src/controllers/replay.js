@@ -16,29 +16,12 @@ import { saveFile } from "../io.js"
 import { translate } from "../i18n.js"
 import { formatTokens, formatUsd } from "../token-accounting.js"
 
-export const REPLAY_STATUS_COPY = Object.freeze({
-  running: "Đang chạy",
-  completed: "Hoàn tất",
-  stopped: "Đã dừng",
-  failed: "Thất bại",
-  budget: "Dừng vì hạn mức",
-  capped: "Chạm giới hạn bước",
-})
-
-export const REPLAY_APPROVAL_COPY = Object.freeze({
-  "not-required": "không cần duyệt",
-  approved: "đã duyệt",
-  rejected: "bị từ chối",
-  unavailable: "thiếu hộp duyệt",
-  blocked: "bị chặn",
-})
-
-const DIFFERENCE_COPY = {
-  chain: "chuỗi công cụ",
-  args: "tham số",
-  outcome: "kết quả",
-  decision: "quyết định duyệt",
-  count: "số lần gọi",
+// A missing catalogue key renders as the key itself, so an unknown status or approval state shows
+// its raw value instead of a broken label.
+function labelFor(t, prefix, value) {
+  const key = `${prefix}.${value}`
+  const label = t(key)
+  return label === key ? value : label
 }
 
 function clip(text, limit) {
@@ -78,26 +61,37 @@ export function setupReplay({
 
   let selectedRecord = null
 
+  const statusLabel = (status) => labelFor(t, "replay.status", status)
+  const approvalLabel = (approval) => labelFor(t, "replay.approval", approval)
+  const differenceLabel = (kind) => labelFor(t, "replay.difference", kind)
+
   function renderItem(record) {
     const item = document.createElement("li")
     item.className = "chat-replay-item"
     item.dataset.state = record.status
     const label = document.createElement("span")
     label.className = "chat-replay-label"
-    const model = record.model.name || record.model.provider || "không rõ model"
-    label.textContent = `${record.id} · ${model} · ${record.steps.length} bước · ${record.tools.length} công cụ · ${formatElapsed(record.timing.elapsedMs)} · ${REPLAY_STATUS_COPY[record.status] ?? record.status}`
+    const model = record.model.name || record.model.provider || t("replay.model.unknown")
+    label.textContent = t("replay.item.label", {
+      id: record.id,
+      model,
+      steps: record.steps.length,
+      tools: record.tools.length,
+      elapsed: formatElapsed(record.timing.elapsedMs),
+      status: statusLabel(record.status),
+    })
     const play = document.createElement("button")
     play.type = "button"
     play.className = "button"
-    play.textContent = "Phát lại"
+    play.textContent = t("replay.action.play")
     // A click that cannot replay anything has to say why, or the button looks broken.
     play.onclick = async () => {
       const result = await open(record.id)
       if (!result?.ok) {
         notify?.({
           kind: "error",
-          title: "Không phát lại được lượt này",
-          message: result?.message || "Bản ghi lượt không đọc được.",
+          title: t("replay.notify.failedTitle"),
+          message: result?.message || t("replay.notify.unreadable"),
         })
       }
     }
@@ -127,10 +121,13 @@ export function setupReplay({
     args.textContent = clip(JSON.stringify(entry.args ?? {}), 200)
     const badge = document.createElement("span")
     badge.className = "chat-replay-badge"
-    badge.textContent = REPLAY_APPROVAL_COPY[entry.approval] ?? entry.approval
+    badge.textContent = approvalLabel(entry.approval)
     const outcome = document.createElement("p")
     outcome.className = "chat-replay-outcome"
-    outcome.textContent = `${entry.ok ? "OK" : "Lỗi"} · ${clip(entry.outcome || "không có kết quả", 300)}`
+    outcome.textContent = t("replay.tool.outcome", {
+      state: entry.ok ? t("replay.tool.ok") : t("replay.tool.error"),
+      outcome: clip(entry.outcome || t("replay.tool.noOutcome"), 300),
+    })
     row.append(title, args, badge, outcome)
     return row
   }
@@ -156,9 +153,9 @@ export function setupReplay({
     row.className = "chat-replay-step"
     row.dataset.kind = "step"
     const title = document.createElement("strong")
-    title.textContent = `Bước ${entry.step} · ${entry.toolCallCount} công cụ`
+    title.textContent = t("replay.step.title", { step: entry.step, tools: entry.toolCallCount })
     const body = document.createElement("p")
-    body.textContent = clip(entry.text, 400) || "(model không trả lời bằng văn bản)"
+    body.textContent = clip(entry.text, 400) || t("replay.step.noText")
     row.append(title, body)
     // Providers report per-step counts, but the turn total alone cannot say which step spent them.
     const usage = entry.usage ? renderUsage(entry.usage) : null
@@ -167,7 +164,7 @@ export function setupReplay({
       const details = document.createElement("details")
       details.className = "chat-thought"
       const summary = document.createElement("summary")
-      summary.textContent = "Suy luận đã ghi"
+      summary.textContent = t("replay.step.thought")
       const pre = document.createElement("pre")
       pre.textContent = clip(entry.thought, 1200)
       details.append(summary, pre)
@@ -185,8 +182,8 @@ export function setupReplay({
       row.dataset.kind = "end"
       row.dataset.state = entry.status
       const parts = [
-        `Kết thúc: ${REPLAY_STATUS_COPY[entry.status] ?? entry.status}`,
-        `${entry.mutationsPrevented} lệnh ghi và ${entry.networkPrevented} lệnh mạng đã đọc từ bản ghi thay vì chạy lại`,
+        t("replay.end.status", { status: statusLabel(entry.status) }),
+        t("replay.end.prevented", { mutations: entry.mutationsPrevented, network: entry.networkPrevented }),
       ]
       if (entry.reason) parts.push(clip(entry.reason, 240))
       row.textContent = parts.join(" · ")
@@ -195,7 +192,11 @@ export function setupReplay({
     const head = document.createElement("div")
     head.className = "chat-replay-turn"
     head.dataset.kind = "turn"
-    head.textContent = `${entry.provider || "?"} · ${entry.model || "?"} · mã lời nhắc ${entry.promptHash || "—"}`
+    head.textContent = t("replay.turn.label", {
+      provider: entry.provider || "?",
+      model: entry.model || "?",
+      hash: entry.promptHash || "—",
+    })
     return head
   }
 
@@ -204,11 +205,16 @@ export function setupReplay({
     const nodes = []
     const head = document.createElement("p")
     head.className = "chat-replay-head"
-    head.textContent = `${record.id} · ${REPLAY_STATUS_COPY[replay.status] ?? replay.status} · ${record.tools.length} công cụ · mã quyết định ${replay.digest}`
+    head.textContent = t("replay.trace.head", {
+      id: record.id,
+      status: statusLabel(replay.status),
+      tools: record.tools.length,
+      digest: replay.digest,
+    })
     nodes.push(head)
     const note = document.createElement("p")
     note.className = "muted"
-    note.textContent = "Phát lại chỉ đọc bản ghi: không gọi nhà cung cấp và không chạy lại công cụ nào."
+    note.textContent = t("replay.trace.note")
     nodes.push(note)
     for (const entry of replay.entries) nodes.push(renderEntry(entry))
     if (replay.differences.length) {
@@ -218,7 +224,12 @@ export function setupReplay({
       for (const difference of replay.differences) {
         const item = document.createElement("li")
         item.dataset.state = "diff"
-        item.textContent = `${DIFFERENCE_COPY[difference.kind] ?? difference.kind} · ${difference.path}: ${describeValue(difference.expected)} → ${describeValue(difference.actual)}`
+        item.textContent = t("replay.difference.item", {
+          kind: differenceLabel(difference.kind),
+          path: difference.path,
+          expected: describeValue(difference.expected),
+          actual: describeValue(difference.actual),
+        })
         differences.append(item)
       }
       nodes.push(differences)
@@ -234,23 +245,27 @@ export function setupReplay({
   }
 
   function summaryOf(record, replay) {
-    if (!replay.ok) return `Không phát lại được bản ghi ${record.id}: ${replay.error}`
+    if (!replay.ok) return t("replay.summary.failed", { id: record.id, error: replay.error })
     if (replay.identical) {
-      return `Đã phát lại ${record.id}: chuỗi ${replay.toolChain.length} công cụ khớp bản ghi (mã ${replay.digest}).`
+      return t("replay.summary.identical", {
+        id: record.id,
+        tools: replay.toolChain.length,
+        digest: replay.digest,
+      })
     }
-    return `Đã phát lại ${record.id}: ${replay.differences.length} khác biệt so với bản ghi — xem mục được đánh dấu trong bảng “Ghi & phát lại”.`
+    return t("replay.summary.differences", { id: record.id, count: replay.differences.length })
   }
 
   async function open(id = "latest") {
     const projectKey = projectId()
-    if (!projectKey) return { ok: false, message: "Hãy mở hoặc lưu một dự án trước khi phát lại lượt đã ghi." }
+    if (!projectKey) return { ok: false, message: t("replay.error.noProject") }
     const record = findProjectTurnRecord(projectKey, id)
     if (!record) {
       return {
         ok: false,
         message: id === "latest"
-          ? "Chưa có bản ghi lượt nào để phát lại."
-          : `Không tìm thấy bản ghi “${id}” trong dự án này.`,
+          ? t("replay.error.noRecords")
+          : t("replay.error.notFound", { id }),
       }
     }
     const replay = await replayTurnRecord(record)
@@ -274,10 +289,10 @@ export function setupReplay({
     try {
       const { filename, json } = exportTurnRecord(selectedRecord)
       writeFile(new Blob([json], { type: "application/json;charset=utf-8" }), filename)
-      notify?.({ kind: "success", title: "Đã xuất bản ghi lượt", message: filename })
+      notify?.({ kind: "success", title: t("replay.notify.exported"), message: filename })
       return true
     } catch (error) {
-      notify?.({ kind: "error", title: "Không xuất được bản ghi", message: error?.message || String(error) })
+      notify?.({ kind: "error", title: t("replay.notify.exportFailed"), message: error?.message || String(error) })
       return false
     }
   }

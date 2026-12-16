@@ -1874,6 +1874,40 @@ test("export lifecycle drops stale requests when project switches, closes, or is
   }
 })
 
+test("whole-page translation localizes its checkpoint and discards replies after edits", async (context) => {
+  const { setupTranslation } = await controllers("translation")
+  const { translationAdapter } = await import("../src/translation.js")
+  const { translate } = await import("../src/i18n.js")
+  const { byId } = createById()
+  const pages = ["a", "b"].map(id => ({ id, name: id, boxes: [], unplaced: [] }))
+  const state = { pages, projectId: crypto.randomUUID(), translating: false }
+  const checkpoints = []
+  let revision = 1
+  const request = context.mock.method(translationAdapter("gemini"), "image", async () => {
+    revision++
+    return [{ source: "original", text: "late" }]
+  })
+  const applyTranslation = context.mock.fn()
+  byId("translation-provider").value = "gemini"
+  const api = setupTranslation({
+    ...baseArguments(byId, state),
+    t: (key, params) => translate("en", key, params),
+    checkpoint: (_, entry) => checkpoints.push(entry),
+    projectVersion: () => ({ generation: 1, revision }),
+    selectedPage: () => pages[0],
+    renderInspector() {},
+    renderCanvas() {},
+    applyTranslation,
+  })
+  byId("gemini-key").value = "test"
+  assert.equal(await api.translatePages(pages), false)
+  assert.deepEqual(checkpoints, [{ label: "Translate 2 pages", kind: "translate" }])
+  assert.equal(request.mock.callCount(), 1)
+  assert.equal(applyTranslation.mock.callCount(), 0)
+  assert.equal(pages[1].translationJob.state, "pending")
+  assert.equal(state.translating, false)
+})
+
 test("late box replies respect project generation, page edits and changed provider settings", async () => {
   const { setupTranslation } = await controllers("translation")
   const { translationAdapter } = await import("../src/translation.js")
