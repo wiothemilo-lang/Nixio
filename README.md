@@ -245,7 +245,7 @@ Gỡ cài đặt không tự xóa dữ liệu người dùng (bản tự lưu, k
 #### Yêu cầu
 
 - **Node.js 22.12+** và npm (CI dùng Node.js 24 LTS).
-- **.NET 10 SDK** (`net10.0`) để biên dịch lõi xử lý ảnh C# trên Desktop. Có thể bỏ qua nếu chỉ chạy bản Web; khi đó các test cần worker native có thể bị bỏ qua.
+- **.NET 10 SDK** đúng phiên bản trong [`global.json`](global.json) để biên dịch lõi xử lý ảnh C# trên Desktop. Chạy `dotnet --version` tại thư mục gốc để kiểm tra. Có thể bỏ qua nếu chỉ chạy bản Web; khi đó các test cần worker native có thể bị bỏ qua.
 - Tesseract (tùy chọn) cho OCR cục bộ.
 - Để tạo gói cài đặt: Linux cần `dpkg-deb`, `rpmbuild`, `tar`; Windows cần Inno Setup 6 (`ISCC.exe`); macOS cần `ditto`, `hdiutil`, `codesign`, `xcrun notarytool`.
 
