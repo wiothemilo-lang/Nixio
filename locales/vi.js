@@ -69,7 +69,7 @@ export const messages = {
   "prod.selected": "Nhận các dòng đã chọn",
   "prod.safe": "Nhận thay đổi không xung đột",
   "prod.rejectRest": "Bỏ các đề xuất còn lại",
-  "prod.scriptHelp": "Lưu dự án trước khi trao đổi. Chỉ sửa text, speaker, notes và status. CSV cần giữ nguyên ID, thứ tự cột và xuống dòng. Các dòng chưa đặt chỉ để đối chiếu.",
+  "prod.scriptHelp": "Lưu dự án trước khi gửi. Chỉ sửa lời, người nói, ghi chú và trạng thái. Giữ mã, thứ tự cột và xuống dòng CSV. Dòng không có mã chỉ dùng tham khảo.",
   "prod.new": "Tạo mới",
   "prod.source": "Ngôn ngữ nguồn",
   "prod.target": "Bản dịch / ngôn ngữ đích",

@@ -254,7 +254,7 @@ export function setupProjects({
             id: exchangeId ?? crypto.randomUUID(),
           }
         })
-        page.unplaced = saved.unplaced
+        page.unplaced = saved.unplaced.map(line => ({ ...line, exchangeId: line.exchangeId ?? crypto.randomUUID() }))
         page.retouchStrokes = saved.retouchStrokes ?? []
         // A project saved before layers opens as the implicit stack: one layer per effect.
         page.layers = saved.layers ?? defaultLayers()

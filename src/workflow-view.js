@@ -66,7 +66,7 @@ function actions(ui) {
         for (const line of lines) {
           const hit = page.boxes.find(b => overlapScore(toCoordinates(b), line.box) > .5)
           if (hit?.text) {
-            if (hit.text !== line.text) page.unplaced.push(line)
+            if (hit.text !== line.text) page.unplaced.push({ ...line, exchangeId: crypto.randomUUID() })
           } else {
             const box = hit || makeBox(page, toRectangle(line.box), line.text, state.defaultFont)
             Object.assign(box, { text: line.text, fill: false, ocrConfidence: line.confidence })
@@ -112,7 +112,10 @@ function actions(ui) {
       const regions = page.boxes.filter(b => !b.text).map(b => ({ box: toCoordinates(b), target: b }))
       const { placed, unplaced } = matchDialogue(page.unplaced, regions)
       if (placed.length || (regions.length && state.queue.length)) apply(() => {
-        for (const { line, region } of placed) region.target.text = line.text
+        for (const { line, region } of placed) {
+          region.target.text = line.text
+          if (line.script) region.target.script = line.script
+        }
         page.unplaced = unplaced
         for (const { target } of regions) if (!target.text && state.queue.length) target.text = state.queue.shift()
       })

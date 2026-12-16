@@ -161,7 +161,7 @@ function projectLine(line) {
         box[2] <= box[0] || box[3] <= box[1]))) {
     throw invalidProject()
   }
-  return { id, text, source, box }
+  return { id, text, source, box, ...exchangeIdentity(line.exchangeId), ...scriptFields(line.script) }
 }
 
 function projectContext(context) {
@@ -286,7 +286,7 @@ function projectData({ pages, queue, settings, currentPage, fit, presets = [], p
   const identities = new Set()
   const checked = pages.map(projectPage)
   for (const page of checked) {
-    for (const item of [page, ...page.boxes]) {
+    for (const item of [page, ...page.boxes, ...page.unplaced]) {
       if (!item.exchangeId) continue
       if (identities.has(item.exchangeId)) throw invalidProject()
       identities.add(item.exchangeId)

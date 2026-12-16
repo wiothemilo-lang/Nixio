@@ -36,6 +36,7 @@ export function scriptView(ui) {
       choose.node.onchange = () => choose.node.checked ? selected.add(change) : selected.delete(change)
       const actions = group("row")
       const resolve = value => {
+        change.decided = true
         change.resolution = value
         index = Math.min(all.length - 1, index + 1)
         draw()
@@ -46,16 +47,22 @@ export function scriptView(ui) {
       } else manual.node.disabled = true
       actions.append(button(tr("keep"), () => resolve(undefined)))
       const accept = items => {
-        for (const item of items) item.resolution = item.row.text
+        for (const item of items) {
+          item.decided = true
+          item.resolution = item.row.text
+        }
         selected.clear()
         draw()
       }
       panel.append(group("row", picker.label, el("strong", tr(kind)), el("span", row.speaker + " · " + row.status)),
         el("p", tr("original") + " · " + row.source + "\n" + row.notes),
-        group("pair", group("section", el("strong", tr("local")), current), group("section", el("strong", tr("incoming")), incoming)),
+        group("pair", group("section", el("strong", tr("local")), current,
+          el("p", [here?.speaker, here?.status, here?.notes].filter(Boolean).join(" · "))),
+          group("section", el("strong", tr("incoming")), incoming,
+            el("p", [row.speaker, row.status, row.notes].filter(Boolean).join(" · ")))),
         group("pair", img, group("section", manual.label, actions)),
         group("row", button(tr("selected"), () => accept(selected)),
-          button(tr("safe"), () => accept(all.filter(c => c.kind === "incoming"))),
+          button(tr("safe"), () => accept(all.filter(c => c.kind === "incoming" && !c.decided))),
           button(tr("apply") + " (" + all.filter(c => c.resolution !== undefined).length + ") · " + tr("rejectRest"), () => {
             requireData(valid() && !ui.projectBusy(), "stale")
             const count = mergeScript(state, all, () => ui.checkpoint(undefined, { label: tr("sync"), kind: "script" }))

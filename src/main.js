@@ -2122,7 +2122,7 @@ function renderInspector() {
       commitLiveFormCheckpoint()
       checkpoint(undefined, { label: "Đặt lời thoại từ hàng chờ", kind: "box" })
       line.remove()
-      addBox({ x: .32, y: .4, w: .36, h: .16 }, line.text, false)
+      addBox({ x: .32, y: .4, w: .36, h: .16 }, line.text, false, line)
       renderPages()
       stage.focus({ preventScroll: true })
     })
@@ -2446,12 +2446,14 @@ byId("apply-script").onclick = async () => {
   }
 }
 
-function addBox(rectangle, line, record = true) {
+function addBox(rectangle, line, record = true, queued = null) {
   const page = selectedPage()
   if (!page || projectBusy()) return
   commitLiveFormCheckpoint()
   if (record) checkpoint(undefined, { label: "Thêm khung thoại", kind: "box" })
   const box = makeBox(page, rectangle, line, state.defaultFont)
+  if (queued?.exchangeId) box.id = queued.exchangeId
+  if (queued?.script) box.script = queued.script
   page.boxes.push(box)
   state.boxId = box.id
   state.selectedBoxIds.clear()
@@ -2774,7 +2776,7 @@ function applyTranslation(page, lines, onPlaced) {
     }
     onPlaced?.(box, line)
   }
-  page.unplaced = [...kept, ...unplaced]
+  page.unplaced = [...kept, ...unplaced.map(line => ({ ...line, exchangeId: crypto.randomUUID() }))]
   return placed.length
 }
 

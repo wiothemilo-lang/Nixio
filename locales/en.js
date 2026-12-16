@@ -69,7 +69,7 @@ export const messages = {
   "prod.selected": "Accept selected",
   "prod.safe": "Accept nonconflicting edits",
   "prod.rejectRest": "Reject remaining",
-  "prod.scriptHelp": "Save the project before sharing. Edit text, speaker, notes and status only. Keep CSV IDs, column order and newlines intact. Unplaced lines are reference only.",
+  "prod.scriptHelp": "Save before sharing. Edit text, speaker, notes and status. Preserve IDs, CSV columns and line breaks. Lines without IDs are reference only.",
   "prod.new": "New",
   "prod.source": "Source language",
   "prod.target": "Translation / target",

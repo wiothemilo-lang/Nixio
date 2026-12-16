@@ -69,7 +69,7 @@ export const messages = {
   "prod.selected": "選択分を採用",
   "prod.safe": "競合なしを採用",
   "prod.rejectRest": "残りを却下",
-  "prod.scriptHelp": "共有前に保存してください。text、speaker、notes、status のみ編集し、CSV の ID、列順、改行を保持してください。未配置の行は参照専用です。",
+  "prod.scriptHelp": "共有前に保存してください。セリフ、話者、メモ、状態のみ編集し、ID、CSV 列順と改行を維持します。ID のない行は参照用です。",
   "prod.new": "新規",
   "prod.source": "原文言語",
   "prod.target": "訳文・翻訳先",

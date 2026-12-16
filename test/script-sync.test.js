@@ -61,3 +61,36 @@ test("missing, ambiguous and locked lines never overwrite local dialogue", () =>
   assert.equal(classify("a","b","b"),"identical")
   assert.equal(classify("a","b","a"),"local")
 })
+
+test("reject broken quoting, oversized cell lists, duplicate identities and conflicting notes", async () => {
+  const state = project()
+  const data = scriptData(state)
+  const csv = scriptCsv(data)
+  assert.throws(() => parseScript(csv.slice(0, -1), true))
+  assert.throws(() => parseScript(csv + ",", true))
+  assert.throws(() => parseScript(csv + "\n" + ",".repeat(50000), true))
+  data.rows[0].text = "revised"
+  state.pages[0].boxes[0].script = { speaker: "", status: "draft", notes: "edited locally", source: "=1+1" }
+  assert.equal(compareScript(state, data)[0].kind, "concurrent")
+  state.pages[0].unplaced.push({ id: "Q", exchangeId: data.rows[0].id, text: "x", box: null })
+  assert.throws(() => writeProject(state))
+})
+
+test("queued dialogue with exchange identity preserves notes and remains addressable after reopening", async () => {
+  const state = project()
+  const data = scriptData(state)
+  const row = { ...data.rows[0], id: crypto.randomUUID(), text: "雪", base: "", revision: "", notes: "snow", order: 2 }
+  data.rows.push(row)
+  const added = compareScript(state, data).at(-1)
+  assert.equal(added.kind, "added")
+  mergeScript(state, [{ ...added, resolution: row.text }], () => {})
+  const opened = await readProject(writeProject(state))
+  const next = scriptData(opened)
+  const queued = next.rows.find(r => r.id === row.id)
+  assert.equal(queued.notes, "snow")
+  queued.text = "Tuyết"
+  const changed = compareScript(opened, next).find(r => r.row.id === row.id)
+  assert.equal(changed.kind, "incoming")
+  mergeScript(opened, [{ ...changed, resolution: queued.text }], () => {})
+  assert.equal(opened.pages[0].unplaced[0].text, "Tuyết")
+})
