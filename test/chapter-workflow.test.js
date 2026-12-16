@@ -18,6 +18,30 @@ test("validate built-ins, dependencies, unknown commands, resource caps and nati
   recipe({ ...config, steps: ["validate", "ocr"] }, true)
 })
 
+test("recipes cannot include credential-shaped text or private paths in their names", () => {
+  for (const name of ["api_key=example", "C:\\Users\\private", "Authorization: Bearer demo"]) {
+    assert.throws(() => recipe({ ...config, name }), /private/)
+  }
+})
+
+test("cancelling while a reservation is being persisted prevents paid dispatch", async () => {
+  const data = record()
+  data.config = { ...config, steps: ["validate", "review", "translate"] }
+  let sends = 0
+  const engine = workflow({ record: data, update() {}, current: () => true,
+    save() { if (data.used.calls) engine.cancel() },
+    async execute(job, record, reserve) {
+      if (job.stage !== "translate") return
+      await reserve()
+      sends++
+    } })
+  await engine.run()
+  assert.equal(sends, 0)
+  assert.equal(data.used.calls, 0)
+  assert.equal(engine.info().state, "cancelled")
+  assert.equal(data.cursor, 2)
+})
+
 test("pause only after commit, reject overlapping runs and recover at the next page operation", async () => {
   let release
   const data = record()

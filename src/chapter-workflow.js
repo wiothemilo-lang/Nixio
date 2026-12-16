@@ -1,4 +1,4 @@
-import { fields, requireData, string, uuid } from "./production-data.js"
+import { fields, inspectPrivate, requireData, string, uuid } from "./production-data.js"
 
 export const stages = ["validate", "raw", "bubbles", "ocr", "review", "memory", "translate", "terms",
   "redraw", "place", "fit", "layout", "qa", "preflight", "export"]
@@ -16,6 +16,7 @@ export const defaults = { pages: 1, images: 1, retries: 2, memoryMB: 384, calls:
 export function recipe(data, nativeOcr = false) {
   fields(data, ["version", "name", "steps", "limits"])
   requireData(data.version === 1 && string(data.name, 60).trim() && Array.isArray(data.steps))
+  inspectPrivate(data.name)
   const list = data.steps
   requireData(list.length <= stages.length && list[0] === "validate" && list.length > 1)
   for (const [i, key] of list.entries()) {
@@ -110,6 +111,10 @@ export function workflow({ record, execute, save, update, usage = () => ({}), cu
             used.calls++
             await save(record)
             requireData(await current(record), "stale")
+            if (request) {
+              used.calls--
+              throw Error("declined")
+            }
           }
           record.pending = true
           await save(record)
