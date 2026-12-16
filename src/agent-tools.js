@@ -1,3 +1,4 @@
+import { seriesContext } from "./series.js"
 import { canvasAndLayoutTools } from "./agent-canvas-tools.js"
 import { specializedMangaTools } from "./agent-manga-tools.js"
 import { detectImageBubbles } from "./bubble-processing.js"
@@ -345,11 +346,19 @@ export function createAgentTools({
       isConcurrencySafe: true,
       timeoutMs: 8000,
       description: "Xem tổng quan dự án hiện tại: số trang, tên các trang, trang đang mở, ngôn ngữ dịch, ghi chú và bảng thuật ngữ.",
-      parameters: { type: "object", properties: {} },
-      async run() {
+      parameters: { type: "object", properties: {}, additionalProperties: false },
+      async run(args, { signal } = {}) {
+        signal?.throwIfAborted()
+        if (Object.keys(args).length) return { ok: false, code: "BAD_ARGS", error: "get_project_state takes no parameters" }
         const settings = readTranslationSettings?.() ?? {}
         const currentIdx = selectedIndex()
         const data = {
+          production: {
+            seriesReference: seriesContext(state.projectId, selectedPage?.(), settings),
+            reviewedFindings: qaReview?.size || 0,
+            activeTranslation: Boolean(state.translating),
+            exporting: Boolean(state.exporting),
+          },
           pageCount: state.pages.length,
           currentPageIndex: currentIdx >= 0 ? currentIdx + 1 : null,
           currentPageName: currentIdx >= 0 ? state.pages[currentIdx].name : null,

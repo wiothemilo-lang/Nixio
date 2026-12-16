@@ -218,7 +218,7 @@ function validateObject(schema, input, prefix = "") {
   }
   for (const [field, value] of Object.entries(input)) {
     const path = prefix ? `${prefix}.${field}` : field
-    const rule = properties[field]
+    const rule = Object.hasOwn(properties, field) ? properties[field] : undefined
     if (!rule) {
       if (schema?.additionalProperties === false) {
         return { ok: false, field: path, message: `Unknown argument "${path}".` }

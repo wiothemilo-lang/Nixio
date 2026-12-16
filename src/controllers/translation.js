@@ -785,5 +785,5 @@ export function setupTranslation({
   refreshGlossaryStatus()
   syncMemory()
 
-  return { settings: readTranslationSettings, refreshGlossaryStatus, syncMemory, translatePages, translateChangedBoxes }
+  return { settings: readTranslationSettings, refreshGlossaryStatus, syncMemory, translateChangedBoxes, translatePages }
 }
