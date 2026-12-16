@@ -1,3 +1,4 @@
+import { readProject } from "../src/project.js"
 import { chromium } from "playwright"
 import { preview } from "vite"
 import { readFile, mkdir } from "node:fs/promises"
@@ -86,6 +87,16 @@ try {
             assert.ok(await modal.locator("select").first().isDisabled())
             await page.keyboard.press("Escape")
             await modal.waitFor({ state: "hidden" })
+            const saved = page.waitForEvent("download")
+            await page.locator("#menu-file-trigger").click()
+            await page.locator("#save-project").click()
+            const project = await readFile(await (await saved).path())
+            await page.reload()
+            await page.locator("#empty-start-learning").waitFor()
+            await page.locator("#project-file").setInputFiles({
+              name: "paused.khungthoai", mimeType: "application/octet-stream", buffer: project,
+            })
+            await page.locator("#stage").waitFor()
             await page.locator("#menu-file-trigger").click()
             await page.locator("#chapter-production").click()
             await button("Recover workflow").click()
@@ -98,9 +109,20 @@ try {
             await button("Cancel").click()
             await modal.locator("footer").filter({ hasText: "Cancelled" }).waitFor()
             assert.equal(await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith("nixio.workflow.")).length), 0)
+            await modal.locator("select").first().selectOption("3")
+            await modal.getByLabel("Translation calls").fill("0")
+            await button("Start").click()
+            await button("Approve and continue?").click()
+            await modal.locator("footer").filter({ hasText: "Limit reached" }).waitFor()
+            await button("Skip step on page").click()
+            await button("Resume").click()
+            await modal.locator("footer").filter({ hasText: "Done" }).waitFor()
             await modal.locator("select").first().selectOption("4")
             await modal.getByLabel("Detect bubbles").uncheck()
-            await button("Start").click()
+            await modal.getByLabel("Preflight").check()
+            await modal.getByLabel("Export ZIP with profile").check()
+            const chapter = await readFile(await download("Start"))
+            assert.equal(chapter.readUInt32LE(0), 0x04034b50)
             await modal.locator("footer").filter({ hasText: "Done" }).waitFor()
           }
           if (key === "series") {
@@ -133,6 +155,23 @@ try {
             await button("Open as new copy").waitFor()
             await button("Open as new copy").click()
             await modal.locator("footer").filter({ hasText: "Save the project" }).waitFor()
+            await page.keyboard.press("Escape")
+            await modal.waitFor({ state: "hidden" })
+            const saved = page.waitForEvent("download")
+            await page.locator("#menu-file-trigger").click()
+            await page.locator("#save-project").click()
+            await saved
+            await page.locator("#menu-file-trigger").click()
+            await page.locator("#chapter-production").click()
+            await upload("Verify ZIP", { name: "package.zip", mimeType: "application/zip", buffer: await readFile(file) })
+            await button("Open as new copy").click()
+            await modal.waitFor({ state: "hidden" })
+            await page.locator("#menu-file-trigger").click()
+            await page.locator("#chapter-production").click()
+            await select("sync")
+            const copied = JSON.parse(await readFile(await download("Export JSON"), "utf8"))
+            assert.equal(copied.rows[0].text, "Revised 👋")
+            assert.notEqual(copied.project, (await readProject(new Blob([await readFile(await (await saved).path())]))).projectId)
           }
         }
         await page.keyboard.press("Escape")

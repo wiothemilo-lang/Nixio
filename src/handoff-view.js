@@ -1,4 +1,5 @@
 import { buildHandoff, readHandoff, handoffCopy, handoffProfiles, packageLimit } from "./handoff.js"
+import { attachQaReviewState } from "./qa-review.js"
 import { scriptData } from "./script-sync.js"
 import { linkedSeries, retrieveSeries } from "./series.js"
 import { auditPagesFonts, waitForStartupFonts } from "./fonts.js"
@@ -17,11 +18,16 @@ async function bundledAssets() {
 
 export async function handoffView(ui) {
   const { state, projects, body, field, el, tr, button, group, upload, save, say, exclusive, qaReview } = ui
+  let loaded
+  const assets = () => loaded ??= bundledAssets().catch(error => {
+    loaded = null
+    throw error
+  })
   const incoming = group("section")
   const valid = isCurrent(state, projects)
   body.append(group("row", upload(tr("openPack"), ".zip", async file => {
     incoming.replaceChildren()
-    const { project, extras, kind } = await readHandoff(file, await bundledAssets())
+    const { project, extras, kind } = await readHandoff(file, await assets())
     requireData(valid(), "stale")
     const copy = handoffCopy(project)
     incoming.append(el("strong", tr(kind) + " · " + project.pages.length + " · " + tr("verified")),
@@ -31,6 +37,7 @@ export async function handoffView(ui) {
           requireData(valid() && projects.projectInfo().saved && !state.practiceMode, "saveFirst")
           if (!confirm(tr("openCopy") + "?")) return
           if (await projects.loadProject(copy)) ui.dialog.close()
+          else say(tr("failed"))
         }))))
   }, packageLimit)), incoming)
   if (!state.pages.length) return say(tr("empty"))
@@ -51,7 +58,8 @@ export async function handoffView(ui) {
     if (selected("script")) data.script = scriptData(state)
     if (selected("qa")) {
       const lint = ui.exportUi.lintPages(state.pages)
-      data.qa = { total: lint.total, open: lint.issues.filter(f => !qaReview.entry(f.id)).length + Math.max(0, lint.total - lint.issues.length) }
+      const issues = attachQaReviewState(lint.issues, qaReview.review())
+      data.qa = { total: lint.total, open: issues.filter(f => f.state === "open").length + Math.max(0, lint.total - issues.length) }
     }
     if (selected("fonts")) data.fonts = fonts
     if (selected("series") && series) {
@@ -61,28 +69,35 @@ export async function handoffView(ui) {
     }
     return data
   }
-  function refresh() {
+  let version = 0
+  async function refresh() {
+    const frame = ++version
+    preview.textContent = ""
     const extras = extraFiles()
-    const size = project.size + new Blob([JSON.stringify(extras)]).size
+    const fonts = selected("licenses") ? Object.values(await assets()) : []
+    if (frame !== version || !ui.live()) return
+    const size = project.size + new Blob([JSON.stringify(extras), ...fonts]).size
     preview.textContent = ["chapter.khungthoai", ...Object.keys(extras).map(k => k + ".json"),
       "≈ " + Math.ceil(size / 1024) + " KiB", selected("licenses") ? "+ WOFF2 / OFL" : ""].filter(Boolean).join(" · ")
   }
-  kind.node.onchange = () => {
+  kind.node.onchange = () => ui.handle(() => {
     options.forEach(({node},i) => {
       node.disabled = keys[i] === "series" && !series
       node.checked = !node.disabled && handoffProfiles[kind.node.value].includes(keys[i])
       node.onchange = () => ui.handle(refresh)
     })
-    refresh()
-  }
+    return refresh()
+  })
   body.append(kind.label, group("grid", ...options.map(o => o.label)), preview, el("p", tr("excluded")),
-    ...fonts.map(f => el("p", f.family + " · " + tr(f.source) + " · " + tr(f.state))),
+    ...fonts.map(f => el("p", f.family + " · " + tr(f.source) + " · " + tr(["missing", "failed"].includes(f.state) ? "font-" + f.state : f.state))),
     group("row", button(tr("download") + " ZIP", () => exclusive(async () => {
       requireData(valid(), "stale")
-      const assets = selected("licenses") ? await bundledAssets() : {}
-      const result = await buildHandoff(kind.node.value, project, extraFiles(), assets)
+      const profile = kind.node.value
+      const extras = extraFiles()
+      const bundled = selected("licenses") ? await assets() : {}
+      const result = await buildHandoff(profile, project, extras, bundled)
       requireData(valid(), "stale")
-      save("Nixio-" + kind.node.value + ".zip", result)
+      save("Nixio-" + profile + ".zip", result)
       say(tr("done") + " · " + result.size + " B")
     }), true)))
   kind.node.onchange()

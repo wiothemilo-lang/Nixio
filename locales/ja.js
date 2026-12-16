@@ -26,6 +26,8 @@ export const messages = {
   "prod.variants": "話者別の確認では優先表記と注意表記を / で区切ります。例 私/俺。",
   "prod.replaceSeries": "リンク済みの全章で共有する設定を置き換えますか？",
   "prod.addTerms": "承認済みの訳語をメモリから追加",
+  "prod.font-missing": "フォントなし",
+  "prod.font-failed": "フォント読み込み失敗",
   "prod.script": "台本",
   "prod.fonts": "フォント一覧",
   "prod.licenses": "同梱フォントと OFL ライセンス",

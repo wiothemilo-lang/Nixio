@@ -52,3 +52,13 @@ test("reject traversal, extra names, oversized files, compression, duplicates an
   await assert.rejects(readHandoff(new Blob([copy])))
   for (let i = 1; i < bytes.length; i += 29) await assert.rejects(readHandoff(new Blob([bytes.slice(0,i)])))
 })
+
+test("verify image signatures, reject credential-shaped notes and require bundled font notices", async () => {
+  const page = { name: "test.png", boxes: [], unplaced: [], file: new File(["invalid"], "test.png", { type: "image/png" }) }
+  const file = writeProject({ ...state, pages: [page], currentPage: 0 })
+  await assert.rejects(buildHandoff("backup", file))
+  for (const text of ["Authorization: Bearer example", "github_pat_" + "A".repeat(32), "/Users/person/info", "api-key=private"]) {
+    await assert.rejects(buildHandoff("backup", writeProject({ ...state, queue: [text] })), /private/)
+  }
+  await assert.rejects(buildHandoff("backup", project, {}, { "mali-400-latin.woff2": new Uint8Array(2) }))
+})

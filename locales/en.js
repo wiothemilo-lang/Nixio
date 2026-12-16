@@ -26,6 +26,8 @@ export const messages = {
   "prod.variants": "For speaker checks, separate a preferred form and variants to flag with /, for example I/we.",
   "prod.replaceSeries": "Replace this shared profile for every linked chapter?",
   "prod.addTerms": "Add reviewed pairs from memory",
+  "prod.font-missing": "Missing font",
+  "prod.font-failed": "Font load failed",
   "prod.script": "Dialogue sheet",
   "prod.fonts": "Font inventory",
   "prod.licenses": "Nixio bundled fonts and OFL licenses",

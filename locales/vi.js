@@ -26,6 +26,8 @@ export const messages = {
   "prod.variants": "Khi kiểm tra lời nhân vật, ghi dạng ưu tiên rồi các dạng cần soát, ngăn bằng /, ví dụ tôi/ta.",
   "prod.replaceSeries": "Thay hồ sơ đang dùng chung cho các chương đã liên kết?",
   "prod.addTerms": "Thêm cặp đã duyệt từ bộ nhớ",
+  "prod.font-missing": "Thiếu phông",
+  "prod.font-failed": "Không nạp được phông",
   "prod.script": "Bảng thoại",
   "prod.fonts": "Danh sách phông",
   "prod.licenses": "Phông đi kèm Nixio và giấy phép OFL",

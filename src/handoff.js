@@ -21,6 +21,26 @@ const allowed = name => entries.includes(name) ||
   /^(?:baloo-2-(?:600|800)|be-vietnam-pro-(?:400|700)|mali-(?:400|600)|patrick-hand-400)-(?:latin|latin-ext|vietnamese)\.woff2$/.test(name) ||
   /^(?:baloo2|bevietnampro|patrickhand|mali)-OFL\.txt$/.test(name)
 
+async function inspectArtwork(project) {
+  for (const page of project.pages) {
+    for (const file of [page.file, ...(page.comicLayout?.panels ?? []).map(panel => panel.artwork).filter(Boolean)]) {
+      const head = new Uint8Array(await file.slice(0, 12).arrayBuffer())
+      const prefix = String.fromCharCode(...head)
+      requireData((file.type === "image/png" && prefix.startsWith("\x89PNG\r\n\x1a\n")) ||
+        (file.type === "image/jpeg" && prefix.startsWith("\xff\xd8\xff")) ||
+        (file.type === "image/webp" && prefix.startsWith("RIFF") && prefix.slice(8) === "WEBP"))
+    }
+  }
+}
+
+function requireLicenses(files) {
+  for (const name of files.keys()) {
+    if (!name.endsWith(".woff2")) continue
+    const family = name.split(/-\d{3}-/)[0].replaceAll("-", "")
+    requireData(files.has(family + "-OFL.txt"))
+  }
+}
+
 export async function portableProject(blob) {
   requireData(blob.size <= packageLimit)
   const data = await readProject(blob)
@@ -30,6 +50,7 @@ export async function portableProject(blob) {
     delete page.translationContext
   }
   inspectPrivate(data)
+  await inspectArtwork(data)
   return writeProject(data)
 }
 
@@ -74,7 +95,7 @@ export function validateDirectory(bytes) {
     const length = u16(pos+28)
     requireData(!u32(pos+30) && !u16(pos+34) && length <= 80 && size === u32(pos+24))
     const name = decoder.decode(bytes.subarray(pos+46,pos+46+length))
-    requireData((name === manifestName || allowed(name)) && !result.has(name))
+    requireData(length === name.length && (name === manifestName || allowed(name)) && !result.has(name))
     const data = local + 30 + length
     requireData(data + size <= start && u32(local) === 0x04034b50 && !u32(local+6) && !u16(local+28) &&
       u16(local+26) === length && u32(local+14) === u32(pos+16) && u32(local+18) === size && u32(local+22) === size &&
@@ -103,6 +124,7 @@ export async function buildHandoff(kind, projectBlob, extras = {}, assets = {}) 
     requireData(allowed(key) && !entries.includes(key) && bytes instanceof Uint8Array && bytes.length <= 1048576)
     files.set(key, bytes)
   }
+  requireLicenses(files)
   requireData([...files.values()].reduce((n, b) => n + b.length, 0) + 24000 <= packageLimit)
   const { default: JSZip } = await import("jszip")
   const zip = new JSZip()
@@ -122,6 +144,7 @@ export async function readHandoff(file, assets = {}) {
   requireData(file.size <= packageLimit)
   const bytes = new Uint8Array(await file.arrayBuffer())
   const files = validateDirectory(bytes)
+  requireLicenses(files)
   const manifest = fields(JSON.parse(decoder.decode(files.get(manifestName))), ["version", "kind", "records"])
   const { version, kind, records } = manifest
   requireData(version === 1 && typeof kind === "string" && Object.hasOwn(handoffProfiles, kind) &&
@@ -137,7 +160,9 @@ export async function readHandoff(file, assets = {}) {
   const { default: JSZip } = await import("jszip")
   await JSZip.loadAsync(bytes, { checkCRC32: true })
   const project = await readProject(new Blob([files.get(projectName)]))
+  requireData(project.pages.every(page => !page.translationJob && !page.translationContext))
   inspectPrivate(project)
+  await inspectArtwork(project)
   const extras = {}
   for (const name of seen) {
     if (!name.endsWith(".json")) continue
