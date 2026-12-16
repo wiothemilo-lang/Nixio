@@ -136,6 +136,21 @@ test("a failed durable write after execution never repeats completed work", asyn
   assert.equal(engine.info().state, "done")
 })
 
+test("retrying a failed checkpoint cannot rebase it onto unrelated manual edits", async () => {
+  let unchanged = true
+  const data = record()
+  let writes = 0
+  const engine = workflow({ record: data, current: () => unchanged, update() {}, execute() {},
+    save(_, committed) {
+      if (committed && ++writes === 1) throw Error("storage")
+    } })
+  await engine.run()
+  unchanged = false
+  await engine.run("retry")
+  assert.equal(engine.info().error, "stale")
+  assert.equal(writes, 1)
+})
+
 test("bounded image work respects page, native and memory ceilings and preserves commit order", async () => {
   const { imageBatch } = await import("../src/chapter-workflow.js")
   const pages = Array.from({ length: 5 }, () => ({ image: { naturalWidth: 1024, naturalHeight: 1024 } }))

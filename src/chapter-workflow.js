@@ -87,6 +87,9 @@ export function workflow({ record, execute, save, update, usage = () => ({}), cu
     transition("running", ["paused", "failed"])
     try {
       if (unsaved) {
+        // A failed write has already captured the post-stage fingerprint. Never
+        // adopt changes made while storage was unavailable on a later retry.
+        requireData(await current(record), "stale")
         await save(record, true)
         unsaved = false
       }
