@@ -116,7 +116,7 @@ export function assignDialogue(box, line) {
   box.text = line.text
   if (line.exchangeId) box.id = line.exchangeId
   if (line.script) box.script = { ...line.script }
-  else if (line.source) box.script = { source: line.source, speaker: "", notes: "", status: "draft" }
+  else if (line.source && line.source.length <= 16000) box.script = { source: line.source, speaker: "", notes: "", status: "draft" }
   else delete box.script
   delete box.translationStamp
   if (line.box) box.originalBox = toRectangle(line.box)

@@ -76,7 +76,8 @@ export function setupProduction(deps) {
     else label.append(node)
     return { node, label }
   }
-  const save = (name, data) => saveFile(data instanceof Blob ? data : new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }), name)
+  // Serialize exactly as the byte-limited import validators measure the file.
+  const save = (name, data) => saveFile(data instanceof Blob ? data : new Blob([JSON.stringify(data)], { type: "application/json" }), name)
   function upload(label, accept, action, max = 4194304) {
     return button(label, () => {
       const input = el("input")
