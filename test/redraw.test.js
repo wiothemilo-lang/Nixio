@@ -257,9 +257,12 @@ test("content-aware filled:0 stays an intentional no-op without touching fallbac
   })
   t.after(restore)
 
-  const layout = redrawLayout(cleanupPage(freshImage()))
+  const page = cleanupPage(freshImage())
+  const layout = redrawLayout(page)
   await layout.pending
   assert.equal(layout.patches.length, 0)
+  // A preview may have nothing to paint. An automated stage must flag that region for review.
+  await assert.rejects(completeRedraw(page), /incompleteCleanup/)
   assert.equal(redrawCalls, 0)
 })
 

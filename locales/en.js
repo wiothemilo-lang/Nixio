@@ -193,7 +193,7 @@ export const messages = {
   "prod.approve": "Approve and continue?",
   "prod.eta": "About {n} s left",
   "prod.readOnly": "Pause at the next boundary before closing.",
-  "prod.incompleteCleanup": "Cleanup region is too small or too large. Resize it or skip this step.",
+  "prod.incompleteCleanup": "No cleanup patch was produced. Inspect the region, resize it or skip this step.",
   "prod.reuseSeries": "This file matches a linked chapter ID. Allow its local series profile to be used during translation or chat? Cancel opens an independent copy.",
   "prod.overMemory": "Memory estimate exceeded. Resize the page or increase the limit.",
   "prod.cancel": "Cancel",
