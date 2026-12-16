@@ -2,6 +2,9 @@ import { defineConfig } from "vite"
 
 export default defineConfig({
   base: "./",
+  // Benchmarks and locally provisioned SDKs can contain thousands of files.
+  // None of these generated trees participates in renderer hot reload.
+  server: { watch: { ignored: ["**/artifacts/**", "**/desktop-dist/**", "**/native/bin/**", "**/native/obj/**"] } },
   build: {
     rolldownOptions: {
       output: {
