@@ -91,6 +91,8 @@ export function boxFingerprint(box, settings, page) {
     // a left-to-right / right-to-left switch would look like nothing changed.
     direction: textual(settings?.direction),
     notes: textual(translationNotes(settings ?? {})),
+    // Omit the field for unlinked chapters to preserve pre-series stamps.
+    series: settings?.seriesRevision || undefined,
     provider: textual(settings?.provider, "gemini"),
     model: textual(settings?.model),
     endpoint: textual(settings?.baseUrl),

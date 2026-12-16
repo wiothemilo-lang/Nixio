@@ -1880,11 +1880,20 @@ test("late box replies respect project generation, page edits and changed provid
   const adapter = translationAdapter("gemini")
   const original = adapter.boxes
   try {
-    for (const change of ["switch", "reopen", "edit", "settings", "lock"]) {
+    for (const change of ["switch", "reopen", "edit", "settings", "lock", "series"]) {
       const { byId } = createById()
       const box = { id: "b", text: "source" }
       const page = { id: "p", name: "page", boxes: [box], unplaced: [] }
-      const state = { pages: [page], projectId: "one", translating: false }
+      const state = { pages: [page], projectId: crypto.randomUUID(), translating: false }
+      const series = { version: 1, id: crypto.randomUUID(), title: "Series", source: "ja", target: "vi", direction: "rtl",
+        notes: "", glossary: "source = text", typography: "", summary: "", characters: [] }
+      const storage = globalThis.localStorage
+      byId("source-language").value = series.source
+      byId("target-language").value = series.target
+      if (change === "series") globalThis.localStorage = {
+        ...storage, getItem: key => key === "nixio.chapter.1." + state.projectId ? series.id :
+          key === "nixio.series.1." + series.id ? JSON.stringify(series) : null,
+      }
       let generation = 1
       let revision = 0
       let locked = false
@@ -1909,10 +1918,15 @@ test("late box replies respect project generation, page edits and changed provid
         }
         if (change === "settings") byId("target-language").value = "other"
         if (change === "lock") locked = true
+        if (change === "series") series.glossary = "source = different"
         settings.onUsage({ tokens: 10 })
         return [{ boxId: "b", source: "source", text: "late" }]
       }
-      assert.equal(await api.translateChangedBoxes([page]), false, change)
+      try {
+        assert.equal(await api.translateChangedBoxes([page]), false, change)
+      } finally {
+        globalThis.localStorage = storage
+      }
       assert.equal(box.text, change === "edit" ? "manual" : "source")
       assert.equal(calls.length, ["switch", "reopen"].includes(change) ? 0 : 1)
       assert.equal(state.translating, false)

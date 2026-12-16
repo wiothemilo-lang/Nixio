@@ -1,4 +1,4 @@
-import { reviewedTerms, profile, profileFields, characterFields, seriesKey, linkKey, linkedSeries, retrieveSeries, continuity } from "./series.js"
+import { reviewedTerms, profile, profileFields, characterFields, seriesKey, linkKey, linkedSeries, seriesSelection, continuity } from "./series.js"
 import { requireData, uuid } from "./production-data.js"
 
 export function seriesView(ui) {
@@ -72,9 +72,9 @@ export function seriesView(ui) {
     }
     function inspect() {
       const data = read()
-      const hits = retrieveSeries(data, ui.selectedPage())
+      const { rows: hits, tokens } = seriesSelection(data, ui.selectedPage())
       const issues = continuity(data, state.pages, settings.glossary)
-      report.replaceChildren(el("strong", tr("context") + " · " + hits.length),
+      report.replaceChildren(el("strong", tr("context") + " · " + hits.length + " · ≈ " + tokens + " " + tr("tokens")),
         ...hits.map(r => el("p", r.match + " → " + r.target + " · " + (r.chapter || data.title))),
         el("strong", tr("conflict") + " · " + issues.length))
       const decisionsKey = "nixio.continuity.1." + state.projectId + "." + item.id

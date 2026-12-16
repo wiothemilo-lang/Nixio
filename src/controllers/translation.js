@@ -1,4 +1,4 @@
-import { seriesContext } from "../series.js"
+import { seriesContext, seriesReader } from "../series.js"
 import {
   imageTranslatorForProvider,
   scriptAlignerForProvider,
@@ -293,9 +293,10 @@ export function setupTranslation({
     byId(credentialInputIds[provider] + "-remove").onclick = () => removeCredential(provider)
   }
 
+  const readSeries = seriesReader()
   function readTranslationSettings() {
     const provider = byId("translation-provider").value
-    return {
+    const settings = {
       provider,
       model: byId("gemini-model").value,
       baseUrl: byId("llm-base-url").value.trim(),
@@ -310,6 +311,9 @@ export function setupTranslation({
       direction: byId("direction").value,
       glossary: byId("translation-glossary").value.trim(),
     }
+    const linked = readSeries(state.projectId, settings)
+    if (linked) settings.seriesRevision = linked.revision
+    return settings
   }
 
   // --- Translation memory panel (Nixio #63) ----------------------------------------------------
