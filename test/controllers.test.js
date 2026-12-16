@@ -1983,13 +1983,17 @@ test("workflow translation validates credentials first and rejects partial resul
   const page = { id: "p", name: "p.png", boxes, unplaced: [] }
   const state = { pages: [page], projectId: crypto.randomUUID() }
   byId("translation-provider").value = "gemini"
-  const api = setupTranslation({ ...baseArguments(byId, state), renderInspector() {} })
+  let blocked = true
+  const api = setupTranslation({ ...baseArguments(byId, state), renderInspector() {},
+    usageLedger: { gate: () => ({ blocked }) } })
   const reserve = t.mock.fn()
   const adapter = t.mock.method(translationAdapter("gemini"), "boxes", async (_, boxes, settings) => {
     await settings.beforeDispatch()
     return [{ boxId: boxes[0].id, source: "a", text: "late" }]
   })
   const run = () => api.translateChangedBoxes([page], { singleAttempt: true, beforeDispatch: reserve })
+  await assert.rejects(run(), /budget/)
+  blocked = false
   assert.equal(await run(), false)
   assert.equal(reserve.mock.callCount(), 0)
   assert.equal(adapter.mock.callCount(), 0)

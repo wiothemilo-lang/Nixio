@@ -654,6 +654,7 @@ export function setupTranslation({
         operation.check(page)
         if (usageLedger?.gate?.().blocked) throw Error("budget")
       }
+      check()
       settings = prepareCredentials({ ...settings, beforeDispatch: async () => {
         check()
         await beforeDispatch?.(check)
@@ -752,7 +753,8 @@ export function setupTranslation({
       for (const { page, boxes } of plan) {
         // The gate is read per page: one press can spend across several pages, so a limit reached
         // mid-job must stop the next page rather than only the next press.
-        if (usageLedger?.gate?.().blocked) {
+        // Workflow calls check the ledger after resolving free memory hits and again at dispatch.
+        if (!singleAttempt && usageLedger?.gate?.().blocked) {
           budgetStopped = true
           break
         }
