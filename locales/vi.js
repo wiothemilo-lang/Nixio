@@ -6,6 +6,11 @@ export const meta = {
 }
 
 export const messages = {
+  "prod.pages": "Số trang đồng thời",
+  "prod.images": "Tác vụ ảnh đồng thời",
+  "prod.interrupted": "Lượt trước bị gián đoạn và có thể đã phát sinh phí. Kiểm tra lịch sử trước khi gửi lại.",
+  "prod.copy": "Nhân bản",
+  "prod.noSource": "Chưa có lời thoại. Hãy thêm chữ hoặc chạy OCR trước khi dịch.",
   "prod.script": "Bảng thoại",
   "prod.fonts": "Danh sách phông",
   "prod.licenses": "Phông đi kèm Nixio và giấy phép OFL",
@@ -166,7 +171,7 @@ export const messages = {
   "prod.cents": "Chi phí (cent Mỹ)",
   "prod.strength": "Mức làm sạch (%)",
   "prod.low": "Máy cấu hình thấp",
-  "prod.limits": "Mỗi lần một trang, một tác vụ ảnh hoặc AI. Kiểm tra ngân sách giữa các trang.",
+  "prod.limits": "Xử lý song song khi làm sạch ảnh và dò bóng. AI chạy từng lượt. Giới hạn chi phí và token được kiểm tra trước mỗi lượt.",
   "prod.paid": "Gửi các khung thay đổi để dịch? Có thể phát sinh phí, kể cả khi thử lại.",
   "prod.approve": "Duyệt để tiếp tục?",
   "prod.eta": "Còn khoảng {n} giây",

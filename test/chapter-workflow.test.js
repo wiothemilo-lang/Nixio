@@ -77,3 +77,78 @@ test("same project reopened or input edited invalidates a pending async commit",
   state.projectId = "other"
   assert.equal(valid(), false)
 })
+
+test("pausing at source review never consumes retries and interrupted paid work requires confirmation", async () => {
+  const data = record()
+  data.config = { ...config, steps: ["validate", "review", "translate"], limits: { ...defaults, calls: 1 } }
+  let sends = 0
+  let review = false
+  const options = {
+    record: data, save() {}, current: () => true, update() {},
+    async execute(job, record, reserve) {
+      if (job.stage === "review" && !review) throw Error("declined")
+      if (job.stage === "translate") {
+        await reserve()
+        sends++
+        throw Error("failed")
+      }
+    },
+  }
+  const engine = workflow(options)
+  await engine.run()
+  assert.equal(engine.info().state, "paused")
+  assert.equal(data.attempts, 0)
+  assert.equal(data.pending, false)
+  review = true
+  await engine.run()
+  assert.equal(sends, 1)
+  assert.equal(data.used.calls, 1)
+  await engine.run("retry")
+  assert.equal(sends, 1)
+  assert.equal(engine.info().error, "budget")
+  const restored = recover(data, identity)
+  assert.equal(restored.used.calls, 1)
+  assert.throws(() => recover({ ...data, used: { ...data.used, calls: .5 } }, identity))
+})
+
+test("stale projects cannot commit an awaited operation or erase a newer checkpoint", async () => {
+  let valid = true
+  const data = record()
+  const engine = workflow({ record: data, current: () => valid, update() {}, save() { valid = false },
+    execute: assert.fail })
+  await engine.run()
+  assert.equal(engine.info().error, "stale")
+  assert.equal(data.cursor, 0)
+})
+
+test("a failed durable write after execution never repeats completed work", async () => {
+  const data = record()
+  let offline = true
+  const seen = []
+  const engine = workflow({ record: data, current: () => true, update() {},
+    save(_, committed) { if (offline && committed) throw Error("storage") },
+    execute: job => seen.push(job.stage) })
+  await engine.run()
+  assert.equal(engine.info().state, "failed")
+  offline = false
+  await engine.run("retry")
+  assert.deepEqual(seen, ["validate", "fit"])
+  assert.equal(engine.info().state, "done")
+})
+
+test("bounded image work respects page, native and memory ceilings and preserves commit order", async () => {
+  const { imageBatch } = await import("../src/chapter-workflow.js")
+  const pages = Array.from({ length: 5 }, () => ({ image: { naturalWidth: 1024, naturalHeight: 1024 } }))
+  for (const [parallel, images, memoryMB, expected] of [[1,3,64,1],[3,2,64,2],[4,3,32,2]]) {
+    const seen = []
+    const batch = imageBatch(pages, "raw", { pages: parallel, images, memoryMB }, async p => {
+      seen.push(p)
+      if (p === pages[1]) throw Error("stop")
+      return p
+    })
+    assert.equal(await batch.take(pages[0]), pages[0])
+    assert.equal(seen.length, expected)
+    await assert.rejects(batch.take(pages[1]), /stop/)
+    await batch.drain()
+  }
+})

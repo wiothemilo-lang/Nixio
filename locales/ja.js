@@ -6,6 +6,11 @@ export const meta = {
 }
 
 export const messages = {
+  "prod.pages": "同時ページ数",
+  "prod.images": "同時画像処理数",
+  "prod.interrupted": "中断したリクエストが課金された可能性があります。再送前に利用履歴を確認してください。",
+  "prod.copy": "複製",
+  "prod.noSource": "翻訳前にセリフを追加するか OCR を実行してください。",
   "prod.script": "台本",
   "prod.fonts": "フォント一覧",
   "prod.licenses": "同梱フォントと OFL ライセンス",
@@ -166,7 +171,7 @@ export const messages = {
   "prod.cents": "費用 (米セント)",
   "prod.strength": "補正強度 (%)",
   "prod.low": "省メモリ",
-  "prod.limits": "1 ページずつ画像または AI を処理。予算はページごとに確認します。",
+  "prod.limits": "スキャン補正と吹き出し検出は並列処理に対応。AI は 1 件ずつ実行し、送信前に料金とトークンの上限を確認します。",
   "prod.paid": "変更したセリフを翻訳に送信しますか？再試行も課金対象になる場合があります。",
   "prod.approve": "承認して続けますか？",
   "prod.eta": "残り約 {n} 秒",

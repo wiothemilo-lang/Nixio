@@ -10,8 +10,8 @@ export const recipes = {
   offline: "validate bubbles place fit layout qa",
   final: "validate layout qa preflight export",
 }
-export const limits = { retries: 5, memoryMB: 2048, calls: 100, tokens: 2000000, cents: 10000, strength: 100 }
-export const defaults = { retries: 2, memoryMB: 384, calls: 10, tokens: 50000, cents: 100, strength: 65 }
+export const limits = { pages: 4, images: 3, retries: 5, memoryMB: 2048, calls: 100, tokens: 2000000, cents: 10000, strength: 100 }
+export const defaults = { pages: 1, images: 1, retries: 2, memoryMB: 384, calls: 10, tokens: 50000, cents: 100, strength: 65 }
 
 export function recipe(data, nativeOcr = false) {
   fields(data, ["version", "name", "steps", "limits"])
@@ -24,10 +24,12 @@ export function recipe(data, nativeOcr = false) {
   requireData(!list.includes("ocr") || nativeOcr, "noOcr")
   requireData(!list.includes("export") || list.includes("preflight"), "dependency")
   requireData(!list.includes("translate") || list.includes("review"), "dependency")
+  // Earlier recipes run with the original serial limits.
+  data = { ...data, limits: { pages: 1, images: 1, ...data.limits } }
   fields(data.limits, Object.keys(limits))
   for (const [key, max] of Object.entries(limits)) {
     const n = data.limits[key]
-    requireData(Number.isInteger(n) && n >= (key === "memoryMB" ? 32 : 0) && n <= max)
+    requireData(Number.isInteger(n) && n >= (key === "memoryMB" ? 32 : ["pages", "images"].includes(key) ? 1 : 0) && n <= max)
   }
   return structuredClone(data)
 }
@@ -51,10 +53,12 @@ export function recover(record, identity, nativeOcr) {
     record.history.every((status, i) => status === "done" || (status === "skip" && optional(jobs[i].stage))))
   fields(record.used, ["tokens", "calls", "cents", "unpriced"])
   requireData(Object.values(record.used).every(n => Number.isFinite(n) && n >= 0))
-  return structuredClone({ ...record, generation: identity.generation })
+  requireData(Number.isInteger(record.used.calls) && record.used.calls <= config.limits.calls &&
+    Number.isInteger(record.used.tokens) && Number.isInteger(record.used.unpriced))
+  return structuredClone({ ...record, config, generation: identity.generation })
 }
 
-const optional = stage => !["validate", "review", "preflight", "export"].includes(stage)
+export const optional = stage => !["validate", "review", "preflight", "export"].includes(stage)
 export function workflow({ record, execute, save, update, usage = () => ({}), current }) {
   const jobs = planJobs(record.config, record.pages)
   const cap = record.config.limits
@@ -63,6 +67,7 @@ export function workflow({ record, execute, save, update, usage = () => ({}), cu
   let error = ""
   let elapsed = 0
   let measured = 0
+  let unsaved = false
   const job = () => jobs[record.cursor]
   const info = () => ({ state, error, job: job(), cursor: record.cursor, total: jobs.length, used: record.used,
     history: record.history, eta: measured ? Math.ceil(elapsed / measured * (jobs.length - record.cursor) / 1000) : null })
@@ -75,11 +80,16 @@ export function workflow({ record, execute, save, update, usage = () => ({}), cu
     const skip = action === "skip"
     requireData(!skip || (job() && optional(job().stage)))
     requireData(["resume", "retry", "skip"].includes(action) && (skip || (state === "failed") === (action === "retry")))
-    if (!skip) requireData(record.attempts <= cap.retries, "exhausted")
+    if (!skip && !unsaved) requireData(record.attempts <= cap.retries, "exhausted")
+    requireData(!skip || !unsaved, "storage")
     request = null
     error = ""
     transition("running", ["paused", "failed"])
     try {
+      if (unsaved) {
+        await save(record, true)
+        unsaved = false
+      }
       while (job()) {
         const start = performance.now()
         const skipped = skip
@@ -88,23 +98,35 @@ export function workflow({ record, execute, save, update, usage = () => ({}), cu
         const paid = job().stage === "translate"
         if (!skipped) {
           const used = record.used
-          if (paid) requireData(used.calls < cap.calls && used.cents < cap.cents && used.tokens < cap.tokens && !used.unpriced, "budget")
+          let reserved = false
+          async function reserve() {
+            requireData(paid && !reserved && used.calls < cap.calls && used.cents < cap.cents &&
+              used.tokens < cap.tokens && !used.unpriced, "budget")
+            // Count an attempted request before dispatch, even when the connection drops.
+            reserved = true
+            used.calls++
+            await save(record)
+            requireData(await current(record), "stale")
+          }
           record.pending = true
           await save(record)
+          requireData(await current(record), "stale")
           if (request) break
           const before = usage()
           try {
-            await execute(job(), record)
+            await execute(job(), record, reserve)
           } finally {
             const after = usage()
-            for (const key of Object.keys(used)) used[key] += Math.max(0, (after[key] || 0) - (before[key] || 0))
+            for (const key of ["tokens", "cents", "unpriced"]) used[key] += Math.max(0, (after[key] || 0) - (before[key] || 0))
           }
         }
         record.history.push(skipped ? "skip" : "done")
         record.pending = false
         record.cursor++
         record.attempts = 0
+        unsaved = true
         await save(record, true)
+        unsaved = false
         elapsed += performance.now() - start
         measured++
         update(info())
@@ -114,8 +136,10 @@ export function workflow({ record, execute, save, update, usage = () => ({}), cu
       transition(!job() ? "done" : request || "paused", ["running"])
     } catch (failure) {
       error = failure.message
-      if (error !== "declined") record.attempts++
-      if (error !== "stale") {
+      if (unsaved && error !== "stale") error = "storage"
+      if (error === "declined") record.pending = false
+      else if (!unsaved && !["stale", "budget"].includes(error)) record.attempts++
+      if (!unsaved && error !== "stale") {
         try { await save(record) } catch { error = "storage" }
       }
       transition(request === "cancelled" ? "cancelled" : error === "declined" ? "paused" : "failed", ["running"])
@@ -123,10 +147,48 @@ export function workflow({ record, execute, save, update, usage = () => ({}), cu
   }
   return {
     run, info,
-    pause() { requireData(state === "running"); request = "paused" },
+    pause() {
+      requireData(state === "running" && request !== "cancelled")
+      request = "paused"
+    },
     cancel() {
       if (state === "running") request = "cancelled"
       else transition("cancelled", ["paused", "failed"])
     },
   }
+}
+
+// Only independent image reads can overlap. Apply results in plan order so a
+// checkpoint never claims an unfinished page, even when workers finish out of order.
+export function imageBatch(pages, stage, cap, compute) {
+  const tasks = new Map()
+  const estimate = page => stage === "bubbles" ? 8 * 1048576 :
+    page.image.naturalWidth * page.image.naturalHeight * 16
+  async function take(page) {
+    const i = pages.indexOf(page)
+    requireData(i >= 0, "stale")
+    if (!tasks.size) {
+      let free = cap.memoryMB * 1048576
+      for (const next of pages.slice(i, i + Math.min(cap.pages, cap.images))) {
+        free -= estimate(next)
+        if (free < 0) break
+        const image = next.image
+        const promise = Promise.resolve().then(() => compute(next))
+          .then(value => ({ value }), error => ({ error }))
+        tasks.set(next, { image, promise })
+      }
+    }
+    const task = tasks.get(page)
+    requireData(task, "overMemory")
+    const result = await task.promise
+    tasks.delete(page)
+    requireData(task.image === page.image, "stale")
+    if ("error" in result) throw result.error
+    return result.value
+  }
+  async function drain() {
+    await Promise.all([...tasks.values()].map(t => t.promise))
+    tasks.clear()
+  }
+  return { take, drain }
 }

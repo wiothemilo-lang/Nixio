@@ -897,7 +897,7 @@ export function setupExports({
       if (projectBusy()) return false
       state.exporting = true
       try {
-        return Boolean(await exportProfileZip([...state.pages], activeProfile()))
+        return Boolean(await exportProfileZip(copyEditor({ pages: state.pages }).pages, activeProfile()))
       } finally {
         state.exporting = false
         renderPages()

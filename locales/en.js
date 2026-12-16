@@ -6,6 +6,11 @@ export const meta = {
 }
 
 export const messages = {
+  "prod.pages": "Concurrent pages",
+  "prod.images": "Concurrent image jobs",
+  "prod.interrupted": "An interrupted request may have been charged. Check usage before sending again.",
+  "prod.copy": "Duplicate",
+  "prod.noSource": "Add source dialogue or run OCR before translation.",
   "prod.script": "Dialogue sheet",
   "prod.fonts": "Font inventory",
   "prod.licenses": "Nixio bundled fonts and OFL licenses",
@@ -166,7 +171,7 @@ export const messages = {
   "prod.cents": "Cost (US cents)",
   "prod.strength": "Cleanup (%)",
   "prod.low": "Low resource",
-  "prod.limits": "One page and one image or AI job at a time. Budget checked between pages.",
+  "prod.limits": "Scan cleanup and bubble detection can run in parallel. AI runs one request at a time. Token and cost limits are checked before each request.",
   "prod.paid": "Send changed dialogue for translation? Calls and retries may incur charges.",
   "prod.approve": "Approve and continue?",
   "prod.eta": "About {n} s left",
