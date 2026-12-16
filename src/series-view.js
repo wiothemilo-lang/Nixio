@@ -16,10 +16,11 @@ export function seriesView(ui) {
     direction: settings.direction, notes: "", glossary: "", typography: "", summary: "", characters: [] })
   const panel = group("section")
   const linkStatus = el("p", localStorage.getItem(link) ? linked?.title || tr("conflict") : tr("unlinked"))
-  function edit(item, imported = false) {
+  function edit(item, source = "new") {
+    let imported = source === "import"
     const key = seriesKey + item.id
     let original = localStorage.getItem(key)
-    if (!imported && item.title) {
+    if (source === "stored") {
       requireData(original, "stale")
       item = profile(JSON.parse(original))
       requireData(seriesKey + item.id === key, "stale")
@@ -114,11 +115,16 @@ export function seriesView(ui) {
         ...(imported && original ? [button(tr("copy"), () => edit({ ...read(), id: crypto.randomUUID() }))] : [])), report)
     if (item.title) inspect()
   }
-  choose.node.onchange = () => ui.handle(() => edit(entries.find(e => e.id === choose.node.value) || create()))
+  choose.node.onchange = () => ui.handle(() => {
+    const selected = entries.find(e => e.id === choose.node.value)
+    if (selected) edit(selected, "stored")
+    else edit(create())
+  })
   body.append(group("row", choose.label, linkStatus, button(tr("unlink"), () => {
     requireData(originalLink === localStorage.getItem(link), "stale")
     localStorage.removeItem(link)
     ui.show("series")
-  }), upload(tr("load"), ".json", async file => edit(profile(JSON.parse(await file.text())), true), 400000)), panel)
-  edit(linked || create())
+  }), upload(tr("load"), ".json", async file => edit(profile(JSON.parse(await file.text())), "import"), 400000)), panel)
+  if (linked) edit(linked, "stored")
+  else edit(create())
 }

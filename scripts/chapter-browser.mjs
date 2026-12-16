@@ -162,16 +162,29 @@ try {
             await modal.locator("footer").filter({ hasText: en["prod.storage"] }).waitFor()
             await button("Save and link chapter").click()
             await modal.locator("footer").filter({ hasText: "Done" }).waitFor()
+            // A duplicate of an imported profile has a fresh ID and no stored revision yet.
+            const profile = JSON.parse(await readFile(await download("Export"), "utf8"))
+            await upload("Import", { name: "series.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(profile)) })
+            await button("Duplicate").click()
+            await modal.getByLabel("Name", { exact: true }).fill("Copy")
+            await button("Save").click()
+            await modal.locator("footer").filter({ hasText: "Done" }).waitFor()
+            const profiles = await page.evaluate(() => Object.keys(localStorage)
+              .filter(k => k.startsWith("nixio.series.1.")).map(k => JSON.parse(localStorage.getItem(k))))
+            assert.equal(profiles.length, 2)
+            assert.equal(profiles.find(p => p.id === profile.id).title, "Example")
+            assert.equal(profiles.find(p => p.id !== profile.id).title, "Copy")
             const other = await context.newPage()
             try {
               await other.goto(server.resolvedUrls.local[0])
-              const editNotes = notes => other.evaluate(text => {
-                const key = Object.keys(localStorage).find(k => k.startsWith("nixio.series.1."))
+              const editNotes = notes => other.evaluate(([id, text]) => {
+                const key = "nixio.series.1." + id
                 const item = JSON.parse(localStorage.getItem(key))
                 localStorage.setItem(key, JSON.stringify({ ...item, notes: text }))
-              }, notes)
+              }, [profile.id, notes])
               const picker = section.locator("select").first()
               const linkedId = await picker.inputValue()
+              assert.equal(linkedId, profile.id)
               await picker.selectOption("")
               await editNotes("revision B")
               await picker.selectOption(linkedId)
