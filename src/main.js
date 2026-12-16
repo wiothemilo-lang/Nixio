@@ -752,10 +752,20 @@ function listButton(text, onClick, label = text) {
   return button
 }
 
+let pendingFontWarning = false
+
+function reportFontRestoreFailure() {
+  // Font recovery belongs to lettering. Do not replace the status of a
+  // library session that has not opened the editor yet.
+  pendingFontWarning = location.hash === "#library"
+  if (!pendingFontWarning) status(msg("prod.restoreFont"), true)
+}
+
 function setView() {
   const library = location.hash === "#library"
   byId("editor").hidden = library
   byId("library").hidden = !library
+  if (!library && pendingFontWarning) reportFontRestoreFailure()
   document.querySelectorAll("nav a[data-view]").forEach((link) => {
     if ((link.dataset.view === "library") === library) link.setAttribute("aria-current", "page")
     else link.removeAttribute("aria-current")
@@ -3120,7 +3130,7 @@ onFontStateChange(() => {
   exportUi?.refreshOpenPreflight?.()
 })
 
-restoreCustomFonts({ onFailure: () => status(msg("prod.restoreFont"), true) }).then((restored) => {
+restoreCustomFonts({ onFailure: reportFontRestoreFailure }).then((restored) => {
   if (!restored.length) return
   resetMeasureContext()
   renderFontOptions()

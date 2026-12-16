@@ -5,12 +5,30 @@ import { readFile, mkdir } from "node:fs/promises"
 import assert from "node:assert/strict"
 import { LOCALE_STORAGE_KEY } from "../src/i18n.js"
 import { THEME_STORAGE_KEY } from "../src/theme.js"
+import { onboardingStorageKey } from "../src/onboarding-progress.js"
+import { messages as vi } from "../locales/vi.js"
 
 const server = await preview({ preview: { host: "127.0.0.1", port: 0 } })
 const browser = await chromium.launch()
 const dir = "artifacts/production"
 await mkdir(dir, { recursive: true })
 try {
+  // A library-only session has no lettering surface. Keep its status intact
+  // until the user returns to the editor, where a restore failure is actionable.
+  const library = await browser.newPage()
+  try {
+    await library.addInitScript(key => {
+      localStorage.setItem(key, JSON.stringify({ version: 1, tips: false }))
+      Object.defineProperty(globalThis, "indexedDB", { value: undefined, configurable: true })
+    }, onboardingStorageKey)
+    await library.goto(server.resolvedUrls.local[0] + "#library")
+    await library.locator("#catalog-file").setInputFiles("test/visual/catalog.json")
+    await library.locator("#catalog-results button").first().click()
+    assert.equal(await library.locator("#status").textContent(), "Sẵn sàng.")
+    await library.evaluate(() => { location.hash = "editor" })
+    await library.locator("#status[data-error]").filter({ hasText: vi["prod.restoreFont"] }).waitFor()
+    console.log("Font storage failure deferred until the editor opens")
+  } finally { await library.close() }
   for (const [width,height] of [[1100,700],[1280,800],[1366,768],[1920,1080]]) {
     for (const theme of ["light","dark","system"]) {
       const locale = theme === "system" ? "ja" : theme === "light" ? "vi" : "en"
