@@ -97,6 +97,10 @@ export function createTranslator(locale, options = {}) {
   }
 }
 
+// Controllers get `t` from `shared`, but a test or a stale caller may omit it: the fallback speaks
+// Vietnamese (the reference catalogue) instead of printing the raw key.
+export const defaultTranslate = createTranslator(DEFAULT_LOCALE).t
+
 const MESSAGE = Symbol.for("khung-thoai-i18n-message")
 
 // A deferred message: the status line keeps the key and the values so a locale switch can redraw
