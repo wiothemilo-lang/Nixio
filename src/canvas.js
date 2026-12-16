@@ -653,11 +653,25 @@ function measureContext() {
 
 // Clears the cached 2D context after a custom or bundled FontFace loads so overflow checks and
 // auto-fit re-measure with the real glyph metrics instead of stale fallback widths.
+let overflowCache = new WeakMap()
 export function resetMeasureContext() {
+  overflowCache = new WeakMap()
   sharedMeasureContext = null
 }
 
 export function textOverflows(page, box, context = measureContext()) {
+  if (context !== sharedMeasureContext) return measureOverflow(page, box, context)
+  const key = JSON.stringify([page.image.naturalWidth, page.image.naturalHeight, box.w, box.h,
+    box.text, box.size, box.font, box.bold, box.italic, box.uppercase, box.lineHeight, box.vertical,
+    box.bubbleFit, box.fillShape, box.strokeWidth])
+  const cached = overflowCache.get(box)
+  if (cached?.key === key) return cached.value
+  const value = measureOverflow(page, box, context)
+  overflowCache.set(box, { key, value })
+  return value
+}
+
+function measureOverflow(page, box, context) {
   const g = geometry(context, box, page.image.naturalWidth, page.image.naturalHeight)
   if (g.vertical) {
     const maxColHeight = Math.max(...g.columns.map((column) => column.length)) * g.lineHeight

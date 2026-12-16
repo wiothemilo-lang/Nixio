@@ -313,6 +313,8 @@ export function reconcileQaReview(review, qa, { pageIndices = null } = {}) {
   const kept = []
   const expired = []
   for (const entry of entries) {
+    // Visual checks have an independent scope and include the input stamp in their identity.
+    if (entry.id.startsWith("proof:")) { kept.push(entry); continue }
     if (scoped) {
       const entryPage = qaFindingPageIndex(entry.id)
       if (entryPage === null || !scoped.has(entryPage)) {

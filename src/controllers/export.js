@@ -236,7 +236,6 @@ export function setupExports({
     const issues = collectFontIssues(audit)
     const settings = readTranslationSettings()
     const signature = translationSignature(settings)
-    const context = document.createElement("canvas").getContext("2d")
     if (state.queue.length)
       issues.push({ kind: "unplaced", text: t("ide.problems.chapterUnplaced", { count: state.queue.length }) })
     for (const page of pages) {
@@ -264,7 +263,7 @@ export function setupExports({
         })
       }
       for (const box of page.boxes) {
-        if (textOverflows(page, box, context))
+        if (textOverflows(page, box))
           issues.push({
             page,
             box,

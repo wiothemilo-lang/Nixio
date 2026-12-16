@@ -30,6 +30,10 @@
 .production img { display: block; object-fit: contain; max-height: 39vh; max-width: 100% }
 .production .prod-overlay { position: absolute; border: 2px dashed #ffba1a; box-shadow: 0 0 0 1px #121212; color: white; text-shadow: 1px 1px 1px black; pointer-events: none }
 .production .prod-overlay b { background: #151515; padding: 1px 3px }
+.production .proof-strip { flex-wrap: nowrap; overflow: auto; padding: 4px }
+.production .proof-strip button { flex: none; display: grid; justify-items: center; gap: 3px }
+.production .proof-strip img { width: 44px; height: 58px }
+.production .prod-preview canvas { width: auto; height: auto; max-height: 36vh; max-width: 100%; display: block }
 .production progress { width: 100% }
 .production .button { max-width: 100%; white-space: normal; height: auto; min-height: 28px; overflow-wrap: anywhere }
 .production del { text-decoration: line-through; background: #ca39443d }
