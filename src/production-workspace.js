@@ -1,12 +1,13 @@
 import "./production.css"
 import { saveFile } from "./io.js"
 import { isCurrent, requireData } from "./production-data.js"
+import { handoffView } from "./handoff-view.js"
 import { proofView } from "./proof-view.js"
 import { scriptView } from "./script-view.js"
 import { seriesView } from "./series-view.js"
 import { workflowView } from "./workflow-view.js"
 
-const views = { flow: workflowView, series: seriesView, sync: scriptView, proof: proofView }
+const views = { flow: workflowView, series: seriesView, sync: scriptView, proof: proofView, pack: handoffView }
 
 export function setupProduction(deps) {
   const { state, projects, byId, projectBusy, commitLiveForm, t } = deps
@@ -38,7 +39,7 @@ export function setupProduction(deps) {
   function say(message) { output.textContent = message }
   async function handle(action) {
     try { await action() } catch (error) {
-      const known = ["invalid", "busy", "stale", "empty", "storage", "dependency", "noOcr", "locked", "exhausted", "budget", "conflict", "overMemory"]
+      const known = ["invalid", "busy", "stale", "empty", "storage", "dependency", "noOcr", "locked", "exhausted", "budget", "conflict", "overMemory", "saveFirst"]
       const code = known.includes(error?.message) ? error.message : "failed"
       const message = tr(code)
       say(message && !message.includes("prod.") ? message : tr("failed"))
