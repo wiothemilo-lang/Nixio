@@ -1289,6 +1289,7 @@ export function setupProjects({
     get ready() {
       return nativeReady
     },
+    get generation() { return generation },
     get revision() {
       return revision
     },

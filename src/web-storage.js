@@ -477,9 +477,13 @@ export async function saveCustomFont(family, buffer) {
   })
 }
 
-export async function listCustomFonts() {
+export async function listCustomFonts(onFailure) {
+  const failed = () => {
+    onFailure?.()
+    return []
+  }
   const db = await ready()
-  if (!db) return []
+  if (!db) return failed()
   return new Promise((resolve) => {
     try {
       const tx = db.transaction(fontStoreName, "readonly")
@@ -488,10 +492,10 @@ export async function listCustomFonts() {
         const items = Array.isArray(req.result) ? req.result : []
         resolve(items.filter((item) => item?.family && item.buffer))
       }
-      req.onerror = () => resolve([])
-      tx.onabort = () => resolve([])
+      req.onerror = () => resolve(failed())
+      tx.onabort = () => resolve(failed())
     } catch {
-      resolve([])
+      resolve(failed())
     }
   })
 }

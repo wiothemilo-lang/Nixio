@@ -131,7 +131,7 @@ const baseArguments = (byId, state) => ({
   isNativeReady: () => false,
 })
 
-test("task panel renders native progress, hides cancel for finished work, and keeps ten rows", async () => {
+test("task panel renders native progress, hides cancel for finished work, and keeps every active row", async () => {
   const { byId } = createById()
   const { setupTasks } = await controllers("tasks")
   setupTasks(byId)
@@ -165,7 +165,41 @@ test("task panel renders native progress, hides cancel for finished work, and ke
   for (let index = 0; index < 11; index++) {
     emit({ id: `job-${index}`, operation: "redraw", stage: "chạy", progress: index, state: "running" })
   }
-  assert.equal(list.children.length, 10, "the panel keeps only the ten most recent tasks")
+  assert.equal(list.children.length, 11, "every active task remains cancellable")
+  assert.ok(list.children.every(row => row.children[2]?.tagName === "BUTTON"))
+})
+
+test("old active tasks outlive history and a failed cancel can be retried", async () => {
+  const { byId } = createById()
+  const { setupTasks } = await controllers("tasks")
+  let count
+  setupTasks(byId, { onActivity: n => { count = n } })
+  const emit = desktopCalls.tasks.at(-1)
+  const update = (id, state) => emit({ id, operation: "ocr", stage: id, state, progress: Infinity })
+  update("old", "running")
+  for (let i = 0; i < 15; i++) update(String(i), "done")
+  assert.equal(byId("task-panel").hidden, false)
+  assert.equal(count, 1)
+  const rows = () => byId("task-list").children
+  assert.equal(rows().length, 10)
+  assert.equal(rows()[0].children[1].value, 0)
+  const api = globalThis.khungThoaiDesktop
+  const original = api.cancelTask
+  try {
+    for (const cancel of [async () => false, async () => { throw Error() }]) {
+      api.cancelTask = cancel
+      rows()[0].children[2].click()
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(rows()[0].children[2].textContent, "Hủy")
+    }
+  } finally {
+    api.cancelTask = original
+  }
+  update("old", "done")
+  update("old", "running")
+  update("old", "error")
+  assert.equal(count, 0)
+  assert.equal(byId("task-panel").hidden, true)
 })
 
 test("a cancel press keeps the caret on the button and the panel leaves once the work ends", async () => {

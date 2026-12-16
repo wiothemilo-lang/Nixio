@@ -6,6 +6,11 @@ export const meta = {
 }
 
 export const messages = {
+  "prod.cancel": "Cancel",
+  "prod.cancelling": "Cancelling…",
+  "prod.retryCancel": "Cancellation failed. Try again.",
+  "prod.sessionFont": "{family} is available this session only. Check storage and reload to save.",
+  "prod.restoreFont": "Some fonts could not be restored. Check storage and reload the files.",
   "export.profileWriteFailed": "Could not write the profile ZIP. Check disk space and write access at the destination.",
   "library.discovery.open": "Find raw comics with AI",
   "library.discovery.query": "Title, genre, or language",

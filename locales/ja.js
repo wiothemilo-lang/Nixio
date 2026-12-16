@@ -6,6 +6,11 @@ export const meta = {
 }
 
 export const messages = {
+  "prod.cancel": "キャンセル",
+  "prod.cancelling": "キャンセル中…",
+  "prod.retryCancel": "キャンセルできません。再試行してください。",
+  "prod.sessionFont": "{family} は今回のみ使用できます。空き容量を確認し、再読み込みしてください。",
+  "prod.restoreFont": "一部のフォントを復元できません。空き容量を確認し、再読み込みしてください。",
   "export.profileWriteFailed": "プロファイルのZIPを書き込めませんでした。空き容量と保存先の書き込み権限を確認してください。",
   "library.discovery.open": "AIで原作コミックを探す",
   "library.discovery.query": "作品名・ジャンル・言語",

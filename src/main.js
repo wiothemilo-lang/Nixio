@@ -60,6 +60,7 @@ import {
   auditPagesFonts,
   ensureBundledFonts,
   loadCustomFont,
+  fontPersistence,
   onFontStateChange,
   registerFontName,
   restoreCustomFonts,
@@ -644,11 +645,13 @@ byId("font-file").onchange = async (event) => {
   event.target.value = ""
   if (!file || projectBusy()) return
   try {
+    const target = selectedBox()
+    const generation = projects.generation
     const family = await loadCustomFont(file)
     resetMeasureContext()
     renderFontOptions()
     const box = selectedBox()
-    if (box) {
+    if (box && target === box && projects.generation === generation && !projectBusy() && !textLayerLocked(selectedPage())) {
       commitLiveFormCheckpoint()
       checkpoint(undefined, { label: "Đổi phông chữ khung", kind: "form" })
       box.font = family
@@ -657,7 +660,8 @@ byId("font-file").onchange = async (event) => {
     render()
     workbench?.refreshProblems?.()
     exportUi?.refreshOpenPreflight?.()
-    status(msg("status.font.loaded", { family: family }))
+    if (fontPersistence(family) === "session") status(msg("prod.sessionFont", { family }), true)
+    else status(msg("status.font.loaded", { family: family }))
   } catch (error) {
     workbench?.refreshProblems?.()
     exportUi?.refreshOpenPreflight?.()
@@ -687,7 +691,8 @@ if (fontReloadFile) {
       workbench?.refreshProblems?.()
       exportUi?.refreshOpenPreflight?.()
       const overflowCount = countOverflowingBoxesForFont(loadedFamily)
-      if (overflowCount > 0) {
+      if (fontPersistence(family) === "session") status(msg("prod.sessionFont", { family }), true)
+      else if (overflowCount > 0) {
         status(msg("status.font.reloadedOverflow", { family: loadedFamily, count: overflowCount }), true)
         notifyOverflowIfAny(selectedPage(), loadedFamily)
       } else {
@@ -2974,7 +2979,7 @@ shortcuts = setupShortcuts({
     owns: (target) => Boolean(target?.closest?.("#pages")),
   },
 })
-setupTasks(byId, { onActivity: (active) => workbench?.onTasks(active) })
+setupTasks(byId, { t, onActivity: (active) => workbench?.onTasks(active) })
 const ocr = setupOcr(shared)
 const layers = setupLayers({
   ...shared, editorSnapshot,
@@ -3115,7 +3120,7 @@ onFontStateChange(() => {
   exportUi?.refreshOpenPreflight?.()
 })
 
-restoreCustomFonts().then((restored) => {
+restoreCustomFonts({ onFailure: () => status(msg("prod.restoreFont"), true) }).then((restored) => {
   if (!restored.length) return
   resetMeasureContext()
   renderFontOptions()

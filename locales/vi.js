@@ -6,6 +6,11 @@ export const meta = {
 }
 
 export const messages = {
+  "prod.cancel": "Hủy",
+  "prod.cancelling": "Đang hủy…",
+  "prod.retryCancel": "Chưa hủy được tác vụ. Hãy thử lại.",
+  "prod.sessionFont": "{family} chỉ dùng được trong phiên này. Kiểm tra dung lượng và nạp lại để lưu.",
+  "prod.restoreFont": "Không khôi phục được một số phông. Kiểm tra bộ nhớ và nạp lại tệp.",
   "export.profileWriteFailed": "Không thể ghi gói ZIP theo hồ sơ. Kiểm tra dung lượng ổ đĩa và quyền ghi tại nơi lưu.",
   "library.discovery.open": "AI tìm truyện raw",
   "library.discovery.query": "Tên truyện, thể loại hoặc ngôn ngữ",
