@@ -110,4 +110,22 @@ test("queued dialogue with exchange identity preserves notes and remains address
   assert.equal(changed.kind, "incoming")
   mergeScript(opened, [{ ...changed, resolution: queued.text }], () => {})
   assert.equal(opened.pages[0].unplaced[0].text, "Tuyết")
+  const incoming = structuredClone(opened)
+  incoming.pages[0].unplaced[0].script.source = "corrected"
+  const corrected = scriptData(incoming)
+  const correction = compareScript(opened, corrected).find(r => r.row.id === row.id)
+  mergeScript(opened, [{ ...correction, resolution: queued.text }], () => {})
+  assert.equal(opened.pages[0].unplaced[0].source, "corrected")
+})
+
+test("a duplicate with queued dialogue can be saved alongside its source", async () => {
+  const { duplicatePage } = await import("../src/page-selection.js")
+  const state = project()
+  const id = crypto.randomUUID()
+  state.pages[0].unplaced.push({ id, exchangeId: id, box: null, text: "queued" })
+  state.pages.push(duplicatePage(state.pages[0]))
+  const opened = await readProject(writeProject(state))
+  assert.equal(opened.pages[0].unplaced[0].exchangeId, id)
+  assert.notEqual(opened.pages[2].unplaced[0].exchangeId, id)
+  assert.equal(opened.pages[2].unplaced[0].text, "queued")
 })

@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import JSZip from "jszip"
 import { writeProject, projectSettingIds } from "../src/project.js"
-import { packageLimit, readHandoff, buildHandoff, handoffCopy } from "../src/handoff.js"
+import { validateDirectory, packageLimit, readHandoff, buildHandoff, handoffCopy } from "../src/handoff.js"
 import { readProject } from "../src/project.js"
 const secret = "DONT_PACKAGE_THIS"
 const state = { projectId: crypto.randomUUID(), currentPage: -1, queue: ["雪"], fit: true, pages: [],
@@ -31,8 +31,11 @@ test("portable backups are deterministic, scoped and reopen under a new identity
 })
 
 test("reject traversal, extra names, oversized files, compression, duplicates and corrupt payloads", async () => {
+  const directory = async names => new Uint8Array(await (await zipOf(["manifest.json", "chapter.khungthoai", ...names])).arrayBuffer())
+  assert.equal(validateDirectory(await directory(["fonts.json"])).size, 3)
   for (const name of ["../fonts.json","/fonts.json","e.js","c:\\x"]) {
-    await assert.rejects(readHandoff(await zipOf(["manifest.json","chapter.khungthoai",name])))
+    const invalid = await directory([name])
+    assert.throws(() => validateDirectory(invalid))
   }
   await assert.rejects(readHandoff({ size: packageLimit+1 }))
   const zip = await buildHandoff("translator", project, { fonts: [] })
@@ -49,7 +52,7 @@ test("reject traversal, extra names, oversized files, compression, duplicates an
     if (String.fromCharCode(...copy.slice(i,i+10)) === "other.json") copy.set(new TextEncoder().encode("fonts.json"), i)
   }
   assert.ok(text.includes("other.json"))
-  await assert.rejects(readHandoff(new Blob([copy])))
+  assert.throws(() => validateDirectory(copy))
   for (let i = 1; i < bytes.length; i += 29) await assert.rejects(readHandoff(new Blob([bytes.slice(0,i)])))
 })
 

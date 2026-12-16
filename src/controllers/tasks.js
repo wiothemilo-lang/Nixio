@@ -33,7 +33,7 @@ export function setupTasks(byId, { onActivity, t = (key) => translate("vi", key)
     if (!ACTIVE.includes(current?.state)) return
     current.cancelling = false
     current.failure = true
-    announce(t("prod.retryCancel"), { assertive: true })
+    announce(t("prod.retryCancel"), { assertive: true, repeat: true })
     paint()
   }
 

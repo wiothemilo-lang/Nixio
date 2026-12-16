@@ -118,6 +118,7 @@ export function mergeScript(state, changes, commit) {
       writes.push(() => {
         target.text = text
         target.script = script
+        if (page.unplaced.includes(target)) target.source = source
       })
     }
   }

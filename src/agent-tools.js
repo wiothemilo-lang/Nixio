@@ -226,6 +226,7 @@ export function createAgentTools({
   const spillStore = createSpillStore()
   // Spilled tool output belongs to the project it was read from: the ids are sequential, so
   // without this a later project could recall the previous project's dialogue by guessing one.
+  const liveActivity = state
   let spillProjectId = state.projectId ?? null
   let currentTodos = []
   let currentPlan = null
@@ -356,8 +357,8 @@ export function createAgentTools({
           production: {
             seriesReference: seriesContext(state.projectId, selectedPage?.(), settings),
             reviewedFindings: qaReview?.size || 0,
-            activeTranslation: Boolean(state.translating),
-            exporting: Boolean(state.exporting),
+            activeTranslation: Boolean(liveActivity.translating),
+            exporting: Boolean(liveActivity.exporting),
           },
           pageCount: state.pages.length,
           currentPageIndex: currentIdx >= 0 ? currentIdx + 1 : null,

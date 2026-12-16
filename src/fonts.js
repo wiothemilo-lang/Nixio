@@ -355,9 +355,9 @@ export async function restoreCustomFonts({ onFailure } = {}) {
       try {
         const face = new FontFace(clean, buffer.slice(0))
         const loaded = await face.load()
-        if (loadedFonts.has(clean)) continue
-        persisted.set(clean, "stored")
+        if (persisted.has(clean)) continue
         document.fonts.add(loaded)
+        persisted.set(clean, "stored")
         loadedFonts.add(clean)
         failedFonts.delete(clean)
         restored.push(clean)

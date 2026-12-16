@@ -185,13 +185,15 @@ test("old active tasks outlive history and a failed cancel can be retried", asyn
   assert.equal(rows()[0].children[1].value, 0)
   const api = globalThis.khungThoaiDesktop
   const original = api.cancelTask
+  const attempts = []
   try {
     for (const cancel of [async () => false, async () => { throw Error() }]) {
-      api.cancelTask = cancel
+      api.cancelTask = id => { attempts.push(id); return cancel() }
       rows()[0].children[2].click()
       await new Promise(resolve => setImmediate(resolve))
       assert.equal(rows()[0].children[2].textContent, "Hủy")
     }
+    assert.deepEqual(attempts, ["old", "old"])
   } finally {
     api.cancelTask = original
   }
@@ -1943,7 +1945,9 @@ test("late box replies respect project generation, page edits and changed provid
         usageLedger: { record: call => calls.push(call) },
       })
       byId("gemini-key").value = "test"
+      let dispatches = 0
       adapter.boxes = async (_, boxes, settings) => {
+        dispatches++
         if (change === "switch") state.projectId = "two"
         if (change === "reopen") generation++
         if (change === "edit") {
@@ -1961,6 +1965,7 @@ test("late box replies respect project generation, page edits and changed provid
       } finally {
         globalThis.localStorage = storage
       }
+      assert.equal(dispatches, 1, change)
       assert.equal(box.text, change === "edit" ? "manual" : "source")
       assert.equal(calls.length, ["switch", "reopen"].includes(change) ? 0 : 1)
       assert.equal(state.translating, false)

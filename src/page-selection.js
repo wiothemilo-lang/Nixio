@@ -71,15 +71,26 @@ export function duplicatePage(page, createId = () => crypto.randomUUID()) {
   const { image, file, url, originalImage, originalFile, originalUrl, comicLayout, ...data } = page
   const id = createId()
   const copy = structuredClone(data)
+  if (copy.exchangeId) copy.exchangeId = id
+  for (const line of copy.unplaced ?? []) {
+    if (!line.exchangeId) continue
+    const next = createId()
+    if (line.id === line.exchangeId) line.id = next
+    line.exchangeId = next
+  }
   delete copy.translationJob
   delete copy.translationContext
   for (const box of copy.boxes ?? []) {
     box.id = createId()
+    if (box.exchangeId) box.exchangeId = box.id
     delete box.translationStamp
   }
+  // Files with an empty MIME type rely on the final extension when saved.
+  const suffix = file?.type === "" ? page.name.match(/\.[^.]+$/)?.[0] ?? "" : ""
+  const name = (suffix ? page.name.slice(0, -suffix.length) : page.name) + " (bản sao)" + suffix
   shareInpaintOrigins(page.retouchStrokes, copy.retouchStrokes)
   return {
-    ...copy, id, name: `${page.name} (bản sao)`, image, file, url,
+    ...copy, id, name, image, file, url,
     ...(comicLayout && { comicLayout: cloneComicLayout(comicLayout) }),
     ...(originalFile && { originalImage, originalFile, originalUrl }),
   }

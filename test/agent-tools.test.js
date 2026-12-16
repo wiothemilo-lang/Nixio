@@ -46,11 +46,16 @@ const box = (id, text, extra = {}) => ({
 })
 
 test("production summary uses the existing read gate and rejects unknown arguments", async () => {
-  const { tools } = setup({ pages: [page("p1", [box("a", "hello")])] })
+  const { tools, state } = setup({ pages: [page("p1", [box("a", "hello")])] })
+  tools.beginReview({ changes: [] })
   const result = await tools.execute("get_project_state", {}, { allowEdits: false, planMode: true })
   assert.ok(result.ok)
   assert.equal(result.data.production.seriesReference, "")
   assert.equal(result.data.production.reviewedFindings, 0)
+  state.exporting = true
+  const live = await tools.execute("get_project_state", {})
+  assert.equal(live.data.production.exporting, true)
+  assert.equal(live.data.production.activeTranslation, false)
   assert.equal((await tools.execute("get_project_state", { edit: true })).ok, false)
   const { validateToolArgs } = await import("../src/tool-registry.js")
   for (const field of ["constructor", "__proto__", "toString"]) {
