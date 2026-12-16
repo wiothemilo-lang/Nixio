@@ -1,4 +1,4 @@
-import { profile, profileFields, characterFields, seriesKey, linkKey, linkedSeries, retrieveSeries, continuity } from "./series.js"
+import { reviewedTerms, profile, profileFields, characterFields, seriesKey, linkKey, linkedSeries, retrieveSeries, continuity } from "./series.js"
 import { requireData, uuid } from "./production-data.js"
 
 export function seriesView(ui) {
@@ -10,6 +10,7 @@ export function seriesView(ui) {
       try { return [profile(JSON.parse(localStorage.getItem(k)))] } catch { return [] }
     })
   const linked = linkedSeries(state.projectId, settings)
+  const originalLink = localStorage.getItem(link)
   const choose = field("series", linked?.id || "", [["", tr("new")], ...entries.map(e => [e.id, e.title])])
   const create = () => ({ version: 1, id: crypto.randomUUID(), title: "", source: settings.source, target: settings.target,
     direction: settings.direction, notes: "", glossary: "", typography: "", summary: "", characters: [] })
@@ -39,19 +40,36 @@ export function seriesView(ui) {
       characters: [...rows].map(row => values(characterFields, row)) })
     function persist(connect) {
       const data = read()
-      requireData(original === localStorage.getItem(key), "stale")
+      requireData(original === localStorage.getItem(key) && originalLink === localStorage.getItem(link), "stale")
+      if (original) {
+        const saved = profile(JSON.parse(original))
+        requireData(saved.source === data.source && saved.target === data.target, "conflict")
+      }
       requireData(original || entries.length < 32)
       if (connect) {
         requireData(settings.source === data.source && settings.target === data.target, "conflict")
         if (localStorage.getItem(link) !== data.id && !confirm(tr("share"))) return
       }
-      if (imported && original && !confirm(tr("replace"))) return
+      if (imported && original && !confirm(tr("replaceSeries") + "\n" + profile(JSON.parse(original)).title + " → " + data.title)) return
       localStorage.setItem(key, JSON.stringify(data))
       if (connect) localStorage.setItem(link, data.id)
       ui.show("series")
       say(tr("done"))
     }
     const report = group("section")
+    function includeMemory() {
+      const data = read()
+      requireData(settings.source === data.source && settings.target === data.target, "conflict")
+      const { lines, conflicts } = reviewedTerms(ui.translationMemory.snapshot(), data)
+      const merged = [data.glossary, ...lines].filter(Boolean).join("\n")
+      profile({ ...data, glossary: merged })
+      report.replaceChildren(el("strong", tr("conflict") + " · " + conflicts.length),
+        ...conflicts.map(values => el("p", values.join(" · "))))
+      if (lines.length && confirm(tr("addTerms") + " · " + lines.length + "\n" + lines.slice(0, 8).join("\n"))) {
+        controls[profileFields.indexOf("glossary")].node.value = merged
+      }
+      say(tr("addTerms") + " · " + lines.length)
+    }
     function inspect() {
       const data = read()
       const hits = retrieveSeries(data, ui.selectedPage())
@@ -78,14 +96,16 @@ export function seriesView(ui) {
         report.append(row)
       }
     }
-    panel.replaceChildren(group("grid", ...controls.map(c => c.label)), el("p", tr("syntax")), people,
+    panel.replaceChildren(group("grid", ...controls.map(c => c.label)), el("p", tr("syntax")), el("p", tr("variants")), people,
       group("row", button("+ " + tr("canonical"), () => add()), button(tr("save"), () => persist(false)),
         button(tr("link"), () => persist(true), true), button(tr("download"), () => save("series.json", read())),
-        button(tr("inspect"), inspect)), report)
+        button(tr("inspect"), inspect), button(tr("addTerms"), includeMemory),
+        ...(imported && original ? [button(tr("copy"), () => edit({ ...read(), id: crypto.randomUUID() }))] : [])), report)
     if (item.title) inspect()
   }
   choose.node.onchange = () => edit(entries.find(e => e.id === choose.node.value) || create())
   body.append(group("row", choose.label, linkStatus, button(tr("unlink"), () => {
+    requireData(originalLink === localStorage.getItem(link), "stale")
     localStorage.removeItem(link)
     ui.show("series")
   }), upload(tr("load"), ".json", async file => edit(profile(JSON.parse(await file.text())), true), 400000)), panel)

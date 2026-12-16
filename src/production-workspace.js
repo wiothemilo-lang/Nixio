@@ -39,7 +39,7 @@ export function setupProduction(deps) {
   function say(message) { output.textContent = message }
   async function handle(action) {
     try { await action() } catch (error) {
-      const known = ["invalid", "busy", "stale", "empty", "storage", "dependency", "noOcr", "locked", "exhausted", "budget", "conflict", "overMemory", "saveFirst"]
+      const known = ["invalid", "busy", "stale", "empty", "storage", "dependency", "noOcr", "locked", "exhausted", "budget", "conflict", "overMemory", "saveFirst", "private"]
       const storage = ["QuotaExceededError", "SecurityError"].includes(error?.name)
       const code = storage ? "storage" : known.includes(error?.message) ? error.message : "failed"
       const message = tr(code)

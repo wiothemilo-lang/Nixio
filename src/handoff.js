@@ -1,4 +1,4 @@
-import { fields, digest, string, requireData } from "./production-data.js"
+import { inspectPrivate, fields, digest, string, requireData } from "./production-data.js"
 import { writeArchiveEntry } from "./export-presets.js"
 import { readProject, writeProject } from "./project.js"
 import { profile } from "./series.js"
@@ -20,14 +20,6 @@ const decoder = new TextDecoder("utf-8", { fatal: true })
 const allowed = name => entries.includes(name) ||
   /^(?:baloo-2-(?:600|800)|be-vietnam-pro-(?:400|700)|mali-(?:400|600)|patrick-hand-400)-(?:latin|latin-ext|vietnamese)\.woff2$/.test(name) ||
   /^(?:baloo2|bevietnampro|patrickhand|mali)-OFL\.txt$/.test(name)
-
-function inspectPrivate(value) {
-  if (typeof value === "string") {
-    requireData(!/(?:[a-z]:[\\/]|\\\\[^\\]+\\|\/(?:home|Users|private|var|root|mnt|etc|tmp)\/|file:\/\/|(?:bearer|api[_ -]?key|access[_ -]?token|refresh[_ -]?token|password)[\s:=]+\S+|sk-[\w-]{12,}|AIza[\w-]{20,})/i.test(value))
-  } else if (value && typeof value === "object" && !(value instanceof Blob)) {
-    for (const item of Object.values(value)) inspectPrivate(item)
-  }
-}
 
 export async function portableProject(blob) {
   requireData(blob.size <= packageLimit)

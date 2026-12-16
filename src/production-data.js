@@ -55,3 +55,12 @@ export function isCurrent(state, projects, page) {
   return () => project === state.projectId && generation === projects.generation && revision === projects.revision &&
     (!page || (state.pages.includes(page) && page.image === image))
 }
+
+// Reject recognizable credentials and local paths in portable user-entered fields.
+export function inspectPrivate(value) {
+  if (typeof value === "string") {
+    requireData(!/(?:\b[a-z]:[\\/]|\\\\[^\\]+\\|\/(?:home|Users|private|var|root|mnt|etc|tmp)\/|file:\/\/|(?:bearer|api[_ -]?key|access[_ -]?token|refresh[_ -]?token|password|client[_ -]?secret|authorization)[\s:=]+\S+|gh[pousr]_[\w-]{20,}|github_pat_[\w-]{20,}|-----BEGIN [^\n]{0,40}PRIVATE KEY-----|eyJ[\w-]{8,}\.[\w-]+\.[\w-]+|sk-[\w-]{12,}|AIza[\w-]{20,})/i.test(value), "private")
+  } else if (value && typeof value === "object" && !(value instanceof Blob)) {
+    for (const item of Object.values(value)) inspectPrivate(item)
+  }
+}

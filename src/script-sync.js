@@ -1,5 +1,5 @@
 import { parseCsv } from "./io.js"
-import { fields, uuid, requireData, string } from "./production-data.js"
+import { inspectPrivate, fields, uuid, requireData, string } from "./production-data.js"
 import { boxTextStamp } from "./qa-review.js"
 import { layerLocked, pageLayers } from "./layers.js"
 
@@ -39,6 +39,7 @@ export function validateScript(data) {
     requireData(row.revision === revision(row) || (!row.base && !row.revision && row.revision === ""))
   }
   requireData(new Blob([JSON.stringify(data)]).size <= 4194304)
+  inspectPrivate(data)
   return data
 }
 
