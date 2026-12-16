@@ -254,3 +254,24 @@ test("recovered paid work with budget remaining requires fresh approval before d
   assert.equal(saved.used.calls, 2)
   assert.equal(run.info().state, "done")
 })
+
+test("dismissing a desktop ZIP save pauses export without spending a retry", async t => {
+  const { workflowActions } = await import("../src/workflow-view.js")
+  const previous = globalThis.window
+  t.after(() => { globalThis.window = previous })
+  globalThis.window = { confirm: () => true }
+  const data = record()
+  data.config = { ...config, steps: ["validate", "preflight", "export"], limits: { ...defaults, retries: 0 } }
+  Object.assign(data, { cursor: 2, history: ["done", "done"] })
+  let writes = 0
+  const { execute } = workflowActions({ state: { pages: [] }, projects: {}, projectBusy: () => false, tr: key => key,
+    translation: { settings: () => ({}) }, exportUi: { exportWorkflow: () => ++writes === 1 ? "declined" : "done" } })
+  const engine = workflow({ record: data, execute, current: () => true, save() {}, update() {} })
+  await engine.run()
+  assert.equal(engine.info().state, "paused")
+  assert.equal(data.attempts, 0)
+  assert.equal(data.cursor, 2)
+  await engine.run()
+  assert.equal(engine.info().state, "done")
+  assert.equal(writes, 2)
+})

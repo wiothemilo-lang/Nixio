@@ -2022,3 +2022,31 @@ test("a locked second page does not undo the first page job and memory-only jobs
   assert.equal(await api.translateChangedBoxes([pages[0]], { singleAttempt: true, beforeDispatch: assert.fail }), true)
   assert.notEqual(pages[0].translationJob.signature, "old")
 })
+
+test("workflow export rechecks fresh warnings and only records approved QA findings", async () => {
+  const { byId } = createById()
+  const page = { id: "p1", name: "one.png", image: { naturalWidth: 800, naturalHeight: 1200 },
+    boxes: [{ id: "b1", text: "", x: .1, y: .1, w: .5, h: .25, size: 24, font: "Arial",
+      color: "#171717", align: "center", rotation: 0, fill: true }], unplaced: [] }
+  const state = { pages: [page], queue: [], exporting: false }
+  const store = createQaReviewStore()
+  let changes = 0
+  const { setupExports } = await controllers("export")
+  const api = setupExports({ ...baseArguments(byId, state), qaReview: store, changed: () => { changes++ } })
+  const valid = () => true
+  const decline = () => { throw Error("declined") }
+  await assert.rejects(api.preflightWorkflow(decline, valid), /declined/)
+  assert.equal(changes, 0)
+  await api.preflightWorkflow(() => {}, valid)
+  const decision = store.entry("1:0:empty_or_placeholder")
+  assert.equal(decision.state, "accepted")
+  assert.equal(decision.note, qaExportOverrideNote)
+  assert.equal(changes, 1)
+  page.boxes[0].font = "Missing Session Font"
+  page.boxes[0].text = "Updated"
+  let seen
+  await assert.rejects(api.exportWorkflow(message => { seen = message; decline() }, valid), /declined/)
+  assert.match(seen, /Missing Session Font/)
+  assert.equal(state.exporting, false)
+  assert.equal(changes, 1)
+})

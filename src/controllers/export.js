@@ -319,12 +319,12 @@ export function setupExports({
     return page && boardPages.includes(page) ? page : null
   }
 
-  function prepareBoard(pages, { format = null } = {}) {
+  function prepareBoard(pages, { format = null, reconcile = true } = {}) {
     commitLiveForm?.()
     const lint = lintPages(pages)
     // Re-running the linter is the only thing that expires a decision, and a capped run proves
     // nothing about the rows it did not list, so `reconcileQaReview` keeps them.
-    qaReview?.reconcile?.(lint)
+    if (reconcile) qaReview?.reconcile?.(lint)
     const onlyVisibleText = format !== null
     const fontAudit = auditPagesFonts(pages, { onlyVisibleText })
     const hasFontAlert = fontAudit.fallback.length > 0 || fontAudit.loading.length > 0
@@ -656,15 +656,21 @@ export function setupExports({
       preflightDialog.close()
       return
     }
+    recordAcceptances(session.pages, board.findings)
+    preflightDialog.close()
+    action?.()
+  }
+
+  function recordAcceptances(pages, findings) {
     // An export that goes ahead with open warnings records the decision only for warnings inside
     // this review run's audited pages and active project, never for another project or outside pages.
     const scopedPageIndices = new Set(
-      session.pages
+      pages
         .map((page) => state.pages.indexOf(page) + 1)
         .filter((index) => index >= 1),
     )
     let recorded = false
-    for (const finding of qaBlockingFindings(board.findings)) {
+    for (const finding of qaBlockingFindings(findings)) {
       if (scopedPageIndices.size && !scopedPageIndices.has(finding.pageIndex)) continue
       const result = qaReview?.set?.(finding.id, { state: "accepted", note: qaExportOverrideNote, boxStamp: finding.boxStamp })
       if (result && !result.error) recorded = true
@@ -672,8 +678,21 @@ export function setupExports({
     // The override is project data: without this the file never turns dirty and the next autosave
     // skips the acceptances, so the next export blocks on warnings the user already approved.
     if (recorded) changed?.()
-    preflightDialog.close()
-    action?.()
+  }
+
+  // A resumed export may have different fonts. Review the pages again at the point of export.
+  // Keep the review read-only until every batch has been seen and the operator agrees.
+  function reviewWorkflow(pages, approve) {
+    const prepared = prepareBoard(pages, { format: "png", reconcile: false })
+    const warnings = [...prepared.issues.map(issue => issue.text),
+      ...prepared.board.blocking.map(finding =>
+        [finding.pageName || finding.pageIndex, finding.message || finding.type, finding.suggestion].filter(Boolean).join(" · "))]
+    for (let i = 0; i < warnings.length; i += 6) {
+      const batch = warnings.slice(i, i + 6)
+      approve(t("preflight.acceptWarnings") + " · " + (i + 1) + "–" + (i + batch.length) + "/" + warnings.length +
+        "\n" + batch.join("\n"))
+    }
+    return () => recordAcceptances(pages, prepared.board.findings)
   }
   preflightDialog.addEventListener("close", () => {
     pendingExport = null
@@ -899,11 +918,27 @@ export function setupExports({
     syncProfileSummary,
     lintPages,
     prepareBoard,
-    async exportWorkflow() {
-      if (projectBusy()) return false
+    async preflightWorkflow(approve, valid) {
+      await waitForStartupFonts()
+      if (!valid() || projectBusy()) throw Error("stale")
+      const accept = reviewWorkflow(state.pages, approve)
+      if (!valid()) throw Error("stale")
+      accept()
+    },
+    async exportWorkflow(approve, valid) {
+      await waitForStartupFonts()
+      if (!valid() || projectBusy()) throw Error("stale")
+      const pages = [...state.pages]
+      const accept = reviewWorkflow(pages, approve)
+      if (!valid() || projectBusy()) throw Error("stale")
       state.exporting = true
       try {
-        return Boolean(await exportProfileZip(copyEditor({ pages: state.pages }).pages, activeProfile()))
+        const result = await exportProfileZip(copyEditor({ pages }).pages, activeProfile())
+        if (result === false) return "declined"
+        if (!result) throw Error("failed")
+        if (!valid()) throw Error("stale")
+        accept()
+        return "done"
       } finally {
         state.exporting = false
         renderPages()

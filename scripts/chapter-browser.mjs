@@ -6,6 +6,7 @@ import assert from "node:assert/strict"
 import { LOCALE_STORAGE_KEY } from "../src/i18n.js"
 import { THEME_STORAGE_KEY } from "../src/theme.js"
 import { onboardingStorageKey } from "../src/onboarding-progress.js"
+import { messages as en } from "../locales/en.js"
 import { messages as vi } from "../locales/vi.js"
 
 const server = await preview({ preview: { host: "127.0.0.1", port: 0 } })
@@ -32,7 +33,8 @@ try {
   for (const [width,height] of [[1100,700],[1280,800],[1366,768],[1920,1080]]) {
     for (const theme of ["light","dark","system"]) {
       const locale = theme === "system" ? "ja" : theme === "light" ? "vi" : "en"
-      const page = await browser.newPage({ viewport: { width, height }, reducedMotion: "reduce" })
+      const context = await browser.newContext({ viewport: { width, height }, reducedMotion: "reduce" })
+      const page = await context.newPage()
       page.setDefaultTimeout(6000)
       const errors = []
       page.on("pageerror", e => { console.error(e.message); errors.push(e.message) })
@@ -145,8 +147,53 @@ try {
           }
           if (key === "series") {
             await modal.getByLabel("Name", { exact: true }).fill("Example")
+            // Fail only the second write, then retry on the same form.
+            await page.evaluate(() => {
+              const write = Storage.prototype.setItem
+              Storage.prototype.setItem = function (key, value) {
+                if (key.startsWith("nixio.chapter.1.")) {
+                  Storage.prototype.setItem = write
+                  throw new DOMException("quota", "QuotaExceededError")
+                }
+                return write.call(this, key, value)
+              }
+            })
+            await button("Save and link chapter").click()
+            await modal.locator("footer").filter({ hasText: en["prod.storage"] }).waitFor()
             await button("Save and link chapter").click()
             await modal.locator("footer").filter({ hasText: "Done" }).waitFor()
+            const other = await context.newPage()
+            try {
+              await other.goto(server.resolvedUrls.local[0])
+              const editNotes = notes => other.evaluate(text => {
+                const key = Object.keys(localStorage).find(k => k.startsWith("nixio.series.1."))
+                const item = JSON.parse(localStorage.getItem(key))
+                localStorage.setItem(key, JSON.stringify({ ...item, notes: text }))
+              }, notes)
+              const picker = section.locator("select").first()
+              const linkedId = await picker.inputValue()
+              await picker.selectOption("")
+              await editNotes("revision B")
+              await picker.selectOption(linkedId)
+              assert.equal(await modal.getByLabel("Translator notes").inputValue(), "revision B")
+              await editNotes("revision C")
+              await button("Save").click()
+              await modal.locator("footer").filter({ hasText: en["prod.stale"] }).waitFor()
+              await select("flow")
+              await modal.locator("select").first().selectOption("3")
+              await button("Start").click()
+              await button("Approve and continue?").waitFor()
+              const checkpoint = () => page.evaluate(() => localStorage.getItem(
+                Object.keys(localStorage).find(k => k.startsWith("nixio.workflow.1."))))
+              const pending = await checkpoint()
+              assert.ok(pending)
+              await editNotes("revision D")
+              await button("Approve and continue?").click()
+              await modal.locator("footer").filter({ hasText: en["prod.stale"] }).waitFor()
+              assert.equal(await checkpoint(), pending)
+              await button("Cancel").click()
+              await modal.locator("footer").filter({ hasText: "Cancelled" }).waitFor()
+            } finally { await other.close() }
           }
           if (key === "sync") {
             const data = JSON.parse(await readFile(await download("Export JSON"), "utf8"))
@@ -220,7 +267,7 @@ try {
         console.error((await page.locator(".production footer").allTextContents()).join(" "))
         await page.screenshot({ path: dir + "/failure.png" })
         throw error
-      } finally { await page.close() }
+      } finally { await context.close() }
     }
   }
 } finally {

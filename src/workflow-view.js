@@ -134,14 +134,12 @@ export function workflowActions(ui) {
         if (bad.length) approve(page.name + " · " + bad.length + "\n" + bad.slice(0, 6).map(b => b.text).join("\n"))
       }
     } else if (stage === "preflight") {
-      await waitForStartupFonts()
-      requireData(valid(), "stale")
-      const { issues, board } = exportUi.prepareBoard(state.pages, { format: "png" })
-      const warnings = [...issues, ...board.blocking]
-      if (warnings.length) approve(tr("preflight") + " · " + warnings.length + "\n" + warnings.slice(0, 10).map(i => i.type ? tr(i.type) : i.text).join("\n"))
+      await exportUi.preflightWorkflow(approve, valid)
     } else if (stage === "export") {
       approve(tr("export"))
-      requireData(await exportUi.exportWorkflow(), "failed")
+      const result = await exportUi.exportWorkflow(approve, valid)
+      if (result === "declined") throw Error("declined")
+      requireData(result === "done", "failed")
     } else requireData(false)
   }
   return { execute, drain: () => Promise.all([...batches.values()].map(batch => batch.drain())) }
