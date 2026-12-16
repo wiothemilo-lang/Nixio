@@ -3,6 +3,7 @@ import { cleanupRectangle } from "./cleanup.js"
 import { fontStatus } from "./fonts.js"
 import { boxTextStamp, qaFindingBox } from "./qa-review.js"
 import { measureMaskBorderContrast } from "./agent-manga-tools.js"
+import { compositedLayers } from "./layers.js"
 import { paintRedraw, redrawLayout } from "./redraw.js"
 
 export function targetFor(pages, finding) {
@@ -17,10 +18,11 @@ export function inspectLayout(page, pageIndex, { overflow = textOverflows, font 
   const boxes = page.boxes.slice(0, 300)
   const sizes = boxes.map(b => b.size).sort((a,b) => a-b)
   const median = sizes[Math.floor(sizes.length / 2)]
-  function add(type, boxIndex, severity = "warning", detail = "") {
+  function add(type, boxIndex, severity = "warning", detail = "", related = null) {
     const box = boxes[boxIndex]
     const stamp = boxTextStamp(JSON.stringify([box?.text, box?.x, box?.y, box?.w, box?.h, box?.size,
-      box?.font, box?.strokeWidth, box?.shadowBlur, box?.lineHeight, box?.align, detail]))
+      box?.font, box?.strokeWidth, box?.shadowBlur, box?.lineHeight, box?.align, box?.rotation, box?.bold,
+      box?.vertical, box?.bubbleFit, box?.cleanupRect, box?.cleanupExpand, box?.cleanupFeather, detail, related]))
     issues.push({ id: ["proof", page.id, box?.id || "-", type, stamp].join(":"), type,
       pageId: page.id, pageIndex, boxIndex, boxId: box?.id, boxStamp: stamp, severity, detail })
   }
@@ -29,6 +31,11 @@ export function inspectLayout(page, pageIndex, { overflow = textOverflows, font 
   for (const [i, b] of boxes.entries()) {
     if (issues.length >= 300) { add("truncated", -1); break }
     if (overflow(page, b)) add("overflow", i)
+    else if (page.image && b.text.trim() && b.bubbleFit) {
+      const area = page.image.naturalWidth * b.w * page.image.naturalHeight * b.h
+      const ratio = b.size ** 2 * Array.from(b.text.trim()).length / area
+      if (ratio < .07) add("balance", i, "info")
+    }
     if (font(b.font).fallback) add("font", i, "warning", b.font)
     if (b.ocrConfidence < 70) add("confidence", i, "info", String(Math.round(b.ocrConfidence)))
     if (b.size > median * 1.8 || b.size < median * .55 || b.lineHeight < 1 || b.lineHeight > 1.8 ||
@@ -39,18 +46,51 @@ export function inspectLayout(page, pageIndex, { overflow = textOverflows, font 
       const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)
       const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y)
       if (w > 0 && h > 0 && w*h > Math.min(a.w*a.h, b.w*b.h) * .08) {
-        add("collision", i, "warning", "#" + (j + 1))
+        add("collision", i, "warning", "#" + (j + 1), [a.id, a.x, a.y, a.w, a.h, a.rotation])
         break
       }
     }
     if (b.cleanup && sample) {
-      const metric = measureMaskBorderContrast(sample, cleanupRectangle(b))
+      const rect = cleanupRectangle(b)
+      const metric = measureMaskBorderContrast(sample, rect)
+      if (metric && metric.interiorStdDev >= 18 && darkStrokes(sample, rect)) add("residue", i, "info")
       if (metric && (metric.borderDelta >= 28 || metric.interiorStdDev >= 55)) {
         add("seam", i, "info", "Δ " + metric.borderDelta + " · σ " + metric.interiorStdDev)
       }
     }
   }
   return issues
+}
+
+// Sample at most 48 x 48 points. Sparse dark runs on a bright background
+// warrant a second look. Line art, halftones and deliberate ink can trigger it.
+export function darkStrokes(canvas, rect) {
+  const x = Math.max(0, Math.floor(rect.x * canvas.width))
+  const y = Math.max(0, Math.floor(rect.y * canvas.height))
+  const w = Math.min(canvas.width - x, Math.ceil(rect.w * canvas.width))
+  const h = Math.min(canvas.height - y, Math.ceil(rect.h * canvas.height))
+  if (w < 6 || h < 6) return false
+  const { data } = canvas.getContext("2d").getImageData(x, y, w, h)
+  let ink = 0
+  let light = 0
+  let total = 0
+  for (let iy = 1; iy < h - 1; iy += Math.ceil(h / 48)) {
+    for (let ix = 1; ix < w - 1; ix += Math.ceil(w / 48)) {
+      const offset = (iy * w + ix) * 4
+      const level = (data[offset] + data[offset + 1] + data[offset + 2]) / 3
+      total++
+      if (level < 90) ink++
+      if (level > 210) light++
+    }
+  }
+  return light / total > .7 && ink >= 3 && ink / total < .18
+}
+
+export function pruneProof(review, findings) {
+  if (findings.some(f => f.type === "truncated")) return review
+  const current = new Set(findings.map(f => f.id))
+  const entries = review.entries.filter(e => !e.id.startsWith("proof:") || current.has(e.id))
+  return entries.length === review.entries.length ? review : { ...review, entries }
 }
 
 // Rasterize cleanup at proof resolution, retaining only one downsampled page at a time.
@@ -61,6 +101,9 @@ export async function proofImage(canvas, page) {
   const ctx = canvas.getContext("2d", { willReadFrequently: true })
   ctx.setTransform(scale, 0, 0, scale, 0, 0)
   ctx.drawImage(page.image, 0, 0)
+  const cleanup = compositedLayers(page).find(({ layer }) => layer.kind === "cleanup")
+  if (!cleanup?.opacity) return null
+  ctx.globalAlpha = cleanup.opacity
   const layout = redrawLayout(page)
   await layout.pending
   paintRedraw(canvas, layout.patches)

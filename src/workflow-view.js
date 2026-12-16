@@ -99,7 +99,7 @@ function actions(ui) {
     } else if (stage === "terms" || stage === "qa") {
       const { issues } = exportUi.lintPages([page])
       const found = issues.filter(item => stage === "qa" || /term|glossary/.test(item.type))
-      if (found.length) approve(page.name + " · " + found.length + "\n" + found.slice(0, 8).map(i => i.message || i.type).join("\n"))
+      if (found.length) approve(page.name + " · " + found.length + "\n" + found.slice(0, 8).map(i => [tr(i.type), i.snippet, i.suggestion].filter(Boolean).join(" · ")).join("\n"))
     } else if (stage === "redraw") {
       const boxes = page.boxes.map(box => box.text && !box.cleanup ?
         { ...box, cleanup: true, cleanupMode: record.config.steps.includes("raw") ? "content-aware" : "auto" } : box)
@@ -134,7 +134,7 @@ function actions(ui) {
       requireData(valid(), "stale")
       const { issues, board } = exportUi.prepareBoard(state.pages, { format: "png" })
       const warnings = [...issues, ...board.blocking]
-      if (warnings.length) approve(tr("preflight") + " · " + warnings.length + "\n" + warnings.slice(0, 10).map(i => i.text || i.message).join("\n"))
+      if (warnings.length) approve(tr("preflight") + " · " + warnings.length + "\n" + warnings.slice(0, 10).map(i => i.type ? tr(i.type) : i.text).join("\n"))
     } else if (stage === "export") {
       approve(tr("export"))
       requireData(await exportUi.exportWorkflow(), "failed")

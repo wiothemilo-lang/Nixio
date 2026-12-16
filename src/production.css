@@ -33,8 +33,8 @@
 .production footer { min-height: 38px; border-top: 1px solid var(--border) }
 .production .prod-preview { position: relative; width: fit-content; max-width: 100%; margin: auto }
 .production img { display: block; object-fit: contain; max-height: 39vh; max-width: 100% }
-.production .prod-overlay { position: absolute; border: 2px dashed #ffba1a; box-shadow: 0 0 0 1px #121212; color: white; text-shadow: 1px 1px 1px black; pointer-events: none }
-.production .prod-overlay b { background: #151515; padding: 1px 3px }
+:is(.production, #overlays) .prod-overlay { line-height: 1.2; position: absolute; border: 2px dashed #ffba1a; box-shadow: 0 0 0 1px #121212; color: white; text-shadow: 1px 1px 1px black; pointer-events: none }
+:is(.production, #overlays) .prod-overlay b { background: #151515; padding: 1px 3px }
 .production .proof-strip { flex-wrap: nowrap; overflow: auto; padding: 4px }
 .production .proof-strip button { flex: none; display: grid; justify-items: center; gap: 3px }
 .production .proof-strip img { width: 44px; height: 58px }

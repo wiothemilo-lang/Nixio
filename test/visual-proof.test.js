@@ -39,3 +39,16 @@ test("overflow cache invalidates edits and font loads without retaining full pag
   textOverflows(page, b)
   assert.ok(calls > next)
 })
+
+test("only a complete visual scan retires obsolete proof decisions and preserves linter decisions", async () => {
+  const { pruneProof, darkStrokes } = await import("../src/visual-proof.js")
+  const review = { entries: [{ id: "1:0:casing" }, { id: "proof:old" }, { id: "proof:new" }] }
+  assert.equal(pruneProof(review, [{ type: "truncated" }]), review)
+  assert.deepEqual(pruneProof(review, [{ id: "proof:new" }]).entries.map(e => e.id), ["1:0:casing", "proof:new"])
+  const data = new Uint8Array(400).fill(255)
+  const canvas = { width: 10, height: 10, getContext: () => ({ getImageData: () => ({ data }) }) }
+  const rect = { x: 0, y: 0, w: 1, h: 1 }
+  assert.equal(darkStrokes(canvas, rect), false)
+  data.fill(0, 88, 104)
+  assert.equal(darkStrokes(canvas, rect), true)
+})

@@ -407,7 +407,7 @@ function paintTextLayer(canvas, page, opacity) {
 }
 
 // Render the lettering and working scan at preview size using the same font metrics as export.
-export function drawLetteringPreview(canvas, page, maxDim) {
+export function drawLetteringPreview(canvas, page, maxDim, { patches = [], before = false } = {}) {
   const { naturalWidth: width, naturalHeight: height } = page.image
   const scale = Math.min(1, maxDim / Math.max(width, height))
   canvas.width = Math.max(1, Math.round(width * scale))
@@ -415,8 +415,14 @@ export function drawLetteringPreview(canvas, page, maxDim) {
   const context = canvas.getContext("2d")
   context.save()
   context.scale(canvas.width / width, canvas.height / height)
-  context.drawImage(scanSourceImage(page), 0, 0, width, height)
-  const text = compositedLayers(page).find(({ layer }) => layer.kind === "text")
+  context.drawImage(scanSourceImage(page, { showCleanup: !before }), 0, 0, width, height)
+  const layers = before ? [] : compositedLayers(page)
+  const cleanup = layers.find(({ layer }) => layer.kind === "cleanup")
+  if (cleanup?.opacity > 0 && patches.length) {
+    context.globalAlpha = cleanup.opacity
+    paintRedraw(canvas, patches)
+  }
+  const text = layers.find(({ layer }) => layer.kind === "text")
   if (text?.opacity > 0) {
     context.globalAlpha = text.opacity
     for (const box of page.boxes) drawBox(canvas, box, { width, height })

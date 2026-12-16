@@ -117,6 +117,15 @@ try {
             await modal.getByRole("button", { name: /Apply \(1\)/ }).click()
             await modal.locator("footer").filter({ hasText: "Done" }).waitFor()
           }
+          if (key === "proof") {
+            await modal.getByLabel("Safe margins").check()
+            await modal.getByLabel("Source image").check()
+            await button("Show on canvas").click()
+            await page.locator("#overlays .prod-overlay").first().waitFor()
+            await page.locator("#menu-file-trigger").click()
+            await page.locator("#chapter-production").click()
+            await modal.waitFor()
+          }
           if (key === "pack") {
             await modal.getByLabel("Nixio bundled fonts and OFL licenses").check()
             const file = await download("Export ZIP")

@@ -1,9 +1,10 @@
 import { drawLetteringPreview } from "./canvas.js"
+import { redrawLayout } from "./redraw.js"
 import { cleanupRectangle } from "./cleanup.js"
 import { attachQaReviewState, qaReviewStates } from "./qa-review.js"
 import { waitForStartupFonts } from "./fonts.js"
 import { isCurrent, requireData } from "./production-data.js"
-import { inspectLayout, targetFor, proofImage } from "./visual-proof.js"
+import { inspectLayout, targetFor, proofImage, pruneProof } from "./visual-proof.js"
 
 export async function proofView(ui) {
   const { state, projects, el, button, field, body, group, say, tr, qaReview } = ui
@@ -25,7 +26,12 @@ export async function proofView(ui) {
   const filter = field("page", "", all.concat(pages.map((p,i) => [String(i+1), String(i+1)])))
   const modes = ["marks", "margins", "direction", "masks", "before"].map(k => field(k, k === "marks"))
   const report = () => attachQaReviewState(raw, qaReview.review())
-  const go = n => { index += n; draw() }
+  function go(n) {
+    index += n
+    draw()
+  }
+  const describe = issue => [tr(issue.type), issue.detail, issue.suggestion].filter(Boolean).join(" · ")
+  let painting = 0
   const proof = el("canvas")
   const preview = el("div", "", "prod-preview")
   const detail = group("section")
@@ -40,20 +46,33 @@ export async function proofView(ui) {
     const open = findings.filter(f => f.state === "open")
     info.textContent = tr("done") + " " + (findings.length - open.length) + "/" + findings.length +
       " · " + tr("open") + " " + open.length + " · " + tr("unplaced") + " " + state.queue.length
+    const perPage = Map.groupBy(open, issue => issue.pageIndex)
+    info.textContent += " · " + tr("readyPages") + " " +
+      pages.filter((_, i) => !perPage.get(i + 1)?.some(f => f.severity === "warning")).length + "/" + pages.length
     tiles.forEach((node,i) => {
-      const pageIssues = open.filter(f => f.pageIndex === i + 1)
+      const pageIssues = perPage.get(i + 1) || []
       node.lastChild.textContent = (i+1) + " · " + (pageIssues.length ? "! " + pageIssues.length : "✓")
-      node.title = pageIssues.map(f => f.message || tr(f.type)).join("\n") || tr("ready")
+      node.title = [...new Set(pageIssues.map(f => tr(f.type)))].join("\n") || tr("ready")
+      node.setAttribute("aria-label", pages[i].name + " · " + node.title)
     })
     selected = (finding?.pageIndex || Number(filter.node.value) || 1) - 1
     const page = pages[selected]
     const [marks, margins, order, masks, before] = modes.map(c => c.node.checked)
     preview.replaceChildren(proof)
-    if (before) {
-      proof.width = 768
-      proof.height = Math.min(4096, Math.max(1, Math.round(768 * page.image.naturalHeight / page.image.naturalWidth)))
-      proof.getContext("2d").drawImage(page.image, 0, 0, proof.width, proof.height)
-    } else drawLetteringPreview(proof, page, 768)
+    const frame = ++painting
+    const layout = before || !page.boxes.some(b => b.cleanup) ? null : redrawLayout(page)
+    const paint = () => {
+      if (ui.live() && valid() && frame === painting) {
+        drawLetteringPreview(proof, page, 768, { patches: layout?.patches, before })
+      }
+    }
+    if (layout?.pending) {
+      proof.width = 1
+      ui.handle(async () => {
+        await layout.pending
+        paint()
+      })
+    } else paint()
     function overlay(box, title, style) {
       const marker = el("span", "", "prod-overlay")
       Object.assign(marker.style, { left: box.x * 100 + "%", top: box.y * 100 + "%", width: box.w * 100 + "%",
@@ -63,7 +82,7 @@ export async function proofView(ui) {
     }
     if (margins) overlay({ x: .04, y: .04, w: .92, h: .92 }, "4%", "dotted")
     for (const [i, b] of page.boxes.slice(0,300).entries()) {
-      const issues = open.filter(f => f.pageIndex === selected + 1 && f.boxIndex === i)
+      const issues = (perPage.get(selected + 1) || []).filter(f => f.boxIndex === i)
       if (masks && b.cleanup) overlay(cleanupRectangle(b), "▧", "dashed")
       if (order || (marks && issues.length)) {
         const labels = issues.map(f => ({ overflow: "↕", collision: "⊗", confidence: "?", untranslated_source: "文" })[f.type] ||
@@ -72,18 +91,39 @@ export async function proofView(ui) {
       }
     }
     detail.replaceChildren(el("strong", page.name))
+    const locate = button(tr("locate"), () => {
+      const dest = finding ? targetFor(pages, finding) : { page }
+      requireData(valid() && dest, "stale")
+      ui.dialog.close()
+      ui.selectPage(dest.page)
+      if (dest.box) ui.selectBox(dest.box)
+      // The editor replaces its DOM outlines on every render. Keep proof marks
+      // in that transient layer so edits discard them and exports never see them.
+      const outlines = ui.byId("overlays")
+      for (const marker of preview.querySelectorAll(".prod-overlay")) {
+        const copy = marker.cloneNode(true)
+        copy.setAttribute("aria-hidden", "true")
+        outlines.append(copy)
+      }
+      ui.byId("stage").focus({ preventScroll: true })
+    })
     if (!finding) {
-      detail.append(el("p", tr("noMatches")))
+      detail.append(el("p", tr("noMatches")), locate)
       return
     }
     const dest = targetFor(pages, finding)
     const note = field("notes", finding.note)
     const resolution = field("decision", finding.state, qaReviewStates.map(key => [key, tr(key)]))
     detail.append(el("strong", (index+1) + "/" + list.length + " · " + tr(finding.severity)),
-      el("p", finding.message || tr(finding.type) + " " + (finding.detail || "")),
+      el("p", describe(finding)),
       el("p", dest?.box?.text), resolution.label, note.label, group("row",
         button(tr("apply"), () => {
           requireData(valid() && dest, "stale")
+          if (resolution.node.value === "ignored" && !note.node.value.trim()) return say(tr("reason"))
+          if (note.node.value.length > 400) return say(tr("invalid"))
+          const review = qaReview.review()
+          const cleaned = pruneProof(review, raw)
+          if (cleaned !== review) qaReview.replace(cleaned)
           const result = qaReview.set(finding.id, { state: resolution.node.value, note: note.node.value, boxStamp: finding.boxStamp })
           requireData(!result.error, "invalid")
           projects.changed()
@@ -91,12 +131,7 @@ export async function proofView(ui) {
           ui.renderPages()
           go(1)
         }, true),
-        button(tr("locate"), () => {
-          requireData(valid() && dest, "stale")
-          ui.dialog.close()
-          ui.selectPage(dest.page)
-          if (dest.box) ui.selectBox(dest.box)
-        })))
+        locate))
   }
   await waitForStartupFonts()
   if (!ui.live()) return
@@ -122,7 +157,10 @@ export async function proofView(ui) {
     await new Promise(resolve => requestAnimationFrame(resolve))
   }
   if (!ui.live()) return
-  for (const f of [filter, severity, ...modes]) f.node.onchange = () => { index = 0; draw() }
+  for (const f of [filter, severity, ...modes]) f.node.onchange = () => {
+    if (f === filter || f === severity) index = 0
+    draw()
+  }
   tools.append(filter.label, severity.label, ...modes.map(f => f.label), button(tr("prev"), () => go(-1)),
     button(tr("next"), () => go(1)), button(tr("download") + " JSON", () => ui.save("proof.json", {
       version: 1, findings: report().map(({ id, type, pageIndex, boxIndex, state, severity }) => ({ id, type, pageIndex, boxIndex, state, severity })),
