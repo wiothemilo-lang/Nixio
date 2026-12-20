@@ -17,7 +17,7 @@ export function scriptView(ui) {
       if (!all.length) return say(tr("unchanged"))
       const change = all[index]
       const { row, kind, here } = change
-      const options = all.map((c, i) => [String(i), (c.resolution !== undefined ? "✓ " : "") + (i + 1) + " · " + tr(c.kind) + " · " + c.row.text.slice(0, 32)])
+      const options = all.map((c, i) => [String(i), (c.decided ? "✓ " : "") + (i + 1) + " · " + tr(c.kind) + " · " + c.row.text.slice(0, 32)])
       const picker = field("sync", String(index), options)
       picker.node.onchange = () => { index = Number(picker.node.value); draw() }
       const page = state.pages.find(p => p.id === row.page)
@@ -33,9 +33,11 @@ export function scriptView(ui) {
       const manual = field("edit", change.draft ?? change.resolution ?? row.text, "area")
       manual.node.oninput = () => { change.draft = manual.node.value }
       const choose = field("select", selected.has(change))
+      choose.node.disabled = Boolean(change.decided)
       choose.node.onchange = () => choose.node.checked ? selected.add(change) : selected.delete(change)
       const actions = group("row")
       const resolve = value => {
+        selected.delete(change)
         change.decided = true
         change.resolution = value
         index = Math.min(all.length - 1, index + 1)
@@ -48,6 +50,7 @@ export function scriptView(ui) {
       actions.append(button(tr("keep"), () => resolve(undefined)))
       const accept = items => {
         for (const item of items) {
+          if (item.decided) continue
           item.decided = true
           item.resolution = item.row.text
         }
@@ -62,7 +65,7 @@ export function scriptView(ui) {
             el("p", [row.speaker, row.status, row.notes].filter(Boolean).join(" · ")))),
         group("pair", img, group("section", manual.label, actions)),
         group("row", button(tr("selected"), () => accept(selected)),
-          button(tr("safe"), () => accept(all.filter(c => c.kind === "incoming" && !c.decided))),
+          button(tr("safe"), () => accept(all.filter(c => c.kind === "incoming"))),
           button(tr("apply") + " (" + all.filter(c => c.resolution !== undefined).length + ") · " + tr("rejectRest"), () => {
             requireData(valid() && !ui.projectBusy(), "stale")
             const count = mergeScript(state, all, () => ui.checkpoint(undefined, { label: tr("sync"), kind: "script" }))
