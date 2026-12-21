@@ -91,7 +91,11 @@ export function darkStrokes(canvas, rect) {
 }
 
 export function pruneProof(review, findings, complete = true) {
-  if (!complete || findings.some(f => f.type === "truncated")) return review
+  // A truncated scan, or a page whose cleanup background could not be built (incompleteCleanup),
+  // cannot prove an old finding is gone: the pixel-based checks never ran there, so their absence
+  // says nothing and every decision stays. Only a complete scan with computable data retires
+  // obsolete proof decisions; the lettering-change expiry and the truncation guard are unchanged.
+  if (!complete || findings.some(f => f.type === "truncated" || f.type === "incompleteCleanup")) return review
   const current = new Set(findings.map(f => f.id))
   const entries = review.entries.filter(e => !e.id.startsWith("proof:") || current.has(e.id))
   return entries.length === review.entries.length ? review : { ...review, entries }
