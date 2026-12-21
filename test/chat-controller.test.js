@@ -1447,3 +1447,28 @@ test("a model the local catalog does not list blocks the turn until a listed mod
   assert.equal(harness.fetchCalls.length > 0, true)
   assert.equal(input.value, "")
 })
+
+test("comic discovery ranking dispatches no agent turn while the model is unavailable", async () => {
+  const harness = await createHarness()
+  const select = harness.byId("gemini-model")
+  select.options = [
+    { value: "auto", dataset: {} },
+    { value: "gemini-9-custom", dataset: { unavailableModel: "true" } },
+  ]
+  select.value = "gemini-9-custom"
+
+  // The library treats "rankingUnavailable" as "fall back to local matches", so the guard
+  // throws that same code instead of inventing a new contract for the call site.
+  await assert.rejects(
+    harness.chat.rankComics("anime", [{ id: 1, title: "One" }], new AbortController().signal),
+    /rankingUnavailable/,
+  )
+  assert.equal(harness.fetchCalls.length, 0, "no agent turn leaves with the unavailable model")
+  assert.match(harness.status(), /gemini-9-custom/)
+
+  // A listed model lets the same ranking request through.
+  select.value = "auto"
+  const answer = await harness.chat.rankComics("anime", [{ id: 1, title: "One" }], new AbortController().signal)
+  assert.equal(typeof answer, "string")
+  assert.equal(harness.fetchCalls.length > 0, true)
+})

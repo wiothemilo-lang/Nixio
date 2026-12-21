@@ -3141,6 +3141,10 @@ export function setupChat({
   return {
     readSearchConfig,
     async rankComics(query, candidates, signal) {
+      // Discovery ranking is a paid agent call too: no turn may leave with a model this catalog
+      // does not list. The library already treats "rankingUnavailable" as "fall back to local
+      // matches", so the guard reuses that code instead of inventing a new contract.
+      if (blockedUnavailableModel()) throw new Error("rankingUnavailable")
       // Isolate discovery from the editing chat and pass only bounded catalogue descriptions.
       const result = await runAgentTurn({
         userMessage: [
