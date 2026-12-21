@@ -496,6 +496,8 @@ Nixio/
 | `Enter` (khi focus bàn vẽ) | Đặt khung chữ ở giữa trang |
 | `?` | Mở bảng phím tắt |
 
+Các phím biên tập (`Ctrl/Cmd+Z`/`Y`, `Ctrl/Cmd+D`, `Delete`/`Backspace`, phím mũi tên, giữ `Space`, `\`, `G`) chỉ tác động khi màn hình biên tập đang hiển thị: trong **Thư viện** chúng không chạm tới khung hay lịch sử của dự án đang mở, còn các phím toàn cục (tìm & thay, lịch sử thao tác, `?`, `Esc` bỏ chọn trang) vẫn dùng được. `Space` khi focus tiêu đề của một nhóm thu gọn (ví dụ **Vị trí & kích thước**) bật/tắt nhóm đó theo mặc định trình duyệt thay vì kích hoạt chế độ kéo bàn vẽ.
+
 ### 5. Dịch ảnh & khung thoại bằng Gemini / Local LLM, OCR cục bộ & Trợ lý AI Harness v3
 
 - **Cài đặt → AI → CLI cục bộ** tự tìm `codex`, `claude` và `agy` trên Desktop. Nút **Hiện vị trí** mở thư mục của tệp tìm được. Cài đặt, xác thực và chạy lệnh thực hiện trong công cụ chính thức. Gửi yêu cầu AI từ Nixio dùng các nhà cung cấp API đã cấu hình trong mục AI. [Codex CLI](https://learn.chatgpt.com/docs/codex/cli) · [Claude Code](https://code.claude.com/docs/en/setup) · [Google Antigravity](https://antigravity.google/docs/getting-started/)
