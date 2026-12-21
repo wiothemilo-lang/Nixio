@@ -153,13 +153,13 @@ export function setupSettingsModels({
   function commit(id, value) {
     const element = byId(id)
     if (!element || element.value === value) return
+    // The Gemini model is a project setting: main.js snapshots the settings on focus and checkpoints
+    // that snapshot on change when the value moved, so focus must fire before the assignment — a
+    // snapshot taken after it already holds the new model and nothing would be recorded. The order
+    // matches a real pick in the sidebar: focus, then input, then change.
+    if (id === "gemini-model") element.dispatchEvent(new Event("focus"))
     element.value = value
-    if (id === "gemini-model") {
-      // The model is a project setting: focus opens the snapshot the change is checkpointed against,
-      // exactly like the composer picker does, so the edit is undoable and marks the project dirty.
-      element.dispatchEvent(new Event("focus"))
-      element.dispatchEvent(new Event("input", { bubbles: true }))
-    }
+    if (id === "gemini-model") element.dispatchEvent(new Event("input", { bubbles: true }))
     element.dispatchEvent(new Event("change", { bubbles: true }))
   }
 

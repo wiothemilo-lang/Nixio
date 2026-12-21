@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { setupSettingsModels } from "../src/controllers/settings-models.js"
+import { EditHistory } from "../src/history.js"
 import { modelConfigStorageKey, serializeModelConfig } from "../src/model-config.js"
 
 function memoryStorage(initial = {}) {
@@ -14,6 +15,7 @@ function memoryStorage(initial = {}) {
 
 function element(tag = "div") {
   const events = []
+  const listeners = new Map()
   const node = {
     tagName: tag.toUpperCase(),
     value: "",
@@ -26,7 +28,15 @@ function element(tag = "div") {
     append(...nodes) { node.options.push(...nodes) },
     replaceChildren(...nodes) { node.options = [...nodes] },
     remove() { node.removed = true },
-    dispatchEvent(event) { events.push(event.type); return true },
+    addEventListener(type, handler) {
+      if (!listeners.has(type)) listeners.set(type, [])
+      listeners.get(type).push(handler)
+    },
+    dispatchEvent(event) {
+      events.push(event.type)
+      for (const handler of listeners.get(event.type) ?? []) handler(event)
+      return true
+    },
     click() { },
   }
   return node
@@ -39,7 +49,7 @@ function setup({ storage = memoryStorage(), desktop = null, t = (key, params) =>
   for (const id of [
     "model-config-provider", "model-config-model", "model-config-model-list", "model-config-json",
     "model-config-status", "model-config-source", "translation-provider", "llm-base-url", "llm-model",
-    "llm-model-list", "gemini-model", "model-config-apply", "model-config-save", "model-config-export",
+    "llm-model-list", "gemini-model", "direction", "model-config-apply", "model-config-save", "model-config-export",
     "model-config-import", "model-config-reload", "model-config-reset", "model-config-file",
   ]) ids.set(id, element())
   const byId = (id) => ids.get(id) ?? null
@@ -245,4 +255,70 @@ test("OpenCode import selects the requested model and never saves rejected crede
   assert.equal(storage.getItem(modelConfigStorageKey), saved)
   assert.equal(json.value, saved)
   assert.match(byId("model-config-status").textContent, /^providers\.config\.error\.secret-in-config.*options\.apiKey/)
+})
+
+test("applying a catalog gemini model checkpoints the old value so undo and redo move only the model", async () => {
+  const { byId } = setup()
+  await settle()
+  // Wire the project settings exactly like src/main.js does: focus snapshots the live values,
+  // input marks the project dirty, and change checkpoints the snapshot when the value moved.
+  const history = new EditHistory()
+  const dirty = []
+  const ids = ["direction", "gemini-model"]
+  const live = () => ({ pages: [], settings: Object.fromEntries(ids.map((id) => [id, byId(id).value])) })
+  for (const id of ids) {
+    const field = byId(id)
+    let before
+    field.addEventListener("focus", () => { before = live() })
+    field.addEventListener("input", () => { dirty.push(id) })
+    field.addEventListener("change", () => {
+      if (before && before.settings[id] !== field.value) {
+        history.record(before, { label: `Đổi cài đặt ${id}`, kind: "settings" })
+      }
+      before = live()
+    })
+  }
+  const restore = (snapshot) => { for (const id of ids) byId(id).value = snapshot.settings[id] }
+
+  byId("direction").value = "ltr"
+  byId("gemini-model").value = "auto"
+
+  // An unrelated edit first, through the same events a user would fire on the sidebar.
+  const direction = byId("direction")
+  direction.dispatchEvent(new Event("focus"))
+  direction.value = "rtl"
+  direction.dispatchEvent(new Event("input", { bubbles: true }))
+  direction.dispatchEvent(new Event("change", { bubbles: true }))
+  assert.equal(history.past.length, 1)
+
+  // Apply a catalog model.
+  byId("model-config-provider").value = "gemini"
+  byId("model-config-provider").onchange()
+  byId("model-config-model").value = "gemini-3.5-flash-lite"
+  byId("model-config-apply").onclick()
+
+  assert.equal(byId("gemini-model").value, "gemini-3.5-flash-lite")
+  assert.deepEqual(dirty, ["direction", "gemini-model"])
+  assert.equal(history.past.length, 2, "the model change must record its own checkpoint")
+
+  // Undo reverts only the model; the unrelated edit survives.
+  restore(history.undo(live()))
+  assert.equal(byId("gemini-model").value, "auto")
+  assert.equal(byId("direction").value, "rtl")
+
+  // Redo restores the applied model.
+  restore(history.redo(live()))
+  assert.equal(byId("gemini-model").value, "gemini-3.5-flash-lite")
+  assert.equal(byId("direction").value, "rtl")
+  assert.equal(history.past.length, 2)
+
+  // Re-applying the value the field already holds records nothing.
+  byId("model-config-model").value = "gemini-3.5-flash-lite"
+  byId("model-config-apply").onclick()
+  assert.equal(history.past.length, 2)
+
+  // Focusing the field and leaving the value untouched records nothing either.
+  byId("gemini-model").dispatchEvent(new Event("focus"))
+  byId("gemini-model").dispatchEvent(new Event("change", { bubbles: true }))
+  assert.equal(history.past.length, 2)
 })
