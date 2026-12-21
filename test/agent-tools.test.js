@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { createAgentTools } from "../src/agent-tools.js"
+import { defaultLayers } from "../src/layers.js"
 
 function setup({ pages, selected = 0, searchWebFn } = {}) {
   const state = {
@@ -204,4 +205,41 @@ test("web_search spends `limit` as one budget for the whole call", async () => {
   const many = await tools.execute("web_search", { queries: ["a", "b", "c", "d", "e"], limit: 5 }, { allowWebSearch: true })
   assert.equal(many.data.results.length, 5)
   assert.deepEqual(asked.slice(-5).map((entry) => entry.limit), [1, 1, 1, 1, 1])
+})
+
+test("update_layer never moves a layer through a locked neighbor", async () => {
+  const makeStack = (lockedIndex = -1) => {
+    const layers = defaultLayers()
+    if (lockedIndex >= 0) layers[lockedIndex].locked = true
+    return { ...page("p1"), layers }
+  }
+  const order = (p) => p.layers.map((layer) => layer.id)
+  const stack = ["layer-cleanup", "layer-retouch", "layer-text"]
+
+  // One step down through the locked retouch layer is refused and changes nothing.
+  const locked = makeStack(1)
+  const refused = await setup({ pages: [locked] }).tools.execute("update_layer", { layerId: "layer-text", move: "down" })
+  assert.equal(refused.ok, false)
+  assert.deepEqual(order(locked), stack)
+
+  // A multi-step move to the top may not jump the locked layer either.
+  const lockedTop = makeStack(1)
+  const refusedTop = await setup({ pages: [lockedTop] }).tools.execute("update_layer", { layerId: "layer-cleanup", move: "top" })
+  assert.equal(refusedTop.ok, false)
+  assert.deepEqual(order(lockedTop), stack)
+
+  // Unlocked neighbors still swap, one step and across the whole stack.
+  const open = makeStack()
+  const tools = setup({ pages: [open] }).tools
+  assert.equal((await tools.execute("update_layer", { layerId: "layer-text", move: "down" })).ok, true)
+  assert.deepEqual(order(open), ["layer-cleanup", "layer-text", "layer-retouch"])
+  assert.equal((await tools.execute("update_layer", { layerId: "layer-cleanup", move: "top" })).ok, true)
+  assert.deepEqual(order(open), ["layer-text", "layer-retouch", "layer-cleanup"])
+
+  // Unlocking first makes the same move legal.
+  const relocked = makeStack(1)
+  const relockedTools = setup({ pages: [relocked] }).tools
+  assert.equal((await relockedTools.execute("update_layer", { layerId: "layer-retouch", locked: false })).ok, true)
+  assert.equal((await relockedTools.execute("update_layer", { layerId: "layer-text", move: "down" })).ok, true)
+  assert.deepEqual(order(relocked), ["layer-cleanup", "layer-text", "layer-retouch"])
 })

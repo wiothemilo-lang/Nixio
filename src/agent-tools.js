@@ -9,7 +9,7 @@ import { lintChapter } from "./linter.js"
 import { cleanupRectangle } from "./cleanup.js"
 import {
   addLayer, addStroke, cleanLayerName, ensurePageLayers, layerLimit, layerLocked, layerNameLimit,
-  layerOpacity, layerVisible, pageLayers, removeLayer, setLayerLocked, strokeLayer, strokeTarget,
+  layerOpacity, layerVisible, moveLayer, pageLayers, removeLayer, setLayerLocked, strokeLayer, strokeTarget,
   strokeVisible,
 } from "./layers.js"
 import { applyPageTone } from "./page-tone.js"
@@ -496,6 +496,19 @@ export function createAgentTools({
         const name = cleanLayerName(args?.name)
         if (typeof args?.name === "string" && !name) throw new Error("Tên lớp không được rỗng.")
         if (args?.opacity !== undefined && !Number.isFinite(args.opacity)) throw new Error("opacity phải là số từ 0 đến 1.")
+        // A swap moves both ends, so every layer on the move path must be unlocked — a locked
+        // layer keeps its position no matter which path moves its neighbor. Validate the whole
+        // path before writing anything so a refused move leaves the stack untouched.
+        const stack = pageLayers(page)
+        const from = stack.findIndex((item) => item.id === id)
+        const to = { up: from + 1, down: from - 1, top: stack.length - 1, bottom: 0 }[args.move] ?? from
+        const target = clamp(to, 0, stack.length - 1)
+        const step = Math.sign(target - from)
+        for (let i = from + step; step !== 0 && i !== target + step; i += step) {
+          if (layerLocked(stack[i])) {
+            throw new Error(`Lớp "${stack[i].name}" trên trang ${index + 1} đã khóa. Lớp đang khóa giữ nguyên vị trí nên không thể di chuyển qua nó.`)
+          }
+        }
         commitLiveForm?.()
         checkpoint()
         const layers = ensurePageLayers(page)
@@ -504,13 +517,7 @@ export function createAgentTools({
         if (typeof args.visible === "boolean") layer.visible = args.visible
         if (args.opacity !== undefined) layer.opacity = clamp(args.opacity, 0, 1)
         if (name) layer.name = name
-        const from = layers.indexOf(layer)
-        const to = { up: from + 1, down: from - 1, top: layers.length - 1, bottom: 0 }[args.move] ?? from
-        const target = clamp(to, 0, layers.length - 1)
-        if (target !== from) {
-          layers.splice(from, 1)
-          layers.splice(target, 0, layer)
-        }
+        for (let i = from; i !== target; i += step) moveLayer(page, id, step)
         render()
         return {
           summary: `Trang ${index + 1}: lớp "${layer.name}" ${layerVisible(layer) ? "hiện" : "ẩn"}, độ đục ${Math.round(layerOpacity(layer) * 100)}%, vị trí ${target + 1}/${layers.length}`,
