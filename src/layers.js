@@ -252,7 +252,10 @@ export function moveLayer(page, id, delta) {
   const layers = ensurePageLayers(page)
   const index = layers.findIndex((layer) => layer.id === id)
   const target = index + Math.sign(Number(delta) || 0)
-  if (index < 0 || layerLocked(layers[index]) || target === index || target < 0 || target >= layers.length) return false
+  if (index < 0 || target === index || target < 0 || target >= layers.length) return false
+  // A swap moves both ends of the pair: a locked layer keeps its position, so the layer being
+  // moved and the neighbor it would pass through must both be unlocked.
+  if (layerLocked(layers[index]) || layerLocked(layers[target])) return false
   const [layer] = layers.splice(index, 1)
   layers.splice(target, 0, layer)
   return true

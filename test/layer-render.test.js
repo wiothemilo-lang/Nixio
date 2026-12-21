@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { drawPage, exportPage, nativePageLayers } from "../src/canvas.js"
 import {
-  addStroke, defaultLayers, duplicateLayer, moveLayer, removeStroke, setLayerHidden, setLayerOpacity,
+  addStroke, defaultLayers, duplicateLayer, moveLayer, removeStroke, setLayerHidden, setLayerLocked, setLayerOpacity,
   setStrokeHidden,
 } from "../src/layers.js"
 
@@ -222,4 +222,21 @@ test("a duplicated retouch layer paints its own copy of the strokes", (t) => {
   assert.deepEqual(mock.strokes(), ["#112233", "#112233"], "both layers paint their strokes")
   assert.equal(page.retouchStrokes.length, 2)
   assert.equal(copy.kind, "retouch")
+})
+
+test("a refused move past a locked layer paints exactly the same image", (t) => {
+  const mock = mockDocument()
+  t.after(mock.restore)
+  const page = makePage()
+  addStroke(page, paint("#112233"))
+  setLayerLocked(page.layers[1], true)
+
+  const before = mock.newCanvas()
+  drawPage(before, page)
+  assert.equal(moveLayer(page, "layer-text", -1), false, "the text layer cannot pass the locked retouch layer")
+  assert.equal(moveLayer(page, "layer-cleanup", 1), false, "the cleanup layer cannot pass it either")
+  const after = mock.newCanvas()
+  drawPage(after, page)
+  assert.deepEqual(after.ops, before.ops, "a refused reorder changes no pixel of the output")
+  assert.deepEqual(page.layers.map(({ kind }) => kind), ["cleanup", "retouch", "text"])
 })
