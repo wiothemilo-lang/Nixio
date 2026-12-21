@@ -387,3 +387,91 @@ test("the plain PNG ZIP branch keeps its existing name shape", async () => {
   const archive = await readWebArchive(run.blobs, { manifest: false })
   assert.deepEqual([...archive.names].sort(), ["01-Trang 1.png", "02-Trang 2.png"].sort())
 })
+
+// --- Batch-wide sequence padding -----------------------------------------------------------------
+// The WEBTOON Canvas preset cuts an 800x6400 page into four 1600 px slices and NAVER cuts it into
+// four 2000 px slices, so 25 such pages make exactly the 100-slice batch whose names used to mix
+// two- and three-digit sequences (09, 097, 098, 099, 10, 100, 11 when sorted as strings).
+function makeSlicePages(count, { height = 6400 } = {}) {
+  return Array.from({ length: count }, (_, index) => makePage(`Trang ${index + 1}`, 800, height))
+}
+
+function sliceFilesOf(archive) {
+  return archive.manifest.slices.map((slice) => slice.file)
+}
+
+function sortedSliceNames(names) {
+  return [...names].filter((name) => name !== "manifest.json").sort()
+}
+
+for (const profileId of ["webtoon-canvas", "naver"]) {
+  test(`a 100-slice ${profileId} export pads every sequence to one batch width`, async () => {
+    const run = await runZipExport({ pages: makeSlicePages(25), profileId })
+    assert.equal(run.notifications[0].kind, "success")
+    const archive = await readWebArchive(run.blobs)
+    assert.equal(archive.manifest.sliceCount, 100)
+    const manifestFiles = sliceFilesOf(archive)
+    const extension = profileId === "naver" ? "jpg" : "png"
+    assert.equal(manifestFiles[0], `001-Trang 1.${extension}`)
+    assert.equal(manifestFiles.at(-1), `100-Trang 25.${extension}`)
+    // String sorting the archive entries must reproduce the manifest order exactly.
+    assert.deepEqual(sortedSliceNames(archive.names), manifestFiles)
+    for (const file of manifestFiles) {
+      assert.ok(archive.names.includes(file), `manifest file ${file} exists in the archive`)
+    }
+  })
+}
+
+test("a 99-slice profile export keeps the two-digit sequence names it always used", async () => {
+  // 24 pages of four slices plus one 800x4000 page of three slices: 99 in total.
+  const pages = [...makeSlicePages(24), makePage("Trang 25", 800, 4000)]
+  const run = await runZipExport({ pages, profileId: "webtoon-canvas" })
+  assert.equal(run.notifications[0].kind, "success")
+  const archive = await readWebArchive(run.blobs)
+  assert.equal(archive.manifest.sliceCount, 99)
+  const manifestFiles = sliceFilesOf(archive)
+  assert.equal(manifestFiles[0], "01-Trang 1.png")
+  assert.equal(manifestFiles.at(-1), "99-Trang 25.png")
+  assert.deepEqual(sortedSliceNames(archive.names), manifestFiles)
+})
+
+test("a 101-slice profile export widens every sequence to the batch width", async () => {
+  // 25 pages of four slices plus one 800x1600 page of a single slice: 101 in total.
+  const pages = [...makeSlicePages(25), makePage("Trang 26", 800, 1600)]
+  const run = await runZipExport({ pages, profileId: "webtoon-canvas" })
+  assert.equal(run.notifications[0].kind, "success")
+  const archive = await readWebArchive(run.blobs)
+  assert.equal(archive.manifest.sliceCount, 101)
+  const manifestFiles = sliceFilesOf(archive)
+  assert.equal(manifestFiles[0], "001-Trang 1.png")
+  assert.equal(manifestFiles.at(-1), "101-Trang 26.png")
+  assert.deepEqual(sortedSliceNames(archive.names), manifestFiles)
+})
+
+test("duplicate page names sort in manifest order on both ZIP branches", async () => {
+  const duplicatePages = () => Array.from({ length: 25 }, (_, index) => ({
+    ...makePage("Trang", 800, 6400),
+    id: `duplicate-${index}`,
+  }))
+  const web = await runZipExport({ pages: duplicatePages(), profileId: "webtoon-canvas" })
+  const native = await runZipExport({ pages: duplicatePages(), profileId: "webtoon-canvas", native: true })
+  assert.equal(web.notifications[0].kind, "success")
+  assert.equal(native.notifications[0].kind, "success")
+
+  const archive = await readWebArchive(web.blobs)
+  const manifestFiles = sliceFilesOf(archive)
+  assert.equal(archive.manifest.sliceCount, 100)
+  assert.equal(manifestFiles[0], "001-Trang.png")
+  assert.equal(manifestFiles.at(-1), "100-Trang.png")
+  assert.deepEqual(sortedSliceNames(archive.names), manifestFiles)
+
+  // Both ZIP-packing branches share the same output names, so the native transfer must match.
+  const nativeNames = native.writes
+    .filter((write) => write.operation === "zipProfileEntry")
+    .map((write) => write.name)
+  assert.deepEqual(nativeNames, archive.names)
+  const manifestWrite = native.writes.find((write) => write.name === "manifest.json")
+  const nativeManifest = JSON.parse(new TextDecoder().decode(manifestWrite.data))
+  assert.deepEqual(nativeManifest.slices.map((slice) => slice.file), manifestFiles)
+  assert.deepEqual(sortedSliceNames(nativeNames), manifestFiles)
+})

@@ -98,11 +98,17 @@ export function setupExports({
   }
 
   async function writeProfileEntries(pages, profile, writeEntry) {
-    const plans = []
+    // The sequence pad is a batch-wide property: padding each page by its own last order made a
+    // 100-slice chapter mix two- and three-digit names that no string sort can order (09, 097,
+    // 098, 099, 10, 100, 11). So the first pass composes every page and counts its slices before
+    // any name is assigned. Only the composed PNG is kept between passes, never the decoded
+    // bitmap, so memory stays at one page image at a time.
+    const composed = []
     let order = 1
     for (const [index, page] of pages.entries()) {
       status(t("status.export.pageProfile", { index: index + 1, pages: pages.length, profile: profile.name }))
-      const bitmap = await decodePageImage(await exportPage(page, "png"))
+      const blob = await exportPage(page, "png")
+      const bitmap = await decodePageImage(blob)
       try {
         const plan = planExportSlices(profile, {
           width: bitmap.width,
@@ -110,17 +116,36 @@ export function setupExports({
           order,
           pageName: page.name,
         })
+        composed.push({ page, blob, width: bitmap.width, height: bitmap.height, order })
+        order += plan.slices.length
+      } finally {
+        bitmap.close?.()
+      }
+    }
+    // One common width for the whole batch. At 99 slices or fewer this equals the pad every page
+    // already used, so existing archives keep their exact names.
+    const pad = Math.max(2, String(order - 1).length)
+    const plans = []
+    for (const [index, entry] of composed.entries()) {
+      const plan = planExportSlices(profile, {
+        width: entry.width,
+        height: entry.height,
+        order: entry.order,
+        pad,
+        pageName: entry.page.name,
+      })
+      const bitmap = await decodePageImage(entry.blob)
+      try {
         await renderExportSlices(bitmap, plan, {
           writeSlice: file => writeEntry(file.name, file),
           onSlice: ({ index: sliceIndex, total, fileName, width, height }) => {
             status(t("status.export.sliceProgress", { index: index + 1, pages: pages.length, slice: sliceIndex, slices: total, file: fileName, width, height }))
           },
         })
-        plans.push({ pageName: page.name, plan })
-        order += plan.slices.length
       } finally {
         bitmap.close?.()
       }
+      plans.push({ pageName: entry.page.name, plan })
     }
     await writeEntry(exportManifestFileName, serializeExportManifest(exportManifest({ profile, plans })))
     return order - 1
