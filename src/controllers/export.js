@@ -100,15 +100,15 @@ export function setupExports({
   async function writeProfileEntries(pages, profile, writeEntry) {
     // The sequence pad is a batch-wide property: padding each page by its own last order made a
     // 100-slice chapter mix two- and three-digit names that no string sort can order (09, 097,
-    // 098, 099, 10, 100, 11). So the first pass composes every page and counts its slices before
-    // any name is assigned. Only the composed PNG is kept between passes, never the decoded
-    // bitmap, so memory stays at one page image at a time.
-    const composed = []
+    // 098, 099, 10, 100, 11). The first pass therefore only measures each page and counts its
+    // slices, keeping no pixels; the render pass re-composes each page when its turn comes
+    // instead of retaining every page's PNG, so memory stays at one page image at a time at the
+    // cost of composing every page twice.
+    const measured = []
     let order = 1
     for (const [index, page] of pages.entries()) {
       status(t("status.export.pageProfile", { index: index + 1, pages: pages.length, profile: profile.name }))
-      const blob = await exportPage(page, "png")
-      const bitmap = await decodePageImage(blob)
+      const bitmap = await decodePageImage(await exportPage(page, "png"))
       try {
         const plan = planExportSlices(profile, {
           width: bitmap.width,
@@ -116,7 +116,7 @@ export function setupExports({
           order,
           pageName: page.name,
         })
-        composed.push({ page, blob, width: bitmap.width, height: bitmap.height, order })
+        measured.push({ page, width: bitmap.width, height: bitmap.height, order })
         order += plan.slices.length
       } finally {
         bitmap.close?.()
@@ -126,26 +126,26 @@ export function setupExports({
     // already used, so existing archives keep their exact names.
     const pad = Math.max(2, String(order - 1).length)
     const plans = []
-    for (const [index, entry] of composed.entries()) {
-      const plan = planExportSlices(profile, {
-        width: entry.width,
-        height: entry.height,
-        order: entry.order,
-        pad,
-        pageName: entry.page.name,
-      })
-      const bitmap = await decodePageImage(entry.blob)
+    for (const [index, entry] of measured.entries()) {
+      const bitmap = await decodePageImage(await exportPage(entry.page, "png"))
       try {
+        const plan = planExportSlices(profile, {
+          width: entry.width,
+          height: entry.height,
+          order: entry.order,
+          pad,
+          pageName: entry.page.name,
+        })
         await renderExportSlices(bitmap, plan, {
           writeSlice: file => writeEntry(file.name, file),
           onSlice: ({ index: sliceIndex, total, fileName, width, height }) => {
             status(t("status.export.sliceProgress", { index: index + 1, pages: pages.length, slice: sliceIndex, slices: total, file: fileName, width, height }))
           },
         })
+        plans.push({ pageName: entry.page.name, plan })
       } finally {
         bitmap.close?.()
       }
-      plans.push({ pageName: entry.page.name, plan })
     }
     await writeEntry(exportManifestFileName, serializeExportManifest(exportManifest({ profile, plans })))
     return order - 1

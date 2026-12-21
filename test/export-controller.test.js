@@ -12,11 +12,17 @@ globalThis.khungThoaiDesktop = bridge
 
 // Node has no createImageBitmap; the exporter decodes each composed page with it. The canvas
 // mock below stamps the pixel size on every blob it encodes, and the stub reads it back.
-globalThis.createImageBitmap = async (blob) => ({
-  width: blob.pixelWidth,
-  height: blob.pixelHeight,
-  close() {},
-})
+// Every decode is recorded by blob identity so a test can prove the render pass re-composes
+// pages instead of retaining every page's PNG between passes.
+const decodedBlobSeqs = []
+globalThis.createImageBitmap = async (blob) => {
+  decodedBlobSeqs.push(blob.encodeSeq)
+  return {
+    width: blob.pixelWidth,
+    height: blob.pixelHeight,
+    close() {},
+  }
+}
 
 const { defaultLayers, setLayerOpacity } = await import("../src/layers.js")
 const { setupExports } = await import("../src/controllers/export.js")
@@ -34,6 +40,7 @@ function installPage() {
   }
   const downloads = []
   const blobs = []
+  let encodeSeq = 0
 
   const contextFor = (canvas) => ({
     canvas,
@@ -82,6 +89,7 @@ function installPage() {
             const blob = new Blob([bytes], { type: type ?? "image/png" })
             blob.pixelWidth = canvas.width
             blob.pixelHeight = canvas.height
+            blob.encodeSeq = ++encodeSeq
             resolve(blob)
           },
         }
@@ -474,4 +482,15 @@ test("duplicate page names sort in manifest order on both ZIP branches", async (
   const nativeManifest = JSON.parse(new TextDecoder().decode(manifestWrite.data))
   assert.deepEqual(nativeManifest.slices.map((slice) => slice.file), manifestFiles)
   assert.deepEqual(sortedSliceNames(nativeNames), manifestFiles)
+})
+
+test("the profile export re-composes each page for the render pass instead of retaining PNGs", async () => {
+  decodedBlobSeqs.length = 0
+  const run = await runZipExport({ pages: makePages() })
+  assert.equal(run.notifications[0].kind, "success")
+  // Two passes over two pages: every decode must be a fresh blob. Retaining every page's PNG
+  // until the render pass (the previous behavior) decodes the same blob twice and holds a whole
+  // chapter in memory at once.
+  assert.equal(decodedBlobSeqs.length, 4)
+  assert.equal(new Set(decodedBlobSeqs).size, 4, "no page PNG is retained and decoded twice")
 })
