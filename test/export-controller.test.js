@@ -289,7 +289,7 @@ test("the profile ZIP export downloads under the custom name typed in the dialog
   const run = await runZipExport({ pages: makePages(), zipName: "Chương 1" })
   assert.equal(run.notifications[0].kind, "success")
   assert.equal(run.downloads.length, 1)
-  assert.equal(run.downloads[0].name, "Chương 1-naver.zip")
+  assert.equal(run.downloads[0].name, "Chương 1.zip")
 
   const archive = await readWebArchive(run.blobs)
   assert.deepEqual([...archive.names].sort(), [...sliceNames, "manifest.json"].sort())
@@ -301,7 +301,7 @@ test("the profile ZIP export downloads under the custom name typed in the dialog
 test("the profile ZIP export honours a second, different custom name", async () => {
   const run = await runZipExport({ pages: makePages(), zipName: "Chapter 02 final" })
   assert.equal(run.notifications[0].kind, "success")
-  assert.equal(run.downloads[0].name, "Chapter 02 final-naver.zip")
+  assert.equal(run.downloads[0].name, "Chapter 02 final.zip")
 })
 
 test("an empty ZIP name field keeps the historical nixio-profile default", async () => {
@@ -312,16 +312,16 @@ test("an empty ZIP name field keeps the historical nixio-profile default", async
   }
 })
 
-test("a ZIP name needing normalization is stemmed before the profile qualifier", async () => {
+test("a ZIP name needing normalization is stemmed and kept verbatim", async () => {
   const run = await runZipExport({ pages: makePages(), zipName: "Chương 1: \"Đặc biệt\".zip" })
   assert.equal(run.notifications[0].kind, "success")
-  assert.equal(run.downloads[0].name, "Chương 1_ _Đặc biệt_-naver.zip")
+  assert.equal(run.downloads[0].name, "Chương 1_ _Đặc biệt_.zip")
 })
 
 test("the native profile ZIP branch opens the save transfer under the custom name", async () => {
   const run = await runZipExport({ pages: makePages(), zipName: "Chương 1", native: true })
   assert.equal(run.notifications[0].kind, "success")
-  assert.deepEqual(run.begins, [["profile-zip", "Chương 1-naver.zip"]])
+  assert.deepEqual(run.begins, [["profile-zip", "Chương 1.zip"]])
 
   const entries = run.writes.filter((write) => write.operation === "zipProfileEntry")
   assert.deepEqual(entries.map((write) => write.name), [...sliceNames, "manifest.json"])

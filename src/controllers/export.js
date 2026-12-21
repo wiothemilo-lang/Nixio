@@ -801,9 +801,12 @@ export function setupExports({
     } catch (error) {
       return status(error.message, true)
     }
-    // The profile branch qualifies the stem with the profile id, so an empty field keeps the
-    // historical `nixio-<profile>.zip` default while a typed name is honoured end to end.
-    const zipName = format === "profile" ? `${nameStem}-${profile.id}.zip` : `${nameStem}-${format}.zip`
+    // The profile branch honours the typed name verbatim (normalized stem + ".zip"); an empty
+    // field keeps the historical `nixio-<profile>.zip` default. Other formats keep their
+    // `<stem>-<format>.zip` shape, and automatic exports never pass a name at all.
+    const zipName = format === "profile"
+      ? (customName ? `${nameStem}.zip` : `nixio-${profile.id}.zip`)
+      : `${nameStem}-${format}.zip`
     let sliceCount = 0
     const run = () =>
       performExport(
