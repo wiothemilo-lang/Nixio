@@ -180,6 +180,8 @@ export function setupSettingsModels({
   }
 
   // --- Persistence --------------------------------------------------------------------------------
+  // The optional browser cache copy of the catalogue. On desktop the file is authoritative, so a
+  // cache write that fails (quota, storage disabled) must not fail the save.
   function mirror() {
     try {
       storage?.setItem(modelConfigStorageKey, jsonArea.value)
@@ -188,16 +190,32 @@ export function setupSettingsModels({
     }
   }
 
+  // Writes to the authoritative store of the environment — the desktop file when the channel
+  // exists, browser localStorage otherwise — and reports whether the write truly persisted.
   async function store(text) {
     if (desktop?.configWrite) {
       try {
         await desktop.configWrite(text)
         source = "file"
         return true
-      } catch {
-        fail("tooLarge")
+      } catch (error) {
+        // The channel answers with a stable code: only the size refusal may claim the document was
+        // too large; every other failure (disk full, denied access) is a storage error.
+        fail(error?.message === "MODEL_CONFIG_TOO_LARGE" ? "tooLarge" : "storage")
         return false
       }
+    }
+    // On the web localStorage is the authoritative store, not a cache: a write that throws means
+    // the catalogue was not saved, and the status line must say so instead of reporting success.
+    if (!storage) {
+      fail("storage")
+      return false
+    }
+    try {
+      storage.setItem(modelConfigStorageKey, text)
+    } catch {
+      fail("storage")
+      return false
     }
     source = "browser"
     return true
@@ -207,10 +225,14 @@ export function setupSettingsModels({
     const parsed = parseModelConfig(sourceText)
     if (!parsed.ok) return failParse(parsed)
     const text = serializeModelConfig(parsed.config)
+    // A failed write returns here before anything changes, so the typed text and the previous
+    // catalogue stay in place and the user can fix the cause and retry.
     if (!(await store(text))) return
     jsonArea.value = text
     config = parsed.config
-    mirror()
+    // On the web store() already wrote the authoritative copy; on desktop this only refreshes the
+    // optional cache, whose failure must not turn a successful file save into a failure.
+    if (desktop?.configWrite) mirror()
     render()
     if (parsed.preferredProvider) {
       providerSelect.value = parsed.preferredProvider
@@ -221,16 +243,25 @@ export function setupSettingsModels({
     status(t("settings.model.notice.saved"))
   }
 
+  // Reads the authoritative store of the environment. The previous valid catalogue stays rendered
+  // whatever the read returned; the return value tells the caller whether the read and the parse
+  // fully succeeded, so a reload only reports success when the catalogue really changed over.
   async function load() {
     let text = null
+    let ok = true
     if (desktop?.configRead) {
       try {
         const answer = await desktop.configRead()
-        if (answer?.tooLarge) fail("tooLarge")
-        text = answer?.text ?? null
-        source = "file"
+        if (answer?.tooLarge) {
+          fail("tooLarge")
+          ok = false
+        } else {
+          text = answer?.text ?? null
+          source = "file"
+        }
       } catch {
         fail("storage")
+        ok = false
       }
     } else {
       try {
@@ -238,14 +269,19 @@ export function setupSettingsModels({
         source = "browser"
       } catch {
         fail("storage")
+        ok = false
       }
     }
     if (text) {
       const parsed = parseModelConfig(text)
       if (parsed.ok) config = parsed.config
-      else failParse(parsed)
+      else {
+        failParse(parsed)
+        ok = false
+      }
     }
     render()
+    return ok
   }
 
   function exportFile() {
@@ -281,10 +317,10 @@ export function setupSettingsModels({
     setStatus(t("settings.model.notice.reset"))
   }
 
-  // A hand edit made outside the app is picked up without restarting it.
+  // A hand edit made outside the app is picked up without restarting it. The success line only
+  // appears when the read truly succeeded — a failure keeps its own error message readable.
   async function reload() {
-    await load()
-    setStatus(t("settings.model.notice.reloaded"))
+    if (await load()) setStatus(t("settings.model.notice.reloaded"))
   }
 
   // Models of the live endpoint, for the composer picker: the same catalogue the settings screen shows.
