@@ -633,17 +633,23 @@ export async function exportPage(page, format) {
     paintEffects(cleaned, page, redraw.patches)
     children.push({ name: "Nền đã xóa chữ", canvas: cleaned })
   }
+  // The composite paints every box at the text layer's opacity (paintTextLayer sets globalAlpha
+  // per draw), so each PSD text layer carries that opacity itself. Group-level opacity would
+  // composite overlapping boxes differently than the canvas does, and the effects layer already
+  // has its opacity baked into its pixels, so it must not get a second one here.
+  const text = compositedLayers(page).find(({ layer }) => layer.kind === "text")
+  const textOpacity = text?.opacity ?? 1
   const dialogue = []
-  for (const box of hasVisibleLayer(page, "text") ? page.boxes : []) {
+  for (const box of text ? page.boxes : []) {
     const title = box.text.split(/\r?\n/)[0].slice(0, 72)
     if (format === "raster") {
-      children.push({ name: title, ...croppedLayer(base, box) })
+      children.push({ name: title, opacity: textOpacity, ...croppedLayer(base, box) })
       continue
     }
     if (box.fill) {
-      dialogue.push({ name: "Nền / " + title, ...croppedLayer(base, box, { text: false }) })
+      dialogue.push({ name: "Nền / " + title, opacity: textOpacity, ...croppedLayer(base, box, { text: false }) })
     }
-    dialogue.push({ ...psdTextLayer(composite, box), ...croppedLayer(base, box, { background: false }) })
+    dialogue.push({ ...psdTextLayer(composite, box), opacity: textOpacity, ...croppedLayer(base, box, { background: false }) })
   }
   if (dialogue.length) children.push({ name: "Thoại", opened: true, children: dialogue })
   const psd = writePsd({ width: base.width, height: base.height, canvas: composite, children }, { invalidateTextLayers: format === "psd" })
