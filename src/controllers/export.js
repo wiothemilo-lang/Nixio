@@ -126,8 +126,10 @@ export function setupExports({
     return order - 1
   }
 
-  async function exportProfileZip(pages, profile) {
-    const name = `nixio-${profile.id}.zip`
+  async function exportProfileZip(pages, profile, zipName = "") {
+    // The manual dialog passes the normalized name the operator typed; automatic exports pass
+    // nothing and keep the historical per-profile default.
+    const name = zipName || `nixio-${profile.id}.zip`
     const capabilities = isNativeReady?.() ? await nativeCapabilities() : null
     const write = append => writeProfileEntries(pages, profile, append)
     if (capabilities?.operations?.includes("zipProfileEntry")) return saveDesktopProfileZip(name, write)
@@ -767,20 +769,23 @@ export function setupExports({
     if (requestedProjectId !== state.projectId) return
     if (!pages.length || !pages.every((page) => state.pages.includes(page))) return
     const customName = byId("zip-name").value.trim()
-    const zipName = `${customName ? filenameStem(customName) : "nixio"}-${format}.zip`
+    const nameStem = customName ? filenameStem(customName) : "nixio"
     let profile
     try {
       profile = activeProfile()
     } catch (error) {
       return status(error.message, true)
     }
+    // The profile branch qualifies the stem with the profile id, so an empty field keeps the
+    // historical `nixio-<profile>.zip` default while a typed name is honoured end to end.
+    const zipName = format === "profile" ? `${nameStem}-${profile.id}.zip` : `${nameStem}-${format}.zip`
     let sliceCount = 0
     const run = () =>
       performExport(
         async () => {
           const snapshot = copyEditor({ pages }).pages
           if (format === "profile") {
-            const result = await exportProfileZip(snapshot, profile)
+            const result = await exportProfileZip(snapshot, profile, zipName)
             if (result === false) return false
             sliceCount = result
             return
