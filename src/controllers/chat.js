@@ -49,6 +49,7 @@ import {
   takeProjectConversation,
 } from "../chat-storage.js"
 import { pageLayers } from "../layers.js"
+import { selectedUnavailableModel } from "../model-config.js"
 import { PROVIDER_BRIDGE_CODES, providerCredentialsInMain } from "../provider-bridge.js"
 import { providerLabel, resolveProvider } from "../provider-registry.js"
 import { supportsReasoningEffort } from "../reasoning-effort.js"
@@ -399,6 +400,16 @@ export function setupChat({
       case "chatgpt": return byId("chatgpt-model")
       default: return null
     }
+  }
+
+  // A project opened from another machine can keep a model this catalogue does not list; the id
+  // stays on the picker marked unavailable, and no paid call may leave with it until the user
+  // chooses a listed model. Returns the blocked model id after reporting it, or null.
+  function blockedUnavailableModel() {
+    const model = selectedUnavailableModel(providerModelField())
+    if (!model) return null
+    setStatus(t("settings.model.unavailableNotice", { model }))
+    return model
   }
 
   function loadModelListPref(key) {
@@ -2613,6 +2624,7 @@ export function setupChat({
       }
       return
     }
+    if (blockedUnavailableModel()) return
     activeController = new AbortController()
     syncBusyControls()
     setStatus(t("agent.compact.aiRunning"))
@@ -2734,6 +2746,8 @@ export function setupChat({
       setStatus(t("agent.status.busyProject"))
       return false
     }
+
+    if (blockedUnavailableModel()) return false
 
     const turnMode = options.modeOverride ?? mode
     const harnessOptions = agentModeOptions(turnMode)
@@ -3127,6 +3141,10 @@ export function setupChat({
   return {
     readSearchConfig,
     async rankComics(query, candidates, signal) {
+      // Discovery ranking is a paid agent call too: no turn may leave with a model this catalog
+      // does not list. The library already treats "rankingUnavailable" as "fall back to local
+      // matches", so the guard reuses that code instead of inventing a new contract.
+      if (blockedUnavailableModel()) throw new Error("rankingUnavailable")
       // Isolate discovery from the editing chat and pass only bounded catalogue descriptions.
       const result = await runAgentTurn({
         userMessage: [

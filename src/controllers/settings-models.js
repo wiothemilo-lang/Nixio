@@ -12,6 +12,7 @@ import {
   modelsForEndpoint,
   parseModelConfig,
   serializeModelConfig,
+  unavailableModelFlag,
 } from "../model-config.js"
 
 const ERROR_KEYS = Object.freeze({
@@ -78,10 +79,33 @@ export function setupSettingsModels({
     if (!select) return
     const models = modelConfigProvider(config, GEMINI_ID)?.models ?? []
     for (const entry of [...select.options]) {
-      if (entry.dataset.configModel && !models.includes(entry.dataset.configModel)) entry.remove()
+      if (entry.dataset[unavailableModelFlag]) {
+        // A project model this catalogue does not list stays selectable so a re-save keeps the id.
+        entry.textContent = t("settings.model.unavailableOption", { model: entry.value })
+        continue
+      }
+      if (!entry.dataset.configModel || models.includes(entry.dataset.configModel)) continue
+      if (entry.value === select.value) {
+        // The catalogue dropped the model the project currently uses: keep the id as an
+        // unavailable choice instead of silently clearing the field.
+        delete entry.dataset.configModel
+        entry.dataset[unavailableModelFlag] = "true"
+        entry.textContent = t("settings.model.unavailableOption", { model: entry.value })
+        continue
+      }
+      entry.remove()
     }
     for (const model of models) {
-      if ([...select.options].some((entry) => entry.value === model)) continue
+      const existing = [...select.options].find((entry) => entry.value === model)
+      if (existing) {
+        // A preserved project model the catalogue now lists becomes a normal choice again.
+        if (existing.dataset[unavailableModelFlag]) {
+          delete existing.dataset[unavailableModelFlag]
+          existing.dataset.configModel = model
+          existing.textContent = model
+        }
+        continue
+      }
       const created = option(model, model)
       created.dataset.configModel = model
       select.append(created)
@@ -129,13 +153,13 @@ export function setupSettingsModels({
   function commit(id, value) {
     const element = byId(id)
     if (!element || element.value === value) return
+    // The Gemini model is a project setting: main.js snapshots the settings on focus and checkpoints
+    // that snapshot on change when the value moved, so focus must fire before the assignment — a
+    // snapshot taken after it already holds the new model and nothing would be recorded. The order
+    // matches a real pick in the sidebar: focus, then input, then change.
+    if (id === "gemini-model") element.dispatchEvent(new Event("focus"))
     element.value = value
-    if (id === "gemini-model") {
-      // The model is a project setting: focus opens the snapshot the change is checkpointed against,
-      // exactly like the composer picker does, so the edit is undoable and marks the project dirty.
-      element.dispatchEvent(new Event("focus"))
-      element.dispatchEvent(new Event("input", { bubbles: true }))
-    }
+    if (id === "gemini-model") element.dispatchEvent(new Event("input", { bubbles: true }))
     element.dispatchEvent(new Event("change", { bubbles: true }))
   }
 
@@ -156,6 +180,8 @@ export function setupSettingsModels({
   }
 
   // --- Persistence --------------------------------------------------------------------------------
+  // The optional browser cache copy of the catalogue. On desktop the file is authoritative, so a
+  // cache write that fails (quota, storage disabled) must not fail the save.
   function mirror() {
     try {
       storage?.setItem(modelConfigStorageKey, jsonArea.value)
@@ -164,16 +190,32 @@ export function setupSettingsModels({
     }
   }
 
+  // Writes to the authoritative store of the environment — the desktop file when the channel
+  // exists, browser localStorage otherwise — and reports whether the write truly persisted.
   async function store(text) {
     if (desktop?.configWrite) {
       try {
         await desktop.configWrite(text)
         source = "file"
         return true
-      } catch {
-        fail("tooLarge")
+      } catch (error) {
+        // The channel answers with a stable code: only the size refusal may claim the document was
+        // too large; every other failure (disk full, denied access) is a storage error.
+        fail(error?.message === "MODEL_CONFIG_TOO_LARGE" ? "tooLarge" : "storage")
         return false
       }
+    }
+    // On the web localStorage is the authoritative store, not a cache: a write that throws means
+    // the catalogue was not saved, and the status line must say so instead of reporting success.
+    if (!storage) {
+      fail("storage")
+      return false
+    }
+    try {
+      storage.setItem(modelConfigStorageKey, text)
+    } catch {
+      fail("storage")
+      return false
     }
     source = "browser"
     return true
@@ -183,10 +225,14 @@ export function setupSettingsModels({
     const parsed = parseModelConfig(sourceText)
     if (!parsed.ok) return failParse(parsed)
     const text = serializeModelConfig(parsed.config)
+    // A failed write returns here before anything changes, so the typed text and the previous
+    // catalogue stay in place and the user can fix the cause and retry.
     if (!(await store(text))) return
     jsonArea.value = text
     config = parsed.config
-    mirror()
+    // On the web store() already wrote the authoritative copy; on desktop this only refreshes the
+    // optional cache, whose failure must not turn a successful file save into a failure.
+    if (desktop?.configWrite) mirror()
     render()
     if (parsed.preferredProvider) {
       providerSelect.value = parsed.preferredProvider
@@ -197,16 +243,25 @@ export function setupSettingsModels({
     status(t("settings.model.notice.saved"))
   }
 
+  // Reads the authoritative store of the environment. The previous valid catalogue stays rendered
+  // whatever the read returned; the return value tells the caller whether the read and the parse
+  // fully succeeded, so a reload only reports success when the catalogue really changed over.
   async function load() {
     let text = null
+    let ok = true
     if (desktop?.configRead) {
       try {
         const answer = await desktop.configRead()
-        if (answer?.tooLarge) fail("tooLarge")
-        text = answer?.text ?? null
-        source = "file"
+        if (answer?.tooLarge) {
+          fail("tooLarge")
+          ok = false
+        } else {
+          text = answer?.text ?? null
+          source = "file"
+        }
       } catch {
         fail("storage")
+        ok = false
       }
     } else {
       try {
@@ -214,14 +269,19 @@ export function setupSettingsModels({
         source = "browser"
       } catch {
         fail("storage")
+        ok = false
       }
     }
     if (text) {
       const parsed = parseModelConfig(text)
       if (parsed.ok) config = parsed.config
-      else failParse(parsed)
+      else {
+        failParse(parsed)
+        ok = false
+      }
     }
     render()
+    return ok
   }
 
   function exportFile() {
@@ -257,10 +317,10 @@ export function setupSettingsModels({
     setStatus(t("settings.model.notice.reset"))
   }
 
-  // A hand edit made outside the app is picked up without restarting it.
+  // A hand edit made outside the app is picked up without restarting it. The success line only
+  // appears when the read truly succeeded — a failure keeps its own error message readable.
   async function reload() {
-    await load()
-    setStatus(t("settings.model.notice.reloaded"))
+    if (await load()) setStatus(t("settings.model.notice.reloaded"))
   }
 
   // Models of the live endpoint, for the composer picker: the same catalogue the settings screen shows.

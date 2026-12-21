@@ -329,3 +329,35 @@ test("undoLastStroke and clearStrokes return false without mutating when the edi
   assert.deepEqual(harness.recorded, [])
 })
 
+
+test("the up and down buttons follow the lock of the neighbor they would swap with", () => {
+  const harness = createHarness()
+  harness.layers.sync()
+  // Lock the retouch layer between cleanup and text.
+  layerRows(harness)[1].children[7].click()
+  assert.equal(harness.page.layers[1].locked, true)
+
+  // Row children: 0 eye, 1 name, 2 opacity, 3 up, 4 down, 5 copy, 6 remove, 7 lock.
+  const textRow = layerRows(harness)[2]
+  const cleanupRow = layerRows(harness)[0]
+  assert.equal(textRow.children[4].disabled, true, "down would swap with the locked retouch layer")
+  assert.equal(cleanupRow.children[3].disabled, true, "up would swap with the locked retouch layer")
+  assert.equal(textRow.children[3].disabled, true, "the top edge stays disabled either way")
+  assert.equal(cleanupRow.children[4].disabled, true, "the bottom edge stays disabled either way")
+
+  // Even invoked directly, a refused move records no undo entry and changes no order.
+  const before = harness.recorded.length
+  textRow.children[4].onclick()
+  cleanupRow.children[3].onclick()
+  assert.equal(harness.recorded.length, before, "a refused move records no history entry")
+  assert.deepEqual(harness.page.layers.map(({ kind }) => kind), ["cleanup", "retouch", "text"])
+
+  // Unlocking re-enables exactly those two buttons.
+  layerRows(harness)[1].children[7].click()
+  assert.equal(layerRows(harness)[2].children[4].disabled, false)
+  assert.equal(layerRows(harness)[0].children[3].disabled, false)
+  const recordedBeforeMove = harness.recorded.length
+  layerRows(harness)[2].children[4].onclick()
+  assert.deepEqual(harness.page.layers.map(({ kind }) => kind), ["cleanup", "text", "retouch"])
+  assert.equal(harness.recorded.length, recordedBeforeMove + 1, "the unlocked move records one named action")
+})

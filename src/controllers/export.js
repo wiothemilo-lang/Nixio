@@ -98,7 +98,13 @@ export function setupExports({
   }
 
   async function writeProfileEntries(pages, profile, writeEntry) {
-    const plans = []
+    // The sequence pad is a batch-wide property: padding each page by its own last order made a
+    // 100-slice chapter mix two- and three-digit names that no string sort can order (09, 097,
+    // 098, 099, 10, 100, 11). The first pass therefore only measures each page and counts its
+    // slices, keeping no pixels; the render pass re-composes each page when its turn comes
+    // instead of retaining every page's PNG, so memory stays at one page image at a time at the
+    // cost of composing every page twice.
+    const measured = []
     let order = 1
     for (const [index, page] of pages.entries()) {
       status(t("status.export.pageProfile", { index: index + 1, pages: pages.length, profile: profile.name }))
@@ -110,14 +116,33 @@ export function setupExports({
           order,
           pageName: page.name,
         })
+        measured.push({ page, width: bitmap.width, height: bitmap.height, order })
+        order += plan.slices.length
+      } finally {
+        bitmap.close?.()
+      }
+    }
+    // One common width for the whole batch. At 99 slices or fewer this equals the pad every page
+    // already used, so existing archives keep their exact names.
+    const pad = Math.max(2, String(order - 1).length)
+    const plans = []
+    for (const [index, entry] of measured.entries()) {
+      const bitmap = await decodePageImage(await exportPage(entry.page, "png"))
+      try {
+        const plan = planExportSlices(profile, {
+          width: entry.width,
+          height: entry.height,
+          order: entry.order,
+          pad,
+          pageName: entry.page.name,
+        })
         await renderExportSlices(bitmap, plan, {
           writeSlice: file => writeEntry(file.name, file),
           onSlice: ({ index: sliceIndex, total, fileName, width, height }) => {
             status(t("status.export.sliceProgress", { index: index + 1, pages: pages.length, slice: sliceIndex, slices: total, file: fileName, width, height }))
           },
         })
-        plans.push({ pageName: page.name, plan })
-        order += plan.slices.length
+        plans.push({ pageName: entry.page.name, plan })
       } finally {
         bitmap.close?.()
       }
@@ -126,8 +151,10 @@ export function setupExports({
     return order - 1
   }
 
-  async function exportProfileZip(pages, profile) {
-    const name = `nixio-${profile.id}.zip`
+  async function exportProfileZip(pages, profile, zipName = "") {
+    // The manual dialog passes the normalized name the operator typed; automatic exports pass
+    // nothing and keep the historical per-profile default.
+    const name = zipName || `nixio-${profile.id}.zip`
     const capabilities = isNativeReady?.() ? await nativeCapabilities() : null
     const write = append => writeProfileEntries(pages, profile, append)
     if (capabilities?.operations?.includes("zipProfileEntry")) return saveDesktopProfileZip(name, write)
@@ -767,20 +794,26 @@ export function setupExports({
     if (requestedProjectId !== state.projectId) return
     if (!pages.length || !pages.every((page) => state.pages.includes(page))) return
     const customName = byId("zip-name").value.trim()
-    const zipName = `${customName ? filenameStem(customName) : "nixio"}-${format}.zip`
+    const nameStem = customName ? filenameStem(customName) : "nixio"
     let profile
     try {
       profile = activeProfile()
     } catch (error) {
       return status(error.message, true)
     }
+    // The profile branch honours the typed name verbatim (normalized stem + ".zip"); an empty
+    // field keeps the historical `nixio-<profile>.zip` default. Other formats keep their
+    // `<stem>-<format>.zip` shape, and automatic exports never pass a name at all.
+    const zipName = format === "profile"
+      ? (customName ? `${nameStem}.zip` : `nixio-${profile.id}.zip`)
+      : `${nameStem}-${format}.zip`
     let sliceCount = 0
     const run = () =>
       performExport(
         async () => {
           const snapshot = copyEditor({ pages }).pages
           if (format === "profile") {
-            const result = await exportProfileZip(snapshot, profile)
+            const result = await exportProfileZip(snapshot, profile, zipName)
             if (result === false) return false
             sliceCount = result
             return

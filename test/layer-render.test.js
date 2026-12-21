@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { drawPage, exportPage, nativePageLayers } from "../src/canvas.js"
 import {
-  addStroke, defaultLayers, duplicateLayer, moveLayer, removeStroke, setLayerHidden, setLayerOpacity,
+  addStroke, defaultLayers, duplicateLayer, moveLayer, removeStroke, setLayerHidden, setLayerLocked, setLayerOpacity,
   setStrokeHidden,
 } from "../src/layers.js"
 
@@ -33,7 +33,7 @@ function contextFor(canvas) {
     strokeText(text) { canvas.ops.push(["strokeText", text]) },
     fillText(text) { canvas.ops.push(["fillText", text, this.fillStyle, rounded(this.globalAlpha)]) },
     measureText(text) { return { width: text.length * 6 } },
-    getImageData: (_x, _y, width, height) => ({ data: new Uint8ClampedArray(width * height * 4) }),
+    getImageData: (_x, _y, width, height) => ({ data: new Uint8ClampedArray(width * height * 4), width, height }),
     putImageData() {},
   }
 }
@@ -222,4 +222,78 @@ test("a duplicated retouch layer paints its own copy of the strokes", (t) => {
   assert.deepEqual(mock.strokes(), ["#112233", "#112233"], "both layers paint their strokes")
   assert.equal(page.retouchStrokes.length, 2)
   assert.equal(copy.kind, "retouch")
+})
+
+test("a refused move past a locked layer paints exactly the same image", (t) => {
+  const mock = mockDocument()
+  t.after(mock.restore)
+  const page = makePage()
+  addStroke(page, paint("#112233"))
+  setLayerLocked(page.layers[1], true)
+
+  const before = mock.newCanvas()
+  drawPage(before, page)
+  assert.equal(moveLayer(page, "layer-text", -1), false, "the text layer cannot pass the locked retouch layer")
+  assert.equal(moveLayer(page, "layer-cleanup", 1), false, "the cleanup layer cannot pass it either")
+  const after = mock.newCanvas()
+  drawPage(after, page)
+  assert.deepEqual(after.ops, before.ops, "a refused reorder changes no pixel of the output")
+  assert.deepEqual(page.layers.map(({ kind }) => kind), ["cleanup", "retouch", "text"])
+})
+
+test("the PSD tree carries the text layer opacity and visibility, not only the composite", async (t) => {
+  const mock = mockDocument()
+  t.after(mock.restore)
+  const { readPsd } = await import("ag-psd")
+  const page = makePage()
+  const textLayer = page.layers.find((layer) => layer.kind === "text")
+  const read = async (format) => readPsd(await (await exportPage(page, format)).arrayBuffer(), {
+    skipLayerImageData: true, skipCompositeImageData: true,
+  })
+  const dialogueOf = (psd) => psd.children.find((child) => child.name === "Thoại")
+  const near = (actual, expected) => Math.abs(actual - expected) < 1e-6
+
+  // 100% opacity: the tree reads back as before, with the text still editable.
+  let psd = await read("psd")
+  assert.equal(dialogueOf(psd).children.at(-1).opacity, 1)
+  assert.match(dialogueOf(psd).children.at(-1).text.text, /Xin/)
+
+  // 40% with two overlapping boxes: every dialogue layer carries the opacity the composite
+  // paints with, and the group stays neutral so alpha is never multiplied twice. Group-level
+  // opacity would composite the overlap differently than the canvas does.
+  page.boxes.push({ ...page.boxes[0], id: "box-2", x: .2, y: .15, text: "Chồng lên" })
+  setLayerOpacity(textLayer, .4)
+  psd = await read("psd")
+  const group = dialogueOf(psd)
+  assert.equal(group.opacity, 1, "the group stays neutral")
+  assert.equal(group.children.length, 4, "fill and text layer per box")
+  for (const child of group.children) {
+    assert.ok(near(child.opacity, .4), `layer ${child.name} carries the text opacity, got ${child.opacity}`)
+  }
+  assert.match(group.children.at(-1).text.text, /Chồng/, "the text layer stays editable")
+  const composite = mock.newCanvas()
+  drawPage(composite, page)
+  assert.ok(near(composite.ops.find(([op]) => op === "fillText")[3], .4), "the composite paints at the same alpha")
+
+  // The raster branch flattens each box into its own layer, which carries the opacity too.
+  const raster = await read("raster")
+  const rasterTexts = raster.children.filter((child) => child.name === "Xin chào" || child.name === "Chồng lên")
+  assert.equal(rasterTexts.length, 2)
+  for (const child of rasterTexts) assert.ok(near(child.opacity, .4), `raster layer ${child.name} got ${child.opacity}`)
+
+  // 0%: the composite draws no text and the PSD layers are transparent rather than full-opacity.
+  setLayerOpacity(textLayer, 0)
+  psd = await read("psd")
+  for (const child of dialogueOf(psd).children) assert.equal(child.opacity, 0, `layer ${child.name} at opacity 0`)
+  const blank = mock.newCanvas()
+  drawPage(blank, page)
+  assert.equal(kindsOf(blank.ops).includes("fillText"), false, "the composite draws no text at opacity 0")
+
+  // Hidden: no dialogue tree at all, as before.
+  setLayerOpacity(textLayer, 1)
+  setLayerHidden(textLayer, true)
+  psd = await read("psd")
+  assert.equal(dialogueOf(psd), undefined)
+  const hiddenRaster = await read("raster")
+  assert.equal(hiddenRaster.children.some((child) => child.name === "Xin chào"), false)
 })

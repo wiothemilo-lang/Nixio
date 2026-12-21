@@ -2811,6 +2811,7 @@ refreshLocaleViews = () => {
   notifications.render()
   updates.refreshLocale()
   dialogs?.renderFindResults()
+  dialogs?.refreshStyleGuide?.()
   chat?.refreshWelcome?.()
   settingsModels?.render()
   localAgentSettings?.render()

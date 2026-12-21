@@ -172,10 +172,13 @@ export function setupLayers({
 
     const up = actionButton("↑", t("layers.action.raise", { name: layer.name }), "layer-up:" + layer.id,
       () => edit(t("layers.history.raise", { name: layer.name }), () => moveLayer(page, layer.id, 1), t("layers.status.raised", { name: layer.name })))
-    up.disabled = editable(index >= total - 1)
+    // The button state mirrors what moveLayer accepts: a swap moves both ends, so a locked
+    // neighbor in that direction disables the button exactly like the stack edge does.
+    const stack = pageLayers(page)
+    up.disabled = editable(index >= total - 1 || layerLocked(stack[index + 1]))
     const down = actionButton("↓", t("layers.action.lower", { name: layer.name }), "layer-down:" + layer.id,
       () => edit(t("layers.history.lower", { name: layer.name }), () => moveLayer(page, layer.id, -1), t("layers.status.lowered", { name: layer.name })))
-    down.disabled = editable(index <= 0)
+    down.disabled = editable(index <= 0 || layerLocked(stack[index - 1]))
     // A cleanup or text layer owns nothing of its own (it paints every patch or every box), so a
     // second copy would paint that content twice; only a brush layer can be duplicated.
     const copy = layer.kind === "retouch"

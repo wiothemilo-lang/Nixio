@@ -71,3 +71,85 @@ test("cleanup opacity applies once to overlapping patches and opaque cleanup dra
   paintCleanupLayer(canvas, patches, 1)
   assert.deepEqual(draws, [.5, 1, 1])
 })
+
+test("an incomplete scan never retires proof decisions for findings it could not compute", async () => {
+  const { pruneProof } = await import("../src/visual-proof.js")
+  // A decision from an earlier complete scan that detected a seam on page 1, plus an open
+  // overflow finding on page 2 the reviewer is about to decide.
+  const review = { entries: [
+    { id: "proof:p1:b1:seam:stamp1", state: "accepted", note: "kept" },
+    { id: "proof:p2:b1:overflow:stamp2", state: "open" },
+  ] }
+
+  // The next scan cannot build the cleanup background on page 1 (incompleteCleanup), so the
+  // pixel-based seam check never runs and the seam finding is absent from the findings — the
+  // scan records the gap instead of proving the error gone.
+  const incompleteScan = [
+    { id: "proof:p1:incomplete", type: "incompleteCleanup", pageIndex: 1, severity: "warning" },
+    { id: "proof:p2:b1:overflow:stamp2", type: "overflow", pageIndex: 2 },
+  ]
+  assert.equal(pruneProof(review, incompleteScan, true), review,
+    "applying a different decision must not retire the seam decision the scan could not re-check")
+
+  // Multi-page scan: the page that could not be computed is not the one holding the decision.
+  const multiPageScan = [
+    { id: "proof:p1:b1:seam:stamp1", type: "seam", pageIndex: 1 },
+    { id: "proof:p2:incomplete", type: "incompleteCleanup", pageIndex: 2, severity: "warning" },
+  ]
+  assert.equal(pruneProof(review, multiPageScan, true), review,
+    "one uncomputable page keeps the whole pass from retiring decisions")
+
+  // A later successful scan that still detects the seam keeps the decision attached.
+  const stillDetected = [
+    { id: "proof:p1:b1:seam:stamp1", type: "seam", pageIndex: 1 },
+    { id: "proof:p2:b1:overflow:stamp2", type: "overflow", pageIndex: 2 },
+  ]
+  assert.equal(pruneProof(review, stillDetected, true), review)
+
+  // A complete pass that no longer detects the seam still retires the obsolete decision, and
+  // linter decisions are never proof-prefixed so they stay untouched either way.
+  const completeScan = [{ id: "proof:p2:b1:overflow:stamp2", type: "overflow", pageIndex: 2 }]
+  const pruned = pruneProof(review, completeScan, true)
+  assert.deepEqual(pruned.entries.map((entry) => entry.id), ["proof:p2:b1:overflow:stamp2"])
+})
+
+test("a review decision survives an incomplete scan and is retired only by a complete one", async () => {
+  const { pruneProof } = await import("../src/visual-proof.js")
+  const { createQaReviewStore } = await import("../src/qa-review.js")
+  const store = createQaReviewStore()
+  const seamId = "proof:p1:b1:seam:stamp1"
+  const overflowId = "proof:p2:b1:overflow:stamp2"
+
+  // First complete scan detects the seam; the reviewer accepts it.
+  store.set(seamId, { state: "accepted", note: "kept" })
+  assert.ok(store.entry(seamId))
+
+  // The proof view's apply handler prunes with the scan's findings before recording the decision.
+  const applyDecision = (findings, id, patch) => {
+    const cleaned = pruneProof(store.review(), findings, true)
+    if (cleaned !== store.review()) store.replace(cleaned)
+    const result = store.set(id, patch)
+    assert.equal(Boolean(result.error), false)
+  }
+
+  // Second scan: page 1's cleanup background cannot be built, so the seam check never runs.
+  // The reviewer decides the overflow finding on page 2 instead.
+  applyDecision([
+    { id: "proof:p1:incomplete", type: "incompleteCleanup", pageIndex: 1, severity: "warning" },
+    { id: overflowId, type: "overflow", pageIndex: 2 },
+  ], overflowId, { state: "accepted" })
+  assert.ok(store.entry(seamId), "the seam decision survives the incomplete scan")
+  assert.ok(store.entry(overflowId))
+
+  // Third scan succeeds and still detects the seam: the decision stays attached.
+  applyDecision([
+    { id: seamId, type: "seam", pageIndex: 1 },
+    { id: overflowId, type: "overflow", pageIndex: 2 },
+  ], overflowId, { state: "accepted" })
+  assert.ok(store.entry(seamId))
+
+  // A complete scan that no longer detects the seam retires the obsolete decision.
+  applyDecision([{ id: overflowId, type: "overflow", pageIndex: 2 }], overflowId, { state: "accepted" })
+  assert.equal(store.entry(seamId), null, "a complete pass still cleans up decisions for fixed errors")
+  assert.ok(store.entry(overflowId))
+})

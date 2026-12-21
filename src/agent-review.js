@@ -8,7 +8,7 @@
 import { copyEditor } from "./history.js"
 import {
   addLayer, addStroke, cleanLayerName, ensurePageLayers, layerLocked, layerOpacity, layerStrokes,
-  layerVisible, pageLayers, removeLayer, setLayerLocked,
+  layerVisible, moveLayer, pageLayers, removeLayer, setLayerLocked,
 } from "./layers.js"
 import { validateRetouchStroke } from "./retouch.js"
 import { cleanupRectangle } from "./cleanup.js"
@@ -530,9 +530,15 @@ function applyLayer(page, change) {
   else if (change.field === "opacity") layer.opacity = Math.min(1, Math.max(0, Number(change.after) || 0))
   else if (change.field === "name") layer.name = cleanLayerName(String(change.after ?? "")) || layer.name
   else if (change.field === "position") {
+    const from = layers.indexOf(layer)
     const target = Math.min(layers.length - 1, Math.max(0, Math.round(Number(change.after) || 0)))
-    layers.splice(layers.indexOf(layer), 1)
-    layers.splice(target, 0, layer)
+    const step = Math.sign(target - from)
+    // A swap moves both ends: every layer on the path must be unlocked, so a locked layer keeps
+    // its position no matter which path moves its neighbor. Refuse before touching the stack.
+    for (let i = from + step; step !== 0 && i !== target + step; i += step) {
+      if (layerLocked(layers[i])) return false
+    }
+    for (let i = from; i !== target; i += step) moveLayer(page, change.layerId, step)
   } else return false
   return true
 }

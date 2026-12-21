@@ -2,6 +2,10 @@
 // record stored in the .khungthoai manifest, compiled into a bounded deterministic
 // prompt block for every translation request, and checked by a zero-token linter
 // that reports violations with page/box coordinates.
+//
+// Display labels and placeholders live in the i18n catalogues (dialogs.styleGuide.*);
+// this module keeps only the structure, the stored enum values and the prompt wording,
+// which must stay identical no matter which interface language is active.
 
 import { boxTextStamp } from "./qa-review.js"
 import { findingId, resolveLintPages } from "./linter.js"
@@ -16,65 +20,57 @@ const invalidGuide = () => new Error("Hướng dẫn phong cách của dự án 
 export const styleGuideFields = [
   {
     id: "register",
-    label: "Giọng điệu / văn phong",
     promptLabel: "Giọng điệu",
     kind: "select",
     options: [
-      { value: "natural", label: "Tự nhiên, đời thường", prompt: "Giọng điệu tự nhiên như hội thoại đời thường; câu ngắn, tránh văn phong sách vở." },
-      { value: "formal", label: "Trang trọng, kính cẩn", prompt: "Giọng điệu trang trọng, kính cẩn; dùng từ Hán-Việt và danh xưng lịch sự." },
-      { value: "casual", label: "Thân mật, suồng sã", prompt: "Giọng điệu thân mật, suồng sã; tự do dùng tiểu từ cảm xúc." },
-      { value: "dramatic", label: "Kịch tính, nhấn cảm xúc", prompt: "Giọng điệu kịch tính, nhấn mạnh cảm xúc và nhịp câu." },
+      { value: "natural", prompt: "Giọng điệu tự nhiên như hội thoại đời thường; câu ngắn, tránh văn phong sách vở." },
+      { value: "formal", prompt: "Giọng điệu trang trọng, kính cẩn; dùng từ Hán-Việt và danh xưng lịch sự." },
+      { value: "casual", prompt: "Giọng điệu thân mật, suồng sã; tự do dùng tiểu từ cảm xúc." },
+      { value: "dramatic", prompt: "Giọng điệu kịch tính, nhấn mạnh cảm xúc và nhịp câu." },
     ],
   },
   {
     id: "pronouns",
-    label: "Xưng hô & đại từ",
     promptLabel: "Xưng hô và đại từ",
     kind: "text",
     maxLength: TEXT_LIMITS.pronouns,
-    placeholder: "VD: nhân vật chính xưng tớ/cậu, phản diện dùng ngươi/ta…",
   },
   {
     id: "quotes",
-    label: "Dấu ngoặc kép",
     promptLabel: "Dấu ngoặc kép",
     kind: "select",
     options: [
-      { value: "curly", label: "Ngoặc cong “…”", prompt: "Dùng dấu ngoặc kép cong “…” cho lời thoại; không dùng ngoặc kép thẳng." },
-      { value: "straight", label: "Ngoặc thẳng \"…\"", prompt: "Dùng dấu ngoặc kép thẳng \"…\" cho lời thoại." },
-      { value: "corner", label: "Ngoặc góc 「…」", prompt: "Dùng dấu ngoặc góc 「…」 cho lời thoại." },
-      { value: "guillemet", label: "Ngoặc «…»", prompt: "Dùng dấu ngoặc «…» cho lời thoại." },
+      { value: "curly", prompt: "Dùng dấu ngoặc kép cong “…” cho lời thoại; không dùng ngoặc kép thẳng." },
+      { value: "straight", prompt: "Dùng dấu ngoặc kép thẳng \"…\" cho lời thoại." },
+      { value: "corner", prompt: "Dùng dấu ngoặc góc 「…」 cho lời thoại." },
+      { value: "guillemet", prompt: "Dùng dấu ngoặc «…» cho lời thoại." },
     ],
   },
   {
     id: "casing",
-    label: "Cách viết hoa",
     promptLabel: "Cách viết hoa",
     kind: "select",
     options: [
-      { value: "sentence", label: "Chỉ viết hoa chữ đầu câu", prompt: "Chỉ viết hoa chữ cái đầu mỗi câu; không viết hoa toàn bộ từ." },
-      { value: "title", label: "Viết hoa đầu mỗi từ", prompt: "Viết hoa chữ cái đầu mỗi từ." },
+      { value: "sentence", prompt: "Chỉ viết hoa chữ cái đầu mỗi câu; không viết hoa toàn bộ từ." },
+      { value: "title", prompt: "Viết hoa chữ cái đầu mỗi từ." },
     ],
   },
   {
     id: "sfx",
-    label: "Âm thanh / SFX",
     promptLabel: "Âm thanh / SFX",
     kind: "select",
     options: [
-      { value: "keep", label: "Giữ nguyên tượng thanh", prompt: "Giữ nguyên âm thanh tượng thanh (SFX) trong bản dịch." },
-      { value: "translate", label: "Dịch tượng thanh sang tiếng Việt", prompt: "Luôn dịch âm thanh tượng thanh (SFX) sang tượng thanh tiếng Việt tự nhiên; không giữ chữ tượng thanh gốc." },
-      { value: "drop", label: "Lược bỏ âm thanh/SFX", prompt: "Lược bỏ âm thanh tượng thanh (SFX); không đưa âm thanh vào bản dịch." },
+      { value: "keep", prompt: "Giữ nguyên âm thanh tượng thanh (SFX) trong bản dịch." },
+      { value: "translate", prompt: "Luôn dịch âm thanh tượng thanh (SFX) sang tượng thanh tiếng Việt tự nhiên; không giữ chữ tượng thanh gốc." },
+      { value: "drop", prompt: "Lược bỏ âm thanh tượng thanh (SFX); không đưa âm thanh vào bản dịch." },
     ],
   },
   {
     id: "notes",
-    label: "Ghi chú thêm",
     promptLabel: "Ghi chú",
     kind: "text",
     maxLength: TEXT_LIMITS.notes,
     rows: 3,
-    placeholder: "Quy tắc riêng khác của dự án…",
   },
 ]
 
