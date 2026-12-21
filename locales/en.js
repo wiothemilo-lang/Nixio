@@ -291,6 +291,8 @@ export const messages = {
   "settings.model.notice.reset": "Default catalogue loaded — press Save config to overwrite the file.",
   "settings.model.notice.applied": "{provider} · {model} now applies to translation and the assistant.",
   "settings.model.notice.noProvider": "The catalogue has no provider to apply.",
+  "settings.model.unavailableOption": "{model} (not in this machine's catalog)",
+  "settings.model.unavailableNotice": "Model “{model}” is not in this machine's catalog. Choose an available model before sending an AI request.",
   "settings.model.error.empty": "The config file is empty.",
   "settings.model.error.syntax": "Invalid JSON — check commas and brackets.",
   "settings.model.error.shape": "The shape must be { \"version\": 1, \"providers\": [ … ] }.",

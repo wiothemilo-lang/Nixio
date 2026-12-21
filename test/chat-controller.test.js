@@ -1420,3 +1420,30 @@ test("canvas drag remains pending for review when the user enables automatic edi
   byButtonLabel(harness.reviewCard(), "Áp dụng mục đã chọn")[0].click()
   assert.equal(page.boxes[0].x, .3)
 })
+
+test("a model the local catalog does not list blocks the turn until a listed model is chosen", async () => {
+  const harness = await createHarness()
+  // The project was opened from another machine: its model stays selectable but is marked
+  // unavailable, exactly like the option the project controller preserves on open.
+  const select = harness.byId("gemini-model")
+  select.options = [
+    { value: "auto", dataset: {} },
+    { value: "gemini-9-custom", dataset: { unavailableModel: "true" } },
+  ]
+  select.value = "gemini-9-custom"
+
+  const input = harness.byId("chat-input")
+  harness.submit("Dịch trang 1")
+  await drain()
+  assert.equal(harness.fetchCalls.length, 0, "no provider call leaves with the unavailable model")
+  assert.equal(input.value, "Dịch trang 1", "a refused turn keeps the draft")
+  assert.match(harness.status(), /gemini-9-custom/)
+  assert.match(harness.status(), /không có trong danh mục/)
+
+  // Choosing a listed model lets the same prompt through.
+  select.value = "auto"
+  harness.submit("Dịch trang 1")
+  await drain()
+  assert.equal(harness.fetchCalls.length > 0, true)
+  assert.equal(input.value, "")
+})

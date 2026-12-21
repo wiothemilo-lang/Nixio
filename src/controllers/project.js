@@ -1,6 +1,7 @@
 import { linkKey } from "../series.js"
 import { dateLocale, defaultTranslate, DEFAULT_LOCALE } from "../i18n.js"
 import { readProject, writeProject, projectExtension } from "../project.js"
+import { unavailableModelFlag } from "../model-config.js"
 import { defaultLayers } from "../layers.js"
 import { filenameStem, saveFile } from "../io.js"
 import { loadGlobalPresets, mergePresets, saveGlobalPresets } from "../presets.js"
@@ -233,12 +234,14 @@ export function setupProjects({
     try {
       const project = await readProject(file)
       for (const field of projectSettings) {
-        if (
-          field.options &&
-          ![...field.options].some(
-            ({ value }) => value === project.settings[field.id],
-          )
-        ) {
+        if (!field.options) continue
+        const value = project.settings[field.id]
+        if ([...field.options].some((option) => option.value === value)) continue
+        // A picker that declares data-keep-unlisted-value (the model field) tolerates a value its
+        // options do not list: the catalog here may simply not know the model another machine
+        // saved. The id is preserved as an option marked unavailable when the open commits below.
+        // Settings with a fixed value set still reject unknown values outright.
+        if (field.dataset?.keepUnlistedValue === undefined) {
           throw new Error(t("project.open.unsupportedSettings"))
         }
       }
@@ -330,6 +333,23 @@ export function setupProjects({
       state.zoom = null
       state.selectedBoxIds?.clear()
       updateFitLabel()
+      for (const field of projectSettings) {
+        if (!field.options || field.dataset?.keepUnlistedValue === undefined) continue
+        // Clear the unavailable marks a previous project left on the picker, then re-mark the
+        // value this file needs, so the option list never accumulates stale models. The option
+        // carries the id as its value: a re-save writes the same string back, and the label says
+        // the local catalog cannot serve it until the user picks a listed model.
+        for (const option of [...field.options]) {
+          if (option.dataset?.[unavailableModelFlag]) option.remove()
+        }
+        const value = project.settings[field.id]
+        if ([...field.options].some((option) => option.value === value)) continue
+        const option = document.createElement("option")
+        option.value = value
+        option.textContent = t("settings.model.unavailableOption", { model: value })
+        option.dataset[unavailableModelFlag] = "true"
+        field.append(option)
+      }
       projectSettings.forEach((field) => {
         field.value = project.settings[field.id]
       })

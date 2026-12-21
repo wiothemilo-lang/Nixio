@@ -291,6 +291,8 @@ export const messages = {
   "settings.model.notice.reset": "既定の一覧を読み込みました — ファイルを上書きするには「設定を保存」を押してください。",
   "settings.model.notice.applied": "{provider} · {model} を翻訳とアシスタントに適用しました。",
   "settings.model.notice.noProvider": "一覧に適用できるプロバイダーがありません。",
+  "settings.model.unavailableOption": "{model}（この機器のカタログにありません）",
+  "settings.model.unavailableNotice": "モデル「{model}」はこの機器のカタログにありません。AI リクエストを送信する前に、利用可能なモデルを選択してください。",
   "settings.model.error.empty": "設定ファイルが空です。",
   "settings.model.error.syntax": "JSON が不正です — カンマと括弧を確認してください。",
   "settings.model.error.shape": "形式は { \"version\": 1, \"providers\": [ … ] } である必要があります。",

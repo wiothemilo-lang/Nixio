@@ -291,6 +291,8 @@ export const messages = {
   "settings.model.notice.reset": "Đã nạp lại danh mục mặc định — bấm Lưu cấu hình để ghi đè tệp.",
   "settings.model.notice.applied": "Đã áp dụng {provider} · {model} cho Dịch và Trợ lý AI.",
   "settings.model.notice.noProvider": "Danh mục chưa có nhà cung cấp nào để áp dụng.",
+  "settings.model.unavailableOption": "{model} (không có trong danh mục máy này)",
+  "settings.model.unavailableNotice": "Model “{model}” không có trong danh mục của máy này. Chọn một model khả dụng trước khi gửi yêu cầu AI.",
   "settings.model.error.empty": "Tệp cấu hình trống.",
   "settings.model.error.syntax": "JSON không hợp lệ — kiểm tra dấu phẩy và ngoặc.",
   "settings.model.error.shape": "Cấu trúc phải là { \"version\": 1, \"providers\": [ … ] }.",

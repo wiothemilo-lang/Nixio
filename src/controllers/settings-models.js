@@ -12,6 +12,7 @@ import {
   modelsForEndpoint,
   parseModelConfig,
   serializeModelConfig,
+  unavailableModelFlag,
 } from "../model-config.js"
 
 const ERROR_KEYS = Object.freeze({
@@ -78,10 +79,33 @@ export function setupSettingsModels({
     if (!select) return
     const models = modelConfigProvider(config, GEMINI_ID)?.models ?? []
     for (const entry of [...select.options]) {
-      if (entry.dataset.configModel && !models.includes(entry.dataset.configModel)) entry.remove()
+      if (entry.dataset[unavailableModelFlag]) {
+        // A project model this catalogue does not list stays selectable so a re-save keeps the id.
+        entry.textContent = t("settings.model.unavailableOption", { model: entry.value })
+        continue
+      }
+      if (!entry.dataset.configModel || models.includes(entry.dataset.configModel)) continue
+      if (entry.value === select.value) {
+        // The catalogue dropped the model the project currently uses: keep the id as an
+        // unavailable choice instead of silently clearing the field.
+        delete entry.dataset.configModel
+        entry.dataset[unavailableModelFlag] = "true"
+        entry.textContent = t("settings.model.unavailableOption", { model: entry.value })
+        continue
+      }
+      entry.remove()
     }
     for (const model of models) {
-      if ([...select.options].some((entry) => entry.value === model)) continue
+      const existing = [...select.options].find((entry) => entry.value === model)
+      if (existing) {
+        // A preserved project model the catalogue now lists becomes a normal choice again.
+        if (existing.dataset[unavailableModelFlag]) {
+          delete existing.dataset[unavailableModelFlag]
+          existing.dataset.configModel = model
+          existing.textContent = model
+        }
+        continue
+      }
       const created = option(model, model)
       created.dataset.configModel = model
       select.append(created)

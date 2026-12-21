@@ -2054,3 +2054,45 @@ test("workflow export rechecks fresh warnings and only records approved QA findi
   assert.equal(state.exporting, false)
   assert.equal(changes, 1)
 })
+
+test("a model the local catalog does not list blocks AI requests until a listed model is chosen", async (t) => {
+  const { setupTranslation } = await controllers("translation")
+  const { translationAdapter } = await import("../src/translation.js")
+  const { byId } = createById()
+  const box = { id: "b", text: "source" }
+  const page = { id: "p", name: "page", boxes: [box], unplaced: [] }
+  const state = { pages: [page], projectId: crypto.randomUUID(), translating: false }
+  byId("translation-provider").value = "gemini"
+  // The project was opened from another machine: its model stays selectable but is marked
+  // unavailable, exactly like the option the project controller preserves on open.
+  const select = byId("gemini-model")
+  select.options = [
+    { value: "auto", dataset: {} },
+    { value: "gemini-9-custom", dataset: { unavailableModel: "true" } },
+  ]
+  select.value = "gemini-9-custom"
+  const statuses = []
+  const api = setupTranslation({
+    ...baseArguments(byId, state),
+    status: (text, isError) => statuses.push({ text, isError: Boolean(isError) }),
+    renderInspector() {},
+  })
+  byId("gemini-key").value = "test"
+  const adapter = t.mock.method(translationAdapter("gemini"), "boxes", async (_, boxes) =>
+    boxes.map((entry) => ({ boxId: entry.id, source: entry.text, text: "translated" })))
+
+  // The preserved model is marked unavailable: the job refuses before any provider call.
+  assert.equal(await api.translateChangedBoxes([page]), false)
+  assert.equal(adapter.mock.callCount(), 0)
+  assert.equal(box.text, "source")
+  assert.equal(page.translationJob, undefined)
+  assert.equal(statuses.at(-1).isError, true)
+  assert.match(statuses.at(-1).text, /gemini-9-custom/)
+  assert.match(statuses.at(-1).text, /không có trong danh mục/)
+
+  // Choosing a listed model unblocks the same job.
+  select.value = "auto"
+  assert.equal(await api.translateChangedBoxes([page]), true)
+  assert.equal(adapter.mock.callCount(), 1)
+  assert.equal(box.text, "translated")
+})

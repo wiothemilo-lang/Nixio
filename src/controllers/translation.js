@@ -27,6 +27,7 @@ import { glossaryStatusText, parseTerminologyGraph } from "../terminology-graph.
 import { groupDialogue } from "../io.js"
 import { createCredentialSettings } from "../credential-settings.js"
 import { PROVIDER_BRIDGE_CODES, providerCredentialsInMain } from "../provider-bridge.js"
+import { selectedUnavailableModel } from "../model-config.js"
 import { translate } from "../i18n.js"
 import { setupAiProviders } from "./ai-providers.js"
 
@@ -407,6 +408,17 @@ export function setupTranslation({
     })
   }
 
+  // A project opened from another machine can keep a model this catalogue does not list; the id
+  // stays on the picker marked unavailable, and no paid request may leave with it until the user
+  // chooses a listed model.
+  function refuseUnavailableModel(settings) {
+    if (settings.provider !== "gemini") return false
+    const model = selectedUnavailableModel(byId("gemini-model"))
+    if (!model) return false
+    status(t("settings.model.unavailableNotice", { model }), true)
+    return true
+  }
+
   // Earlier dialogue from the page before this one, when it was translated with the same settings.
   function carriedContext(page, signature) {
     const previousPage = state.pages[state.pages.indexOf(page) - 1]
@@ -468,9 +480,11 @@ export function setupTranslation({
   async function processPages(pages, read, action, kind = "translate") {
     if (projectBusy() || !pages.length) return false
     if (stopForBudget()) return false
+    const reading = readTranslationSettings()
+    if (refuseUnavailableModel(reading)) return false
     let settings
     try {
-      settings = prepareCredentials(readTranslationSettings())
+      settings = prepareCredentials(reading)
     } catch (error) {
       status(error.message, true)
       return false
@@ -708,9 +722,10 @@ export function setupTranslation({
     const { singleAttempt = false, checkBudget, beforeDispatch, modelIndex, onFallback } = options
     if (projectBusy() || !pages.length) return false
     if (!singleAttempt && stopForBudget()) return false
-    let settings
+    let settings = readTranslationSettings()
+    if (refuseUnavailableModel(settings)) return false
     try {
-      settings = singleAttempt ? readTranslationSettings() : prepareCredentials(readTranslationSettings())
+      if (!singleAttempt) settings = prepareCredentials(settings)
     } catch (error) {
       status(error.message, true)
       return false
