@@ -10,6 +10,7 @@ import {
   SUMMARY_OPEN_TAG,
   buildLayeredSystemPrompt,
   buildRuntimeContextReminder,
+  buildStructuredSystemPrompt,
   compactChatHistory,
   computeContextBudget,
   pruneOldToolResults,
@@ -81,19 +82,23 @@ export function buildSystemPrompt({
   allowEdits = true,
   allowWebSearch = true,
   planMode = false,
+  mode = null,
   sourceLanguage = "Japanese",
   targetLanguage = "Vietnamese",
   direction = "rtl",
   skillPrompt = "",
+  customUserSkillText = "",
 } = {}) {
   return buildLayeredSystemPrompt({
     allowEdits,
     allowWebSearch,
     planMode,
+    mode,
     sourceLanguage,
     targetLanguage,
     direction,
     skillPrompt,
+    customUserSkillText,
   })
 }
 
@@ -202,8 +207,10 @@ export async function runAgentTurn({
   allowEdits = true,
   allowWebSearch = true,
   planMode = false,
+  mode = null,
   confirmBulkEdits = true,
   skillPrompt = "",
+  customUserSkillText = "",
   projectMemory = [],
   budgetPreset = "balanced",
   maxSteps,
@@ -255,15 +262,18 @@ export async function runAgentTurn({
     })
   }
 
-  const systemPrompt = buildSystemPrompt({
+  const structuredPrompt = buildStructuredSystemPrompt({
     allowEdits: effectiveAllowEdits,
     allowWebSearch,
     planMode,
+    mode,
     sourceLanguage: settings.source,
     targetLanguage: settings.target,
     direction: settings.direction,
     skillPrompt,
+    customUserSkillText,
   })
+  const systemPrompt = structuredPrompt.text
   const provider = providers.resolve(settings)
   const providerLabel = provider.labels.agent(settings)
   const runtimeReminder = buildRuntimeContextReminder({
@@ -280,6 +290,11 @@ export async function runAgentTurn({
   const toolTrace = []
   const thoughts = []
   const repeatGuard = new RepeatToolGuard()
+  const seenCallIds = new Set()
+  const toolSchemaChars = toolDefs.length ? JSON.stringify(toolDefs).length : 0
+  const coreChars = structuredPrompt.layers.filter((l) => l.layer === "A" || l.layer === "B").reduce((s, l) => s + l.chars, 0)
+  const skillChars = structuredPrompt.layers.filter((l) => l.layer === "C").reduce((s, l) => s + l.chars, 0)
+  let toolResultChars = 0
   let totalPrunedChars = compacted.charsSaved
   let editsMade = 0
   let retriesUsed = 0
@@ -332,11 +347,19 @@ export async function runAgentTurn({
 
   function recordUsage(reply) {
     if (reply.usage) latestUsage = reply.usage
+    const fallbackChars = thread.fallbackChars()
     contextBudget = computeContextBudget({
       promptTokens: latestUsage?.promptTokens || 0,
-      fallbackChars: thread.fallbackChars(),
+      fallbackChars,
       provider: provider.id,
       model: provider.models.resolve(settings)[0],
+      sections: {
+        coreChars,
+        skillChars,
+        turnChars: Math.max(0, fallbackChars - coreChars - skillChars - toolResultChars),
+        toolSchemaChars,
+        toolResultChars,
+      },
     })
     const call = accounting?.record?.({
       provider: provider.id,
@@ -485,6 +508,7 @@ export async function runAgentTurn({
       disabledTools,
       remainingToolCalls,
       isStale,
+      seenCallIds,
       maxParallel: 4,
       signal,
       onEvent: emit,
@@ -532,6 +556,7 @@ export async function runAgentTurn({
           tailChars,
         })
       if (retained.truncated) totalPrunedChars += retained.omittedChars
+      toolResultChars += retained.text.length
       resolved.push({ ...entry, retained })
     }
     thread.appendToolResults({ entries: resolved, reminders: guardReminders })
@@ -610,6 +635,8 @@ export async function runAgentTurn({
     runIdentity: runIdentity ? { ...runIdentity } : null,
     continuation: continuationState,
     contextBudget,
+    promptVersion: structuredPrompt.version,
+    promptHash: structuredPrompt.hash,
     todos: tools.getTodos?.() ?? [],
     plan: tools.getPlan?.() ?? null,
     turnRecord: recorder?.snapshot() ?? null,

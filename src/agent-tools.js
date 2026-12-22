@@ -1,6 +1,7 @@
 import { seriesContext } from "./series.js"
 import { canvasAndLayoutTools } from "./agent-canvas-tools.js"
 import { specializedMangaTools } from "./agent-manga-tools.js"
+import { nextGenAgentTools } from "./agent-nextgen-tools.js"
 import { detectImageBubbles } from "./bubble-processing.js"
 import { TOOL_APPROVAL_REJECTED, TOOL_APPROVAL_UNAVAILABLE } from "./agent-pipeline.js"
 import { autoFitBox as defaultAutoFitBox, clamp, makeBox as defaultMakeBox, textOverflows as defaultTextOverflows } from "./canvas.js"
@@ -218,12 +219,24 @@ export function createAgentTools({
   textOverflowsFn = defaultTextOverflows,
   capturePageImageFn = defaultCapturePageImage,
   detectBubblesFn = detectImageBubbles,
+  getProjectRevision = () => 0,
+  getQueueSnapshot = null,
+  getProjectHealth = null,
+  inspectImportSession = null,
+  inspectHandoffSession = null,
+  getResourceBudget = null,
+  getContinuityBoard = null,
+  getVoiceCards = () => [],
+  getRecipeTimeline = null,
+  getAvailableCapabilities = () => [],
   // Extra descriptors (a project catalogue, a future desktop-bridged tool) join the built-in ones
   // before registration, so they are validated and dispatched on the same terms.
   extraTools = [],
 }) {
   // Spilled tool output lives with this tools object, so one chat session never reads another's.
   const spillStore = createSpillStore()
+  const proposalStore = new Map()
+  const stagedProposals = new Set()
   // Spilled tool output belongs to the project it was read from: the ids are sequential, so
   // without this a later project could recall the previous project's dialogue by guessing one.
   const liveActivity = state
@@ -1985,6 +1998,27 @@ export function createAgentTools({
       }),
       draft,
     }),
+    ...nextGenAgentTools({
+      state,
+      selectedPage,
+      resolvePage: (index) => resolvePage(state, selectedPage, index),
+      readTranslationSettings,
+      qaReview,
+      textOverflows: textOverflowsFn,
+      draft,
+      getProjectRevision,
+      getQueueSnapshot,
+      getProjectHealth,
+      inspectImportSession,
+      inspectHandoffSession,
+      getResourceBudget,
+      getContinuityBoard,
+      getVoiceCards,
+      getRecipeTimeline,
+      getAvailableCapabilities,
+      proposalStore,
+      stagedProposals,
+    }),
   ]
 
   // The catalog above is the whole of what this module knows about a tool; permissions, timeouts and
@@ -2136,6 +2170,7 @@ export function createAgentTools({
     context.session.add(changes)
     context.proposals = proposed
     context.working = working
+    if (outcome?.data?.idempotenceKey) stagedProposals.add(outcome.data.idempotenceKey)
 
     if (!changes.length) {
       return {
@@ -2222,6 +2257,7 @@ export function createAgentTools({
     resetTurnState() {
       currentTodos = []
       currentPlan = null
+      stagedProposals.clear()
     },
     // Opens the review window for one turn. Until endReview() every write tool stages its effect
     // instead of applying it; `rejections` is the project's memory of refused changes. `scope`
@@ -2250,6 +2286,8 @@ export function createAgentTools({
       const projectId = state.projectId ?? null
       if (spillProjectId !== projectId) {
         spillStore.clear()
+        proposalStore.clear()
+        stagedProposals.clear()
         spillProjectId = projectId
       }
       const activeReview = reviewSession

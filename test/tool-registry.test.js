@@ -18,6 +18,11 @@ const BUILT_IN_TOOLS = [
   "inspect_fonts", "inspect_qa_findings", "list_style_presets",
   "merge_boxes", "split_box", "search_translation_memory", "update_unplaced_dialogue",
   "compare_page_versions", "inspect_cleanup_quality", "preview_changes",
+  "inspect_chapter_readiness", "inspect_task_queue", "inspect_project_health", "inspect_source_import_plan",
+  "inspect_translation_delta", "inspect_ocr_review", "plan_export_dry_run", "inspect_resource_budget",
+  "propose_lettering_variants", "inspect_reading_rhythm", "propose_balloon_tail", "plan_style_blueprint",
+  "inspect_continuity_board", "inspect_recipe_replay", "propose_layout_scenario", "stage_variant_selection",
+  "inspect_handoff_contents", "inspect_accessibility_proof",
 ]
 // Offered only when the host registers OCR or the review undo hook.
 const HOST_GATED_TOOLS = ["run_ocr", "undo_last_ai_apply"]
@@ -58,6 +63,7 @@ test("the registry describes all built-in tools with their categories, timeouts 
     "web", "web", "read", "read", "write", "read", "read", "read", "read", "write", "write", "write", "write", "read", "read", "write", "write", "write", "write", "read",
     "write", "write", "meta", "plan", "read", "read", "read", "read", "read", "write", "write", "write", "interaction", "read", "read", "write", "read", "read", "write", "read", "write", "read", "write",
     "write", "write", "read", "read", "read", "read", "read", "write", "write", "read", "write", "read", "read", "read",
+    "read", "read", "read", "read", "read", "read", "read", "read", "read", "read", "read", "read", "read", "read", "read", "write", "read", "read",
   ])
   assert.equal(tools.timeoutMs("web_search"), 18000)
   assert.equal(tools.timeoutMs("ask_user"), 0)

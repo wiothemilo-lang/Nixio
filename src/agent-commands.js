@@ -7,9 +7,14 @@ export const SLASH_COMMANDS = Object.freeze([
   Object.freeze({ name: "help", usage: "/help", descKey: "agent.command.helpDesc" }),
   Object.freeze({ name: "plan", usage: "/plan [yêu cầu | off]", descKey: "agent.command.planDesc" }),
   Object.freeze({ name: "preflight", usage: "/preflight [trang]", descKey: "agent.command.preflightDesc" }),
+  Object.freeze({ name: "readiness", usage: "/readiness [trang]", descKey: "agent.command.readinessDesc" }),
   Object.freeze({ name: "qc", usage: "/qc [trọng tâm]", descKey: "agent.command.qcDesc" }),
   Object.freeze({ name: "layout", usage: "/layout [trang]", descKey: "agent.command.layoutDesc" }),
+  Object.freeze({ name: "lab", usage: "/lab [trang]", descKey: "agent.command.labDesc" }),
+  Object.freeze({ name: "rhythm", usage: "/rhythm [hồ sơ]", descKey: "agent.command.rhythmDesc" }),
   Object.freeze({ name: "fonts", usage: "/fonts [trang]", descKey: "agent.command.fontsDesc" }),
+  Object.freeze({ name: "rehearse", usage: "/rehearse [hồ sơ]", descKey: "agent.command.rehearseDesc" }),
+  Object.freeze({ name: "engine", usage: "/engine", descKey: "agent.command.engineDesc" }),
   Object.freeze({ name: "continuity", usage: "/continuity [từ khóa]", descKey: "agent.command.continuityDesc" }),
   Object.freeze({ name: "cleanup", usage: "/cleanup [trang]", descKey: "agent.command.cleanupDesc" }),
   Object.freeze({ name: "letter", usage: "/letter [trang]", descKey: "agent.command.letterHelp" }),
@@ -28,6 +33,11 @@ export const SLASH_COMMANDS_HELP = [
   "- `/help` — Hiện danh sách lệnh này.",
   "- `/plan [yêu cầu | off]` — Bật/tắt Chế độ Kế hoạch (hoặc bật và chạy ngay yêu cầu).",
   "- `/preflight [trang]` — Rà soát tổng thể trước khi xuất (font, QA, va chạm khung, tràn chữ, câu chưa đặt).",
+  "- `/readiness [trang]` — Đánh giá sẵn sàng chương theo từng bước, tách rõ blocker, cảnh báo và mục chưa đo.",
+  "- `/lab [trang]` — Đề xuất phương án dàn chữ A/B và thử nghiệm kịch bản bố cục không phá hủy.",
+  "- `/rhythm [hồ sơ]` — Phân tích nhịp đọc Webtoon, khoảng trống và điểm cắt lát theo hồ sơ xuất.",
+  "- `/rehearse [hồ sơ]` — Dự toán xuất bản (99/100/101+ mảnh) và soát khả năng đọc trên di động.",
+  "- `/engine` — Xem ngân sách tài nguyên cục bộ, hàng đợi tác vụ và sức khỏe lưu trữ dự án.",
   "- `/qc [trọng tâm]` — Rà soát toàn chương trước khi xuất (tràn chữ, câu chưa đặt, lỗi dịch, thuật ngữ).",
   "- `/layout [trang]` — Kiểm tra bố cục, chồng lấn khung, tràn biên và đề xuất căn chỉnh.",
   "- `/fonts [trang]` — Kiểm tra font thiếu, font lỗi, font đang dùng dự phòng và font chưa xác minh.",
@@ -83,6 +93,40 @@ export function parseSlashCommand(input, t = defaultTranslate) {
     return {
       kind: "prompt",
       prompt: `Chạy kiểm tra tổng thể trước khi xuất bản (${scope}): dùng check_export_preflight, inspect_fonts, inspect_qa_findings và detect_layout_collisions để tổng hợp font dự phòng, lỗi QA còn mở, chồng lấn/tràn biên, tràn chữ và câu chưa đặt theo từng trang.`,
+    }
+  }
+  if (name === "readiness") {
+    const scope = arg ? `Phạm vi: ${arg}.` : "Đánh giá toàn bộ chương."
+    return {
+      kind: "prompt",
+      prompt: `Kiểm tra mức độ sẵn sàng sản xuất (${scope}): gọi inspect_chapter_readiness và inspect_project_health để tách rõ lỗi chặn xuất, cảnh báo và hạng mục chưa đo kèm bước xử lý nhỏ nhất.`,
+    }
+  }
+  if (name === "lab") {
+    const scope = arg ? `Phạm vi: ${arg}.` : "Trang đang mở."
+    return {
+      kind: "prompt",
+      prompt: `Mở phân tích Lettering A/B & kịch bản bố cục (${scope}): gọi propose_lettering_variants hoặc propose_layout_scenario để so sánh chỉ số tràn chữ/va chạm rồi chờ tôi chọn phương án trước khi dàn dựng bằng stage_variant_selection.`,
+    }
+  }
+  if (name === "rhythm") {
+    const scope = arg ? `Hồ sơ/phạm vi: ${arg}.` : "Kiểm tra nhịp đọc toàn chương."
+    return {
+      kind: "prompt",
+      prompt: `Phân tích nhịp đọc Webtoon & khoảng trống (${scope}): gọi inspect_reading_rhythm để chỉ ra vùng chữ dày đặc và lát cắt đi ngang khung thoại.`,
+    }
+  }
+  if (name === "rehearse") {
+    const scope = arg ? `Hồ sơ/phạm vi: ${arg}.` : "Hồ sơ xuất hiện tại."
+    return {
+      kind: "prompt",
+      prompt: `Chạy dự toán xuất bản & kiểm tra khả năng đọc (${scope}): gọi plan_export_dry_run, inspect_fonts và inspect_accessibility_proof (390px) mà không ghi tệp.`,
+    }
+  }
+  if (name === "engine") {
+    return {
+      kind: "prompt",
+      prompt: "Kiểm tra trạng thái động cơ & tài nguyên cục bộ: gọi inspect_resource_budget, inspect_task_queue và inspect_project_health rồi báo cáo rõ phần đã đo, ước tính và chưa rõ.",
     }
   }
   if (name === "layout") {

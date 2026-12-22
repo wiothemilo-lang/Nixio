@@ -247,7 +247,49 @@ export function summarizeTimeline(timeline) {
   }
 }
 
+import { redactSensitiveString } from "./support-bundle.js"
+
 /** Catalogue key of a tool's human label; the caller falls back to the raw name when missing. */
 export function toolLabelKey(name) {
   return `agent.tool.${name}`
+}
+
+/**
+ * H08: Builds a copyable, credential/path-redacted explainability report separating read evidence
+ * from staged/executed actions without exposing private chain-of-thought.
+ */
+export function buildRedactedTurnReport(timeline, { mode = "agent", promptHash = "", actualCostUsd = null, estimatedCostUsd = null } = {}) {
+  const summary = summarizeTimeline(timeline)
+  const reads = []
+  const writes = []
+  for (const tool of timeline?.tools ?? []) {
+    const entry = {
+      id: String(tool.id ?? ""),
+      name: String(tool.name ?? ""),
+      status: tool.status,
+      durationMs: tool.durationMs,
+      summary: redactSensitiveString(tool.summary || tool.error || ""),
+      warnings: (tool.warnings ?? []).map((w) => redactSensitiveString(String(w))),
+    }
+    if (tool.category === "write") writes.push(entry)
+    else reads.push(entry)
+  }
+  const lines = [
+    `Nixio Agent Turn Report (${mode}${promptHash ? ` · ${promptHash}` : ""})`,
+    `Status: ${timeline?.status ?? "unknown"} · Tools: ${summary.ok}/${summary.tools} ok · Warnings: ${summary.warnings}`,
+    `Cost: actual=${actualCostUsd !== null ? `$${actualCostUsd.toFixed(6)}` : "n/a"}, estimated=${estimatedCostUsd !== null ? `$${estimatedCostUsd.toFixed(6)}` : "n/a"}`,
+    `Read evidence (${reads.length}):`,
+    ...reads.map((r) => `  - [${r.status}] ${r.name}: ${r.summary}`),
+    `Staged/executed writes (${writes.length}):`,
+    ...writes.map((w) => `  - [${w.status}] ${w.name}: ${w.summary}`),
+  ]
+  return {
+    mode,
+    promptHash,
+    status: timeline?.status ?? "unknown",
+    summary,
+    reads,
+    writes,
+    text: lines.join("\n"),
+  }
 }

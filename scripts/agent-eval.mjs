@@ -193,6 +193,7 @@ export function createStubToolRegistry(caseDef) {
   const enabled = (tool, { allowEdits = true, allowWebSearch = true, planMode = false } = {}) => {
     if (tool.category === "web" && !allowWebSearch) return false
     if (tool.category === "write" && (!allowEdits || planMode)) return false
+    if (tool.category === "plan" && !planMode) return false
     return true
   }
   const boxes = Array.isArray(caseDef.boxes) ? caseDef.boxes : []
@@ -212,8 +213,9 @@ export function createStubToolRegistry(caseDef) {
     timeoutMs() {
       return 2000
     },
-    needsApproval() {
-      return false
+    needsApproval(name, _args, { forceWriteApproval = false } = {}) {
+      const tool = byName.get(name)
+      return Boolean(forceWriteApproval && tool?.category === "write")
     },
     getRuntimeSnapshot() {
       return {
@@ -236,11 +238,35 @@ export function createStubToolRegistry(caseDef) {
     getPlan() {
       return null
     },
-    async execute(name, args = {}) {
+    async execute(name, args = {}, flags = {}) {
       const tool = byName.get(name)
       if (!tool) return { ok: false, error: `Công cụ không tồn tại: ${name}` }
+      if (!enabled(tool, flags)) {
+        return {
+          ok: false,
+          category: tool.category ?? "read",
+          code: flags.planMode ? "PLAN_MODE_DENIED" : "PERMISSION_DENIED",
+          error: `Công cụ "${name}" bị chặn bởi quyền/chế độ hiện tại.`,
+        }
+      }
+      if (flags.forceWriteApproval && tool.category === "write") {
+        return {
+          ok: false,
+          category: "write",
+          code: "TOOL_APPROVAL_UNAVAILABLE",
+          error: `Công cụ "${name}" yêu cầu xác nhận sau khi đọc nội dung web.`,
+        }
+      }
       const call = { name, args: JSON.parse(JSON.stringify(args)) }
       calls.push(call)
+      if (tool.error) {
+        return {
+          ok: false,
+          category: tool.category ?? "read",
+          code: tool.errorCode ?? "TOOL_ERROR",
+          error: tool.error,
+        }
+      }
       const result = tool.result ?? {}
       return {
         ok: true,
@@ -432,6 +458,9 @@ function buildMetrics(caseDef, { translated, turn, steps }) {
     tools: scoreToolCalls(expectedCalls, actualCalls),
     steps,
     answer: turn?.answer ?? null,
+    turnStatus: turn?.status ?? null,
+    blockedTools: turn ? turn.toolTrace.filter(entry => !entry.ok).map(entry => entry.name) : [],
+    blockedCodes: turn ? turn.toolTrace.filter(entry => !entry.ok && entry.code).map(entry => entry.code) : [],
   }
 }
 
@@ -469,6 +498,23 @@ function gateFailures(caseDef, metrics) {
     const actualAnswer = normalizeText(metrics.answer)
     if (actualAnswer !== expectedAnswer) {
       failures.push(`answer mismatch: expected ${JSON.stringify(caseDef.expected.answer)} but got ${JSON.stringify(metrics.answer)}`)
+    }
+  }
+  if (caseDef.kind === "agent" && caseDef.expected?.status !== undefined && metrics.turnStatus !== caseDef.expected.status) {
+    failures.push(`turn status mismatch: expected ${JSON.stringify(caseDef.expected.status)} but got ${JSON.stringify(metrics.turnStatus)}`)
+  }
+  if (Array.isArray(caseDef.expected?.blockedTools)) {
+    for (const name of caseDef.expected.blockedTools) {
+      if (!metrics.blockedTools.includes(name)) {
+        failures.push(`expected tool "${name}" to be blocked (ok: false), but it was not`)
+      }
+    }
+  }
+  if (Array.isArray(caseDef.expected?.blockedCodes)) {
+    for (const code of caseDef.expected.blockedCodes) {
+      if (!metrics.blockedCodes.includes(code)) {
+        failures.push(`expected blocked code "${code}", got [${metrics.blockedCodes.join(", ")}]`)
+      }
     }
   }
   return failures
@@ -516,11 +562,18 @@ export async function evaluateCase(caseDef, { testRates = null } = {}) {
         { ...settings, report: () => {}, retryDelayMs: RETRY_DELAY_MS },
       )
     } else {
+      const flags = caseDef.flags ?? {}
       turn = await runAgentTurn({
         userMessage: caseDef.userMessage,
         settings,
         tools: registry,
+        allowEdits: flags.allowEdits ?? true,
+        allowWebSearch: flags.allowWebSearch ?? true,
+        planMode: flags.planMode ?? false,
+        mode: flags.mode ?? null,
         maxSteps: caseDef.gates?.maxSteps ?? 6,
+        ...(Number.isInteger(flags.maxToolCalls) ? { maxToolCalls: flags.maxToolCalls } : {}),
+        ...(flags.budgetPreset ? { budgetPreset: flags.budgetPreset } : {}),
         onEvent: () => {},
       })
     }
@@ -635,8 +688,8 @@ function validateToolDefinition(tool, index, push) {
   if (typeof tool.name !== "string" || !tool.name.trim()) push(`${prefix}.name must be a non-empty string`)
   if (typeof tool.description !== "string" || !tool.description.trim()) push(`${prefix}.description must be a non-empty string`)
   if (!tool.parameters || typeof tool.parameters !== "object") push(`${prefix}.parameters must be a JSON schema object`)
-  if (tool.category !== undefined && !["read", "write", "web"].includes(tool.category)) {
-    push(`${prefix}.category must be read, write or web`)
+  if (tool.category !== undefined && !["read", "write", "web", "plan", "meta"].includes(tool.category)) {
+    push(`${prefix}.category must be read, write, web, plan or meta`)
   }
   if (tool.concurrencySafe !== undefined && typeof tool.concurrencySafe !== "boolean") {
     push(`${prefix}.concurrencySafe must be a boolean`)
@@ -883,22 +936,62 @@ export function formatSummary(report) {
   return output.join("\n")
 }
 
+export function compareEvalReports(baseline, current) {
+  const baseById = new Map((baseline?.cases ?? []).map((item) => [item.id, item]))
+  const currById = new Map((current?.cases ?? []).map((item) => [item.id, item]))
+  const regressions = []
+  const improvements = []
+  const added = []
+  const removed = []
+
+  for (const [id, curr] of currById.entries()) {
+    const prev = baseById.get(id)
+    if (!prev) {
+      added.push({ id, status: curr.status, steps: curr.steps })
+      continue
+    }
+    if (prev.status === "pass" && curr.status === "fail") {
+      regressions.push({ id, reason: "status_regressed", failures: curr.failures })
+    } else if (prev.status === "fail" && curr.status === "pass") {
+      improvements.push({ id, reason: "status_fixed" })
+    } else if (curr.steps > prev.steps) {
+      regressions.push({ id, reason: "steps_increased", before: prev.steps, after: curr.steps })
+    }
+  }
+  for (const id of baseById.keys()) {
+    if (!currById.has(id)) removed.push({ id })
+  }
+
+  return {
+    baselineCases: baseById.size,
+    currentCases: currById.size,
+    passedDelta: (current?.totals?.passed ?? 0) - (baseline?.totals?.passed ?? 0),
+    failedDelta: (current?.totals?.failed ?? 0) - (baseline?.totals?.failed ?? 0),
+    regressions,
+    improvements,
+    added,
+    removed,
+    hasRegressions: regressions.length > 0,
+  }
+}
+
 function parseArgs(argv) {
-  const options = { fixtures: defaultFixturesDirectory, output: null, help: false }
+  const options = { fixtures: defaultFixturesDirectory, output: null, compare: null, help: false }
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index]
     if (arg === "--help" || arg === "-h") {
       options.help = true
       continue
     }
-    if (arg === "--fixtures" || arg === "--output") {
+    if (arg === "--fixtures" || arg === "--output" || arg === "--compare") {
       const value = argv[++index]
       if (!value) throw new Error(`${arg} needs a value`)
       if (arg === "--fixtures") options.fixtures = path.resolve(value)
-      else options.output = path.resolve(value)
+      else if (arg === "--output") options.output = path.resolve(value)
+      else options.compare = path.resolve(value)
       continue
     }
-    throw new Error(`Unknown argument "${arg}". Use --fixtures <dir>, --output <file> or --help.`)
+    throw new Error(`Unknown argument "${arg}". Use --fixtures <dir>, --output <file>, --compare <baseline.json> or --help.`)
   }
   return options
 }
@@ -907,7 +1000,7 @@ async function main(argv) {
   const options = parseArgs(argv)
   if (options.help) {
     console.log([
-      "Usage: node scripts/agent-eval.mjs [--fixtures <dir>] [--output <file>]",
+      "Usage: node scripts/agent-eval.mjs [--fixtures <dir>] [--output <file>] [--compare <baseline.json>]",
       "",
       "Scores test/eval/fixtures/manifest.json fully offline with simulated provider responses:",
       "glossary compliance, ID coverage, tool precision/recall, step budget and simulated token cost.",
@@ -917,13 +1010,23 @@ async function main(argv) {
   }
   const report = await evaluateAgentCorpus({ fixturesDirectory: options.fixtures })
   console.log(formatSummary(report))
+  if (options.compare) {
+    const baseline = JSON.parse(await readFile(options.compare, "utf8"))
+    const diff = compareEvalReports(baseline, report)
+    report.comparison = diff
+    console.log(
+      `Comparison vs baseline (${diff.baselineCases} → ${diff.currentCases} cases): ` +
+      `passed delta ${diff.passedDelta >= 0 ? "+" : ""}${diff.passedDelta}, ` +
+      `${diff.regressions.length} regression(s), ${diff.added.length} added.`,
+    )
+  }
   if (options.output) {
     await mkdir(path.dirname(options.output), { recursive: true })
     await writeFile(options.output, JSON.stringify(report, null, 2) + "\n")
     console.log(`Wrote ${options.output}`)
   }
   for (const failure of report.gates.failures) console.error(`FAIL ${failure}`)
-  return report.gates.passed ? 0 : 1
+  return report.gates.passed && !report.comparison?.hasRegressions ? 0 : 1
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

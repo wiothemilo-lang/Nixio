@@ -9,6 +9,8 @@ import { BALLOON_SHAPES, BALLOON_TAIL_DEFAULTS, hasBalloonTail, isBalloonShape }
 import { clamp, drawLetteringPreview, drawPage, scanSourceImage } from "./canvas.js"
 import { cleanupRectangle } from "./cleanup.js"
 import { allFonts, auditPagesFonts, fontStatus } from "./fonts.js"
+import { inspectFontCompatibility, rehearseFontSubstitution } from "./font-rehearsal.js"
+import { computeQaPixelMetricsJs } from "./qa-metrics.js"
 import { layerLocked, layerOpacity, layerVisible, pageLayers } from "./layers.js"
 import { lintChapter } from "./linter.js"
 import { overlapScore, toCoordinates, toRectangle } from "./placement.js"
@@ -636,20 +638,23 @@ export function specializedMangaTools({
       },
     },
 
-    // --- P0.5: inspect_fonts ---
+    // --- P0.5 / H-T07: inspect_fonts ---
     {
       name: "inspect_fonts",
-      title: "Kiểm tra trạng thái font",
+      title: "Kiểm tra trạng thái font & tương thích glyph",
       category: "read",
       group: "qa",
       isConcurrencySafe: true,
       description:
-        "Kiểm tra tình trạng nạp font và nguy cơ dùng font dự phòng trên chương hoặc một trang (loaded, missing, failed, loading, system-unverified). Không lộ đường dẫn tệp cục bộ.",
+        "Kiểm tra tình trạng nạp font, độ phủ dấu tiếng Việt/CJK/emoji, nguy cơ font dự phòng và tùy chọn thử thay thế font cục bộ không phá hủy (chỉ dùng danh mục cục bộ, không tải font ngoài và không lộ đường dẫn tệp).",
       parameters: {
         type: "object",
         properties: {
           pageIndex: pageIndexSchema,
           onlyVisibleText: { type: "boolean", description: "Chỉ kiểm tra các trang đang bật lớp chữ (mặc định false)." },
+          includeGlyphDiagnostics: { type: "boolean", description: "Kèm phân tích dấu tiếng Việt/CJK/emoji và giấy phép font (mặc định false)." },
+          rehearseFromFont: { type: "string", maxLength: 80, description: "Font nguồn cần thử thay thế (tùy chọn)." },
+          rehearseToFont: { type: "string", maxLength: 80, description: "Font đích thuộc danh mục cục bộ để thử thay thế (tùy chọn)." },
         },
         additionalProperties: false,
       },
@@ -675,6 +680,17 @@ export function specializedMangaTools({
           state: fontStatus(family).state,
           source: fontStatus(family).source,
         }))
+        const glyphReport = args?.includeGlyphDiagnostics
+          ? inspectFontCompatibility(targetPages, { catalogueFonts: allFonts() })
+          : null
+        const rehearsal = args?.rehearseFromFont && args?.rehearseToFont
+          ? rehearseFontSubstitution(targetPages, {
+              fromFont: args.rehearseFromFont,
+              toFont: args.rehearseToFont,
+              overflowFn: textOverflows,
+              catalogueFonts: allFonts(),
+            })
+          : null
         return {
           summary: audit.fallback.length
             ? `Phát hiện ${audit.fallback.length} font thiếu/lỗi (đang dùng font dự phòng)`
@@ -693,6 +709,8 @@ export function specializedMangaTools({
             unverified: audit.unverified.map(mapEntry),
             loaded: audit.loaded.map(mapEntry),
             availableFonts,
+            ...(glyphReport && { glyphFindings: glyphReport.findings.slice(0, 60), localCandidates: glyphReport.localCandidates }),
+            ...(rehearsal && { rehearsal }),
           },
         }
       },
@@ -1172,6 +1190,24 @@ export function specializedMangaTools({
           }
         }
         try {
+          let batchMetricsById = null
+          let incompleteCleanup = false
+          if (cleanupCanvas && cleanupBoxes.length) {
+            try {
+              const imageData = cleanupCanvas.getContext("2d").getImageData(0, 0, cleanupCanvas.width, cleanupCanvas.height)
+              const rois = cleanupBoxes.slice(0, 256).map((b) => {
+                const r = b.cleanupRect ?? cleanupRectangle(b)
+                return { id: b.id, x: r.x, y: r.y, w: r.w, h: r.h, space: "normalized" }
+              })
+              const qa = computeQaPixelMetricsJs(imageData.data, cleanupCanvas.width, cleanupCanvas.height, rois)
+              batchMetricsById = new Map(qa.metrics.map((m) => [m.id, m]))
+              incompleteCleanup = qa.aggregate.incompleteRois > 0
+            } catch {
+              incompleteCleanup = true
+            }
+          } else if (cleanupBoxes.length) {
+            incompleteCleanup = true
+          }
           for (const box of cleanupBoxes) {
             const rect = box.cleanupRect ?? cleanupRectangle(box)
             const notes = []
@@ -1185,7 +1221,18 @@ export function specializedMangaTools({
               notes.push(`Vùng xóa chữ chạm vào ${overlapping.length} khung thoại khác.`)
               severity = "warning"
             }
-            const signal = cleanupCanvas ? measureMaskBorderContrast(cleanupCanvas, rect) : null
+            const batchMetric = batchMetricsById?.get(box.id) ?? null
+            const signal = batchMetric
+              ? {
+                  borderDelta: batchMetric.borderDelta,
+                  interiorStdDev: batchMetric.interiorStdDev,
+                  edgeResidual: batchMetric.edgeResidual,
+                  tonalMismatch: batchMetric.tonalMismatch,
+                  screentoneScore: batchMetric.screentoneScore,
+                  confidence: batchMetric.confidence,
+                  incomplete: batchMetric.incomplete,
+                }
+              : cleanupCanvas ? measureMaskBorderContrast(cleanupCanvas, rect) : null
             if (signal && signal.borderDelta >= 28) {
               notes.push(`Chênh sáng biên vùng xóa cao (${signal.borderDelta}) — nên kiểm tra vết nối hoặc tăng feather.`)
               severity = "warning"
@@ -1215,6 +1262,7 @@ export function specializedMangaTools({
             cleanupBoxCount: cleanupBoxes.length,
             retouchStrokeCount: retouchStrokes.length,
             warningCount: warnCount,
+            incompleteCleanup,
             findings,
           }
           if (args?.includePreview && cleanupCanvas) {
