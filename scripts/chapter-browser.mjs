@@ -211,6 +211,42 @@ try {
           if (key === "sync") {
             const data = JSON.parse(await readFile(await download("Export JSON"), "utf8"))
             assert.equal(data.rows.length, 1)
+            // A per-line decision wins over an earlier checkmark. Exercise
+            // both decisions through import, bulk acceptance, export and undo.
+            for (const keep of [true, false]) {
+              const source = data.rows[0]
+              const added = { ...source, id: crypto.randomUUID(), base: "", revision: "", order: 2, text: "New line B" }
+              const edit = { ...data, rows: [{ ...source, text: "Incoming A" }, added] }
+              await upload("Import", { name: "batch.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(edit)) })
+              const check = modal.getByRole("checkbox", { name: "Select line" })
+              const picker = section.getByRole("combobox")
+              await check.check()
+              if (!keep) await section.getByRole("textbox").fill("Manual A")
+              await button(keep ? "Keep local" : "Use manual edit").click()
+              assert.equal(await picker.inputValue(), "1")
+              await check.check()
+              await button("Accept selected").click()
+              const apply = section.getByRole("button", { name: /^Apply / })
+              assert.ok((await apply.textContent()).includes(keep ? "(1)" : "(2)"))
+              await picker.selectOption("0")
+              assert.match(await picker.locator("option:checked").textContent(), /^✓ /)
+              assert.ok(await check.isDisabled())
+              assert.ok(!await check.isChecked())
+              assert.ok(await button("Accept incoming").isEnabled())
+              await apply.click()
+              const after = JSON.parse(await readFile(await download("Export JSON"), "utf8"))
+              assert.deepEqual(after.rows.map(r => [r.id, r.text]), [
+                [source.id, keep ? source.text : "Manual A"], [added.id, added.text],
+              ])
+              await page.keyboard.press("Escape")
+              await modal.waitFor({ state: "hidden" })
+              await page.locator("#undo").click()
+              await page.locator("#menu-file-trigger").click()
+              await page.locator("#chapter-production").click()
+              await select("sync")
+              const undone = JSON.parse(await readFile(await download("Export JSON"), "utf8"))
+              assert.deepEqual(undone, data)
+            }
             data.rows[0].text = "Revised 👋"
             await upload("Import", { name: "sync.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(data)) })
             await button("Accept nonconflicting edits").click()
