@@ -5,6 +5,9 @@ import { colorToAlpha } from "./color-to-alpha.js"
 import { inpaintRegion } from "./inpaint.js"
 import { cleanRawPixels } from "./raw-cleanup.js"
 import { cleanLetteringPixels } from "./content-aware-cleanup.js"
+import { computeQaPixelMetricsJs } from "./qa-metrics.js"
+import { computeImageDiffJs } from "./image-diff.js"
+import { analyzeImageRegionsJs } from "./region-analysis.js"
 
 self.addEventListener("message", async (event) => {
   const { id, operation, width, height, options, rgba, mask, key } = event.data ?? {}
@@ -62,6 +65,30 @@ self.addEventListener("message", async (event) => {
       const result = colorToAlpha(new Uint8ClampedArray(rgba), key ?? [255, 255, 255], options)
       if (result.length !== rgba.byteLength) throw new Error("Invalid color to alpha input.")
       self.postMessage({ id, ok: true, data: result.buffer }, [result.buffer])
+      return
+    }
+    if (operation === "qa_pixel_metrics") {
+      const report = computeQaPixelMetricsJs(new Uint8ClampedArray(rgba), width, height, options?.rois ?? [], options)
+      self.postMessage({ id, ok: true, report })
+      return
+    }
+    if (operation === "image_diff") {
+      const packed = new Uint8ClampedArray(rgba)
+      const expectedSingle = width * height * 4
+      const afterWidth = options?.afterWidth ?? width
+      const afterHeight = options?.afterHeight ?? height
+      const before = packed.subarray(0, Math.min(packed.length, expectedSingle))
+      const after = packed.subarray(Math.min(packed.length, expectedSingle))
+      const report = computeImageDiffJs(before, after, width, height, { ...options, afterWidth, afterHeight })
+      const heatmapBuf = report.heatmap?.data?.buffer ?? null
+      const meta = { ...report, heatmap: report.heatmap ? { width: report.heatmap.width, height: report.heatmap.height } : null }
+      if (heatmapBuf) self.postMessage({ id, ok: true, report: meta, data: heatmapBuf }, [heatmapBuf])
+      else self.postMessage({ id, ok: true, report: meta })
+      return
+    }
+    if (operation === "region_analysis") {
+      const report = analyzeImageRegionsJs(new Uint8ClampedArray(rgba), width, height, options)
+      self.postMessage({ id, ok: true, report })
       return
     }
     throw new Error("Unknown image worker operation.")

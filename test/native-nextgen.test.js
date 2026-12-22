@@ -1,0 +1,230 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import native from "../desktop/native-worker.cjs"
+import { nativeWorker } from "../scripts/native-worker.mjs"
+import { computeQaPixelMetricsJs } from "../src/qa-metrics.js"
+import { computeImageDiffJs } from "../src/image-diff.js"
+import { analyzeImageRegionsJs } from "../src/region-analysis.js"
+import {
+  analyzeImageRegionsAsync,
+  computeImageDiffAsync,
+  computeQaPixelMetricsAsync,
+} from "../src/image-processing.js"
+
+const { available, executable, requireNative } = nativeWorker()
+if (requireNative && !available) {
+  throw new Error("REQUIRE_NATIVE=1 is set, but the C# native worker binary is missing.")
+}
+
+function makeSeededImage(width, height, seed = 42) {
+  const rgba = new Uint8Array(width * height * 4)
+  let s = seed >>> 0
+  for (let i = 0; i < rgba.length; i += 4) {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0
+    const v = 180 + ((s >>> 24) % 76)
+    rgba[i] = v
+    rgba[i + 1] = Math.max(0, v - ((s >>> 16) % 24))
+    rgba[i + 2] = Math.min(255, v + ((s >>> 8) % 16))
+    rgba[i + 3] = i % 40 === 0 ? 0 : i % 24 === 0 ? 128 : 255
+  }
+  return rgba
+}
+
+test("qa_pixel_metrics JS reference handles alpha, 0-size, clipping, all-transparent, and screentone", () => {
+  const width = 120
+  const height = 100
+  const rgba = new Uint8Array(width * height * 4)
+  rgba.fill(245) // Bright paper
+  // Draw dark ink residue inside ROI 1 (x=20..60, y=20..60)
+  for (let y = 26; y < 32; y++) {
+    for (let x = 28; x < 34; x++) {
+      const o = (y * width + x) * 4
+      rgba[o] = 15; rgba[o + 1] = 15; rgba[o + 2] = 15; rgba[o + 3] = 255
+    }
+  }
+  // ROI 2 (x=70..100, y=10..40): completely transparent (hidden dark RGB must be composited to white)
+  for (let y = 10; y < 40; y++) {
+    for (let x = 70; x < 100; x++) {
+      const o = (y * width + x) * 4
+      rgba[o] = 0; rgba[o + 1] = 0; rgba[o + 2] = 0; rgba[o + 3] = 0
+    }
+  }
+  // ROI 3 (x=10..50, y=65..95): checkerboard screentone
+  for (let y = 65; y < 95; y++) {
+    for (let x = 10; x < 50; x++) {
+      const o = (y * width + x) * 4
+      const v = (x + y) % 2 === 0 ? 40 : 230
+      rgba[o] = v; rgba[o + 1] = v; rgba[o + 2] = v; rgba[o + 3] = 255
+    }
+  }
+
+  const rois = [
+    { id: "residue-box", x: 20, y: 20, w: 40, h: 40, space: "pixels" },
+    { id: "transparent-box", x: 70, y: 10, w: 30, h: 30, space: "pixels" },
+    { id: "screentone-box", x: 10, y: 65, w: 40, h: 30, space: "pixels" },
+    { id: "zero-box", x: 10, y: 10, w: 0, h: 10, space: "pixels" },
+    { id: "clipped-edge", x: 0.95, y: 0.95, w: 0.2, h: 0.2, space: "normalized" },
+  ]
+  const report = computeQaPixelMetricsJs(rgba, width, height, rois)
+  assert.equal(report.aggregate.totalRois, 5)
+  assert.equal(report.metrics[0].residueFlag, true)
+  assert.equal(report.metrics[0].incomplete, false)
+  assert.equal(report.metrics[1].incomplete, true)
+  assert.equal(report.metrics[1].confidence, 0)
+  assert.equal(report.metrics[1].insideMean, 255) // Alpha=0 hidden RGB composited over white
+  assert.ok(report.metrics[2].screentoneScore > 0.5)
+  assert.ok(report.metrics[2].confidence < 0.7)
+  assert.equal(report.metrics[3].incomplete, true)
+  assert.equal(report.metrics[3].sampleCount, 0)
+  assert.equal(report.metrics[4].incomplete, false)
+})
+
+test("image_diff JS reference handles identical, single-pixel, alpha, mismatch, and deterministic top tiles", () => {
+  const width = 37
+  const height = 53
+  const before = makeSeededImage(width, height, 11)
+  const same = computeImageDiffJs(before, new Uint8Array(before), width, height, { includeHeatmap: true })
+  assert.equal(same.ok, true)
+  assert.equal(same.changedPixels, 0)
+  assert.equal(same.changedBounds, null)
+  assert.deepEqual(same.topTiles, [])
+  assert.equal(same.heatmap.data.every((v) => v === 0), true)
+
+  const after = new Uint8Array(before)
+  const idx = (12 * width + 7) * 4
+  after[idx] = before[idx] > 128 ? 0 : 255
+  const single = computeImageDiffJs(before, after, width, height, { tileSize: 16, includeHeatmap: true })
+  assert.equal(single.ok, true)
+  assert.equal(single.changedPixels, 1)
+  assert.deepEqual(single.changedBounds, { x: 7, y: 12, w: 1, h: 1 })
+  assert.equal(single.topTiles.length, 1)
+  assert.equal(single.heatmap.data.some((v) => v > 0), true)
+
+  const mismatch = computeImageDiffJs(before, new Uint8Array(10 * 10 * 4), width, height, { afterWidth: 10, afterHeight: 10 })
+  assert.equal(mismatch.ok, false)
+  assert.equal(mismatch.code, "DIMENSION_MISMATCH")
+})
+
+test("native worker qa_pixel_metrics, image_diff, and region_analysis match JS reference bit-for-bit", { skip: !available }, async () => {
+  const worker = new native.NativeWorker(executable)
+  try {
+    const caps = await worker.call("capabilities")
+    for (const op of ["qa_pixel_metrics", "image_diff", "region_analysis"]) {
+      assert.ok(caps.result.operations.includes(op), `capabilities includes ${op}`)
+    }
+
+    // 1. qa_pixel_metrics parity across diverse ROIs (including >= 4 ROIs to exercise Parallel.For)
+    const w = 131
+    const h = 97
+    const rgba = makeSeededImage(w, h, 999)
+    // Inject a dark patch and a transparent patch
+    for (let y = 10; y < 30; y++) {
+      for (let x = 10; x < 30; x++) {
+        const o = (y * w + x) * 4
+        rgba[o] = 20; rgba[o + 1] = 20; rgba[o + 2] = 20; rgba[o + 3] = 255
+      }
+    }
+    for (let y = 50; y < 70; y++) {
+      for (let x = 50; x < 70; x++) {
+        const o = (y * w + x) * 4
+        rgba[o] = 10; rgba[o + 1] = 10; rgba[o + 2] = 10; rgba[o + 3] = 0
+      }
+    }
+    const rois = [
+      { id: "r1", x: 0.05, y: 0.05, w: 0.25, h: 0.25 },
+      { id: "r2", x: 50, y: 50, w: 20, h: 20, space: "pixels" },
+      { id: "r3", x: 0.6, y: 0.1, w: 0.35, h: 0.4 },
+      { id: "r4", x: 0, y: 0, w: 1, h: 1 },
+      { id: "r5", x: 0.9, y: 0.9, w: 0.3, h: 0.3 },
+      { id: "r6", x: 0.2, y: 0.2, w: 0, h: 0.1 },
+    ]
+    const jsQa = computeQaPixelMetricsJs(rgba, w, h, rois)
+    const nativeQa = await worker.call("qa_pixel_metrics", { width: w, height: h, rois }, rgba)
+    assert.deepEqual(nativeQa.result.metrics, jsQa.metrics)
+    assert.deepEqual(nativeQa.result.aggregate, jsQa.aggregate)
+
+    // 2. image_diff parity with heatmap & without heatmap (parallel row path)
+    const after = new Uint8Array(rgba)
+    for (let y = 15; y < 40; y++) {
+      for (let x = 20; x < 75; x++) {
+        const o = (y * w + x) * 4
+        after[o] = (after[o] + 95) & 255
+        after[o + 3] = y % 2 === 0 ? 200 : 255
+      }
+    }
+    const packed = new Uint8Array(rgba.byteLength * 2)
+    packed.set(rgba, 0)
+    packed.set(after, rgba.byteLength)
+
+    const jsDiff = computeImageDiffJs(rgba, after, w, h, { threshold: 5, tileSize: 32, includeHeatmap: true, heatmapMaxDim: 64 })
+    const nativeDiff = await worker.call("image_diff", { width: w, height: h, threshold: 5, tileSize: 32, includeHeatmap: true, heatmapMaxDim: 64 }, packed)
+    assert.equal(nativeDiff.result.changedPixels, jsDiff.changedPixels)
+    assert.equal(nativeDiff.result.changedRatio, jsDiff.changedRatio)
+    assert.equal(nativeDiff.result.alphaDiffPixels, jsDiff.alphaDiffPixels)
+    assert.equal(nativeDiff.result.meanAbsDiff, jsDiff.meanAbsDiff)
+    assert.equal(nativeDiff.result.maxAbsDiff, jsDiff.maxAbsDiff)
+    assert.deepEqual(nativeDiff.result.changedBounds, jsDiff.changedBounds)
+    assert.deepEqual(nativeDiff.result.topTiles, jsDiff.topTiles)
+    assert.equal(nativeDiff.result.heatmapWidth, jsDiff.heatmap.width)
+    assert.equal(nativeDiff.result.heatmapHeight, jsDiff.heatmap.height)
+    assert.deepEqual(new Uint8ClampedArray(nativeDiff.data), jsDiff.heatmap.data)
+
+    // Dimension mismatch returns diagnostic without crashing worker
+    const mismatchReply = await worker.call("image_diff", { width: w, height: h, afterWidth: w + 1, afterHeight: h }, packed)
+    assert.equal(mismatchReply.result.mismatch, true)
+    assert.equal(mismatchReply.result.code, "DIMENSION_MISMATCH")
+
+    // 3. region_analysis parity
+    const jsRegion = analyzeImageRegionsJs(rgba, w, h, { bands: 12, tileCols: 6, tileRows: 5, stride: 1 })
+    const nativeRegion = await worker.call("region_analysis", { width: w, height: h, bands: 12, tileCols: 6, tileRows: 5, stride: 1 }, rgba)
+    assert.deepEqual(nativeRegion.result.ocrQuality, jsRegion.ocrQuality)
+    assert.deepEqual(nativeRegion.result.bands, jsRegion.bands)
+    assert.deepEqual(nativeRegion.result.tiles, jsRegion.tiles)
+
+    // 4. Error recovery: invalid request fails cleanly and stream stays synchronized for next call
+    await assert.rejects(() => worker.call("qa_pixel_metrics", { width: w, height: h, rois: "bad" }, rgba))
+    const followUp = await worker.call("qa_pixel_metrics", { width: w, height: h, rois: [rois[0]] }, rgba)
+    assert.equal(followUp.result.aggregate.totalRois, 1)
+  } finally {
+    worker.close()
+  }
+})
+
+test("image-processing async routers honor capabilities, worker preference, and old-worker fallback", async () => {
+  const rgba = makeSeededImage(32, 32, 7)
+  const after = new Uint8Array(rgba)
+  after[0] = (after[0] + 50) & 255
+  let nativeCalls = 0
+  const failingNative = async () => { nativeCalls++; throw new Error("Unknown native operation") }
+
+  // Older worker capability missing op -> skips native without calling it, falls back cleanly to JS
+  const qaFallback = await computeQaPixelMetricsAsync(rgba, 32, 32, [{ id: "a", x: 0.1, y: 0.1, w: 0.5, h: 0.5 }], { forceNative: true }, {
+    native: failingNative,
+    capabilities: { operations: ["tone"] },
+    worker: null,
+    preferences: { processingEngine: "auto" },
+  })
+  assert.equal(nativeCalls, 0)
+  assert.equal(qaFallback.backend, "js")
+
+  // Native advertised but fails at runtime -> graceful fallback to JS
+  const diffFallback = await computeImageDiffAsync(rgba, after, 32, 32, { forceNative: true }, {
+    native: failingNative,
+    capabilities: { operations: ["image_diff"] },
+    worker: null,
+    preferences: { processingEngine: "auto" },
+  })
+  assert.equal(nativeCalls, 1)
+  assert.equal(diffFallback.backend, "js")
+  assert.equal(diffFallback.changedPixels, 1)
+
+  // Worker preference bypasses native
+  const regionWorkerPref = await analyzeImageRegionsAsync(rgba, 32, 32, { forceNative: true }, {
+    native: failingNative,
+    capabilities: { operations: ["region_analysis"] },
+    worker: null,
+    preferences: { processingEngine: "worker" },
+  })
+  assert.equal(nativeCalls, 1)
+  assert.equal(regionWorkerPref.backend, "js")
+})

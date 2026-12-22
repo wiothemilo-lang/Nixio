@@ -5,6 +5,8 @@ import { boxTextStamp, qaFindingBox } from "./qa-review.js"
 import { measureMaskBorderContrast } from "./agent-manga-tools.js"
 import { compositedLayers } from "./layers.js"
 import { completeRedraw } from "./redraw.js"
+import { firstPriorCollisions } from "./spatial-index.js"
+import { computeQaPixelMetricsAsync } from "./image-processing.js"
 
 export function targetFor(pages, finding) {
   const page = pages[finding.pageIndex - 1]
@@ -32,6 +34,7 @@ export function inspectLayout(page, pageIndex, { overflow = textOverflows, font 
   }
   if (page.unplaced.length) add("unplaced", -1, "warning", String(page.unplaced.length))
   if (boxes.length < page.boxes.length) add("truncated", -1)
+  const priorCollisions = firstPriorCollisions(boxes, 0.08)
   for (const [i, b] of boxes.entries()) {
     if (issues.length >= 300) { add("truncated", -1); break }
     if (overflow(page, b)) add("overflow", i)
@@ -45,14 +48,10 @@ export function inspectLayout(page, pageIndex, { overflow = textOverflows, font 
     if (b.size > median * 1.8 || b.size < median * .55 || b.lineHeight < 1 || b.lineHeight > 1.8 ||
         b.strokeWidth > b.size * .16 || b.shadowBlur > b.size * .5 || /\n\s*\n/.test(b.text) ||
         (b.bubbleFit && b.align !== "center")) add("typeCheck", i, "info")
-    for (let j = 0; j < i; j++) {
+    if (priorCollisions.has(i)) {
+      const j = priorCollisions.get(i)
       const a = boxes[j]
-      const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)
-      const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y)
-      if (w > 0 && h > 0 && w*h > Math.min(a.w*a.h, b.w*b.h) * .08) {
-        add("collision", i, "warning", "#" + (j + 1), [a.id, a.x, a.y, a.w, a.h, a.rotation])
-        break
-      }
+      add("collision", i, "warning", "#" + (j + 1), [a.id, a.x, a.y, a.w, a.h, a.rotation])
     }
     if (b.cleanup && sample) {
       const rect = cleanupRectangle(b)
@@ -64,6 +63,25 @@ export function inspectLayout(page, pageIndex, { overflow = textOverflows, font 
     }
   }
   return issues
+}
+
+// Batched single-read QA cleanup pixel metrics (P02): extracts the proof canvas pixels once and
+// routes all cleanup ROIs to native C# `qa_pixel_metrics` / Worker / JS with identical thresholds.
+export async function inspectCleanupMetricsBatch(sampleCanvas, page, options = {}) {
+  if (!sampleCanvas?.width || !sampleCanvas?.height) {
+    return { metrics: [], aggregate: { totalRois: 0, measuredRois: 0, incompleteRois: 0, maxBorderDelta: 0, maxInteriorStdDev: 0, flaggedRoiIds: [] }, backend: "none", incomplete: true }
+  }
+  const boxes = (page?.boxes ?? []).slice(0, 256).filter((b) => b.cleanup)
+  if (!boxes.length) {
+    return { metrics: [], aggregate: { totalRois: 0, measuredRois: 0, incompleteRois: 0, maxBorderDelta: 0, maxInteriorStdDev: 0, flaggedRoiIds: [] }, backend: "none", incomplete: false }
+  }
+  const rois = boxes.map((box, index) => {
+    const rect = cleanupRectangle(box)
+    return { id: box.id || `box-${index}`, x: rect.x, y: rect.y, w: rect.w, h: rect.h, space: "normalized" }
+  })
+  const imageData = sampleCanvas.getContext("2d").getImageData(0, 0, sampleCanvas.width, sampleCanvas.height)
+  const report = await computeQaPixelMetricsAsync(imageData.data, sampleCanvas.width, sampleCanvas.height, rois, options)
+  return { ...report, incomplete: report.aggregate.incompleteRois > 0 }
 }
 
 // Sample at most 48 x 48 points. Sparse dark runs on a bright background

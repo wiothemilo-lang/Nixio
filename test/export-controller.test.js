@@ -484,13 +484,12 @@ test("duplicate page names sort in manifest order on both ZIP branches", async (
   assert.deepEqual(sortedSliceNames(nativeNames), manifestFiles)
 })
 
-test("the profile export re-composes each page for the render pass instead of retaining PNGs", async () => {
+test("the profile export plans from natural dimensions and composes each page once without retaining PNGs", async () => {
   decodedBlobSeqs.length = 0
   const run = await runZipExport({ pages: makePages() })
   assert.equal(run.notifications[0].kind, "success")
-  // Two passes over two pages: every decode must be a fresh blob. Retaining every page's PNG
-  // until the render pass (the previous behavior) decodes the same blob twice and holds a whole
-  // chapter in memory at once.
-  assert.equal(decodedBlobSeqs.length, 4)
-  assert.equal(new Set(decodedBlobSeqs).size, 4, "no page PNG is retained and decoded twice")
+  // Pass 1 plans slice padding from page.image.naturalWidth/naturalHeight directly, so Pass 2
+  // composes and decodes each page once (2 fresh blobs for 2 pages) with zero retained PNGs.
+  assert.equal(decodedBlobSeqs.length, 2)
+  assert.equal(new Set(decodedBlobSeqs).size, 2, "each page is composed once and never retained across passes")
 })
