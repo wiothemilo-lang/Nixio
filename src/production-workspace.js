@@ -1,13 +1,23 @@
 import "./production.css"
 import { saveFile } from "./io.js"
 import { isCurrent, requireData } from "./production-data.js"
+import { creativeLabView } from "./creative-lab-view.js"
 import { handoffView } from "./handoff-view.js"
 import { proofView } from "./proof-view.js"
+import { readinessView } from "./readiness-view.js"
 import { scriptView } from "./script-view.js"
 import { seriesView } from "./series-view.js"
 import { workflowView } from "./workflow-view.js"
 
-const views = { flow: workflowView, series: seriesView, sync: scriptView, proof: proofView, pack: handoffView }
+const views = {
+  flow: workflowView,
+  series: seriesView,
+  sync: scriptView,
+  proof: proofView,
+  pack: handoffView,
+  readiness: readinessView,
+  lab: creativeLabView,
+}
 
 export function setupProduction(deps) {
   const { state, projects, byId, projectBusy, commitLiveForm, t } = deps
@@ -126,21 +136,26 @@ export function setupProduction(deps) {
   }
   dialog.append(header, nav, body, output)
   document.body.append(dialog)
-  byId("chapter-production").onclick = () => handle(() => {
-    requireData(!projectBusy(), "busy")
-    commitLiveForm()
-    title.textContent = tr("title")
-    nav.setAttribute("aria-label", tr("title"))
-    header.replaceChildren(title, button(tr("close"), () => {
-      if (pending) return say(tr("readOnly"))
-      dialog.close()
-    }))
-    nav.replaceChildren(...Object.keys(views).map(key => {
-      const item = button(tr(key), () => show(key))
-      item.dataset.view = key
-      return item
-    }))
-    dialog.showModal()
-    return show(active || "flow")
-  })
+  function open(initialView = "") {
+    return handle(() => {
+      requireData(!projectBusy(), "busy")
+      commitLiveForm()
+      title.textContent = tr("title")
+      nav.setAttribute("aria-label", tr("title"))
+      header.replaceChildren(title, button(tr("close"), () => {
+        if (pending) return say(tr("readOnly"))
+        dialog.close()
+      }))
+      nav.replaceChildren(...Object.keys(views).map(key => {
+        const item = button(tr(key), () => show(key))
+        item.dataset.view = key
+        return item
+      }))
+      if (!dialog.open) dialog.showModal()
+      const target = initialView && views[initialView] ? initialView : (active || "flow")
+      return show(target)
+    })
+  }
+  byId("chapter-production").onclick = () => open()
+  return { open }
 }

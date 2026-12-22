@@ -183,6 +183,16 @@ export function setupChat({
   // endpoint and `applyModel(model)` writes the sidebar field, so the picker covers local servers too.
   readModelChoices = null,
   applyModel = null,
+  getProjectRevision = () => 0,
+  getQueueSnapshot = null,
+  getProjectHealth = null,
+  inspectImportSession = null,
+  inspectHandoffSession = null,
+  getResourceBudget = null,
+  getContinuityBoard = null,
+  getVoiceCards = () => [],
+  getRecipeTimeline = null,
+  getAvailableCapabilities = () => [],
 }) {
   const panel = byId("chat-panel")
   const toggleBtn = byId("open-chat")
@@ -2204,6 +2214,16 @@ export function setupChat({
     onAskUser: promptInteractiveQuestion,
     onApproveTool: promptToolApproval,
     searchConfig: readSearchConfig,
+    getProjectRevision,
+    getQueueSnapshot,
+    getProjectHealth,
+    inspectImportSession,
+    inspectHandoffSession,
+    getResourceBudget,
+    getContinuityBoard,
+    getVoiceCards,
+    getRecipeTimeline,
+    getAvailableCapabilities,
   })
 
   const toolManager = setupToolManager({
