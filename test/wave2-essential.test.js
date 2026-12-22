@@ -1,0 +1,385 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { evaluateChapterReadiness, filterReadinessFindings, READINESS_LEVELS } from "../src/readiness.js"
+import { createQueueMonitor, explainJobError } from "../src/queue-monitor.js"
+import {
+  compareNaturalFileNames,
+  createImportSessionStore,
+  inspectSourceBatch,
+  reorderImportItems,
+  selectedImportFiles,
+  toggleImportItem,
+} from "../src/source-import.js"
+import {
+  buildSafeRepairedCopy,
+  compareRecoverySnapshots,
+  createSaveHealthTracker,
+  diagnoseProjectBlob,
+  inspectPageSourceIntegrity,
+} from "../src/project-health.js"
+import {
+  filterNavigatorPages,
+  findNextUnresolvedPage,
+  selectNavigatorRange,
+  virtualWindow,
+} from "../src/chapter-navigator.js"
+import {
+  applyScopedChangePreview,
+  buildScopedChangePreview,
+  setScopedRowExcluded,
+} from "../src/scoped-preview.js"
+import {
+  applyOcrCorrections,
+  buildOcrReviewLedger,
+  preserveManualTextOnOcrRerun,
+} from "../src/ocr-review.js"
+import {
+  applyDeltaResolutions,
+  buildTranslationDelta,
+  exportUnresolvedDelta,
+  selectBulkDeltaAccept,
+} from "../src/translation-delta.js"
+import { defaultLayers, setLayerLocked } from "../src/layers.js"
+import { projectSettingIds, writeProject } from "../src/project.js"
+
+function pngBytes(tag = 1) {
+  return new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, tag, 1, 2, 3, 4])
+}
+
+function makePage(id, name, extra = {}) {
+  return {
+    id,
+    name,
+    image: { naturalWidth: 800, naturalHeight: 1200 },
+    originalImage: { naturalWidth: 800, naturalHeight: 1200 },
+    file: new File([pngBytes(1)], name, { type: "image/png" }),
+    boxes: [],
+    unplaced: [],
+    retouchStrokes: [],
+    layers: defaultLayers(),
+    ...extra,
+  }
+}
+
+test("E01: evaluateChapterReadiness separates blockers, warnings, and unknown (incomplete cleanup != PASS)", () => {
+  const pages = [
+    makePage("p1", "01.png", {
+      boxes: [
+        { id: "b1", text: "Hello", x: 0.1, y: 0.1, w: 0.2, h: 0.1, size: 24, font: "MissingFont", cleanup: true },
+      ],
+    }),
+    makePage("p2", "02.png", {
+      originalImage: null,
+      unplaced: [{ id: "u1", text: "Pending line" }],
+      boxes: [
+        { id: "b2", text: "Low OCR", x: 0.1, y: 0.1, w: 0.2, h: 0.1, size: 24, font: "Arial", ocrConfidence: 42 },
+      ],
+    }),
+    makePage("p3", "03.png", {
+      boxes: [
+        { id: "b3", text: "Overlap A", x: 0.1, y: 0.1, w: 0.3, h: 0.2, size: 24, font: "Arial" },
+        { id: "b4", text: "Overlap B", x: 0.12, y: 0.12, w: 0.3, h: 0.2, size: 24, font: "Arial" },
+      ],
+    }),
+    makePage("p4", "04.png", { translationJob: { state: "error", error: "503" } }),
+    makePage("p5", "05.png", { boxes: [{ id: "b5", text: "Clean", x: 0.2, y: 0.2, w: 0.2, h: 0.1, size: 24, font: "Arial", ocrConfidence: 95 }] }),
+  ]
+
+  const report = evaluateChapterReadiness(pages, {
+    overflowFn: (_page, box) => box.id === "b1",
+    cleanupCoverageByPageId: new Map([["p1", { incomplete: true }]]),
+  })
+
+  assert.equal(report.pageCount, 5)
+  assert.equal(report.canExportWithoutOverride, false)
+  assert.equal(report.pages[0].steps.overflow, READINESS_LEVELS.BLOCKER)
+  assert.equal(report.pages[0].steps.mask, READINESS_LEVELS.UNKNOWN)
+  assert.equal(report.pages[1].steps.source, READINESS_LEVELS.UNKNOWN)
+  assert.equal(report.pages[1].steps.ocr, READINESS_LEVELS.WARNING)
+  assert.equal(report.pages[1].steps.unplaced, READINESS_LEVELS.WARNING)
+  assert.equal(report.pages[2].steps.order, READINESS_LEVELS.WARNING)
+  assert.equal(report.pages[3].steps.export, READINESS_LEVELS.BLOCKER)
+  assert.equal(report.pages[4].overall, READINESS_LEVELS.READY)
+
+  const blockersOnly = filterReadinessFindings(report, { level: "blockers" })
+  assert.ok(blockersOnly.total >= 2)
+  assert.equal(blockersOnly.items.every((f) => f.level === READINESS_LEVELS.BLOCKER), true)
+})
+
+test("E02: queue-monitor computes ETA only after >=2 samples, isolates cancel, and retries only failed pages", async () => {
+  let clock = 1000
+  const monitor = createQueueMonitor({ now: () => clock })
+  let cancelledId = null
+  const jobId = monitor.register({
+    kind: "translate-chapter",
+    stage: "Dịch trang",
+    projectId: "proj-1",
+    snapshotRevision: 5,
+    pageIds: ["p1", "p2", "p3"],
+    onCancel: async (id) => { cancelledId = id },
+  })
+  const jobB = monitor.register({
+    kind: "file-export",
+    stage: "Xuất ZIP",
+    projectId: "proj-1",
+    snapshotRevision: 5,
+    pageIds: ["p1"],
+  })
+
+  monitor.start(jobId)
+  monitor.recordStep(jobId, { pageId: "p1", status: "done", durationMs: 2000 })
+  // Only 1 sample -> ETA must stay null
+  assert.equal(monitor.get(jobId).etaSeconds, null)
+  clock += 2000
+  monitor.recordStep(jobId, { pageId: "p2", status: "failed", errorCode: "WORKER_CRASHED" })
+  monitor.fail(jobId, "WORKER_CRASHED")
+  assert.match(explainJobError("WORKER_CRASHED"), /Tiến trình/)
+
+  // Stale revision rejected
+  assert.equal(monitor.planFailedRetry(jobId, { projectId: "proj-1", currentRevision: 6 }).code, "STALE_REVISION")
+  // Matching revision retries ONLY failed/unstarted pages, never completed p1
+  const retry = monitor.planFailedRetry(jobId, { projectId: "proj-1", currentRevision: 5 })
+  assert.equal(retry.ok, true)
+  assert.deepEqual(retry.skippedDonePageIds, ["p1"])
+  assert.deepEqual(retry.pageIds, ["p2", "p3"])
+
+  // Cancelling jobB does not disturb anything else and never flips to done
+  monitor.start(jobB)
+  assert.equal(await monitor.cancel(jobB), true)
+  assert.equal(monitor.get(jobB).state, "cancelled")
+  assert.equal(monitor.complete(jobB), false)
+  assert.equal(cancelledId, null)
+})
+
+test("E03: source-import natural sorts, fingerprints duplicates, rejects corrupt/oversize, and isolates opaque sessions", async () => {
+  assert.deepEqual(
+    ["page 10.png", "page 2.png", "page 1.png"].sort(compareNaturalFileNames),
+    ["page 1.png", "page 2.png", "page 10.png"],
+  )
+  const f1 = new File([pngBytes(1)], "ch1_10.png", { type: "image/png" })
+  const f2 = new File([pngBytes(2)], "ch1_2.png", { type: "image/png" })
+  const dupBytes = new File([pngBytes(2)], "ch1_2_copy.png", { type: "image/png" })
+  const bad = new File([new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])], "broken.png", { type: "image/png" })
+  const plan = await inspectSourceBatch([f1, f2, dupBytes, bad], { existingPageCount: 48, maxPages: 50 })
+
+  assert.equal(plan.items[0].name, "broken.png")
+  assert.equal(plan.items[0].valid, false)
+  assert.equal(plan.items[1].name, "ch1_2.png")
+  assert.equal(plan.items[2].name, "ch1_2_copy.png")
+  assert.equal(plan.items[2].duplicateContent, true)
+  assert.equal(plan.items[3].name, "ch1_10.png")
+  assert.equal(plan.invalidCount, 1)
+  // Only 2 remaining slots out of 50 -> 3rd valid file is excluded by limit
+  assert.equal(plan.includedCount, 2)
+
+  const toggled = toggleImportItem(plan.items, plan.items[2].id, false, 2)
+  const reordered = reorderImportItems(toggled, 1, 3)
+  assert.equal(selectedImportFiles(reordered).length, 1)
+
+  const sessions = createImportSessionStore()
+  const sid = sessions.create("proj-A", plan)
+  assert.equal(sessions.inspect(sid, "proj-A").ok, true)
+  assert.equal(sessions.inspect(sid, "proj-B").code, "OUT_OF_SCOPE")
+  sessions.dispose(sid)
+  assert.equal(sessions.inspect(sid, "proj-A").code, "NOT_AVAILABLE")
+})
+
+test("E04 & E13: project-health detects source integrity, late save race, recovery relation, and corrupt blob repair", async () => {
+  const integrity = inspectPageSourceIntegrity([
+    makePage("p1", "01.png"),
+    makePage("p2", "02.png", { originalImage: null, file: null }),
+  ])
+  assert.equal(integrity.pages[0].status, "source-intact")
+  assert.equal(integrity.pages[1].status, "preview-only")
+
+  const tracker = createSaveHealthTracker()
+  tracker.syncSession({ projectId: "proj-1", generation: 1, revision: 3 })
+  // Late write from revision 2 cannot mark revision 3 saved
+  assert.equal(tracker.markVerified({ projectId: "proj-1", generation: 1, revision: 2 }), false)
+  assert.equal(tracker.status().dirty, true)
+  assert.equal(tracker.markVerified({ projectId: "proj-1", generation: 1, revision: 3 }, { backupKept: true }), true)
+  assert.equal(tracker.status().state, "backup-kept")
+  assert.equal(tracker.status().dirty, false)
+  assert.equal(tracker.status().chatPersistenceSeparate, true)
+
+  const compared = compareRecoverySnapshots([
+    { id: "s1", projectId: "proj-1", generation: 1, revision: 4 },
+    { id: "s2", projectId: "proj-2", generation: 1, revision: 1 },
+  ], { projectId: "proj-1", generation: 1, revision: 3 })
+  assert.equal(compared[0].relation, "newer-than-current")
+  assert.equal(compared[0].recommendedAction, "open-as-copy")
+  assert.equal(compared[1].relation, "different-project")
+
+  const badDiag = await diagnoseProjectBlob(new Blob(["NOT_A_PROJECT"]))
+  assert.equal(badDiag.valid, false)
+
+  const goodBlob = writeProject({
+    projectId: crypto.randomUUID(),
+    pages: [makePage("p1", "01.png")],
+    settings: Object.fromEntries(projectSettingIds.map((id) => [id, ""])),
+    queue: [],
+    currentPage: 0,
+    fit: true,
+  })
+  const goodDiag = await diagnoseProjectBlob(goodBlob)
+  assert.equal(goodDiag.valid, true)
+  assert.equal(goodDiag.pageCount, 1)
+  const repaired = await buildSafeRepairedCopy(goodBlob)
+  assert.equal(repaired.ok, true)
+  assert.equal(repaired.keptPages, 1)
+})
+
+test("E05: chapter-navigator filters non-destructively, virtualizes 50+ pages, and jumps to unresolved", () => {
+  const pages = Array.from({ length: 50 }, (_, i) => makePage(`p${i + 1}`, `Ch1_${String(i + 1).padStart(2, "0")}.png`, {
+    boxes: i % 5 === 0 ? [] : [{ id: `b${i}`, text: "Ok" }],
+    unplaced: i === 12 ? [{ id: "u1", text: "Missing" }] : [],
+  }))
+  const beforeOrder = pages.map((p) => p.id)
+  const qaOnly = filterNavigatorPages(pages, { statusFilter: "qa" })
+  assert.equal(qaOnly.length, 1)
+  assert.equal(qaOnly[0].pageIndex, 13)
+  assert.deepEqual(pages.map((p) => p.id), beforeOrder, "filtering never mutates underlying page order")
+
+  const byNum = filterNavigatorPages(pages, { query: "25" })
+  assert.equal(byNum.some((e) => e.pageIndex === 25), true)
+
+  const win = virtualWindow(50, { scrollTop: 520, viewportHeight: 300, itemHeight: 52, overscan: 2 })
+  assert.ok(win.start >= 8 && win.end <= 20)
+  assert.equal(win.totalHeight, 2600)
+
+  const next = findNextUnresolvedPage(pages, "p1")
+  assert.equal(next.pageIndex, 6)
+  const range = selectNavigatorRange(filterNavigatorPages(pages), "p2", "p5")
+  assert.deepEqual(range, ["p2", "p3", "p4", "p5"])
+})
+
+test("E06: scoped-preview respects locked layers, preserved Keep/manual decisions, exclusions, conflicts, and single Undo", () => {
+  const p1 = makePage("p1", "01.png", {
+    boxes: [
+      { id: "b1", text: "One", font: "Arial", size: 20 },
+      { id: "b2", text: "Keep me", font: "Arial", size: 20 },
+      { id: "b3", text: "Exclude me", font: "Arial", size: 20 },
+    ],
+  })
+  const p2 = makePage("p2", "02.png", {
+    boxes: [{ id: "b4", text: "Locked page", font: "Arial", size: 20 }],
+  })
+  setLayerLocked(p2.layers.find((l) => l.kind === "text"), true)
+
+  let preview = buildScopedChangePreview([p1, p2], {
+    projectId: "proj-1",
+    revision: 1,
+    scope: "all",
+    operation: "replace-font",
+    params: { fromFont: "Arial", toFont: "Mali" },
+    protectedBoxDecisions: { b2: "keep" },
+  })
+  assert.equal(preview.totalMatching, 2) // b1 and b3; b2 preserved, b4 locked
+  assert.equal(preview.blockedCount, 2)
+
+  preview = setScopedRowExcluded(preview, "p1:b3", true)
+  // User modifies b1 after preview -> conflict must prevent overwriting
+  p1.boxes[0].font = "Georgia"
+  let checkpoints = 0
+  const conflicted = applyScopedChangePreview([p1, p2], preview, { projectId: "proj-1", checkpoint: () => checkpoints++ })
+  assert.equal(conflicted.applied, 0)
+  assert.equal(conflicted.conflicts.length, 1)
+  assert.equal(checkpoints, 0)
+
+  // Rebuild preview and apply cleanly in one checkpoint
+  const fresh = buildScopedChangePreview([p1, p2], {
+    projectId: "proj-1",
+    revision: 2,
+    scope: "selected",
+    selectedPageIds: new Set(["p1"]),
+    operation: "clamp-size",
+    params: { min: 24, max: 30 },
+    protectedBoxDecisions: { b2: "keep" },
+  })
+  const applied = applyScopedChangePreview([p1, p2], fresh, { projectId: "proj-1", checkpoint: () => checkpoints++ })
+  assert.equal(applied.ok, true)
+  assert.equal(applied.applied, 2)
+  assert.equal(checkpoints, 1)
+  assert.equal(p1.boxes[0].size, 24)
+  assert.equal(p1.boxes[1].size, 20, "Keep decision box untouched")
+})
+
+test("E07: ocr-review tracks unknown confidence, invalidates translationStamp on source edit, and preserves manual rerun text", () => {
+  const page = makePage("p1", "01.png", {
+    boxes: [
+      { id: "b1", text: "剣", x: 0.1, y: 0.1, w: 0.2, h: 0.1, ocrConfidence: 55, translationStamp: { source: "剣", signature: "s1" } },
+      { id: "b2", text: "Manual", x: 0.4, y: 0.1, w: 0.2, h: 0.1 },
+    ],
+  })
+  const ledger = buildOcrReviewLedger([page], { glossary: "剣 = Kiếm" })
+  assert.equal(ledger.counts.lowConfidence, 1)
+  assert.equal(ledger.counts.unknownConfidence, 1)
+  assert.equal(ledger.items[0].suggestions[0].target, "Kiếm")
+
+  let checkpoints = 0
+  const applied = applyOcrCorrections(page, [{ boxId: "b1", sourceText: "魔剣", updateBoxText: true }], { checkpoint: () => checkpoints++ })
+  assert.equal(applied.ok, true)
+  assert.equal(applied.applied, 1)
+  assert.equal(checkpoints, 1)
+  assert.equal(page.boxes[0].translationStamp, undefined)
+  assert.equal(page.boxes[0].ocrManualEdited, true)
+
+  const rerun = preserveManualTextOnOcrRerun(page.boxes, [{ boxId: "b1", text: "OCR overwrite" }, { boxId: "b2", text: "Fresh" }])
+  assert.equal(rerun[0].text, "魔剣")
+  assert.equal(rerun[0].preservedManual, true)
+  assert.equal(rerun[1].text, "Fresh")
+})
+
+test("E08: translation-delta detects glossary/source changes, preserves #224 Keep/manual during bulk accept, and exports unresolved", () => {
+  const page = makePage("p1", "01.png", {
+    boxes: [
+      {
+        id: "b1",
+        text: "Bản sửa tay",
+        script: { source: "こんにちは", speaker: "A", notes: "giữ xưng hô", status: "manual" },
+      },
+      {
+        id: "b2",
+        text: "Cũ",
+        script: { source: "剣", speaker: "B", notes: "note riêng", status: "translated" },
+        translationStamp: { source: "剣", glossaryHash: "old-hash" },
+      },
+      {
+        id: "b3",
+        text: "Mờ",
+        script: { source: "ありがとう", speaker: "C", notes: "", status: "draft" },
+      },
+    ],
+  })
+  const incomingByBoxId = {
+    b1: { source: "こんにちは", text: "Bulk override" },
+    b2: { source: "剣", text: "Kiếm mới" },
+    b3: { source: "ありがとう", text: "Cảm ơn (fuzzy)", fuzzy: true },
+  }
+  const delta = buildTranslationDelta([page], {
+    settings: { glossary: "剣 = Kiếm mới" },
+    incomingByBoxId,
+    decisionsByBoxId: { b1: "keep" },
+  })
+  assert.equal(delta.counts["manual-kept"], 1)
+  assert.equal(delta.counts["changed-glossary"], 1)
+  assert.equal(delta.counts.new, 1)
+
+  const bulk = selectBulkDeltaAccept(delta.rows, { b1: "keep" })
+  assert.equal(bulk.accepted, 1)
+  assert.equal(bulk.preserved, 1)
+  assert.equal(bulk.skippedFuzzy, 1)
+  assert.equal(bulk.decisions.b1, "keep")
+  assert.equal(bulk.decisions.b2, "accept-proposed")
+
+  let checkpoints = 0
+  const result = applyDeltaResolutions([page], delta.rows, bulk.decisions, { checkpoint: () => checkpoints++ })
+  assert.equal(result.applied, 1)
+  assert.equal(checkpoints, 1)
+  assert.equal(page.boxes[0].text, "Bản sửa tay")
+  assert.equal(page.boxes[1].text, "Kiếm mới")
+  assert.equal(page.boxes[1].script.notes, "note riêng")
+
+  const csv = exportUnresolvedDelta(delta, "csv")
+  assert.match(csv, /^pageIndex,pageName,boxId/)
+})
