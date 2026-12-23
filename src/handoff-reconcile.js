@@ -6,6 +6,7 @@ import { handoffProfiles, readHandoff } from "./handoff.js"
 import { compareScript, scriptData } from "./script-sync.js"
 
 export const MAX_HANDOFF_SESSION_AGE_MS = 30 * 60 * 1000
+export const MAX_HANDOFF_SESSIONS = 16
 
 const ROLE_ATTACHMENT_NOTES = Object.freeze({
   translator: { included: ["chapter.khungthoai", "script.json", "series.json"], optionalOmitted: ["qa.json", "fonts.json"] },
@@ -21,7 +22,8 @@ export function describeHandoffRole(kind) {
   return {
     kind,
     includesFullProject: true,
-    fullProjectWarning: "Gói bàn giao luôn bao gồm toàn bộ tệp dự án chapter.khungthoai (ảnh trang, ghi chú, bộ nhớ dịch, thuật ngữ).",
+    fullProjectWarningKey: "handoff.fullProjectWarning",
+    fullProjectWarning: "Handoff archive always embeds the full chapter.khungthoai project file (pages, notes, translation memory, glossary).",
     includedFiles: [...note.included],
     omittedOptionalFiles: [...note.optionalOmitted],
     confidentialityChecklist: [
@@ -55,17 +57,27 @@ export async function inspectHandoffArchive(file, {
     warnings.push({ code: "custom-fonts-not-embedded" })
   }
 
+  const decisions = preservedDecisions && typeof preservedDecisions === "object" ? preservedDecisions : {}
+  const safeCurrent = currentState
+    ? { ...currentState, queue: Array.isArray(currentState.queue) ? currentState.queue : [] }
+    : null
+
   let reconciliation = null
-  if (sameProject && currentState?.pages?.length && parsed.extras?.script) {
-    const diff = compareScript(currentState, parsed.extras.script)
+  if (sameProject && safeCurrent?.pages?.length && parsed.extras?.script) {
+    const diff = compareScript(safeCurrent, parsed.extras.script)
     const rows = diff.map((item) => {
       const id = item.row.id
-      const kept = preservedDecisions[id] === "keep" || preservedDecisions[id] === "manual"
+      const decision = decisions[id]
+      const kept = decision === "keep" || decision === "manual" || item.here?.status === "manual"
+      let recommendedResolution = "manual-review"
+      if (kept || item.kind === "local") recommendedResolution = "keep"
+      else if (item.kind === "unchanged" || item.kind === "identical") recommendedResolution = "none"
+      else if (item.kind === "incoming") recommendedResolution = "accept-incoming"
       return {
         id,
         kind: item.kind,
         preservedManual: kept,
-        recommendedResolution: kept ? "keep" : item.kind === "incoming" ? "accept-incoming" : "manual-review",
+        recommendedResolution,
       }
     })
     reconciliation = {
@@ -76,15 +88,16 @@ export async function inspectHandoffArchive(file, {
       preservedManualCount: rows.filter((r) => r.preservedManual).length,
       rows: rows.slice(0, 120),
     }
-  } else if (sameProject && currentState?.pages?.length) {
-    const localRows = scriptData(currentState).rows
+  } else if (sameProject && safeCurrent?.pages?.length) {
+    const localRows = scriptData(safeCurrent).rows
     const senderBoxCount = senderProject.pages.reduce((sum, p) => sum + (p.boxes?.length ?? 0), 0)
+    const preservedManualCount = Object.values(decisions).filter((v) => v === "keep" || v === "manual").length
     reconciliation = {
       totalRows: localRows.length,
       incomingCleanCount: 0,
       conflictCount: 0,
       ambiguousCount: 0,
-      preservedManualCount: Object.keys(preservedDecisions).length,
+      preservedManualCount,
       senderBoxCount,
       rows: [],
     }
@@ -130,19 +143,30 @@ export function createHandoffSessionStore({ now = () => Date.now(), ttlMs = MAX_
   return {
     register(projectId, inspection) {
       prune()
+      while (sessions.size >= MAX_HANDOFF_SESSIONS) {
+        const oldestKey = sessions.keys().next().value
+        if (oldestKey === undefined) break
+        sessions.delete(oldestKey)
+      }
       const sessionId = `handoff-${crypto.randomUUID()}`
-      sessions.set(sessionId, { sessionId, projectId: String(projectId || ""), createdAt: now(), inspection })
+      // Strip raw project blobs and extras before retention so sessions never pin full page images in memory.
+      const { project: _omittedProject, extras: _omittedExtras, ...safeSummary } = inspection ?? {}
+      sessions.set(sessionId, {
+        sessionId,
+        projectId: String(projectId || ""),
+        createdAt: now(),
+        summary: safeSummary,
+      })
       return sessionId
     },
     inspect(sessionId, projectId) {
       prune()
       const entry = sessions.get(sessionId)
       if (!entry) return { ok: false, code: "NOT_AVAILABLE", error: "Handoff inspection session not found or expired." }
-      if (entry.projectId && projectId && entry.projectId !== String(projectId)) {
+      if (!entry.projectId || !projectId || entry.projectId !== String(projectId)) {
         return { ok: false, code: "OUT_OF_SCOPE", error: "Handoff session belongs to another project." }
       }
-      const { project: _omittedProject, extras: _omittedExtras, ...safeSummary } = entry.inspection
-      return { ok: true, sessionId: entry.sessionId, ...safeSummary }
+      return { ok: true, sessionId: entry.sessionId, ...entry.summary }
     },
     dispose(sessionId) {
       return sessions.delete(sessionId)

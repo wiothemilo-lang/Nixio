@@ -7,8 +7,10 @@ import { premultipliedLuminanceOverWhite } from "./qa-metrics.js"
 export const REGION_ANALYSIS_MAX_PIXELS = 28_000_000
 export const REGION_ANALYSIS_NATIVE_PIXEL_THRESHOLD = 262_144
 
-function clampInt(value, min, max) {
-  return Math.max(min, Math.min(max, Math.trunc(value)))
+function clampInt(value, min, max, fallback = min) {
+  const n = Number(value)
+  const v = Number.isFinite(n) ? Math.trunc(n) : fallback
+  return Math.max(min, Math.min(max, v))
 }
 
 function round4(value) {
@@ -31,10 +33,13 @@ export function analyzeImageRegionsJs(rgba, width, height, options = {}) {
     throw new RangeError("Invalid image RGBA payload size.")
   }
 
-  const bandCount = clampInt(options.bands ?? Math.min(64, Math.max(8, Math.ceil(height / 120))), 4, 128)
-  const tileCols = clampInt(options.tileCols ?? 8, 1, 32)
-  const tileRows = clampInt(options.tileRows ?? Math.min(24, Math.max(4, Math.round((height / width) * tileCols))), 1, 64)
-  const stride = clampInt(options.stride ?? Math.max(1, Math.floor(Math.sqrt(pixels / 600_000))), 1, 8)
+  const defaultBands = Math.min(64, Math.max(8, Math.ceil(height / 120)))
+  const bandCount = clampInt(options.bands, 4, 128, defaultBands)
+  const tileCols = clampInt(options.tileCols, 1, 32, 8)
+  const defaultTileRows = Math.min(24, Math.max(4, Math.round((height / width) * tileCols)))
+  const tileRows = clampInt(options.tileRows, 1, 64, defaultTileRows)
+  const defaultStride = Math.max(1, Math.floor(Math.sqrt(pixels / 600_000)))
+  const stride = clampInt(options.stride, 1, 8, defaultStride)
 
   const histogram = new Int32Array(256)
   const bandInk = new Int32Array(bandCount)

@@ -7,17 +7,17 @@ import { applyBalloonTailProposal, proposeBalloonTail } from "./balloon-assistan
 import { hasBalloonTail } from "./balloon.js"
 import { createLayoutSandbox } from "./layout-sandbox.js"
 import { applyLetteringVariant, generateLetteringVariants } from "./lettering-lab.js"
-import { layerLocked, pageLayers } from "./layers.js"
+import { layerLocked, layerVisible, pageLayers } from "./layers.js"
+import { buildReaderProofSequence } from "./reader-proof.js"
 import { dryRunRecipeTimeline, exportSafeRecipeTimeline } from "./recipe-replay.js"
 import { analyzeVisualRhythm } from "./rhythm-map.js"
 import { applySfxTreatment, generateSfxTreatments } from "./sfx-composer.js"
 import { applyBlueprintPlan, extractStyleBlueprint, planBlueprintApplication } from "./style-blueprint.js"
 import { lintDialogueVoice } from "./voice-studio.js"
-import { isCurrent } from "./production-data.js"
 
 function isTextLayerLocked(page) {
-  const layer = pageLayers(page).find((l) => l.kind === "text")
-  return Boolean(layer && layerLocked(layer))
+  const layers = pageLayers(page).filter((l) => l.kind === "text")
+  return !layers.length || layers.some((l) => layerLocked(l))
 }
 
 export function creativeLabView(ui) {
@@ -31,7 +31,9 @@ export function creativeLabView(ui) {
     body,
     say,
     t,
+    tr,
     save,
+    session,
     checkpoint,
     render,
     selectedPage,
@@ -43,8 +45,16 @@ export function creativeLabView(ui) {
     textOverflows = null,
   } = ui
 
-  const valid = isCurrent(state, projects)
   const page = selectedPage?.() ?? state.pages?.[0] ?? null
+  const initialProjectId = state.projectId
+  const initialGeneration = projects?.generation ?? 0
+  // Track project identity & generation rather than revision so repeated single-Undo applies inside
+  // the Creative Lab do not self-freeze on the very next click; each proposal checks its own revision.
+  const sameProjectAndPage = () =>
+    state.projectId === initialProjectId &&
+    (projects?.generation ?? 0) === initialGeneration &&
+    (state.pages ?? []).includes(page)
+
   const headerBlock = group("section")
   headerBlock.append(el("strong", t("lab.title")), el("p", t("lab.subtitle")))
   body.append(headerBlock)
@@ -60,7 +70,7 @@ export function creativeLabView(ui) {
   const variantsSection = group("section")
   const variantsOut = group("section")
   const runVariants = () => {
-    if (!valid()) return
+    if (!sameProjectAndPage()) { say(tr("stale")); return }
     const selectedIds = state.selectedBoxIds?.size
       ? [...state.selectedBoxIds].filter((id) => page.boxes.some((b) => b.id === id))
       : page.boxes.slice(0, 12).map((b) => b.id)
@@ -79,22 +89,35 @@ export function creativeLabView(ui) {
       row.append(
         el(
           "p",
-          `${v.label} · [${t("lab.badge.measured")}] overflow=${v.measured.overflowCount}, avgSize=${v.measured.avgSize}px · ` +
-          `[${t("lab.badge.heuristic")}] score=${v.heuristicScore} (${v.heuristicNote})`,
+          t("lab.variantRow", {
+            label: v.label,
+            measured: t("lab.badge.measured"),
+            overflow: v.measured.overflowCount,
+            density: v.measured.meanDensity,
+            legibility: v.measured.meanLegibilityProxy,
+            heuristic: t("lab.badge.heuristic"),
+            score: v.heuristicScore,
+            note: v.heuristicNote,
+          }),
         ),
         button(t("lab.action.applyVariant"), () => {
-          if (!valid()) return
+          if (!sameProjectAndPage()) { say(tr("stale")); return }
           if (isTextLayerLocked(page)) {
             say(t("lab.status.locked"))
             return
           }
-          const res = applyLetteringVariant(page, proposal, v.variantId, { checkpoint })
+          const res = applyLetteringVariant(page, proposal, v.variantId, {
+            currentRevision: getProjectRevision(),
+            checkpoint: () => checkpoint?.(null, { kind: "lettering-lab", label: v.label }),
+          })
           if (!res.ok) {
-            say(res.code === "LAYER_LOCKED" ? t("lab.status.locked") : res.code)
+            say(res.code === "LAYER_LOCKED" ? t("lab.status.locked") : res.code === "STALE_REVISION" ? tr("stale") : res.code)
             return
           }
+          // Refresh proposal revision after successful apply so trying another variant stays smooth.
+          proposal.revision = getProjectRevision()
           render()
-          say(t("lab.status.applied", { label: v.label, count: res.changedCount }))
+          say(t("lab.status.applied", { label: v.label, count: res.applied }))
         }),
       )
       variantsOut.append(row)
@@ -110,30 +133,49 @@ export function creativeLabView(ui) {
   const blueprintSection = group("section")
   const blueprintOut = group("section")
   let extractedBlueprint = null
+  let activeSandbox = null
+  const prevCleanup = session?.cleanup
+  if (session) {
+    session.cleanup = () => {
+      activeSandbox?.dispose?.()
+      activeSandbox = null
+      prevCleanup?.()
+    }
+  }
 
   const runSandbox = () => {
-    if (!valid()) return
-    const sandbox = createLayoutSandbox(state.pages ?? [], {
+    if (!sameProjectAndPage()) { say(tr("stale")); return }
+    activeSandbox?.dispose?.()
+    activeSandbox = createLayoutSandbox(state.pages ?? [], {
       projectId: state.projectId ?? null,
       pageId: page.id,
       baseRevision: getProjectRevision(),
       ...(typeof textOverflows === "function" ? { overflowFn: textOverflows } : {}),
     })
     blueprintOut.replaceChildren()
-    if (!sandbox.ok) {
-      blueprintOut.append(el("p", sandbox.code))
+    if (!activeSandbox.ok) {
+      blueprintOut.append(el("p", activeSandbox.code))
+      activeSandbox = null
       return
     }
-    for (const s of sandbox.getScenarios()) {
+    const sandboxRef = activeSandbox
+    for (const s of sandboxRef.getScenarios()) {
       const row = group("row")
       row.append(
         el(
           "p",
-          `${s.scenarioId} · [${t("lab.badge.measured")}] overflow=${s.score.overflowCount} (Δ${s.delta.overflowDelta}), ` +
-          `collisions=${s.score.collisionCount} (Δ${s.delta.collisionDelta}), changes=${s.changeCount}`,
+          t("lab.scenarioRow", {
+            id: s.scenarioId,
+            measured: t("lab.badge.measured"),
+            overflow: s.score.overflowCount,
+            overflowDelta: s.delta.overflowDelta,
+            collisions: s.score.collisionCount,
+            collisionDelta: s.delta.collisionDelta,
+            changes: s.changeCount,
+          }),
         ),
         button(t("lab.action.applyScenario"), () => {
-          if (!valid()) return
+          if (!sameProjectAndPage()) { say(tr("stale")); return }
           if (isTextLayerLocked(page)) {
             say(t("lab.status.locked"))
             return
@@ -142,35 +184,41 @@ export function creativeLabView(ui) {
             say(t("lab.status.noChanges"))
             return
           }
-          checkpoint?.(null, { kind: "layout-sandbox", label: s.scenarioId })
-          for (const c of s.changes) {
-            const target = page.boxes.find((b) => b.id === c.boxId)
-            if (target && c.field) target[c.field] = c.after
+          const applied = sandboxRef.applyScenario(state.pages ?? [], s.scenarioId, {
+            currentProjectId: state.projectId ?? null,
+            currentRevision: getProjectRevision(),
+            checkpoint: () => checkpoint?.(null, { kind: "layout-sandbox", label: s.scenarioId }),
+          })
+          if (!applied.ok) {
+            say(applied.code === "LAYER_LOCKED" ? t("lab.status.locked") : applied.code === "STALE_REVISION" ? tr("stale") : applied.code)
+            return
           }
           render()
-          say(t("lab.status.applied", { label: s.scenarioId, count: s.changeCount }))
+          say(t("lab.status.applied", { label: s.scenarioId, count: applied.applied }))
         }),
       )
       blueprintOut.append(row)
     }
-    sandbox.dispose()
   }
 
   const runExtractBlueprint = () => {
-    const res = extractStyleBlueprint(page, null, { name: `Page ${pageIndex} Blueprint` })
+    if (!sameProjectAndPage()) { say(tr("stale")); return }
+    const res = extractStyleBlueprint(page, null, { name: t("lab.blueprintName", { page: pageIndex }) })
     if (!res.ok) {
       say(res.error || res.code)
       return
     }
     extractedBlueprint = res.blueprint
+    const refPx = Math.round(extractedBlueprint.stats.sizeToWidthRatio * extractedBlueprint.referenceWidth)
     say(t("lab.status.blueprintReady", {
       page: pageIndex,
       font: extractedBlueprint.stats.font,
-      size: extractedBlueprint.stats.size,
+      size: refPx,
     }))
   }
 
   const runApplyBlueprint = () => {
+    if (!sameProjectAndPage()) { say(tr("stale")); return }
     if (!extractedBlueprint) runExtractBlueprint()
     if (!extractedBlueprint) return
     const targets = (state.pages ?? []).filter((p) => p.id !== page.id)
@@ -182,9 +230,17 @@ export function creativeLabView(ui) {
       say(t("lab.status.noChanges"))
       return
     }
-    const applied = applyBlueprintPlan(targets, plan, { checkpoint })
+    const applied = applyBlueprintPlan(targets, plan, {
+      currentProjectId: state.projectId ?? null,
+      currentRevision: getProjectRevision(),
+      checkpoint: () => checkpoint?.(null, { kind: "style-blueprint", label: extractedBlueprint.name }),
+    })
+    if (!applied.ok) {
+      say(applied.code === "STALE_REVISION" ? tr("stale") : applied.code)
+      return
+    }
     render()
-    say(t("lab.status.applied", { label: extractedBlueprint.name, count: applied.appliedCount }))
+    say(t("lab.status.applied", { label: extractedBlueprint.name, count: applied.applied }))
   }
 
   blueprintSection.append(
@@ -203,10 +259,16 @@ export function creativeLabView(ui) {
   const rhythmOut = el("p")
   const runRhythm = () => {
     const map = analyzeVisualRhythm(state.pages ?? [], { profileId: "webtoon-canvas" })
-    const boundaryHits = map.pages.reduce((sum, p) => sum + (p.sliceBoundaryRisks?.length ?? 0), 0)
-    rhythmOut.textContent =
-      `[${t("lab.badge.measured")}] ${map.pageCount} pages · slice-boundary risks: ${boundaryHits} · ` +
-      `profile: ${map.profileId}`
+    const boundaryHits = map.pages.reduce(
+      (sum, p) => sum + (p.sliceCuts ?? []).filter((cut) => cut.crossesBox).length,
+      0,
+    )
+    rhythmOut.textContent = t("lab.rhythmSummary", {
+      measured: t("lab.badge.measured"),
+      pages: map.pageCount,
+      crossings: boundaryHits,
+      profile: map.profileId,
+    })
   }
   rhythmSection.append(
     el("strong", t("lab.section.rhythm")),
@@ -224,40 +286,101 @@ export function creativeLabView(ui) {
   const activeBox = page.boxes.find((b) => b.id === state.boxId) ?? page.boxes[0]
   const sfxOut = el("p")
   const sfxPreview = generateSfxTreatments(page, activeBox)
-  sfxOut.textContent =
-    `Voice findings: ${voiceLint.findingCount} · Unknown speakers: ${voiceLint.unknownSpeakerCount} · ` +
-    `SFX treatments for ${activeBox.id}: ${sfxPreview.ok ? sfxPreview.treatments.map((tr) => tr.level).join(", ") : sfxPreview.code}`
+  sfxOut.textContent = t("lab.voiceSummary", {
+    findings: voiceLint.findingCount,
+    unknown: voiceLint.unknownSpeakerCount,
+    boxId: activeBox.id,
+    treatments: sfxPreview.ok ? sfxPreview.treatments.map((item) => item.label).join(", ") : sfxPreview.code,
+  })
 
   const voiceActions = group("row")
   if (sfxPreview.ok && sfxPreview.treatments.length) {
     voiceActions.append(
-      button("SFX Impact (1 Undo)", () => {
-        if (isTextLayerLocked(page)) return say(t("lab.status.locked"))
-        const impact = sfxPreview.treatments.find((item) => item.level === "impact") ?? sfxPreview.treatments[0]
-        const res = applySfxTreatment(page, activeBox.id, impact, { checkpoint })
+      button(t("lab.action.applySfx"), () => {
+        if (!sameProjectAndPage()) { say(tr("stale")); return }
+        if (isTextLayerLocked(page)) { say(t("lab.status.locked")); return }
+        const impact = sfxPreview.treatments.find((item) => item.emphasis === "impact") ?? sfxPreview.treatments[0]
+        const res = applySfxTreatment(page, activeBox.id, impact, {
+          checkpoint: () => checkpoint?.(null, { kind: "sfx-composer", label: impact.label }),
+        })
         if (res.ok) {
           render()
-          say(t("lab.status.applied", { label: `SFX ${impact.level}`, count: 1 }))
+          say(t("lab.status.applied", { label: impact.label, count: 1 }))
         }
       }),
     )
   }
-  if (hasBalloonTail(activeBox.fillShape)) {
+  const tailOut = el("p")
+  let pendingTailProposal = null
+  if (activeBox.fill && hasBalloonTail(activeBox.fillShape)) {
+    // Explicit user-entered speaker anchor inputs — never auto-assign speaker position.
+    const anchorXInput = el("input")
+    anchorXInput.type = "number"
+    anchorXInput.min = "0"
+    anchorXInput.max = "1"
+    anchorXInput.step = "0.05"
+    anchorXInput.value = String(Math.round((activeBox.x + activeBox.w / 2) * 100) / 100)
+    anchorXInput.setAttribute("aria-label", t("lab.tailAnchorX"))
+    const anchorYInput = el("input")
+    anchorYInput.type = "number"
+    anchorYInput.min = "0"
+    anchorYInput.max = "1"
+    anchorYInput.step = "0.05"
+    anchorYInput.value = String(Math.round(Math.min(0.95, activeBox.y + activeBox.h + 0.12) * 100) / 100)
+    anchorYInput.setAttribute("aria-label", t("lab.tailAnchorY"))
     voiceActions.append(
-      button("Propose v6 Tail", () => {
-        if (isTextLayerLocked(page)) return say(t("lab.status.locked"))
-        const proposal = proposeBalloonTail(page, activeBox, { x: 0.5, y: Math.min(0.95, activeBox.y + activeBox.h + 0.12) })
-        if (proposal.ok) {
-          applyBalloonTailProposal(page, proposal, { checkpoint })
-          render()
-          say(t("lab.status.applied", { label: `Tail (${proposal.direction})`, count: 1 }))
+      anchorXInput,
+      anchorYInput,
+      button(t("lab.action.previewTail"), () => {
+        if (!sameProjectAndPage()) { say(tr("stale")); return }
+        const proposal = proposeBalloonTail(
+          page,
+          activeBox,
+          { x: Number(anchorXInput.value), y: Number(anchorYInput.value) },
+          { revision: getProjectRevision() },
+        )
+        if (!proposal.ok) {
+          pendingTailProposal = null
+          tailOut.textContent = proposal.error || proposal.code
+          return
         }
+        pendingTailProposal = proposal
+        tailOut.textContent = t("lab.tailPreview", {
+          direction: proposal.direction,
+          tailX: proposal.proposal.tailX,
+          tailY: proposal.proposal.tailY,
+        })
+      }),
+      button(t("lab.action.applyTail"), () => {
+        if (!sameProjectAndPage()) { say(tr("stale")); return }
+        if (isTextLayerLocked(page)) { say(t("lab.status.locked")); return }
+        const proposal = pendingTailProposal ?? proposeBalloonTail(
+          page,
+          activeBox,
+          { x: Number(anchorXInput.value), y: Number(anchorYInput.value) },
+          { revision: getProjectRevision() },
+        )
+        if (!proposal.ok) {
+          say(proposal.error || proposal.code)
+          return
+        }
+        const applied = applyBalloonTailProposal(page, proposal, {
+          currentRevision: getProjectRevision(),
+          checkpoint: () => checkpoint?.(null, { kind: "balloon-tail", label: proposal.direction }),
+        })
+        if (!applied.ok) {
+          say(applied.code === "LAYER_LOCKED" ? t("lab.status.locked") : applied.code === "STALE_REVISION" ? tr("stale") : applied.code)
+          return
+        }
+        pendingTailProposal = null
+        render()
+        say(t("lab.status.applied", { label: `Tail (${proposal.direction})`, count: 1 }))
       }),
     )
   }
-  voiceSection.append(el("strong", t("lab.section.voice")), sfxOut, voiceActions)
+  voiceSection.append(el("strong", t("lab.section.voice")), sfxOut, voiceActions, tailOut)
 
-  // N06/N11 Mobile & Accessibility Proof + N07 Cleanliness Spectrum Overlay
+  // N06/N11 Mobile Reader & Accessibility Proof + N07 Cleanliness Spectrum Overlay
   const proofSection = group("section")
   const widthSelect = el("select")
   widthSelect.setAttribute("aria-label", t("lab.section.proof"))
@@ -266,30 +389,63 @@ export function creativeLabView(ui) {
   modeSelect.setAttribute("aria-label", t("lab.action.checkAccess"))
   for (const m of ["normal", "grayscale", "high-contrast", "reduced-zoom"]) modeSelect.add(new Option(m, m))
   const accessOut = el("p")
+  const readerOut = el("p")
+
+  const altInput = el("textarea")
+  altInput.rows = 2
+  altInput.placeholder = t("lab.altNoteLabel", { page: pageIndex })
+  altInput.setAttribute("aria-label", t("lab.altNoteLabel", { page: pageIndex }))
 
   const runAccess = () => {
+    const displayWidth = Number(widthSelect.value) || 390
+    const textLayer = pageLayers(page).find((l) => l.kind === "text")
+    const effectiveOpacity = textLayer && !layerVisible(textLayer) ? 0 : (textLayer?.opacity ?? 1)
     const res = evaluateAccessibilityProof(page, {
-      displayWidth: Number(widthSelect.value) || 390,
+      displayWidth,
       mode: modeSelect.value,
+      textLayerOpacity: effectiveOpacity,
       ...(typeof textOverflows === "function" ? { overflowFn: textOverflows } : {}),
     })
     if (!res.ok) {
       accessOut.textContent = res.error || res.code
-      return
+    } else {
+      accessOut.textContent = t("lab.accessSummary", {
+        measured: t("lab.badge.measured"),
+        width: res.displayWidth,
+        mode: res.mode,
+        smallText: res.summary.smallTextCount,
+        lowContrast: res.summary.lowContrastCount,
+        unknown: t("lab.badge.unknown"),
+        unmeasured: res.summary.unknownContrastCount,
+      })
     }
-    accessOut.textContent =
-      `[${t("lab.badge.measured")}] ${res.displayWidth}px (${res.mode}): smallText=${res.summary.smallTextCount}, ` +
-      `lowContrast=${res.summary.lowContrastCount} · [${t("lab.badge.unknown")}] contrastUnmeasured=${res.summary.unknownContrastCount}`
+
+    const seq = buildReaderProofSequence(page, {
+      direction: settings.direction ?? "rtl",
+      viewportWidth: displayWidth,
+      ...(typeof textOverflows === "function" ? { overflowFn: textOverflows } : {}),
+    })
+    const warningCount = seq.steps.reduce((sum, step) => sum + step.warnings.length, 0)
+    readerOut.textContent = t("lab.readerProofSummary", {
+      measured: t("lab.badge.measured"),
+      direction: seq.direction,
+      steps: seq.steps.length,
+      seconds: Math.round((seq.totalDurationEstimateMs ?? 0) / 100) / 10,
+      warnings: warningCount,
+    })
   }
 
   const exportAlt = () => {
-    const entries = (state.pages ?? []).map((p, idx) => ({
-      pageIndex: idx + 1,
-      pageName: p.name,
-      dialogueLines: (p.boxes ?? []).map((b) => b.text).filter(Boolean),
-    }))
-    const sidecar = buildAltTextSidecar(entries, { projectId: state.projectId ?? null })
-    save("nixio-alt-text.md", new Blob([sidecar.markdown], { type: "text/markdown" }))
+    const note = altInput.value.trim()
+    if (!note) {
+      say(t("lab.status.altEmpty"))
+      return
+    }
+    const sidecar = buildAltTextSidecar(
+      [{ pageId: page.id, panelIndex: 1, altText: note, authorized: true }],
+      { projectId: state.projectId ?? null },
+    )
+    save(sidecar.fileName, new Blob([sidecar.json], { type: "application/json" }))
     say(t("lab.status.altExported"))
   }
 
@@ -303,17 +459,20 @@ export function creativeLabView(ui) {
   if (typeof toggleCleanlinessOverlay === "function") {
     proofActions.append(button(t("lab.action.cleanOverlay"), () => {
       const enabled = toggleCleanlinessOverlay()
-      say(`${t("lab.action.cleanOverlay")}: ${enabled ? "ON" : "OFF"}`)
+      say(t("lab.status.overlayState", {
+        label: t("lab.action.cleanOverlay"),
+        state: enabled ? t("lab.state.on") : t("lab.state.off"),
+      }))
     }))
   }
-  proofSection.append(el("strong", t("lab.section.proof")), proofActions, accessOut)
+  proofSection.append(el("strong", t("lab.section.proof")), proofActions, accessOut, readerOut, altInput)
 
   // N12 Recipe Timeline & Safe Replay
   const replaySection = group("section")
   const timeline = getRecipeTimeline?.() ?? null
   const replayInfo = el("p")
   if (!timeline) {
-    replayInfo.textContent = "0 recorded recipe steps in this session."
+    replayInfo.textContent = t("lab.replayEmpty")
   } else {
     const dry = dryRunRecipeTimeline(timeline, {
       currentProjectId: state.projectId ?? null,
@@ -321,13 +480,18 @@ export function creativeLabView(ui) {
       availableCapabilities: getAvailableCapabilities(),
       userApprovedReplay: false,
     })
-    replayInfo.textContent = `Steps: ${timeline.stepCount} · Compatible: ${dry.ok ? "yes" : dry.code} · Paid steps requiring approval: ${dry.paidStepCount}`
+    replayInfo.textContent = t("lab.replaySummary", {
+      steps: timeline.stepCount,
+      compat: dry.ok ? t("lab.replayCompatible") : dry.code,
+      paid: dry.paidStepCount,
+    })
   }
   replaySection.append(el("strong", t("lab.section.replay")), replayInfo)
   if (timeline) {
-    replaySection.append(button("Export Safe Recipe JSON", () => {
+    replaySection.append(button(t("lab.action.exportRecipe"), () => {
       const safeJson = exportSafeRecipeTimeline(timeline)
       save("nixio-recipe-timeline.json", new Blob([safeJson], { type: "application/json" }))
+      say(t("lab.status.recipeExported"))
     }))
   }
 

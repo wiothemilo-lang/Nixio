@@ -7,8 +7,10 @@ export const IMAGE_DIFF_MAX_HEATMAP_DIM = 512
 export const IMAGE_DIFF_MAX_TOP_TILES = 64
 export const IMAGE_DIFF_NATIVE_PIXEL_THRESHOLD = 262_144
 
-function clampInt(value, min, max) {
-  return Math.max(min, Math.min(max, Math.trunc(value)))
+function clampInt(value, min, max, fallback = min) {
+  const n = Number(value)
+  const v = Number.isFinite(n) ? Math.trunc(n) : fallback
+  return Math.max(min, Math.min(max, v))
 }
 
 function round4(value) {
@@ -20,7 +22,7 @@ function round2(value) {
 }
 
 export function heatmapColor(intensity) {
-  const clamped = Math.max(0, Math.min(255, Math.trunc(intensity)))
+  const clamped = clampInt(intensity, 0, 255, 0)
   if (clamped === 0) return [0, 0, 0, 0]
   // Blue-cyan (low diff) -> amber (medium diff) -> crimson (high diff) with proportional alpha.
   if (clamped < 85) {
@@ -66,11 +68,11 @@ export function computeImageDiffJs(beforeRgba, afterRgba, width, height, options
     throw new RangeError("Image RGBA byte length does not match declared dimensions.")
   }
 
-  const threshold = clampInt(options.threshold ?? 4, 0, 255)
-  const tileSize = clampInt(options.tileSize ?? 64, 16, 256)
-  const maxTiles = clampInt(options.maxTiles ?? 24, 1, IMAGE_DIFF_MAX_TOP_TILES)
+  const threshold = clampInt(options.threshold, 0, 255, 4)
+  const tileSize = clampInt(options.tileSize, 16, 256, 64)
+  const maxTiles = clampInt(options.maxTiles, 1, IMAGE_DIFF_MAX_TOP_TILES, 24)
   const includeHeatmap = options.includeHeatmap === true
-  const heatmapMaxDim = clampInt(options.heatmapMaxDim ?? 256, 16, IMAGE_DIFF_MAX_HEATMAP_DIM)
+  const heatmapMaxDim = clampInt(options.heatmapMaxDim, 16, IMAGE_DIFF_MAX_HEATMAP_DIM, 256)
 
   const tilesX = Math.ceil(width / tileSize)
   const tilesY = Math.ceil(height / tileSize)

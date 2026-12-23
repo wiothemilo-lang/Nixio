@@ -5,6 +5,7 @@
 
 import { cleanupRectangle } from "./cleanup.js"
 import { computeImageDiffAsync, computeQaPixelMetricsAsync } from "./image-processing.js"
+import { QA_METRICS_MAX_ROIS } from "./qa-metrics.js"
 
 export const CLEANLINESS_OVERLAY_DEFAULTS = Object.freeze({
   borderDeltaThreshold: 28,
@@ -35,15 +36,18 @@ export async function buildCleanlinessSpectrum({
       heatmap: null,
     }
   }
-  const cleanupBoxes = (page.boxes ?? []).filter((b) => b.cleanup)
+  const allCleanupBoxes = (page.boxes ?? []).filter((b) => b.cleanup)
+  const cleanupBoxes = allCleanupBoxes.slice(0, QA_METRICS_MAX_ROIS)
+  const truncatedCleanupCount = Math.max(0, allCleanupBoxes.length - cleanupBoxes.length)
   if (!cleanedRgba || !width || !height) {
     return {
       ok: true,
       exportable: false,
       pageId: page.id,
       sourceRevision,
-      incompleteCleanup: cleanupBoxes.length > 0,
-      status: cleanupBoxes.length ? "unknown-no-cleaned-data" : "no-cleanup-regions",
+      incompleteCleanup: allCleanupBoxes.length > 0,
+      truncatedCleanupCount,
+      status: allCleanupBoxes.length ? "unknown-no-cleaned-data" : "no-cleanup-regions",
       regions: cleanupBoxes.map((b) => ({
         boxId: b.id,
         rect: cleanupRectangle(b),
@@ -107,7 +111,8 @@ export async function buildCleanlinessSpectrum({
     exportable: false,
     pageId: page.id,
     sourceRevision,
-    incompleteCleanup: (qa.aggregate?.incompleteRois ?? 0) > 0,
+    incompleteCleanup: truncatedCleanupCount > 0 || (qa.aggregate?.incompleteRois ?? 0) > 0,
+    truncatedCleanupCount,
     qaBackend: qa.backend,
     diffBackend: diff?.backend ?? null,
     changedRatio: diff?.ok ? diff.changedRatio : null,

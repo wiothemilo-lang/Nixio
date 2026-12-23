@@ -50,8 +50,8 @@ internal static class QaMetrics
         if (rawRois.Count > MaxRois)
             throw new InvalidDataException($"ROI count exceeds maximum of {MaxRois}.");
 
-        var pad = Math.Clamp((int?)options["pad"] ?? 3, 1, 16);
-        var maxAxisSamples = Math.Clamp((int?)options["maxAxisSamples"] ?? 64, 8, 128);
+        var pad = ReadClampedInt(options["pad"], 3, 1, 16);
+        var maxAxisSamples = ReadClampedInt(options["maxAxisSamples"], 64, 8, 128);
         var seamDeltaThreshold = ReadFiniteDouble(options["seamDeltaThreshold"], 28.0);
         var seamStdDevThreshold = ReadFiniteDouble(options["seamStdDevThreshold"], 55.0);
         var residueStdDevThreshold = ReadFiniteDouble(options["residueStdDevThreshold"], 18.0);
@@ -59,7 +59,7 @@ internal static class QaMetrics
         var rois = new RoiSpec[rawRois.Count];
         for (var i = 0; i < rawRois.Count; i++)
         {
-            rois[i] = ParseRoi(rawRois[i]?.AsObject(), width, height, i);
+            rois[i] = ParseRoi(rawRois[i] as JsonObject, width, height, i);
         }
 
         var results = new RoiMetricResult[rois.Length];
@@ -137,6 +137,18 @@ internal static class QaMetrics
         return (reply, []);
     }
 
+    private static int ReadClampedInt(JsonNode? node, int fallback, int min, int max)
+    {
+        if (node is JsonValue value && value.TryGetValue<double>(out var num) && double.IsFinite(num))
+            return Math.Clamp((int)Math.Clamp(Math.Truncate(num), int.MinValue, int.MaxValue), min, max);
+        return Math.Clamp(fallback, min, max);
+    }
+
+    private static string? ReadString(JsonNode? node)
+    {
+        return node is JsonValue value && value.TryGetValue<string>(out var s) ? s : null;
+    }
+
     private static double ReadFiniteDouble(JsonNode? node, double fallback)
     {
         if (node is JsonValue value && value.TryGetValue<double>(out var num) && double.IsFinite(num))
@@ -146,11 +158,11 @@ internal static class QaMetrics
 
     private static RoiSpec ParseRoi(JsonObject? obj, int width, int height, int index)
     {
-        var rawId = (string?)obj?["id"];
+        var rawId = ReadString(obj?["id"]);
         var id = !string.IsNullOrWhiteSpace(rawId)
             ? rawId.Trim()[..Math.Min(120, rawId.Trim().Length)]
             : "roi-" + index;
-        var space = (string?)obj?["space"] == "pixels" ? "pixels" : "normalized";
+        var space = ReadString(obj?["space"]) == "pixels" ? "pixels" : "normalized";
         if (obj is null ||
             obj["x"] is not JsonValue vx || !vx.TryGetValue<double>(out var rx) || !double.IsFinite(rx) ||
             obj["y"] is not JsonValue vy || !vy.TryGetValue<double>(out var ry) || !double.IsFinite(ry) ||

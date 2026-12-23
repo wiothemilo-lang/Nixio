@@ -3,10 +3,12 @@
 // incompleteCleanup semantics and existing QA decisions, and provides stable focus targets.
 
 import { textOverflows } from "./canvas.js"
-import { auditPagesFonts, FONT_STATES } from "./fonts.js"
+import { auditPagesFonts, FONT_STATES, normalizeFontName } from "./fonts.js"
 import { layerLocked, pageLayers } from "./layers.js"
 import { lintChapter } from "./linter.js"
+import { attachQaReviewState, mergeQaRuns } from "./qa-review.js"
 import { firstPriorCollisions } from "./spatial-index.js"
+import { lintStyleGuide } from "./style-guide.js"
 import { translationSignature } from "./translation.js"
 
 export const READINESS_STEPS = Object.freeze([
@@ -53,13 +55,22 @@ export function evaluateChapterReadiness(pages = [], {
   ocrLowThreshold = 70,
   exportProfile = null,
 } = {}) {
-  const list = Array.isArray(pages) ? pages : []
+  const list = Array.isArray(pages) ? pages.filter(Boolean) : []
   const audit = fontAudit ?? auditPagesFonts(list)
-  const lint = lintResult ?? lintChapter(list, { glossary: settings.glossary ?? "" })
+  const lint = lintResult ?? mergeQaRuns([
+    lintChapter(list, {
+      glossaryText: settings.glossary ?? "",
+      sourceLanguage: settings.source ?? "Japanese",
+      targetLanguage: settings.target ?? "Vietnamese",
+      maxIssues: 200,
+    }),
+    lintStyleGuide(list, settings.styleGuide, { maxIssues: 200 }),
+  ])
   const signature = translationSignature(settings)
-  const fallbackFamilies = new Set((audit.fallback ?? []).map((e) => e.family))
-  const loadingFamilies = new Set((audit.loading ?? []).map((e) => e.family))
-  const reviewById = new Map((qaReviewState?.entries ?? []).map((e) => [e.id, e]))
+  const fallbackFamilies = new Set((audit.fallback ?? []).map((e) => normalizeFontName(e.family)))
+  const loadingFamilies = new Set((audit.loading ?? []).map((e) => normalizeFontName(e.family)))
+  const reviewedIssues = attachQaReviewState(lint.issues ?? [], qaReviewState)
+  const qaTruncated = Boolean(lint.truncated || (Number.isFinite(lint.total) && (lint.issues?.length ?? 0) < lint.total))
 
   const findings = []
   const pageSummaries = []
@@ -88,6 +99,7 @@ export function evaluateChapterReadiness(pages = [], {
   }
 
   if (Array.isArray(queue) && queue.length > 0) {
+    stepTotals.unplaced.warnings++
     pushFinding({
       step: "unplaced",
       level: READINESS_LEVELS.WARNING,
@@ -96,9 +108,19 @@ export function evaluateChapterReadiness(pages = [], {
       actionHint: "place-unplaced",
     })
   }
+  if (qaTruncated) {
+    stepTotals.export.unknown++
+    pushFinding({
+      step: "export",
+      level: READINESS_LEVELS.UNKNOWN,
+      code: "qa-results-truncated",
+      detail: `${lint.issues?.length ?? 0}/${lint.total ?? 0}`,
+      actionHint: "review-qa",
+    })
+  }
 
   const lintByPage = new Map()
-  for (const issue of lint.issues ?? []) {
+  for (const issue of reviewedIssues) {
     const bucket = lintByPage.get(issue.pageIndex) ?? []
     bucket.push(issue)
     lintByPage.set(issue.pageIndex, bucket)
@@ -117,11 +139,18 @@ export function evaluateChapterReadiness(pages = [], {
       return f
     }
 
-    // 1. Source integrity
-    if (!page.image?.naturalWidth || !page.image?.naturalHeight) {
+    // 1. Source integrity: untouched Nixio pages carry page.image (+ page.file); originalImage is
+    // only attached after raw-cleanup/tone replaces page.image in the current session.
+    const hasImage = Boolean(page.image?.naturalWidth && page.image?.naturalHeight)
+    const hasFile = Boolean(page.file && (page.file.size ?? 0) > 0)
+    const hasOriginalFileWithoutImage = Boolean(page.originalFile && !page.originalImage?.naturalWidth)
+    if (!hasImage) {
       steps.source = READINESS_LEVELS.BLOCKER
       record({ step: "source", level: READINESS_LEVELS.BLOCKER, code: "missing-image", actionHint: "reimport-source" })
-    } else if (!page.originalImage) {
+    } else if (!hasFile && !page.originalImage?.naturalWidth) {
+      steps.source = READINESS_LEVELS.UNKNOWN
+      record({ step: "source", level: READINESS_LEVELS.UNKNOWN, code: "preview-only-source", actionHint: "keep-source-backup" })
+    } else if (hasOriginalFileWithoutImage) {
       steps.source = READINESS_LEVELS.UNKNOWN
       record({ step: "source", level: READINESS_LEVELS.UNKNOWN, code: "original-not-in-session", actionHint: "keep-source-backup" })
     } else {
@@ -146,6 +175,13 @@ export function evaluateChapterReadiness(pages = [], {
       }
     } else if (boxes.length > 0 && ocrBoxes.length === 0) {
       steps.ocr = READINESS_LEVELS.UNKNOWN
+      record({
+        step: "ocr",
+        level: READINESS_LEVELS.UNKNOWN,
+        code: "ocr-confidence-unmeasured",
+        detail: String(boxes.length),
+        actionHint: "review-ocr",
+      })
     } else {
       steps.ocr = READINESS_LEVELS.READY
     }
@@ -165,12 +201,13 @@ export function evaluateChapterReadiness(pages = [], {
     }
 
     // 4. Fonts & glyphs
-    const pageFallbackBoxes = boxes.filter((b) => fallbackFamilies.has(b.font))
-    const pageLoadingBoxes = boxes.filter((b) => loadingFamilies.has(b.font))
+    const pageFallbackBoxes = boxes.filter((b) => fallbackFamilies.has(normalizeFontName(b.font)))
+    const pageLoadingBoxes = boxes.filter((b) => loadingFamilies.has(normalizeFontName(b.font)))
     if (pageFallbackBoxes.length) {
       steps.fonts = READINESS_LEVELS.BLOCKER
       for (const box of pageFallbackBoxes) {
-        const entry = (audit.fallback ?? []).find((e) => e.family === box.font)
+        const normFont = normalizeFontName(box.font)
+        const entry = (audit.fallback ?? []).find((e) => normalizeFontName(e.family) === normFont)
         const failed = entry?.status?.state === FONT_STATES.FAILED
         record({
           step: "fonts",
@@ -178,7 +215,7 @@ export function evaluateChapterReadiness(pages = [], {
           boxIndex: boxes.indexOf(box),
           level: READINESS_LEVELS.BLOCKER,
           code: failed ? "font-failed" : "font-missing",
-          detail: box.font,
+          detail: normFont || String(box.font ?? ""),
           actionHint: "rehearse-font",
         })
       }
@@ -188,20 +225,32 @@ export function evaluateChapterReadiness(pages = [], {
         step: "fonts",
         level: READINESS_LEVELS.UNKNOWN,
         code: "font-loading",
-        detail: pageLoadingBoxes[0].font,
+        detail: normalizeFontName(pageLoadingBoxes[0].font),
         actionHint: "wait-fonts",
       })
     } else {
       steps.fonts = READINESS_LEVELS.READY
     }
 
-    // 5. Text overflow
+    // 5. Text overflow (unmeasured errors stay UNKNOWN, never silently PASS)
     let overflowCount = 0
+    let overflowUnmeasured = 0
     for (let bi = 0; bi < boxes.length; bi++) {
       const box = boxes[bi]
       let overflows = false
-      try { overflows = Boolean(overflowFn(page, box)) } catch { overflows = false }
-      if (overflows) {
+      let unmeasured = false
+      try { overflows = Boolean(overflowFn(page, box)) } catch { unmeasured = true }
+      if (unmeasured) {
+        overflowUnmeasured++
+        record({
+          step: "overflow",
+          boxId: box.id,
+          boxIndex: bi,
+          level: READINESS_LEVELS.UNKNOWN,
+          code: "overflow-unmeasured",
+          actionHint: "inspect-layout",
+        })
+      } else if (overflows) {
         overflowCount++
         record({
           step: "overflow",
@@ -214,7 +263,11 @@ export function evaluateChapterReadiness(pages = [], {
         })
       }
     }
-    steps.overflow = overflowCount > 0 ? READINESS_LEVELS.BLOCKER : READINESS_LEVELS.READY
+    steps.overflow = overflowCount > 0
+      ? READINESS_LEVELS.BLOCKER
+      : overflowUnmeasured > 0
+        ? READINESS_LEVELS.UNKNOWN
+        : READINESS_LEVELS.READY
 
     // 6. Reading order & layout collisions
     const collisions = firstPriorCollisions(boxes, 0.08)
@@ -273,12 +326,12 @@ export function evaluateChapterReadiness(pages = [], {
         detail: String(page.translationJob.error ?? ""),
         actionHint: "retry-translation",
       })
-    } else if (page.translationJob?.state === "pending") {
+    } else if (page.translationJob?.state === "pending" || page.translationJob?.state === "running") {
       exportLevels.push(READINESS_LEVELS.WARNING)
       record({
         step: "export",
         level: READINESS_LEVELS.WARNING,
-        code: "translation-pending",
+        code: page.translationJob.state === "running" ? "translation-running" : "translation-pending",
         actionHint: "resume-translation",
       })
     } else if (page.translationJob?.state === "done" && page.translationJob.signature && page.translationJob.signature !== signature) {
@@ -291,8 +344,8 @@ export function evaluateChapterReadiness(pages = [], {
       })
     }
     for (const issue of lintByPage.get(pageIndex) ?? []) {
-      const decision = reviewById.get(issue.id)
-      if (decision && ["accepted", "ignored", "fixed", "false-positive"].includes(decision.state)) continue
+      if (issue.state && issue.state !== "open") continue
+      if (issue.severity === "info") continue
       const level = issue.severity === "error" ? READINESS_LEVELS.BLOCKER : READINESS_LEVELS.WARNING
       exportLevels.push(level)
       record({
@@ -333,11 +386,15 @@ export function evaluateChapterReadiness(pages = [], {
   const blockerCount = findings.filter((f) => f.level === READINESS_LEVELS.BLOCKER).length
   const warningCount = findings.filter((f) => f.level === READINESS_LEVELS.WARNING).length
   const unknownCount = findings.filter((f) => f.level === READINESS_LEVELS.UNKNOWN).length
+  const chapterLevels = [
+    ...pageSummaries.map((p) => p.overall),
+    ...findings.filter((f) => !f.pageId).map((f) => f.level),
+  ]
 
   return {
     pageCount: list.length,
     exportProfileId: exportProfile?.id ?? null,
-    overall: list.length === 0 ? READINESS_LEVELS.UNKNOWN : worstLevel(pageSummaries.map((p) => p.overall)),
+    overall: list.length === 0 ? READINESS_LEVELS.UNKNOWN : worstLevel(chapterLevels),
     canExportWithoutOverride: blockerCount === 0 && list.length > 0,
     counts: {
       blockers: blockerCount,

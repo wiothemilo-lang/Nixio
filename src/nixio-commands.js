@@ -206,7 +206,7 @@ export function buildNixioCommands({
       titleKey: "palette.cmd.nav.nextUnresolved",
       category: "view",
       keywords: ["next unresolved", "jump", "navigate", "qa", "overflow"],
-      when: (context) => context.hasProject && typeof jumpToNextUnresolved === "function",
+      when: (context) => inEditor(context) && context.hasProject && !context.busy && typeof jumpToNextUnresolved === "function",
       run: () => jumpToNextUnresolved(),
     }),
     defineCommand({
@@ -214,7 +214,7 @@ export function buildNixioCommands({
       titleKey: "palette.cmd.overlay.cleanliness",
       category: "view",
       keywords: ["cleanliness", "cleanup overlay", "spectrum", "mask"],
-      when: (context) => context.hasPage && typeof toggleCleanlinessOverlay === "function",
+      when: (context) => inEditor(context) && context.hasPage && typeof toggleCleanlinessOverlay === "function",
       run: () => toggleCleanlinessOverlay(),
     }),
     defineCommand({

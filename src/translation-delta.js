@@ -1,12 +1,14 @@
 // E08 + H-T05: Translation review delta dashboard.
 // Classifies each dialogue line into new / stale / approved / conflicting-source / changed-glossary /
-// manual-kept based on existing translation stamps, glossary, style guide, notes & speaker metadata.
+// manual-kept using Nixio's real incremental-translation stamps (`{ hash, source, output, terms }`),
+// `boxFingerprint`, `citedGlossary`, style guide, notes & speaker metadata.
 // Strictly preserves #224 Keep/manual decisions during bulk operations and never auto-accepts fuzzy TM.
 
+import { boxFingerprint, citedGlossary } from "./incremental-translation.js"
+import { layerLocked, pageLayers } from "./layers.js"
 import { boxTextStamp } from "./qa-review.js"
 import { sourceTextOf } from "./translation-memory.js"
 import { translationSignature } from "./translation.js"
-import { layerLocked, pageLayers } from "./layers.js"
 
 export const DELTA_STATES = Object.freeze([
   "new",
@@ -16,6 +18,8 @@ export const DELTA_STATES = Object.freeze([
   "changed-glossary",
   "manual-kept",
 ])
+
+const MAX_BOX_TEXT_LENGTH = 16000
 
 function normalize(value) {
   return String(value ?? "").normalize("NFC").trim()
@@ -27,6 +31,33 @@ function glossaryDigest(glossary) {
 
 function styleDigest(styleGuide) {
   return boxTextStamp(JSON.stringify(styleGuide ?? null))
+}
+
+function lookupMapOrObject(container, ...keys) {
+  if (!container) return null
+  for (const key of keys) {
+    if (!key) continue
+    if (container instanceof Map) {
+      if (container.has(key)) return container.get(key)
+    } else if (typeof container === "object" && Object.hasOwn(container, key)) {
+      return container[key]
+    }
+  }
+  return null
+}
+
+function sameStringArray(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+function isProtectedDecision(decision) {
+  if (decision === "keep" || decision === "manual") return true
+  if (decision && typeof decision === "object" && typeof decision.manualText === "string") return true
+  return false
 }
 
 /**
@@ -42,12 +73,18 @@ export function buildTranslationDelta(pages = [], {
   stateFilter = "all",
   limit = 120,
 } = {}) {
-  const list = Array.isArray(pages) ? pages : []
-  const currentSig = translationSignature(settings)
-  const currentGlossaryHash = glossaryDigest(settings.glossary ?? "")
-  const currentStyleHash = styleDigest(styleGuide)
-  const currentNotes = normalize(settings.notes ?? "")
+  const list = Array.isArray(pages) ? pages.filter(Boolean) : []
+  const effectiveSettings = {
+    ...settings,
+    styleGuide: styleGuide ?? settings.styleGuide ?? null,
+    seriesRevision: seriesRevision || settings.seriesRevision || "",
+  }
+  const currentSig = translationSignature(effectiveSettings)
+  const currentGlossaryHash = glossaryDigest(effectiveSettings.glossary ?? "")
+  const currentStyleHash = styleDigest(effectiveSettings.styleGuide)
+  const currentNotes = normalize(effectiveSettings.notes ?? "")
 
+  const allUnresolved = []
   const rows = []
   const counts = Object.fromEntries(DELTA_STATES.map((s) => [s, 0]))
 
@@ -57,17 +94,18 @@ export function buildTranslationDelta(pages = [], {
     const boxes = Array.isArray(page.boxes) ? page.boxes : []
     for (let bi = 0; bi < boxes.length; bi++) {
       const box = boxes[bi]
+      if (!box) continue
       const id = box.exchangeId || box.id
       const stamp = box.translationStamp ?? null
       const currentSource = normalize(box.script?.source ?? stamp?.source ?? sourceTextOf(box))
       const currentText = String(box.text ?? "")
-      const incoming = incomingByBoxId?.get?.(id) ?? incomingByBoxId?.[id] ?? null
-      const priorDecision = decisionsByBoxId?.get?.(id) ?? decisionsByBoxId?.[id] ?? null
+      const incoming = lookupMapOrObject(incomingByBoxId, id, box.id)
+      const priorDecision = lookupMapOrObject(decisionsByBoxId, id, box.id)
 
       let deltaState = "new"
       let reason = "no-translation-stamp"
 
-      if (priorDecision === "keep" || priorDecision === "manual" || box.script?.status === "manual") {
+      if (isProtectedDecision(priorDecision) || box.script?.status === "manual") {
         deltaState = "manual-kept"
         reason = "user-manual-decision-preserved"
       } else if (incoming && incoming.source !== undefined && normalize(incoming.source) !== currentSource && currentSource) {
@@ -79,16 +117,25 @@ export function buildTranslationDelta(pages = [], {
       } else if (stamp.source && currentSource && normalize(stamp.source) !== currentSource) {
         deltaState = "conflicting-source"
         reason = "source-text-changed"
+      } else if (Array.isArray(stamp.terms) && !sameStringArray(stamp.terms, citedGlossary(effectiveSettings.glossary ?? "", stamp.source ?? currentSource))) {
+        deltaState = "changed-glossary"
+        reason = "glossary-updated"
       } else if (stamp.glossaryHash && stamp.glossaryHash !== currentGlossaryHash) {
         deltaState = "changed-glossary"
         reason = "glossary-updated"
+      } else if (typeof stamp.output === "string" && stamp.output !== currentText) {
+        deltaState = "stale"
+        reason = "box-text-edited-since-translation"
+      } else if (typeof stamp.hash === "string" && stamp.hash && stamp.hash !== boxFingerprint({ ...box, text: stamp.source ?? currentSource }, effectiveSettings, page)) {
+        deltaState = "stale"
+        reason = "translation-fingerprint-changed"
       } else if (stamp.styleHash && stamp.styleHash !== currentStyleHash) {
         deltaState = "stale"
         reason = "style-guide-updated"
       } else if (stamp.notes !== undefined && normalize(stamp.notes) !== currentNotes) {
         deltaState = "stale"
         reason = "translation-notes-updated"
-      } else if (stamp.seriesRevision !== undefined && seriesRevision && stamp.seriesRevision !== seriesRevision) {
+      } else if (stamp.seriesRevision !== undefined && effectiveSettings.seriesRevision && stamp.seriesRevision !== effectiveSettings.seriesRevision) {
         deltaState = "changed-glossary"
         reason = "series-profile-updated"
       } else if (stamp.speaker !== undefined && normalize(stamp.speaker) !== normalize(box.script?.speaker ?? "")) {
@@ -103,9 +150,7 @@ export function buildTranslationDelta(pages = [], {
       }
 
       counts[deltaState]++
-      if (stateFilter !== "all" && deltaState !== stateFilter) continue
-
-      rows.push({
+      const row = {
         id,
         boxId: box.id,
         pageId: page.id,
@@ -115,41 +160,46 @@ export function buildTranslationDelta(pages = [], {
         state: deltaState,
         reason,
         source: currentSource,
-        previousDraft: stamp?.target ?? box.script?.base ?? null,
+        previousDraft: stamp?.output ?? stamp?.target ?? box.script?.base ?? null,
         currentText,
         proposedText: incoming?.text ?? null,
         speaker: box.script?.speaker ?? "",
         notes: box.script?.notes ?? "",
         decision: priorDecision ?? null,
         fuzzyCandidate: incoming?.fuzzy === true,
-      })
+      }
+      if (deltaState !== "approved" && deltaState !== "manual-kept") allUnresolved.push(row)
+      if (stateFilter !== "all" && deltaState !== stateFilter) continue
+      rows.push(row)
     }
   }
 
   const cap = Math.max(1, Math.min(250, Math.trunc(limit) || 120))
+  const unresolvedCount = counts.new + counts.stale + counts["conflicting-source"] + counts["changed-glossary"]
   return {
     stateFilter,
     counts,
     total: rows.length,
-    unresolvedCount: rows.filter((r) => r.state !== "approved" && r.state !== "manual-kept").length,
+    unresolvedCount,
     truncated: rows.length > cap,
     rows: rows.slice(0, cap),
+    allUnresolvedRows: allUnresolved,
   }
 }
 
 /**
  * Bulk-selects incoming translations ONLY for rows that are eligible and NEVER overwrites
- * #224 preserved `keep` / `manual` decisions or fuzzy-only suggestions.
+ * #224 preserved `keep` / `manual` / manual-text decisions or fuzzy-only suggestions.
  */
 export function selectBulkDeltaAccept(rows = [], existingDecisions = {}) {
-  const next = { ...existingDecisions }
+  const next = { ...(existingDecisions ?? {}) }
   let accepted = 0
   let preserved = 0
   let skippedFuzzy = 0
 
   for (const row of rows) {
-    const current = next[row.id] ?? row.decision
-    if (current === "keep" || current === "manual" || row.state === "manual-kept") {
+    const current = Object.hasOwn(next, row.id) ? next[row.id] : row.decision
+    if (isProtectedDecision(current) || row.state === "manual-kept") {
       preserved++
       continue
     }
@@ -167,51 +217,72 @@ export function selectBulkDeltaAccept(rows = [], existingDecisions = {}) {
 
 /**
  * Applies chosen per-line translation delta decisions in one Undo checkpoint.
- * Preserves edited notes when source is unchanged, refuses locked text layers, and never mutates
- * rows whose decision is `keep` or `manual`.
+ * Preserves edited notes when source is unchanged, refuses locked text layers, protects #224
+ * manual-kept lines from bulk overwrite, verifies live text hasn't drifted, and keeps stamps valid.
  */
 export function applyDeltaResolutions(pages = [], rows = [], decisions = {}, { checkpoint = null } = {}) {
-  const pageById = new Map((pages ?? []).map((p) => [p.id, p]))
+  const pageById = new Map((pages ?? []).filter(Boolean).map((p) => [p.id, p]))
   const writes = []
   const skipped = []
 
   for (const row of rows) {
-    const choice = decisions[row.id]
+    const choice = Object.hasOwn(decisions ?? {}, row.id) ? decisions[row.id] : null
     if (!choice || choice === "keep" || choice === "manual") {
       skipped.push({ id: row.id, reason: choice || "unchanged" })
       continue
     }
+    const manual = typeof choice === "object" && typeof choice.manualText === "string"
+    if (!manual && row.state === "manual-kept") {
+      skipped.push({ id: row.id, reason: "manual-protected" })
+      continue
+    }
     const page = pageById.get(row.pageId)
     if (!page) { skipped.push({ id: row.id, reason: "page-missing" }); continue }
-    const textLayer = pageLayers(page).find((l) => l.kind === "text")
-    if (!textLayer || layerLocked(textLayer)) {
+    const textLayers = pageLayers(page).filter((l) => l.kind === "text")
+    if (!textLayers.length || textLayers.some((l) => layerLocked(l))) {
       skipped.push({ id: row.id, reason: "layer-locked" })
       continue
     }
     const box = (page.boxes ?? []).find((b) => b.id === row.boxId)
     if (!box) { skipped.push({ id: row.id, reason: "box-missing" }); continue }
+    if (!manual && box.script?.status === "manual") {
+      skipped.push({ id: row.id, reason: "manual-protected" })
+      continue
+    }
+    if (row.currentText !== undefined && String(box.text ?? "") !== row.currentText) {
+      skipped.push({ id: row.id, reason: "live-text-changed" })
+      continue
+    }
 
-    const nextText = typeof choice === "object" && typeof choice.manualText === "string"
+    const nextText = manual
       ? choice.manualText
       : choice === "accept-proposed"
         ? row.proposedText
         : null
-    if (!nextText || !nextText.trim()) {
-      skipped.push({ id: row.id, reason: "empty-text" })
+    const trimmed = typeof nextText === "string" ? nextText.trim() : ""
+    if (!trimmed || trimmed.length > MAX_BOX_TEXT_LENGTH) {
+      skipped.push({ id: row.id, reason: trimmed ? "text-too-long" : "empty-text" })
       continue
     }
-    writes.push({ box, nextText: nextText.trim(), manual: typeof choice === "object" })
+    writes.push({ box, row, nextText: trimmed, manual })
   }
 
   if (!writes.length) return { ok: true, applied: 0, skipped }
   checkpoint?.()
-  for (const { box, nextText, manual } of writes) {
+  for (const { box, row, nextText, manual } of writes) {
+    const preservedSource = box.script?.source || box.translationStamp?.source || row.source || ""
     box.text = nextText
-    if (box.script) {
-      // Preserve existing user notes & speaker intact.
-      box.script = { ...box.script, status: manual ? "manual" : "approved" }
-    } else if (manual) {
-      box.script = { source: "", speaker: "", notes: "", status: "manual" }
+    box.script = {
+      source: String(preservedSource),
+      speaker: String(box.script?.speaker ?? ""),
+      notes: String(box.script?.notes ?? ""),
+      status: manual ? "manual" : "approved",
+    }
+    // Keep translationStamp consistent with box.text so sourceTextOf() never mistakes the new
+    // translation for raw source text.
+    if (box.translationStamp) {
+      if (manual) delete box.translationStamp
+      else box.translationStamp = { ...box.translationStamp, output: nextText }
     }
   }
   return { ok: true, applied: writes.length, skipped }
@@ -221,7 +292,9 @@ export function applyDeltaResolutions(pages = [], rows = [], decisions = {}, { c
  * Exports unresolved delta lines as JSON or formula-safe CSV.
  */
 export function exportUnresolvedDelta(delta, format = "json") {
-  const unresolved = (delta?.rows ?? []).filter((r) => r.state !== "approved" && r.state !== "manual-kept")
+  const unresolved = Array.isArray(delta?.allUnresolvedRows)
+    ? delta.allUnresolvedRows
+    : (delta?.rows ?? []).filter((r) => r.state !== "approved" && r.state !== "manual-kept")
   if (format === "csv") {
     const quote = (v) => '"' + String(v ?? "").replace(/^(?='|\s*[=+@\-\t\r])/, "'").replaceAll('"', '""') + '"'
     const header = ["pageIndex", "pageName", "boxId", "state", "reason", "speaker", "source", "currentText", "notes"]

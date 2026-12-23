@@ -72,13 +72,13 @@ export function setupToolManager({
     if (!entry.userConfigurable) return t("agent.tools.badge.mandatory")
     if (!entry.available) {
       if (entry.reason === "web_disabled") return t("agent.tools.badge.webOff")
-      if (entry.reason === "missing_host_capability") return t("agent.tools.badge.desktopOnly")
+      if (entry.reason === "desktop_ocr_required" || entry.reason?.startsWith("host_")) return t("agent.tools.badge.desktopOnly")
       if (entry.reason === "disabled_by_user") return t("agent.tools.badge.disabled")
       return t("agent.tools.badge.unavailable")
     }
     if (entry.direct) return t("agent.tools.badge.direct")
     if (entry.category === "write") {
-      return entry.forceManualReview || entry.approvalMode !== "none"
+      return entry.forceManualReview || entry.hasApprovalGate
         ? t("agent.tools.badge.writeApproval")
         : t("agent.tools.badge.writeReview")
     }

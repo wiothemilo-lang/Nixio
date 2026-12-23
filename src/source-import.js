@@ -3,11 +3,14 @@
 // format/size/limit validation, include/exclude/reorder plan, and opaque session store for Agent tools.
 
 import { projectPageLimit } from "./project.js"
+import { psdHeader } from "./psd-import.js"
 
 export const MAX_SOURCE_FILE_BYTES = 48 * 1024 * 1024
 export const MAX_IMPORT_SESSION_AGE_MS = 30 * 60 * 1000
-const SUPPORTED_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif"])
-const SUPPORTED_EXT = /\.(png|jpe?g|webp|gif|avif|psd)$/i
+export const MAX_IMPORT_BATCH_FILES = 200
+export const MAX_IMPORT_SESSIONS = 16
+const SUPPORTED_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"])
+const SUPPORTED_EXT = /\.(png|jpe?g|webp|psd)$/i
 
 // Natural numeric + Unicode-aware sort: "page 2.png" precedes "page 10.png".
 const naturalCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" })
@@ -40,10 +43,17 @@ export function detectImageSignature(bytes) {
     return { valid: true, format: "webp" }
   }
   if (bytes[0] === 0x38 && bytes[1] === 0x42 && bytes[2] === 0x50 && bytes[3] === 0x53) {
-    return { valid: true, format: "psd" }
-  }
-  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
-    return { valid: true, format: "gif" }
+    if (bytes.length < 26) return { valid: false, format: "psd", errorCode: "corrupt-header" }
+    try {
+      const dims = psdHeader(bytes)
+      return { valid: true, format: "psd", width: dims.width, height: dims.height }
+    } catch (err) {
+      return {
+        valid: false,
+        format: "psd",
+        errorCode: err?.code === "PSD_TOO_LARGE" ? "psd-too-large" : "unsupported-format",
+      }
+    }
   }
   return { valid: false, format: "unknown" }
 }
@@ -76,7 +86,9 @@ export async function inspectSourceBatch(files, {
   probeDimensions = null,
 } = {}) {
   const inputList = Array.from(files ?? [])
-  const sorted = inputList
+  const cappedInput = inputList.slice(0, MAX_IMPORT_BATCH_FILES)
+  const truncatedFiles = Math.max(0, inputList.length - cappedInput.length)
+  const sorted = cappedInput
     .map((file, originalIndex) => ({ file, originalIndex, name: String(file?.name ?? `file-${originalIndex + 1}`).normalize("NFC") }))
     .sort((a, b) => compareNaturalFileNames(a.name, b.name) || a.originalIndex - b.originalIndex)
 
@@ -105,15 +117,29 @@ export async function inspectSourceBatch(files, {
       issues.push({ level: "error", code: "oversize-file" })
     } else {
       try {
-        const buffer = new Uint8Array(await file.arrayBuffer())
-        const sig = detectImageSignature(buffer)
+        // Inspect the leading header bytes before reading the full file so corrupt or unsupported files never OOM.
+        const headerSlice = typeof file.slice === "function"
+          ? new Uint8Array(await file.slice(0, 32).arrayBuffer())
+          : new Uint8Array(await file.arrayBuffer())
+        const sig = detectImageSignature(headerSlice)
         format = sig.format
-        if (!sig.valid && !SUPPORTED_IMAGE_MIMES.has(mime) && !SUPPORTED_EXT.test(name)) {
-          issues.push({ level: "error", code: "unsupported-format" })
-        } else if (!sig.valid) {
-          issues.push({ level: "error", code: "corrupt-header" })
+        if (!sig.valid) {
+          if (sig.errorCode) {
+            issues.push({ level: "error", code: sig.errorCode })
+          } else if (!SUPPORTED_IMAGE_MIMES.has(mime) && !SUPPORTED_EXT.test(name)) {
+            issues.push({ level: "error", code: "unsupported-format" })
+          } else {
+            issues.push({ level: "error", code: "corrupt-header" })
+          }
+        } else {
+          if (sig.width > 0 && sig.height > 0) {
+            width = sig.width
+            height = sig.height
+            orientation = height > width * 1.15 ? "portrait" : width > height * 1.15 ? "landscape" : "square"
+          }
+          const buffer = new Uint8Array(await file.arrayBuffer())
+          hash = await sha256Hex(buffer)
         }
-        hash = await sha256Hex(buffer)
       } catch {
         issues.push({ level: "error", code: "unreadable-file" })
       }
@@ -171,6 +197,7 @@ export async function inspectSourceBatch(files, {
     remainingSlots,
     maxPages,
     totalFiles: items.length,
+    truncatedFiles,
     validCount: items.filter((it) => it.valid).length,
     includedCount: items.filter((it) => it.included).length,
     duplicateNameCount: items.filter((it) => it.duplicateName).length,
@@ -191,6 +218,7 @@ export function reorderImportItems(items, fromIndex, toIndex) {
 }
 
 export function toggleImportItem(items, id, included, remainingSlots = projectPageLimit) {
+  if (!Array.isArray(items)) return []
   const currentIncluded = items.filter((it) => it.included && it.id !== id).length
   return items.map((it) => {
     if (it.id !== id) return it
@@ -222,6 +250,11 @@ export function createImportSessionStore({ now = () => Date.now(), ttlMs = MAX_I
   return {
     create(projectId, plan) {
       prune()
+      while (sessions.size >= MAX_IMPORT_SESSIONS) {
+        const oldestKey = sessions.keys().next().value
+        if (oldestKey === undefined) break
+        sessions.delete(oldestKey)
+      }
       const sessionId = `import-${crypto.randomUUID()}`
       sessions.set(sessionId, { sessionId, projectId: String(projectId || ""), createdAt: now(), plan })
       return sessionId
@@ -236,21 +269,23 @@ export function createImportSessionStore({ now = () => Date.now(), ttlMs = MAX_I
       prune()
       const entry = sessions.get(sessionId)
       if (!entry) return { ok: false, code: "NOT_AVAILABLE", error: "Import session not found or expired." }
-      if (entry.projectId !== String(projectId || "")) {
+      if (!entry.projectId || !projectId || entry.projectId !== String(projectId)) {
         return { ok: false, code: "OUT_OF_SCOPE", error: "Import session belongs to another project." }
       }
-      const p = entry.plan
+      const p = entry.plan ?? {}
+      const list = Array.isArray(p.items) ? p.items : []
       return {
         ok: true,
         sessionId: entry.sessionId,
-        remainingSlots: p.remainingSlots,
-        totalFiles: p.totalFiles,
-        validCount: p.validCount,
-        includedCount: p.includedCount,
-        duplicateNameCount: p.duplicateNameCount,
-        duplicateContentCount: p.duplicateContentCount,
-        invalidCount: p.invalidCount,
-        candidates: p.items.slice(0, 60).map((it) => ({
+        remainingSlots: p.remainingSlots ?? 0,
+        totalFiles: list.length,
+        truncatedFiles: p.truncatedFiles ?? 0,
+        validCount: list.filter((it) => it.valid).length,
+        includedCount: list.filter((it) => it.included).length,
+        duplicateNameCount: list.filter((it) => it.duplicateName).length,
+        duplicateContentCount: list.filter((it) => it.duplicateContent).length,
+        invalidCount: list.filter((it) => !it.valid).length,
+        candidates: list.slice(0, 60).map((it) => ({
           id: it.id,
           name: it.name,
           size: it.size,
@@ -264,7 +299,7 @@ export function createImportSessionStore({ now = () => Date.now(), ttlMs = MAX_I
           duplicateContent: it.duplicateContent,
           issues: it.issues,
         })),
-        truncated: p.items.length > 60,
+        truncated: list.length > 60,
       }
     },
     dispose(sessionId) {

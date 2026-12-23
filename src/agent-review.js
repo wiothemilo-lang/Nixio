@@ -500,9 +500,13 @@ function reviewConflict(pages, change, glossaryField, addedLayerIds = new Set())
   }
   if (!box) return true
   const canvasMove = change.toolName === "canvas_drag_box" && (change.field === "x" || change.field === "y")
-  if (canvasMove || change.toolName === "fit_dialogue_boxes") {
-    const text = pageLayers(page).find((layer) => layer.kind === "text")
-    if (!text || layerLocked(text)) return true
+  const textWriteTool = change.toolName === "fit_dialogue_boxes" ||
+    change.toolName === "stage_variant_selection" ||
+    change.toolName === "layout_sandbox"
+  if (canvasMove || textWriteTool) {
+    const textLayers = pageLayers(page).filter((layer) => layer.kind === "text")
+    const text = textLayers[0]
+    if (!textLayers.length || textLayers.some((layer) => layerLocked(layer))) return true
     if (canvasMove) {
       if (!layerVisible(text) || layerOpacity(text) <= 0 || (box.cleanup && !box.cleanupRect && !box.originalBox)) return true
       const aspect = page.image?.naturalWidth / page.image?.naturalHeight
@@ -603,6 +607,15 @@ function applyOne(pages, change, glossaryField) {
   }
   const box = (page.boxes ?? []).find((item) => item.id === change.boxId)
   if (!box || !change.field) return false
+  // Freeze cleanupRect before moving/resizing a cleaned box from layout tools so the erased region
+  // stays anchored over the original speech artwork.
+  if (
+    (change.toolName === "layout_sandbox" || change.toolName === "stage_variant_selection") &&
+    ["x", "y", "w", "h"].includes(change.field) &&
+    box.cleanup && !box.cleanupRect && !box.originalBox
+  ) {
+    box.cleanupRect = { x: box.x, y: box.y, w: box.w, h: box.h }
+  }
   if (change.after === undefined) delete box[change.field]
   else box[change.field] = change.after
   // Matches the editor's cleanup-mode control: content-aware fill keeps sampling the region the

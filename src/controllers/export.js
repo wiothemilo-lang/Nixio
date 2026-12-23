@@ -106,10 +106,10 @@ export function setupExports({
     const measured = []
     let order = 1
     for (const [index, page] of pages.entries()) {
-      status(t("status.export.pageProfile", { index: index + 1, pages: pages.length, profile: profile.name }))
       let width = Number.isInteger(page.image?.naturalWidth) && page.image.naturalWidth > 0 ? page.image.naturalWidth : 0
       let height = Number.isInteger(page.image?.naturalHeight) && page.image.naturalHeight > 0 ? page.image.naturalHeight : 0
       if (!width || !height) {
+        status(t("status.export.pageProfile", { index: index + 1, pages: pages.length, profile: profile.name }))
         const bitmap = await decodePageImage(await exportPage(page, "png"))
         try {
           width = bitmap.width
@@ -132,6 +132,7 @@ export function setupExports({
     const pad = Math.max(2, String(order - 1).length)
     const plans = []
     for (const [index, entry] of measured.entries()) {
+      status(t("status.export.pageProfile", { index: index + 1, pages: pages.length, profile: profile.name }))
       const bitmap = await decodePageImage(await exportPage(entry.page, "png"))
       try {
         if (bitmap.width !== entry.width || bitmap.height !== entry.height) {

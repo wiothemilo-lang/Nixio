@@ -4,10 +4,18 @@
 // labeled heuristic aesthetic suggestion score. Applies user-selected subset in one Undo checkpoint.
 
 import { clamp, textOverflows } from "./canvas.js"
+import { normalizeFontName } from "./fonts.js"
 import { layerLocked, pageLayers } from "./layers.js"
 
 export const MAX_LAB_VARIANTS = 4
 export const MAX_LAB_BOXES = 24
+
+function textLayerLocked(page) {
+  const layers = pageLayers(page).filter((l) => l.kind === "text")
+  return !layers.length || layers.some((l) => layerLocked(l))
+}
+
+const safeStroke = (box) => Math.max(0, Number(box.strokeWidth) || 0)
 
 const VARIANT_RECIPES = Object.freeze([
   Object.freeze({
@@ -19,7 +27,7 @@ const VARIANT_RECIPES = Object.freeze([
       bold: false,
       align: "center",
       bubbleFit: true,
-      strokeWidth: Math.min(2, box.strokeWidth ?? 0),
+      strokeWidth: Math.min(2, safeStroke(box)),
     }),
   }),
   Object.freeze({
@@ -31,7 +39,7 @@ const VARIANT_RECIPES = Object.freeze([
       bold: Boolean(box.bold),
       align: "center",
       bubbleFit: true,
-      strokeWidth: Math.min(1, box.strokeWidth ?? 0),
+      strokeWidth: Math.min(1, safeStroke(box)),
     }),
   }),
   Object.freeze({
@@ -43,7 +51,7 @@ const VARIANT_RECIPES = Object.freeze([
       bold: true,
       align: "center",
       bubbleFit: true,
-      strokeWidth: Math.max(2, Math.min(4, box.strokeWidth ?? 2)),
+      strokeWidth: Math.max(2, Math.min(4, safeStroke(box) || 2)),
     }),
   }),
   Object.freeze({
@@ -98,8 +106,7 @@ export function generateLetteringVariants(page, boxIds, {
   overflowFn = textOverflows,
 } = {}) {
   if (!page) return { ok: false, code: "PAGE_MISSING", variants: [] }
-  const textLayer = pageLayers(page).find((l) => l.kind === "text")
-  const locked = !textLayer || layerLocked(textLayer)
+  const locked = textLayerLocked(page)
   const wanted = [...new Set((boxIds ?? []).map(String))].slice(0, MAX_LAB_BOXES)
   const boxes = wanted.map((id) => (page.boxes ?? []).find((b) => b.id === id)).filter(Boolean)
   if (!boxes.length) return { ok: false, code: "NO_BOXES", variants: [] }
@@ -108,7 +115,7 @@ export function generateLetteringVariants(page, boxIds, {
   const recipes = VARIANT_RECIPES.slice(0, count)
   const minSize = Number.isFinite(constraints.minSize) ? clamp(constraints.minSize, 8, 200) : 12
   const maxSize = Number.isFinite(constraints.maxSize) ? clamp(constraints.maxSize, minSize, 400) : 120
-  const allowedFont = typeof constraints.font === "string" && constraints.font.trim() ? constraints.font.trim() : null
+  const allowedFont = normalizeFontName(constraints.font)
 
   const variants = recipes.map((recipe) => {
     const patches = []
@@ -177,8 +184,7 @@ export function applyLetteringVariant(page, labProposal, variantId, {
   if (currentRevision !== null && labProposal.revision !== currentRevision) {
     return { ok: false, code: "STALE_REVISION", applied: 0 }
   }
-  const textLayer = pageLayers(page).find((l) => l.kind === "text")
-  if (!textLayer || layerLocked(textLayer)) {
+  if (textLayerLocked(page)) {
     return { ok: false, code: "LAYER_LOCKED", applied: 0 }
   }
   const variant = (labProposal.variants ?? []).find((v) => v.variantId === variantId)

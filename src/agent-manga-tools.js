@@ -509,8 +509,9 @@ export function specializedMangaTools({
         additionalProperties: false,
       },
       async run(args) {
-        const { page, pageIndex } = resolvePage(args.pageIndex)
+        const { page, index } = resolvePage(args.pageIndex)
         if (!page) throw new Error("Không tìm thấy trang để soi vùng.")
+        const pageIndex = index + 1
         const rect = validateNormalizedRect(args, "region")
         const source = args.source ?? "current"
         const maxDim = clamp(Math.round(Number(args.maxDim) || 768), REGION_MIN_DIM, REGION_MAX_DIM)
@@ -681,9 +682,12 @@ export function specializedMangaTools({
           source: fontStatus(family).source,
         }))
         const glyphReport = args?.includeGlyphDiagnostics
-          ? inspectFontCompatibility(targetPages, { catalogueFonts: allFonts() })
+          ? inspectFontCompatibility(state.pages, {
+              pageIndex: args?.pageIndex ?? null,
+              catalogueFonts: allFonts(),
+            })
           : null
-        const rehearsal = args?.rehearseFromFont && args?.rehearseToFont
+        const rawRehearsal = args?.rehearseFromFont && args?.rehearseToFont
           ? rehearseFontSubstitution(targetPages, {
               fromFont: args.rehearseFromFont,
               toFont: args.rehearseToFont,
@@ -691,6 +695,16 @@ export function specializedMangaTools({
               catalogueFonts: allFonts(),
             })
           : null
+        const rehearsal = rawRehearsal?.ok
+          ? {
+              ...rawRehearsal,
+              impactedTruncated: rawRehearsal.impacted.length > 60,
+              impacted: rawRehearsal.impacted.slice(0, 60).map((item) => {
+                const realIdx = state.pages.findIndex((p) => p.id === item.pageId)
+                return { ...item, pageIndex: realIdx >= 0 ? realIdx + 1 : item.pageIndex }
+              }),
+            }
+          : rawRehearsal
         return {
           summary: audit.fallback.length
             ? `Phát hiện ${audit.fallback.length} font thiếu/lỗi (đang dùng font dự phòng)`
@@ -1045,8 +1059,9 @@ export function specializedMangaTools({
         additionalProperties: false,
       },
       async run(args) {
-        const { page, pageIndex } = resolvePage(args?.pageIndex)
+        const { page, index } = resolvePage(args?.pageIndex)
         if (!page) throw new Error("Không tìm thấy trang chứa hàng chờ lời thoại.")
+        const pageIndex = index + 1
         const queue = page.unplaced ?? []
         const seen = new Set()
         const resolved = []
@@ -1094,8 +1109,9 @@ export function specializedMangaTools({
         additionalProperties: false,
       },
       async run(args) {
-        const { page, pageIndex } = resolvePage(args?.pageIndex)
+        const { page, index } = resolvePage(args?.pageIndex)
         if (!page) throw new Error("Không tìm thấy trang để so sánh.")
+        const pageIndex = index + 1
         const leftKind = args?.left ?? "current"
         const rightKind = args?.right ?? "draft"
         const review = getReviewState?.()
@@ -1175,33 +1191,36 @@ export function specializedMangaTools({
         additionalProperties: false,
       },
       async run(args) {
-        const { page, pageIndex } = resolvePage(args?.pageIndex)
+        const { page, index } = resolvePage(args?.pageIndex)
         if (!page) throw new Error("Không tìm thấy trang để kiểm tra vùng xóa chữ.")
-        const cleanupBoxes = (page.boxes ?? []).filter((box) => box.cleanup)
+        const pageIndex = index + 1
+        const allCleanupBoxes = (page.boxes ?? []).filter((box) => box.cleanup)
+        const cleanupBoxes = allCleanupBoxes.slice(0, 256)
+        const truncatedCleanupCount = Math.max(0, allCleanupBoxes.length - cleanupBoxes.length)
         const retouchStrokes = (page.retouchStrokes ?? []).filter((stroke) => stroke?.hidden !== true)
         const findings = []
         let cleanupCanvas = null
         if (page.image?.naturalWidth && page.image?.naturalHeight && typeof document !== "undefined") {
           try {
             cleanupCanvas = document.createElement("canvas")
-            drawPageFn(cleanupCanvas, page, { showCleanup: true, showText: false })
+            await drawPageFn(cleanupCanvas, page, { showCleanup: true, showText: false })
           } catch {
             cleanupCanvas = null
           }
         }
         try {
           let batchMetricsById = null
-          let incompleteCleanup = false
+          let incompleteCleanup = truncatedCleanupCount > 0
           if (cleanupCanvas && cleanupBoxes.length) {
             try {
               const imageData = cleanupCanvas.getContext("2d").getImageData(0, 0, cleanupCanvas.width, cleanupCanvas.height)
-              const rois = cleanupBoxes.slice(0, 256).map((b) => {
+              const rois = cleanupBoxes.map((b) => {
                 const r = b.cleanupRect ?? cleanupRectangle(b)
                 return { id: b.id, x: r.x, y: r.y, w: r.w, h: r.h, space: "normalized" }
               })
               const qa = computeQaPixelMetricsJs(imageData.data, cleanupCanvas.width, cleanupCanvas.height, rois)
               batchMetricsById = new Map(qa.metrics.map((m) => [m.id, m]))
-              incompleteCleanup = qa.aggregate.incompleteRois > 0
+              incompleteCleanup = incompleteCleanup || qa.aggregate.incompleteRois > 0
             } catch {
               incompleteCleanup = true
             }
@@ -1231,13 +1250,15 @@ export function specializedMangaTools({
                   screentoneScore: batchMetric.screentoneScore,
                   confidence: batchMetric.confidence,
                   incomplete: batchMetric.incomplete,
+                  seamFlag: Boolean(batchMetric.seamFlag),
+                  residueFlag: Boolean(batchMetric.residueFlag),
                 }
               : cleanupCanvas ? measureMaskBorderContrast(cleanupCanvas, rect) : null
-            if (signal && signal.borderDelta >= 28) {
+            if (signal && (signal.seamFlag || signal.borderDelta >= 28)) {
               notes.push(`Chênh sáng biên vùng xóa cao (${signal.borderDelta}) — nên kiểm tra vết nối hoặc tăng feather.`)
               severity = "warning"
             }
-            if (signal && signal.interiorStdDev >= 36) {
+            if (signal && (signal.residueFlag || signal.interiorStdDev >= 36)) {
               notes.push(`Độ biến thiên sáng trong vùng xóa cao (σ=${signal.interiorStdDev}) — có thể còn nét gốc hoặc nền phức tạp cần inpaint.`)
               severity = "warning"
             }
@@ -1259,7 +1280,8 @@ export function specializedMangaTools({
           const data = {
             pageIndex,
             pageName: page.name,
-            cleanupBoxCount: cleanupBoxes.length,
+            cleanupBoxCount: allCleanupBoxes.length,
+            truncatedCleanupCount,
             retouchStrokeCount: retouchStrokes.length,
             warningCount: warnCount,
             incompleteCleanup,

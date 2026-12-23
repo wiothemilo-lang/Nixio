@@ -9,6 +9,15 @@ export const VOICE_CARD_VERSION = 1
 export const MAX_VOICE_CARDS = 120
 
 const norm = (value) => String(value ?? "").normalize("NFC").toLowerCase().trim()
+const CJK_RE = /[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/
+const REGEX_META_RE = /[.*+?^${}()|[\]\\]/g
+
+function containsTerm(textNorm, needle) {
+  if (!needle) return false
+  if (CJK_RE.test(needle)) return textNorm.includes(needle)
+  const escaped = needle.replace(REGEX_META_RE, "\\$&")
+  return new RegExp(`(?:^|[^\\p{L}\\p{N}_])${escaped}(?:$|[^\\p{L}\\p{N}_])`, "u").test(textNorm)
+}
 
 export function normalizeVoiceCard(raw) {
   requireData(raw && typeof raw === "object" && !Array.isArray(raw))
@@ -65,7 +74,6 @@ export function lintDialogueVoice(pages = [], cards = [], {
   const languageSkippedCards = validCards.length - scopedCards.length
   const findings = []
   const unknownSpeakerLines = []
-  const termUsage = new Map()
 
   for (let pIdx = 0; pIdx < (pages ?? []).length; pIdx++) {
     if (Number.isInteger(pageIndex) && pIdx + 1 !== pageIndex) continue
@@ -115,12 +123,12 @@ export function lintDialogueVoice(pages = [], cards = [], {
       }
 
       const card = resolved.card
-      const isException = card.allowedExceptions.some((ex) => textNorm.includes(norm(ex)))
+      const isException = card.allowedExceptions.some((ex) => containsTerm(textNorm, norm(ex)))
       if (isException) continue
 
       for (const forbidden of card.forbiddenPronouns) {
         const needle = norm(forbidden)
-        if (!needle || !textNorm.includes(needle)) continue
+        if (!containsTerm(textNorm, needle)) continue
         findings.push({
           id: `voice:${page.id}:${box.id}:forbidden:${needle}`,
           kind: "forbidden-pronoun",
@@ -134,13 +142,6 @@ export function lintDialogueVoice(pages = [], cards = [], {
           quote: text.slice(0, 160),
           explanation: `"${card.canonical}" uses disallowed form "${forbidden}" (preferred: ${card.preferredPronouns.join(", ") || "none"}).`,
         })
-      }
-
-      for (const pref of card.preferredPronouns) {
-        const key = `${card.id}:${norm(pref)}`
-        if (textNorm.includes(norm(pref))) {
-          termUsage.set(key, (termUsage.get(key) ?? 0) + 1)
-        }
       }
     }
   }

@@ -71,6 +71,9 @@ export function createQueueMonitor({ now = () => Date.now() } = {}) {
     const failedPageIds = Object.entries(job.pageStates)
       .filter(([, entry]) => entry.state === "failed")
       .map(([pageId]) => pageId)
+    const unfinishedPageIds = Object.entries(job.pageStates)
+      .filter(([, entry]) => entry.state !== "done")
+      .map(([pageId]) => pageId)
     const donePageIds = Object.entries(job.pageStates)
       .filter(([, entry]) => entry.state === "done")
       .map(([pageId]) => pageId)
@@ -88,7 +91,7 @@ export function createQueueMonitor({ now = () => Date.now() } = {}) {
       etaSeconds: computeEtaSeconds(job),
       cancellable: job.state === "queued" || job.state === "running" || job.state === "paused",
       pausable: job.state === "running",
-      retryableFailedPages: job.state === "failed" && failedPageIds.length > 0,
+      retryableFailedPages: job.state === "failed" && unfinishedPageIds.length > 0,
       failedPageIds,
       donePageIds,
       errorCode: job.errorCode,
@@ -122,8 +125,12 @@ export function createQueueMonitor({ now = () => Date.now() } = {}) {
       onCancel = null,
     }) {
       if (jobs.has(id)) throw new Error(`Duplicate job id "${id}".`)
-      const pageStates = {}
-      for (const pageId of pageIds) pageStates[pageId] = { state: "queued", errorCode: null }
+      const pageList = Array.isArray(pageIds) ? pageIds : []
+      const pageStates = Object.create(null)
+      for (const pageId of pageList) pageStates[String(pageId)] = { state: "queued", errorCode: null }
+      const effectiveTotal = totalSteps === undefined || totalSteps === null
+        ? Math.max(1, pageList.length)
+        : Math.max(1, Math.trunc(totalSteps) || 1)
       jobs.set(id, {
         id,
         kind: String(kind),
@@ -133,7 +140,7 @@ export function createQueueMonitor({ now = () => Date.now() } = {}) {
         state: "queued",
         progress: 0,
         completedSteps: 0,
-        totalSteps: Math.max(1, Math.trunc(totalSteps) || 1),
+        totalSteps: effectiveTotal,
         pageStates,
         sampleDurationsMs: [],
         createdAt: now(),
@@ -161,13 +168,16 @@ export function createQueueMonitor({ now = () => Date.now() } = {}) {
 
     recordStep(id, { pageId = null, status = "done", durationMs = null, stage = null, errorCode = null, progress = null } = {}) {
       const job = jobs.get(id)
-      if (!job || TERMINAL_JOB_STATES.includes(job.state)) return false
-      if (job.state === "cancelling") return false
+      if (!job || job.state !== "running") return false
       if (stage !== null) job.stage = String(stage)
+      let newlyDone = status === "done"
       if (pageId) {
-        job.pageStates[pageId] = { state: status, errorCode: status === "failed" ? (errorCode || "UNKNOWN_ERROR") : null }
+        const key = String(pageId)
+        const prev = job.pageStates[key]
+        if (prev?.state === "done" && status === "done") newlyDone = false
+        job.pageStates[key] = { state: status, errorCode: status === "failed" ? (errorCode || "UNKNOWN_ERROR") : null }
       }
-      if (status === "done") {
+      if (newlyDone) {
         job.completedSteps = Math.min(job.totalSteps, job.completedSteps + 1)
         if (Number.isFinite(durationMs) && durationMs >= 0) {
           job.sampleDurationsMs.push(durationMs)
@@ -206,8 +216,9 @@ export function createQueueMonitor({ now = () => Date.now() } = {}) {
 
     async cancel(id) {
       const job = jobs.get(id)
-      if (!job || TERMINAL_JOB_STATES.includes(job.state)) return false
-      if (job.state === "queued" || job.state === "paused") {
+      if (!job || TERMINAL_JOB_STATES.includes(job.state) || job.state === "cancelling") return false
+      const prevState = job.state
+      if (prevState === "queued" || (prevState === "paused" && !job.onCancel)) {
         job.state = "cancelled"
         job.finishedAt = now()
         job.errorCode = "CANCELLED"
@@ -219,9 +230,9 @@ export function createQueueMonitor({ now = () => Date.now() } = {}) {
       try {
         await job.onCancel?.(id)
       } catch {
-        // Cancellation failure leaves the job in cancelling/running until settled or retried.
+        // Cancellation failure leaves the job back in its prior active state until settled or retried.
         if (job.state === "cancelling") {
-          job.state = "running"
+          job.state = prevState
           emit()
         }
         return false
@@ -251,7 +262,7 @@ export function createQueueMonitor({ now = () => Date.now() } = {}) {
 
     fail(id, errorCode = "UNKNOWN_ERROR", stage = null) {
       const job = jobs.get(id)
-      if (!job || TERMINAL_JOB_STATES.includes(job.state)) return false
+      if (!job || TERMINAL_JOB_STATES.includes(job.state) || job.state === "cancelling") return false
       job.state = "failed"
       job.errorCode = String(errorCode || "UNKNOWN_ERROR")
       job.finishedAt = now()
@@ -267,7 +278,7 @@ export function createQueueMonitor({ now = () => Date.now() } = {}) {
     planFailedRetry(id, { projectId, currentRevision }) {
       const job = jobs.get(id)
       if (!job) return { ok: false, code: "NOT_FOUND", pageIds: [], skippedDonePageIds: [] }
-      if (job.projectId !== projectId || job.snapshotRevision !== currentRevision) {
+      if (!projectId || !job.projectId || job.projectId !== projectId || job.snapshotRevision !== currentRevision) {
         return { ok: false, code: "STALE_REVISION", pageIds: [], skippedDonePageIds: [] }
       }
       if (job.state !== "failed") {

@@ -245,10 +245,11 @@ export async function executeToolBatch(
 
     // Collect contiguous run of parallel-safe calls up to the next exclusive barrier or remaining tool budget.
     const groupIndices = []
+    const batchIds = new Set()
     while (index < calls.length && dispatched < budgetCap && tools.isConcurrencySafe?.(calls[index].name) === true) {
       const gid = typeof calls[index]?.id === "string" && calls[index].id ? calls[index].id : ""
-      if (gid && seen.has(gid)) break
-      if (gid) seen.add(gid)
+      if (gid && (seen.has(gid) || batchIds.has(gid))) break
+      if (gid) batchIds.add(gid)
       groupIndices.push(index)
       dispatched++
       index++
@@ -264,6 +265,8 @@ export async function executeToolBatch(
           results[slot] = abortedBeforeDispatchOutcome(calls[slot])
           continue
         }
+        const gid = typeof calls[slot]?.id === "string" && calls[slot].id ? calls[slot].id : ""
+        if (gid) seen.add(gid)
         results[slot] = await runSingleCall(calls[slot], {
           tools,
           allowEdits,

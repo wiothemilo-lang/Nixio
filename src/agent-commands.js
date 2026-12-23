@@ -28,28 +28,20 @@ export const SLASH_COMMANDS = Object.freeze([
   Object.freeze({ name: "clear", usage: "/clear", descKey: "agent.command.clearDesc" }),
 ])
 
-export const SLASH_COMMANDS_HELP = [
-  "Các lệnh nhanh trong khung Trợ lý AI:",
-  "- `/help` — Hiện danh sách lệnh này.",
-  "- `/plan [yêu cầu | off]` — Bật/tắt Chế độ Kế hoạch (hoặc bật và chạy ngay yêu cầu).",
-  "- `/preflight [trang]` — Rà soát tổng thể trước khi xuất (font, QA, va chạm khung, tràn chữ, câu chưa đặt).",
-  "- `/readiness [trang]` — Đánh giá sẵn sàng chương theo từng bước, tách rõ blocker, cảnh báo và mục chưa đo.",
-  "- `/lab [trang]` — Đề xuất phương án dàn chữ A/B và thử nghiệm kịch bản bố cục không phá hủy.",
-  "- `/rhythm [hồ sơ]` — Phân tích nhịp đọc Webtoon, khoảng trống và điểm cắt lát theo hồ sơ xuất.",
-  "- `/rehearse [hồ sơ]` — Dự toán xuất bản (99/100/101+ mảnh) và soát khả năng đọc trên di động.",
-  "- `/engine` — Xem ngân sách tài nguyên cục bộ, hàng đợi tác vụ và sức khỏe lưu trữ dự án.",
-  "- `/qc [trọng tâm]` — Rà soát toàn chương trước khi xuất (tràn chữ, câu chưa đặt, lỗi dịch, thuật ngữ).",
-  "- `/layout [trang]` — Kiểm tra bố cục, chồng lấn khung, tràn biên và đề xuất căn chỉnh.",
-  "- `/fonts [trang]` — Kiểm tra font thiếu, font lỗi, font đang dùng dự phòng và font chưa xác minh.",
-  "- `/continuity [từ khóa]` — Kiểm tra nhất quán thuật ngữ, xưng hô và bộ nhớ dịch toàn chương.",
-  "- `/cleanup [trang]` — Rà soát chất lượng xóa chữ, vùng mẫu cleanup và nét retouch.",
-  "- `/autofit` — Yêu cầu AI kiểm tra và khớp cỡ chữ cho trang đang mở.",
-  "- `/compact [ai]` — Nén lịch sử chat (thêm `ai` để nhờ chính LLM viết tóm tắt thông minh).",
-  `- \`/skill <id>\` — Đổi nhanh hồ sơ biên tập (${BUILTIN_SKILLS.map((s) => s.id).join(", ")}).`,
-  "- `/replay [id|latest]` — Phát lại một lượt đã ghi trong bảng “Ghi & phát lại”: xem lại đúng chuỗi công cụ, không gọi API và không chạy lại công cụ nào.",
-  "- `/remember <ghi chú>`, `/memory`, `/forget <số|all>` — Lưu, xem và xóa ghi chú của dự án.",
-  "- `/clear` — Bắt đầu phiên chat mới.",
-].join("\n")
+export function formatSlashCommandsHelp(t = defaultTranslate) {
+  const header = t("agent.command.helpHeader")
+  const lines = [
+    header && header !== "agent.command.helpHeader" ? header : "Các lệnh nhanh trong khung Trợ lý AI:",
+  ]
+  for (const cmd of SLASH_COMMANDS) {
+    const desc = t(cmd.descKey)
+    const extra = cmd.name === "skill" ? ` (${BUILTIN_SKILLS.map((s) => s.id).join(", ")})` : ""
+    lines.push(`- \`${cmd.usage}\` — ${desc}${extra}`)
+  }
+  return lines.join("\n")
+}
+
+export const SLASH_COMMANDS_HELP = formatSlashCommandsHelp(defaultTranslate)
 
 export function parseSlashCommand(input, t = defaultTranslate) {
   const trimmed = String(input || "").trim()
@@ -65,7 +57,7 @@ export function parseSlashCommand(input, t = defaultTranslate) {
   const extra = rest.join(" ")
 
   if (name === "help" || name === "?") {
-    return { kind: "help", text: `${SLASH_COMMANDS_HELP}\n- \`/letter\` — ${t("agent.command.letterHelp")}` }
+    return { kind: "help", text: formatSlashCommandsHelp(t) }
   }
   if (name === "clear" || name === "new") {
     return { kind: "clear" }

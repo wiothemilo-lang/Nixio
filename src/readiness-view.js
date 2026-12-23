@@ -11,13 +11,24 @@ import { buildSupportPayload } from "./support-bundle.js"
 import { buildTranslationDelta } from "./translation-delta.js"
 import { isCurrent } from "./production-data.js"
 
-const EXPORT_PROFILES = [
-  ["goc", "Bản gốc (PNG)"],
+const EXPORT_PROFILES = (t) => [
+  ["goc", t("readiness.profile.goc")],
   ["webtoon-canvas", "WEBTOON Canvas"],
   ["naver", "NAVER WEBTOON"],
   ["kakaopage", "KakaoPage"],
   ["tapas", "Tapas"],
 ]
+
+function buildStatusMapFromReport(report) {
+  const map = new Map()
+  for (const p of report?.pages ?? []) {
+    map.set(p.pageId, {
+      hasBlockers: (p.blockerCount ?? 0) > 0,
+      hasQaIssues: (p.warningCount ?? 0) > 0,
+    })
+  }
+  return map
+}
 
 export function readinessView(ui) {
   const {
@@ -31,6 +42,7 @@ export function readinessView(ui) {
     body,
     say,
     t,
+    tr,
     save,
     selectPage,
     selectBox,
@@ -48,6 +60,7 @@ export function readinessView(ui) {
   body.append(headerBlock)
 
   let levelFilter = "all"
+  let latestStatusMap = null
   const controls = group("row")
   const levelSelect = el("select")
   levelSelect.setAttribute("aria-label", t("readiness.title"))
@@ -68,7 +81,10 @@ export function readinessView(ui) {
   const supportSection = group("section")
 
   function focusTarget(pageIndex, boxId) {
-    if (!valid()) return
+    if (!valid()) {
+      say(tr("stale"))
+      return
+    }
     const page = state.pages?.[pageIndex - 1]
     if (!page) return
     ui.dialog.close()
@@ -81,11 +97,16 @@ export function readinessView(ui) {
   }
 
   function renderReadiness() {
-    if (!ui.live() || !valid()) return
+    if (!ui.live()) return
+    if (!valid()) {
+      say(tr("stale"))
+      return
+    }
     const pages = state.pages ?? []
     const settings = translation?.settings?.() ?? {}
 
     if (!pages.length) {
+      latestStatusMap = null
       summaryLine.textContent = t("readiness.empty")
       findingsList.replaceChildren()
     } else {
@@ -95,6 +116,7 @@ export function readinessView(ui) {
         qaReviewState: qaReview?.review?.() ?? null,
         ...(typeof textOverflows === "function" ? { overflowFn: textOverflows } : {}),
       })
+      latestStatusMap = buildStatusMapFromReport(report)
       summaryLine.textContent = t("readiness.summary", {
         blockers: report.counts.blockers,
         warnings: report.counts.warnings,
@@ -110,8 +132,11 @@ export function readinessView(ui) {
         for (const item of filtered.items) {
           const row = group("row")
           const badge = `[${String(item.level || "info").toUpperCase()}]`
-          const pageTag = item.pageIndex ? `P${item.pageIndex}` : "Chapter"
-          const desc = el("p", `${badge} ${pageTag} · ${item.step}: ${item.message || item.code}`)
+          const pageTag = item.pageIndex
+            ? t("readiness.pageTag", { page: item.pageIndex })
+            : t("readiness.chapterTag")
+          const detailText = item.detail || item.message || item.code
+          const desc = el("p", `${badge} ${pageTag} · ${item.step}: ${detailText}`)
           row.append(desc)
           if (item.pageIndex) {
             row.append(button(t("readiness.jump"), () => focusTarget(item.pageIndex, item.boxId ?? null)))
@@ -124,18 +149,30 @@ export function readinessView(ui) {
     // E04/E13 Project & Source Integrity + E07 OCR + E08 Translation Delta + E09 Font Audit
     const integrity = inspectPageSourceIntegrity(pages)
     const ocr = buildOcrReviewLedger(pages, { glossary: settings.glossary ?? "", limit: 20 })
-    const delta = buildTranslationDelta(pages, { settings, styleGuide: state.styleGuide ?? null, limit: 20 })
-    const fonts = inspectFontCompatibility(pages, { targetLanguage: settings.target ?? "Vietnamese" })
+    const delta = buildTranslationDelta(pages, {
+      settings,
+      styleGuide: settings.styleGuide ?? state.styleGuide ?? null,
+      limit: 20,
+    })
+    const fonts = inspectFontCompatibility(pages)
     const health = getProjectHealth ? getProjectHealth() : null
     healthSection.replaceChildren(
       el("strong", t("readiness.section.health")),
       el(
         "p",
-        `Pages: ${integrity.pageCount} (original: ${integrity.originalAvailableCount}, preview-only: ${integrity.previewOnlyCount}, missing: ${integrity.missingImageCount}) · ` +
-        `Save: ${health?.saveHealth?.state ?? "unknown"} · ` +
-        `OCR low/unknown: ${ocr.counts.lowConfidence}/${ocr.counts.unknownConfidence} · ` +
-        `Delta unresolved: ${delta.unresolvedCount} (manual kept: ${delta.counts["manual-kept"]}) · ` +
-        `Fonts: ${fonts.audit.entries.length} (${fonts.findings.length} warnings)`,
+        t("readiness.healthSummary", {
+          pages: integrity.pageCount,
+          original: integrity.originalAvailableCount,
+          previewOnly: integrity.previewOnlyCount,
+          missing: integrity.missingImageCount,
+          saveState: health?.saveHealth?.state ?? t("readiness.unknownValue"),
+          ocrLow: ocr.counts.lowConfidence,
+          ocrUnknown: ocr.counts.unknownConfidence,
+          deltaUnresolved: delta.unresolvedCount,
+          manualKept: delta.counts["manual-kept"],
+          fonts: fonts.audit.entries.length,
+          fontWarnings: fonts.findings.length,
+        }),
       ),
     )
 
@@ -149,14 +186,18 @@ export function readinessView(ui) {
     const cacheKb = Math.round((budget.estimated?.totalCacheBytes ?? 0) / 1024)
     const heapMb = Number.isFinite(budget.estimated?.jsHeapBytes)
       ? `${(budget.estimated.jsHeapBytes / (1024 * 1024)).toFixed(1)} MiB`
-      : "unknown"
+      : t("readiness.unknownValue")
     budgetSection.replaceChildren(
       el("strong", t("readiness.section.budget")),
       el(
         "p",
-        `Mode: ${budget.mode} · Native C#: ${budget.measured?.nativeAvailable ? "ready" : "fallback JS/Worker"} · ` +
-        `Active jobs: ${budget.measured?.activeJobs ?? 0} · Cache (est.): ${cacheKb} KiB · JS Heap: ${heapMb} · ` +
-        `Exact OS RAM / GPU: unknown`,
+        t("readiness.budgetSummary", {
+          mode: budget.mode,
+          nativeState: budget.measured?.nativeAvailable ? t("readiness.nativeReady") : t("readiness.nativeFallback"),
+          activeJobs: budget.measured?.activeJobs ?? 0,
+          cacheKb,
+          heap: heapMb,
+        }),
       ),
       button(t("readiness.action.clearCaches"), () => {
         const cleared = clearCaches ? clearCaches() : 0
@@ -169,7 +210,7 @@ export function readinessView(ui) {
   // E10 Export Dry-Run controls
   const profileSelect = el("select")
   profileSelect.setAttribute("aria-label", t("readiness.section.dryRun"))
-  for (const [id, label] of EXPORT_PROFILES) profileSelect.add(new Option(label, id))
+  for (const [id, label] of EXPORT_PROFILES(t)) profileSelect.add(new Option(label, id))
   const dryRunOutput = el("p")
   const runDryRun = () => {
     const plan = buildExportDryRun(state.pages ?? [], { profileId: profileSelect.value })
@@ -179,9 +220,14 @@ export function readinessView(ui) {
     }
     const estKb = Math.round((plan.estimatedBytes ?? 0) / 1024)
     const warningsCount = plan.warnings?.length ?? 0
-    dryRunOutput.textContent =
-      `${plan.profile.name} → ${plan.zipName}: ${plan.totalSlices} slices (pad=${plan.padWidth} digits), ` +
-      `${warningsCount} warnings, ~${estKb} KiB est. (no files written).`
+    dryRunOutput.textContent = t("readiness.dryRunSummary", {
+      profile: plan.profile.name,
+      zipName: plan.zipName,
+      slices: plan.totalSlices,
+      pad: plan.padWidth,
+      warnings: warningsCount,
+      estKb,
+    })
   }
   dryRunSection.append(
     el("strong", t("readiness.section.dryRun")),
@@ -193,15 +239,15 @@ export function readinessView(ui) {
   supportSection.append(
     el("strong", t("readiness.section.support")),
     button(t("readiness.action.supportBundle"), () => {
-      const payload = buildSupportPayload({
-        locale: ui.locale ?? "vi",
+      const activeLocale = typeof ui.locale === "function" ? ui.locale() : (ui.locale ?? "vi")
+      const built = buildSupportPayload({
+        locale: activeLocale,
         processingEngine: resourceBudget?.snapshot?.()?.measured?.nativeAvailable ? "native-csharp" : "web-worker",
         resourceSummary: resourceBudget?.snapshot?.() ?? null,
         events: getDiagnosticEvents(),
       })
-      const json = JSON.stringify(payload, null, 2)
-      save("nixio-support-bundle.json", new Blob([json], { type: "application/json" }))
-      say(t("readiness.status.supportReady", { bytes: json.length }))
+      save("nixio-support-bundle.json", new Blob([built.json], { type: "application/json" }))
+      say(t("readiness.status.supportReady", { bytes: built.byteLength }))
     }),
   )
 
@@ -214,7 +260,7 @@ export function readinessView(ui) {
     levelSelect,
     button(t("readiness.action.refresh"), () => renderReadiness()),
     button(t("readiness.action.nextUnresolved"), () => {
-      const next = findNextUnresolvedPage(state.pages ?? [], state.pageId)
+      const next = findNextUnresolvedPage(state.pages ?? [], state.pageId, latestStatusMap)
       if (!next) {
         say(t("readiness.status.noUnresolved"))
         return

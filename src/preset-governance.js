@@ -104,6 +104,7 @@ export function parseGovernanceBundle(text) {
   if (!Array.isArray(parsed.presets) || parsed.presets.length === 0 || parsed.presets.length > GOVERNANCE_MAX_PRESETS) {
     throw new Error("INVALID_PRESET_LIST")
   }
+  if (parsed.seriesId !== undefined) string(parsed.seriesId, 80)
   inspectPrivate(parsed)
   const validPresets = []
   for (const raw of parsed.presets) {
@@ -129,7 +130,9 @@ export function parseGovernanceBundle(text) {
 export function planGovernanceImport(existing = [], bundle) {
   const byKey = new Map((existing ?? []).map((p) => [p.name.toLowerCase(), p]))
   const items = bundle.presets.map((incoming) => {
-    const match = byKey.get(incoming.name.toLowerCase()) ?? null
+    const key = incoming.name.toLowerCase()
+    const match = byKey.get(key) ?? null
+    if (!match) byKey.set(key, incoming)
     return {
       name: incoming.name,
       status: match ? "conflict" : "new",
@@ -148,20 +151,27 @@ export function planGovernanceImport(existing = [], bundle) {
 
 export function duplicatePresetName(existing = [], baseName) {
   const used = new Set((existing ?? []).map((p) => p.name.toLowerCase()))
+  const rawBase = String(baseName ?? "").trim()
   let idx = 1
   while (idx < 200) {
-    const candidate = `${baseName} (${idx === 1 ? "copy" : `copy ${idx}`})`.slice(0, 80)
+    const suffix = idx === 1 ? " (copy)" : ` (copy ${idx})`
+    const candidate = `${rawBase.slice(0, Math.max(1, 80 - suffix.length))}${suffix}`
     if (!used.has(candidate.toLowerCase())) return candidate
     idx++
   }
-  return `${baseName.slice(0, 70)}-${crypto.randomUUID().slice(0, 6)}`
+  return `${rawBase.slice(0, 70)}-${crypto.randomUUID().slice(0, 6)}`
 }
+
+const VALID_CONFLICT_POLICIES = new Set(["skip", "duplicate", "overwrite"])
 
 /**
  * Commits an import plan with explicit conflict resolution (`skip` | `duplicate` | `overwrite`).
  * Never mutates the input array in place.
  */
 export function commitGovernanceImport(existing = [], plan, { onConflict = "duplicate" } = {}) {
+  if (!VALID_CONFLICT_POLICIES.has(onConflict)) {
+    throw new Error("INVALID_CONFLICT_POLICY")
+  }
   const next = [...existing]
   const indexByName = new Map(next.map((p, i) => [p.name.toLowerCase(), i]))
   let added = 0
@@ -197,8 +207,8 @@ export function commitGovernanceImport(existing = [], plan, { onConflict = "dupl
 export function applyPresetToSelection(page, boxIds, preset, { checkpoint = null } = {}) {
   const valid = validatePreset(preset)
   if (!page || !valid) return { ok: false, applied: 0, reason: "invalid" }
-  const textLayer = pageLayers(page).find((l) => l.kind === "text")
-  if (!textLayer || layerLocked(textLayer)) return { ok: false, applied: 0, reason: "locked" }
+  const textLayers = pageLayers(page).filter((l) => l.kind === "text")
+  if (!textLayers.length || textLayers.some((l) => layerLocked(l))) return { ok: false, applied: 0, reason: "locked" }
   const idSet = new Set(boxIds ?? [])
   const targets = (page.boxes ?? []).filter((b) => idSet.has(b.id))
   if (!targets.length) return { ok: true, applied: 0, reason: null }

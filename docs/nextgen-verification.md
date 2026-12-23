@@ -18,8 +18,8 @@ Tài liệu truy vết thực tế cho nhánh `feat/nextgen-platform` (xuất ph
 | Hạng mục | Lệnh thực thi | Kết quả thực tế |
 |---|---|---|
 | Build C# native worker | `KHUNG_THOAI_DOTNET=... npm run desktop:native` | **PASS** (0 cảnh báo, `net10.0` linux-x64 trimmed) |
-| Build Web (Vite 8) | `npm run build` | **PASS** (245 modules, 1.41s–2.06s) |
-| Full test suite + C# native + Coverage | `REQUIRE_NATIVE=1 npm run test:coverage -- --test-concurrency=2` | **1777/1777 PASS**, 0 fail, 0 skip (64.9s); all-files **82.11%**, controller total **83.13%** (11667/14034, floor 25%, mọi controller ≥ 57.10%) |
+| Build Web (Vite 8) | `npm run build` | **PASS** (248 modules, 1.38s–1.67s) |
+| Full test suite + C# native + Coverage | `REQUIRE_NATIVE=1 npm run test:coverage -- --test-concurrency=2` | **1779/1779 PASS**, 0 fail, 0 skip; all-files **81.93%**, mọi controller ≥ 57.10% (floor 25%) |
 | Offline Agent Eval (H10) | `npm run eval:agent` | **35/35 PASS** (0 mạng, 100% tất định, cả OpenAI & Gemini) |
 | Visual Regression | `npm run test:visual` | **3/3 PASS** (`editor-light`: **0 px**, `editor-dark`: **0 px**, `library`: **0 px**) |
 | Autosave multi-tab browser | `npm run test:autosave` | **6/6 PASS** |
@@ -90,15 +90,15 @@ Tài liệu truy vết thực tế cho nhánh `feat/nextgen-platform` (xuất ph
 | N01 | `src/lettering-lab.js` | Tab `Xưởng sáng tạo` (`src/creative-lab-view.js`), Bảng lệnh `prod.lab`, tool `propose_lettering_variants`, `/lab` | `test/wave4-creative.test.js`, `test/nextgen-ui.test.js`, `scripts/nextgen-browser.mjs` |
 | N02 | `src/rhythm-map.js` | Tab `Xưởng sáng tạo`, tool `inspect_reading_rhythm`, `/rhythm` | `test/wave4-creative.test.js`, `test/nextgen-ui.test.js` |
 | N03 | `src/voice-studio.js` | Tab `Xưởng sáng tạo`, tool `inspect_continuity_board` | `test/wave4-creative.test.js`, `test/wave5-harness.test.js` |
-| N04 | `src/sfx-composer.js` | Tab `Xưởng sáng tạo` (`SFX Impact (1 Undo)`), tôn trọng lớp khóa & PSD editable | `test/wave4-creative.test.js`, `test/nextgen-ui.test.js` |
-| N05 | `src/balloon-assistant.js` | Tab `Xưởng sáng tạo` (`Propose v6 Tail`), tool `propose_balloon_tail` | `test/wave4-creative.test.js`, `test/wave5-harness.test.js` |
-| N06 | `src/reader-proof.js` | Mô phỏng thứ tự đọc RTL/LTR, vùng an toàn, reduced-motion | `test/wave4-creative.test.js` |
-| N07 | `src/cleanliness-overlay.js` | Tab `Xưởng sáng tạo`, Bảng lệnh `overlay.cleanliness` (transient, không xuất ảnh) | `test/wave4-creative.test.js`, `test/nextgen-ui.test.js` |
+| N04 | `src/sfx-composer.js` | Tab `Xưởng sáng tạo` (`Áp dụng SFX nổi bật (1 Hoàn tác)`), tôn trọng lớp khóa & báo trung thực `psdWarpPreserved` | `test/wave4-creative.test.js`, `test/nextgen-ui.test.js` |
+| N05 | `src/balloon-assistant.js` | Tab `Xưởng sáng tạo` (nhập tọa độ neo X/Y → `Xem trước đuôi v6` / `Áp dụng đuôi v6`), tool `propose_balloon_tail` | `test/wave4-creative.test.js`, `test/wave5-harness.test.js` |
+| N06 | `src/reader-proof.js` | Tab `Xưởng sáng tạo` (mô phỏng thứ tự đọc RTL/LTR không mutate `page.boxes`, vùng an toàn, reduced-motion) | `test/wave4-creative.test.js`, `test/nextgen-ui.test.js` |
+| N07 | `src/cleanliness-overlay.js` | Tab `Xưởng sáng tạo`, Bảng lệnh `overlay.cleanliness` (transient, vẽ lại cùng `renderCanvas`, không xuất ảnh) | `test/wave4-creative.test.js`, `test/nextgen-ui.test.js` |
 | N08 | `src/style-blueprint.js` | Tab `Xưởng sáng tạo` (Trích xuất & Áp dụng bản mẫu), tool `plan_style_blueprint` | `test/wave4-creative.test.js`, `test/nextgen-ui.test.js` |
 | N09 | `src/continuity-board.js` | Tool `inspect_continuity_board` (liên kết bộ truyện có kiểm phạm vi) | `test/wave4-creative.test.js`, `test/wave5-harness.test.js` |
 | N10 | `src/layout-sandbox.js` | Tab `Xưởng sáng tạo` (`Chạy 3 kịch bản bố cục`), tool `propose_layout_scenario`, `/lab` | `test/wave4-creative.test.js`, `test/nextgen-ui.test.js`, `scripts/nextgen-browser.mjs` |
-| N11 | `src/accessibility-proof.js` | Tab `Xưởng sáng tạo` (`Đo khả năng đọc`, `Xuất phụ lục Alt-Text`), tool `inspect_accessibility_proof`, `/rehearse` | `test/wave4-creative.test.js`, `test/nextgen-ui.test.js` |
-| N12 | `src/recipe-replay.js` | Tab `Xưởng sáng tạo` (`Export Safe Recipe JSON`), tool `inspect_recipe_replay` | `test/wave4-creative.test.js`, `test/wave5-harness.test.js` |
+| N11 | `src/accessibility-proof.js` | Tab `Xưởng sáng tạo` (`Đo khả năng đọc`, `Xuất phụ lục Alt-Text (JSON)`), tool `inspect_accessibility_proof`, `/rehearse` | `test/wave4-creative.test.js`, `test/nextgen-ui.test.js` |
+| N12 | `src/recipe-replay.js` | Tab `Xưởng sáng tạo` (`Xuất quy trình an toàn (JSON)`), tool `inspect_recipe_replay` | `test/wave4-creative.test.js`, `test/nextgen-ui.test.js`, `test/wave5-harness.test.js` |
 
 ### Nhóm H — Tiến hóa Agent Harness (H-T01–H-T20, §07, H01–H10)
 | Mã | Triển khai | Kiểm thử |

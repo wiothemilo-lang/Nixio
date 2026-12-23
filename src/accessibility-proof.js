@@ -4,26 +4,47 @@
 // alt-text sidecar export without altering the default ZIP archive schema.
 
 import { textOverflows } from "./canvas.js"
-import { premultipliedLuminanceOverWhite } from "./qa-metrics.js"
+import { inspectPrivate } from "./production-data.js"
 
 export const ACCESSIBILITY_MODES = Object.freeze(["normal", "grayscale", "high-contrast", "reduced-zoom"])
 export const MIN_READABLE_CSS_PX = 11
 export const WCAG_AA_NORMAL_CONTRAST = 4.5
 export const WCAG_AA_LARGE_CONTRAST = 3.0
+export const WCAG_AAA_NORMAL_CONTRAST = 7.0
+export const WCAG_AAA_LARGE_CONTRAST = 4.5
+// WCAG 2.1 defines large text as 18pt (24 CSS px) regular or 14pt (18.66 CSS px) bold.
+export const WCAG_LARGE_NORMAL_PX = 24
+export const WCAG_LARGE_BOLD_PX = 18.66
 
 function parseHexRgb(hex) {
-  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex ?? ""))
-  if (!m) return { r: 23, g: 23, b: 23 }
-  return { r: parseInt(m[1], 16), g: parseInt(m[2], 16), b: parseInt(m[3], 16) }
+  const raw = String(hex ?? "").trim()
+  const full = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(raw)
+  if (full) {
+    return { r: parseInt(full[1], 16), g: parseInt(full[2], 16), b: parseInt(full[3], 16) }
+  }
+  const short = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(raw)
+  if (short) {
+    return {
+      r: parseInt(short[1] + short[1], 16),
+      g: parseInt(short[2] + short[2], 16),
+      b: parseInt(short[3] + short[3], 16),
+    }
+  }
+  return { r: 23, g: 23, b: 23 }
 }
 
 function srgbToLinear(channel) {
   const c = channel / 255
-  return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
 }
 
 export function relativeLuminance({ r, g, b }) {
-  return 0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b)
+  return 0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.722 * 0 + 0.0722 * srgbToLinear(b)
+}
+
+function toGrayscaleRgb({ r, g, b }) {
+  const y = Math.round(0.2126 * r + 0.7152 * g + 0.0722 * b)
+  return { r: y, g: y, b: y }
 }
 
 export function wcagContrastRatio(rgbA, rgbB) {
@@ -34,14 +55,36 @@ export function wcagContrastRatio(rgbA, rgbB) {
   return Math.round(((lighter + 0.05) / (darker + 0.05)) * 100) / 100
 }
 
+function medianValue(nums) {
+  const sorted = [...nums].sort((a, b) => a - b)
+  return sorted[Math.floor(sorted.length / 2)]
+}
+
 function sampleBackgroundRgb(box, pageRgba, width, height) {
   if (box.fill) return parseHexRgb(box.fillColor || "#ffffff")
-  if (!pageRgba || !width || !height) return null
-  const cx = Math.max(0, Math.min(width - 1, Math.floor((box.x + box.w / 2) * width)))
-  const cy = Math.max(0, Math.min(height - 1, Math.floor((box.y + box.h / 2) * height)))
-  const o = (cy * width + cx) * 4
-  const lum = premultipliedLuminanceOverWhite(pageRgba[o], pageRgba[o + 1], pageRgba[o + 2], pageRgba[o + 3])
-  return { r: lum, g: lum, b: lum }
+  if (!pageRgba || !width || !height || pageRgba.byteLength !== width * height * 4) return null
+  // Sample 5 points (4 inset corners + center) and take per-channel median so a single ink stroke
+  // pixel at the box midpoint does not skew background contrast.
+  const coords = [
+    [0.5, 0.5],
+    [0.15, 0.15],
+    [0.85, 0.15],
+    [0.15, 0.85],
+    [0.85, 0.85],
+  ]
+  const rs = []
+  const gs = []
+  const bs = []
+  for (const [fx, fy] of coords) {
+    const px = Math.max(0, Math.min(width - 1, Math.floor((box.x + box.w * fx) * width)))
+    const py = Math.max(0, Math.min(height - 1, Math.floor((box.y + box.h * fy) * height)))
+    const o = (py * width + px) * 4
+    const a = pageRgba[o + 3]
+    rs.push(Math.round((pageRgba[o] * a + 255 * (255 - a)) / 255))
+    gs.push(Math.round((pageRgba[o + 1] * a + 255 * (255 - a)) / 255))
+    bs.push(Math.round((pageRgba[o + 2] * a + 255 * (255 - a)) / 255))
+  }
+  return { r: medianValue(rs), g: medianValue(gs), b: medianValue(bs) }
 }
 
 /**
@@ -95,13 +138,21 @@ export function evaluateAccessibilityProof(page, {
       warnings.push("contrast-unknown-no-sample")
     } else {
       // Composite foreground over background using textLayerOpacity.
-      const fg = {
+      let fg = {
         r: Math.round(fgRaw.r * opacity + bgRgb.r * (1 - opacity)),
         g: Math.round(fgRaw.g * opacity + bgRgb.g * (1 - opacity)),
         b: Math.round(fgRaw.b * opacity + bgRgb.b * (1 - opacity)),
       }
-      contrastRatio = wcagContrastRatio(fg, bgRgb)
-      const threshold = effectivePx >= 18 || (box.bold && effectivePx >= 14) ? WCAG_AA_LARGE_CONTRAST : WCAG_AA_NORMAL_CONTRAST
+      let bg = bgRgb
+      if (activeMode === "grayscale") {
+        fg = toGrayscaleRgb(fg)
+        bg = toGrayscaleRgb(bg)
+      }
+      contrastRatio = wcagContrastRatio(fg, bg)
+      const isLarge = effectivePx >= WCAG_LARGE_NORMAL_PX || (Boolean(box.bold) && effectivePx >= WCAG_LARGE_BOLD_PX)
+      const threshold = activeMode === "high-contrast"
+        ? (isLarge ? WCAG_AAA_LARGE_CONTRAST : WCAG_AAA_NORMAL_CONTRAST)
+        : (isLarge ? WCAG_AA_LARGE_CONTRAST : WCAG_AA_NORMAL_CONTRAST)
       if (contrastRatio < threshold) {
         lowContrastCount++
         warnings.push("low-contrast")
@@ -166,6 +217,7 @@ export function buildAltTextSidecar(entries = [], { projectId = null } = {}) {
     separateFromDefaultZip: true,
     panels: clean,
   }
+  inspectPrivate(payload)
   return {
     fileName: "accessibility-alt.json",
     payload,

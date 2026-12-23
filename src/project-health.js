@@ -26,11 +26,13 @@ export function inspectPageSourceIntegrity(pages = []) {
     const hasComicLayout = Boolean(page?.comicLayout?.panels?.length)
     const retouchCount = Array.isArray(page?.retouchStrokes) ? page.retouchStrokes.length : 0
     const cleanupBoxCount = (page?.boxes ?? []).filter((b) => b.cleanup).length
+    // Untouched Nixio pages hold the original image directly in `page.image` + `page.file`.
+    // `originalImage` is only created once raw-cleanup/tone replaces `page.image` in-session.
     const status = !hasImage
       ? "missing-image"
       : !hasFile
         ? "preview-only"
-        : hasOriginalInSession
+        : !hasToneOrClean || hasOriginalInSession
           ? "source-intact"
           : "working-copy-only"
 
@@ -42,7 +44,7 @@ export function inspectPageSourceIntegrity(pages = []) {
       width: page?.image?.naturalWidth ?? 0,
       height: page?.image?.naturalHeight ?? 0,
       fileBytes: page?.file?.size ?? 0,
-      originalInSession: hasOriginalInSession,
+      originalInSession: hasOriginalInSession || (!hasToneOrClean && hasImage && hasFile),
       hasToneOrClean,
       hasComicLayout,
       retouchCount,
@@ -66,6 +68,13 @@ export function createSaveHealthTracker() {
   let lastErrorCode = null
   let retryTarget = null
 
+  function matchesCurrent(snapshot) {
+    if (!snapshot || !current.projectId) return false
+    return snapshot.projectId === current.projectId &&
+      snapshot.generation === current.generation &&
+      snapshot.revision === current.revision
+  }
+
   return {
     syncSession({ projectId, generation, revision }) {
       current = { projectId: projectId ?? null, generation: Number(generation) || 0, revision: Number(revision) || 0 }
@@ -87,20 +96,19 @@ export function createSaveHealthTracker() {
     },
     markVerified(snapshot, { backupKept = false, target = "autosave" } = {}) {
       // A late write for an older project/generation/revision must never mark the live session saved.
-      if (!snapshot || snapshot.projectId !== current.projectId ||
-          snapshot.generation !== current.generation || snapshot.revision !== current.revision) {
-        return false
-      }
+      if (!matchesCurrent(snapshot)) return false
       lastVerified = { ...snapshot, verifiedAt: Date.now(), target }
       state = backupKept ? "backup-kept" : "saved"
       lastErrorCode = null
       retryTarget = null
       return true
     },
-    markFailed(errorCode = "SAVE_FAILED", target = "autosave") {
+    markFailed(errorCode = "SAVE_FAILED", target = "autosave", snapshot = null) {
+      if (snapshot && !matchesCurrent(snapshot)) return false
       state = "failed"
       lastErrorCode = String(errorCode || "SAVE_FAILED")
       retryTarget = target
+      return true
     },
     status() {
       return {
@@ -118,14 +126,16 @@ export function createSaveHealthTracker() {
 }
 
 export function compareRecoverySnapshots(snapshots = [], current = {}) {
-  const list = Array.isArray(snapshots) ? snapshots : []
+  const list = Array.isArray(snapshots) ? snapshots.filter(Boolean) : []
   return list.map((snap, index) => {
-    const sameProject = Boolean(current.projectId && snap.projectId === current.projectId)
+    const sameProject = Boolean(current?.projectId && snap.projectId === current.projectId)
     const sameGeneration = sameProject && Number.isInteger(snap.generation) && snap.generation === current.generation
     const newerRevision = sameGeneration && Number.isInteger(snap.revision) && Number.isInteger(current.revision) &&
       snap.revision > current.revision
     const olderRevision = sameGeneration && Number.isInteger(snap.revision) && Number.isInteger(current.revision) &&
       snap.revision < current.revision
+    const differentGeneration = sameProject && Number.isInteger(snap.generation) && Number.isInteger(current.generation) &&
+      snap.generation !== current.generation
     return {
       index,
       id: String(snap.id ?? `snap-${index}`),
@@ -139,19 +149,38 @@ export function compareRecoverySnapshots(snapshots = [], current = {}) {
       sameGeneration,
       relation: !sameProject
         ? "different-project"
-        : newerRevision
-          ? "newer-than-current"
-          : olderRevision
-            ? "older-than-current"
-            : "same-or-unknown-revision",
+        : differentGeneration
+          ? "different-generation"
+          : newerRevision
+            ? "newer-than-current"
+            : olderRevision
+              ? "older-than-current"
+              : "same-or-unknown-revision",
       recommendedAction: "open-as-copy",
     }
   })
 }
 
+async function readManifestFromBlob(blob) {
+  const headBytes = new Uint8Array(await blob.slice(0, PROJECT_MAGIC.length + 4).arrayBuffer())
+  const header = new TextDecoder().decode(headBytes.subarray(0, PROJECT_MAGIC.length))
+  if (header !== PROJECT_MAGIC) return { error: "invalid-magic" }
+  const view = new DataView(headBytes.buffer, headBytes.byteOffset, headBytes.byteLength)
+  const manifestLength = view.getUint32(PROJECT_MAGIC.length, true)
+  const payloadStart = PROJECT_MAGIC.length + 4 + manifestLength
+  if (manifestLength < 2 || manifestLength > MAX_MANIFEST_BYTES || payloadStart > blob.size) {
+    return { error: "invalid-manifest-length" }
+  }
+  const manifestBytes = new Uint8Array(await blob.slice(PROJECT_MAGIC.length + 4, payloadStart).arrayBuffer())
+  const manifestText = new TextDecoder("utf-8", { fatal: true }).decode(manifestBytes)
+  const manifest = JSON.parse(manifestText)
+  return { manifest, payloadStart }
+}
+
 /**
  * Inspects a `.khungthoai` Blob/File for header, manifest schema, version compatibility (v1-v6),
- * and asset presence. Report-only diagnostics — never mutates the input file.
+ * and asset byte presence without reading full image payloads into RAM.
+ * Report-only diagnostics — never mutates the input file.
  */
 export async function diagnoseProjectBlob(blob) {
   const diagnostics = {
@@ -163,42 +192,53 @@ export async function diagnoseProjectBlob(blob) {
     issues: [],
     repairablePages: 0,
   }
-  if (!blob || typeof blob.arrayBuffer !== "function" || blob.size < PROJECT_MAGIC.length + 4) {
+  if (!blob || typeof blob.slice !== "function" || blob.size < PROJECT_MAGIC.length + 4) {
     diagnostics.issues.push({ level: "error", code: "truncated-file" })
     return diagnostics
   }
   try {
-    const bytes = new Uint8Array(await blob.arrayBuffer())
-    const header = new TextDecoder().decode(bytes.subarray(0, PROJECT_MAGIC.length))
-    if (header !== PROJECT_MAGIC) {
-      diagnostics.issues.push({ level: "error", code: "invalid-magic" })
+    const headerRes = await readManifestFromBlob(blob)
+    if (headerRes.error) {
+      diagnostics.issues.push({ level: "error", code: headerRes.error })
       return diagnostics
     }
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-    const manifestLength = view.getUint32(PROJECT_MAGIC.length, true)
-    if (manifestLength < 2 || manifestLength > MAX_MANIFEST_BYTES || PROJECT_MAGIC.length + 4 + manifestLength > bytes.length) {
-      diagnostics.issues.push({ level: "error", code: "invalid-manifest-length" })
-      return diagnostics
-    }
-    const manifestText = new TextDecoder("utf-8", { fatal: true }).decode(
-      bytes.subarray(PROJECT_MAGIC.length + 4, PROJECT_MAGIC.length + 4 + manifestLength),
-    )
-    const manifest = JSON.parse(manifestText)
+    const { manifest, payloadStart } = headerRes
     diagnostics.version = Number.isInteger(manifest?.version) ? manifest.version : null
     if (!Number.isInteger(diagnostics.version) || diagnostics.version < 1 || diagnostics.version > 6) {
       diagnostics.issues.push({ level: "error", code: "unsupported-version" })
       return diagnostics
     }
-    const parsed = await readProject(blob)
-    diagnostics.pageCount = parsed.pages.length
-    for (const page of parsed.pages) {
-      if (!page.file || page.file.size === 0) diagnostics.missingAssets++
-      else diagnostics.repairablePages++
+    const manifestPages = Array.isArray(manifest?.pages) ? manifest.pages : []
+    diagnostics.pageCount = manifestPages.length
+
+    // Walk page byte ranges directly so truncated/missing assets are diagnosed without OOMing.
+    let offset = payloadStart
+    for (const page of manifestPages) {
+      const size = Number(page?.size)
+      const panelBytes = Array.isArray(page?.comicLayout?.panels)
+        ? page.comicLayout.panels.reduce((sum, panel) => sum + (Number(panel?.asset?.size) || 0), 0)
+        : 0
+      const okMain = Number.isInteger(size) && size > 0 && offset + size <= blob.size
+      const okPanels = offset + (okMain ? size : 0) + panelBytes <= blob.size
+      if (okMain && okPanels) {
+        diagnostics.repairablePages++
+        offset += size + panelBytes
+      } else {
+        diagnostics.missingAssets++
+        if (Number.isInteger(size) && size > 0) offset += size + panelBytes
+      }
     }
     if (diagnostics.missingAssets > 0) {
       diagnostics.issues.push({ level: "warning", code: "missing-page-assets", count: diagnostics.missingAssets })
     }
-    diagnostics.valid = diagnostics.issues.every((i) => i.level !== "error")
+    if (offset !== blob.size && diagnostics.missingAssets === 0) {
+      diagnostics.issues.push({ level: "warning", code: "payload-size-mismatch" })
+    }
+    // If all page byte ranges look intact, run full readProject schema validation.
+    if (diagnostics.missingAssets === 0) {
+      await readProject(blob)
+    }
+    diagnostics.valid = diagnostics.issues.every((i) => i.level !== "error") && diagnostics.missingAssets === 0
     return diagnostics
   } catch {
     diagnostics.issues.push({ level: "error", code: "manifest-or-payload-corrupt" })
@@ -207,11 +247,49 @@ export async function diagnoseProjectBlob(blob) {
 }
 
 /**
- * Produces a safe duplicate repaired copy only from pages whose data are verified valid.
+ * Produces a safe duplicate repaired copy only from pages whose byte ranges & metadata are valid.
  * Never overwrites the original file and refuses if zero valid pages exist.
  */
 export async function buildSafeRepairedCopy(blob) {
-  const parsed = await readProject(blob)
+  let parsed = null
+  try {
+    parsed = await readProject(blob)
+  } catch {
+    // Salvage intact pages from a partially truncated .khungthoai archive when header/manifest is readable.
+    const headerRes = await readManifestFromBlob(blob).catch(() => null)
+    if (!headerRes?.manifest || !Array.isArray(headerRes.manifest.pages)) {
+      return { ok: false, code: "UNREADABLE_ARCHIVE", file: null, keptPages: 0, droppedPages: 0 }
+    }
+    const { manifest, payloadStart } = headerRes
+    let offset = payloadStart
+    const salvaged = []
+    for (const page of manifest.pages) {
+      const size = Number(page?.size)
+      if (!Number.isInteger(size) || size <= 0 || offset + size > blob.size) break
+      const file = new File([blob.slice(offset, offset + size)], String(page.name || "page.png"), { type: page.type || "image/png" })
+      offset += size
+      salvaged.push({ ...page, file })
+    }
+    if (!salvaged.length) {
+      return { ok: false, code: "NO_VALID_PAGES", file: null, keptPages: 0, droppedPages: manifest.pages.length }
+    }
+    const repairedBlob = writeProject({
+      projectId: crypto.randomUUID(),
+      settings: manifest.settings ?? {},
+      pages: salvaged,
+      presets: manifest.presets ?? [],
+      queue: manifest.queue ?? [],
+      currentPage: Math.min(manifest.currentPage ?? 0, salvaged.length - 1),
+    })
+    return {
+      ok: true,
+      code: null,
+      file: new File([repairedBlob], "repaired-copy.khungthoai"),
+      keptPages: salvaged.length,
+      droppedPages: manifest.pages.length - salvaged.length,
+    }
+  }
+
   const validPages = parsed.pages.filter((page) => page.file && page.file.size > 0)
   if (!validPages.length) {
     return { ok: false, code: "NO_VALID_PAGES", file: null, keptPages: 0, droppedPages: parsed.pages.length }

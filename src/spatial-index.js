@@ -19,10 +19,14 @@ export function findPairwiseCollisions(boxes, { minOverlapRatio = 0.08, maxPairs
 
   for (let i = 0; i < n; i++) {
     const b = boxes[i]
-    const x = Number(b?.x) || 0
-    const y = Number(b?.y) || 0
-    const w = Math.max(0, Number(b?.w) || 0)
-    const h = Math.max(0, Number(b?.h) || 0)
+    const rawX = Number(b?.x)
+    const rawY = Number(b?.y)
+    const rawW = Number(b?.w)
+    const rawH = Number(b?.h)
+    const x = Number.isFinite(rawX) ? rawX : 0
+    const y = Number.isFinite(rawY) ? rawY : 0
+    const w = Number.isFinite(rawW) && rawW > 0 ? rawW : 0
+    const h = Number.isFinite(rawH) && rawH > 0 ? rawH : 0
     xs[i] = x
     ys[i] = y
     rights[i] = x + w
@@ -79,7 +83,8 @@ export function findPairwiseCollisions(boxes, { minOverlapRatio = 0.08, maxPairs
   } else {
     pairs.sort((a, b) => a.firstIndex - b.firstIndex || a.secondIndex - b.secondIndex)
   }
-  return pairs.slice(0, maxPairs)
+  const cap = Number.isFinite(Number(maxPairs)) ? Math.max(0, Math.trunc(Number(maxPairs))) : 500
+  return pairs.slice(0, cap)
 }
 
 /**
@@ -99,10 +104,14 @@ export function firstPriorCollisions(boxes, minOverlapRatio = 0.08) {
 
   for (let i = 0; i < n; i++) {
     const b = boxes[i]
-    const x = Number(b?.x) || 0
-    const y = Number(b?.y) || 0
-    const w = Math.max(0, Number(b?.w) || 0)
-    const h = Math.max(0, Number(b?.h) || 0)
+    const rawX = Number(b?.x)
+    const rawY = Number(b?.y)
+    const rawW = Number(b?.w)
+    const rawH = Number(b?.h)
+    const x = Number.isFinite(rawX) ? rawX : 0
+    const y = Number.isFinite(rawY) ? rawY : 0
+    const w = Number.isFinite(rawW) && rawW > 0 ? rawW : 0
+    const h = Number.isFinite(rawH) && rawH > 0 ? rawH : 0
     xs[i] = x
     ys[i] = y
     rights[i] = x + w

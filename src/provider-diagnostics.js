@@ -7,13 +7,30 @@ import { resolveContextLimit } from "./agent-context.js"
 import { selectedUnavailableModel } from "./model-config.js"
 import { providerRegistry } from "./provider-registry.js"
 import { supportsReasoningEffort } from "./reasoning-effort.js"
+import { redactSensitiveString } from "./support-bundle.js"
 
 const MAX_OUTPUT_ESTIMATES = Object.freeze({
   gemini: 8192,
-  anthropic: 8192,
+  anthropic: 16000,
   chatgpt: 16384,
   openai: 8192,
 })
+
+function isValidEndpointUrl(raw) {
+  const value = String(raw ?? "").trim()
+  if (!value) return false
+  try {
+    const parsed = new URL(value)
+    if (parsed.username || parsed.password) return false
+    if (parsed.protocol === "https:") return true
+    if (parsed.protocol === "http:") {
+      return ["localhost", "127.0.0.1", "[::1]", "::1"].includes(parsed.hostname.toLowerCase())
+    }
+    return false
+  } catch {
+    return false
+  }
+}
 
 export function examineProviderSafety({
   settings = {},
@@ -26,14 +43,19 @@ export function examineProviderSafety({
 } = {}) {
   const provider = registry.resolve(settings)
   const providerId = provider.id
-  const models = provider.models.resolve(settings)
-  const activeModel = models[0] || ""
-  const unavailableModel = modelSelectElement
-    ? selectedUnavailableModel(modelSelectElement)
-    : (settings.modelUnavailable ? activeModel : null)
+  let models = []
+  try {
+    models = provider.models.resolve(settings)
+  } catch {
+    models = []
+  }
+  const activeModel = String(models[0] || "").trim()
+  const selectUnavailable = modelSelectElement ? selectedUnavailableModel(modelSelectElement) : null
+  const unavailableModel = selectUnavailable || (settings.modelUnavailable ? (activeModel || String(settings.llmModel || settings.model || "unknown")) : null)
 
   const requiresKey = providerId === "gemini" || providerId === "anthropic"
-  const isLocalOpenAi = providerId === "openai" && /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(String(settings.baseUrl ?? ""))
+  const endpointValid = providerId !== "openai" || isValidEndpointUrl(settings.baseUrl)
+  const isLocalOpenAi = providerId === "openai" && endpointValid && /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(String(settings.baseUrl ?? ""))
   const authState = providerId === "chatgpt"
     ? (credentialStatus?.signedIn ? "oauth-ready" : "oauth-required")
     : isLocalOpenAi
@@ -48,19 +70,22 @@ export function examineProviderSafety({
 
   const contextLimit = resolveContextLimit(providerId, activeModel)
   const maxOutputTokens = MAX_OUTPUT_ESTIMATES[providerId] ?? 4096
-  const reasoningSupported = supportsReasoningEffort(providerId, activeModel)
+  const reasoningProvider = provider.shape === "responses" ? "openai-responses" : providerId
+  const reasoningSupported = activeModel ? supportsReasoningEffort(reasoningProvider, activeModel) : false
   const toolsSupported = Boolean(provider.capabilities?.tools)
   const visionSupported = providerId !== "openai" || /vision|gpt-4o|gpt-5|gemini|claude|qwen.*vl|llava/i.test(activeModel)
 
-  const actualTokens = Number(usageTotals?.totalTokens ?? usageTotals?.tokens ?? 0) || 0
-  const actualCostUsd = Number(usageTotals?.costUsd ?? 0) || 0
-  const estimatedCostUsd = Number(usageTotals?.estimatedCostUsd ?? 0) || 0
+  const actualTokens = Math.max(0, Number(usageTotals?.totalTokens ?? usageTotals?.tokens ?? 0) || 0)
+  const actualCostUsd = Math.max(0, Number(usageTotals?.costUsd ?? 0) || 0)
+  const estimatedCostUsd = Math.max(0, Number(usageTotals?.estimatedCostUsd ?? 0) || 0)
   const pendingReservedUsd = Math.max(0, Number(reservedUsd) || 0)
   const limitUsd = Math.max(0, Number(budgetLimitUsd) || 0)
   const budgetBlocked = limitUsd > 0 && actualCostUsd + pendingReservedUsd >= limitUsd
 
   const blockingReasons = []
   if (unavailableModel) blockingReasons.push({ code: "MODEL_UNAVAILABLE", model: unavailableModel })
+  if (!activeModel && !unavailableModel) blockingReasons.push({ code: "MODEL_REQUIRED", provider: providerId })
+  if (!endpointValid) blockingReasons.push({ code: "INVALID_ENDPOINT", provider: providerId })
   if (authState === "missing-credentials" || authState === "oauth-required") {
     blockingReasons.push({ code: "AUTH_REQUIRED", provider: providerId })
   }
@@ -101,9 +126,19 @@ export function examineProviderSafety({
   }
 }
 
+function sanitizeProbeUsage(raw) {
+  if (!raw || typeof raw !== "object") return null
+  const out = {}
+  for (const key of ["promptTokens", "outputTokens", "completionTokens", "totalTokens"]) {
+    const val = Number(raw[key])
+    if (Number.isFinite(val) && val >= 0) out[key] = Math.trunc(val)
+  }
+  return Object.keys(out).length ? out : null
+}
+
 /**
  * Explicit user-approved connection test runner.
- * Refuses to execute unless `userApproved === true` and safety guard allows execution.
+ * Refuses to execute unless `userApproved === true` and diagnostics confirm zero blocking reasons.
  */
 export async function runApprovedConnectionTest({
   diagnostics,
@@ -114,11 +149,18 @@ export async function runApprovedConnectionTest({
   if (!userApproved) {
     return { ok: false, code: "APPROVAL_REQUIRED", error: "User approval is required before sending a provider test request." }
   }
-  if (diagnostics?.unavailableModel) {
+  if (!diagnostics || typeof diagnostics !== "object") {
+    return { ok: false, code: "DIAGNOSTICS_REQUIRED", error: "Provider safety diagnostics must be evaluated before probing." }
+  }
+  if (diagnostics.unavailableModel) {
     return { ok: false, code: "MODEL_UNAVAILABLE", error: `Model "${diagnostics.unavailableModel}" is unavailable in the active catalogue.` }
   }
-  if (diagnostics?.usage?.budgetBlocked) {
+  if (diagnostics.usage?.budgetBlocked) {
     return { ok: false, code: "BUDGET_EXHAUSTED", error: "AI cost budget limit has been reached." }
+  }
+  if (Array.isArray(diagnostics.blockingReasons) && diagnostics.blockingReasons.length > 0) {
+    const first = diagnostics.blockingReasons[0]
+    return { ok: false, code: String(first?.code || "BLOCKED"), error: "Provider configuration is not ready for a connection probe." }
   }
   if (typeof executeProbe !== "function") {
     return { ok: false, code: "PROBE_UNAVAILABLE", error: "No connection probe transport configured." }
@@ -128,9 +170,9 @@ export async function runApprovedConnectionTest({
     const res = await executeProbe({ signal })
     return {
       ok: Boolean(res?.ok !== false),
-      code: res?.code ?? null,
+      code: typeof res?.code === "string" ? redactSensitiveString(res.code).slice(0, 64) : null,
       latencyMs: Math.round(performance.now() - start),
-      usage: res?.usage ?? null,
+      usage: sanitizeProbeUsage(res?.usage),
       // Never echo credentials or raw headers back to renderer.
       status: Number.isInteger(res?.status) ? res.status : 200,
     }
@@ -138,7 +180,7 @@ export async function runApprovedConnectionTest({
     const aborted = error?.name === "AbortError" || signal?.aborted
     return {
       ok: false,
-      code: aborted ? "CANCELLED" : (error?.code || "CONNECTION_FAILED"),
+      code: aborted ? "CANCELLED" : (typeof error?.code === "string" ? redactSensitiveString(error.code).slice(0, 64) : "CONNECTION_FAILED"),
       latencyMs: Math.round(performance.now() - start),
       usage: null,
       error: aborted ? "Connection test cancelled." : "Provider connection test failed.",

@@ -54,32 +54,40 @@ internal static class RegionAnalysis
         }
     }
 
+    private static int ReadClampedInt(JsonNode? node, int fallback, int min, int max)
+    {
+        if (node is JsonValue value && value.TryGetValue<double>(out var num) && double.IsFinite(num))
+            return Math.Clamp((int)Math.Clamp(Math.Truncate(num), int.MinValue, int.MaxValue), min, max);
+        return Math.Clamp(fallback, min, max);
+    }
+
     internal static (JsonObject, byte[]) Execute(JsonObject options, byte[] data)
     {
         var (width, height) = NativeImaging.Dimensions(options, data.Length);
         var pixels = (long)width * height;
 
         var defaultBands = Math.Min(64, Math.Max(8, (int)Math.Ceiling(height / 120.0)));
-        var bandCount = Math.Clamp((int?)options["bands"] ?? defaultBands, 4, 128);
-        var tileCols = Math.Clamp((int?)options["tileCols"] ?? 8, 1, 32);
+        var bandCount = ReadClampedInt(options["bands"], defaultBands, 4, 128);
+        var tileCols = ReadClampedInt(options["tileCols"], 8, 1, 32);
         var defaultTileRows = Math.Min(24, Math.Max(4, (int)JsRound((double)height / width * tileCols)));
-        var tileRows = Math.Clamp((int?)options["tileRows"] ?? defaultTileRows, 1, 64);
+        var tileRows = ReadClampedInt(options["tileRows"], defaultTileRows, 1, 64);
         var defaultStride = Math.Max(1, (int)Math.Floor(Math.Sqrt(pixels / 600_000.0)));
-        var stride = Math.Clamp((int?)options["stride"] ?? defaultStride, 1, 8);
+        var stride = ReadClampedInt(options["stride"], defaultStride, 1, 8);
 
         var tileCount = checked(tileCols * tileRows);
         var sampledRows = (height + stride - 1) / stride;
         var sampledCols = (width + stride - 1) / stride;
 
-        // Precompute a compact sampled luminance grid once (1 byte/sample) in parallel,
-        // avoiding 5x redundant RGBA-to-luminance conversions in the 4-neighbor Laplacian stencil.
-        var lumGrid = ArrayPool<byte>.Shared.Rent(checked(sampledRows * sampledCols));
-        var tcLut = ArrayPool<int>.Shared.Rent(sampledCols);
-        for (var sx = 0; sx < sampledCols; sx++)
-            tcLut[sx] = Math.Min(tileCols - 1, (int)((long)(sx * stride) * tileCols / width));
-
+        byte[]? lumGrid = null;
+        int[]? tcLut = null;
         try
         {
+            // Precompute a compact sampled luminance grid once (1 byte/sample) in parallel,
+            // avoiding 5x redundant RGBA-to-luminance conversions in the 4-neighbor Laplacian stencil.
+            lumGrid = ArrayPool<byte>.Shared.Rent(checked(sampledRows * sampledCols));
+            tcLut = ArrayPool<int>.Shared.Rent(sampledCols);
+            for (var sx = 0; sx < sampledCols; sx++)
+                tcLut[sx] = Math.Min(tileCols - 1, (int)((long)(sx * stride) * tileCols / width));
             var maxDop = Math.Clamp(Environment.ProcessorCount, 1, 4);
             var parallelOptions = new ParallelOptions { MaxDegreeOfParallelism = maxDop };
 
@@ -327,8 +335,8 @@ internal static class RegionAnalysis
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(lumGrid);
-            ArrayPool<int>.Shared.Return(tcLut);
+            if (lumGrid is not null) ArrayPool<byte>.Shared.Return(lumGrid);
+            if (tcLut is not null) ArrayPool<int>.Shared.Return(tcLut);
         }
     }
 }

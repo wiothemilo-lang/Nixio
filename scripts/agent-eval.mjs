@@ -207,6 +207,9 @@ export function createStubToolRegistry(caseDef) {
     categoryOf(name) {
       return byName.get(name)?.category ?? "read"
     },
+    parametersOf(name) {
+      return byName.get(name)?.parameters ?? null
+    },
     isConcurrencySafe(name) {
       return byName.get(name)?.concurrencySafe === true
     },
@@ -242,9 +245,17 @@ export function createStubToolRegistry(caseDef) {
       const tool = byName.get(name)
       if (!tool) return { ok: false, error: `Công cụ không tồn tại: ${name}` }
       if (!enabled(tool, flags)) {
+        const reason = tool.category === "web" && !flags.allowWebSearch
+          ? "web_disabled"
+          : tool.category === "write" && flags.planMode
+            ? "plan_mode"
+            : tool.category === "write" && !flags.allowEdits
+              ? "ask_mode"
+              : "requires_plan_mode"
         return {
           ok: false,
           category: tool.category ?? "read",
+          reason,
           code: flags.planMode ? "PLAN_MODE_DENIED" : "PERMISSION_DENIED",
           error: `Công cụ "${name}" bị chặn bởi quyền/chế độ hiện tại.`,
         }
@@ -517,6 +528,16 @@ function gateFailures(caseDef, metrics) {
       }
     }
   }
+  if (caseDef.kind === "agent" && metrics.blockedTools.length) {
+    const allowedBlocked = new Set(caseDef.expected?.blockedTools ?? [])
+    if (caseDef.expected?.status !== "stalled") {
+      for (const name of metrics.blockedTools) {
+        if (!allowedBlocked.has(name)) {
+          failures.push(`unexpected failed/blocked tool call "${name}" (not listed in expected.blockedTools)`)
+        }
+      }
+    }
+  }
   return failures
 }
 
@@ -571,7 +592,7 @@ export async function evaluateCase(caseDef, { testRates = null } = {}) {
         allowWebSearch: flags.allowWebSearch ?? true,
         planMode: flags.planMode ?? false,
         mode: flags.mode ?? null,
-        maxSteps: caseDef.gates?.maxSteps ?? 6,
+        ...(!flags.budgetPreset ? { maxSteps: caseDef.gates?.maxSteps ?? 6 } : {}),
         ...(Number.isInteger(flags.maxToolCalls) ? { maxToolCalls: flags.maxToolCalls } : {}),
         ...(flags.budgetPreset ? { budgetPreset: flags.budgetPreset } : {}),
         onEvent: () => {},
@@ -696,6 +717,12 @@ function validateToolDefinition(tool, index, push) {
   }
   if (tool.result !== undefined && (!tool.result || typeof tool.result !== "object")) {
     push(`${prefix}.result must be an object when present`)
+  }
+  if (tool.error !== undefined && typeof tool.error !== "string") {
+    push(`${prefix}.error must be a string when present`)
+  }
+  if (tool.errorCode !== undefined && typeof tool.errorCode !== "string") {
+    push(`${prefix}.errorCode must be a string when present`)
   }
   return undefined
 }
@@ -835,6 +862,35 @@ export function validateCorpus(manifest) {
       if (caseDef.expected.answer !== undefined && typeof caseDef.expected.answer !== "string") {
         push("expected.answer must be a string")
       }
+      if (caseDef.expected.status !== undefined && !["completed", "capped", "stalled", "budget"].includes(caseDef.expected.status)) {
+        push("expected.status must be completed, capped, stalled, or budget")
+      }
+      if (caseDef.expected.blockedTools !== undefined && (!Array.isArray(caseDef.expected.blockedTools) || !caseDef.expected.blockedTools.every(x => typeof x === "string"))) {
+        push("expected.blockedTools must be an array of strings")
+      }
+      if (caseDef.expected.blockedCodes !== undefined && (!Array.isArray(caseDef.expected.blockedCodes) || !caseDef.expected.blockedCodes.every(x => typeof x === "string"))) {
+        push("expected.blockedCodes must be an array of strings")
+      }
+      if (caseDef.flags !== undefined) {
+        if (!caseDef.flags || typeof caseDef.flags !== "object" || Array.isArray(caseDef.flags)) {
+          push("flags must be an object when present")
+        } else {
+          for (const key of ["allowEdits", "allowWebSearch", "planMode"]) {
+            if (caseDef.flags[key] !== undefined && typeof caseDef.flags[key] !== "boolean") {
+              push(`flags.${key} must be a boolean`)
+            }
+          }
+          if (caseDef.flags.mode !== undefined && !["agent", "edit", "ask", "plan"].includes(caseDef.flags.mode)) {
+            push("flags.mode must be agent, edit, ask, or plan")
+          }
+          if (caseDef.flags.maxToolCalls !== undefined && (!Number.isInteger(caseDef.flags.maxToolCalls) || caseDef.flags.maxToolCalls < 1)) {
+            push("flags.maxToolCalls must be a positive integer")
+          }
+          if (caseDef.flags.budgetPreset !== undefined && !["compact", "balanced", "thorough"].includes(caseDef.flags.budgetPreset)) {
+            push("flags.budgetPreset must be compact, balanced, or thorough")
+          }
+        }
+      }
       if (caseDef.expected.translations !== undefined) {
         const translations = caseDef.expected.translations
         if (!translations || typeof translations !== "object" || Array.isArray(translations)) {
@@ -954,12 +1010,29 @@ export function compareEvalReports(baseline, current) {
       regressions.push({ id, reason: "status_regressed", failures: curr.failures })
     } else if (prev.status === "fail" && curr.status === "pass") {
       improvements.push({ id, reason: "status_fixed" })
-    } else if (curr.steps > prev.steps) {
-      regressions.push({ id, reason: "steps_increased", before: prev.steps, after: curr.steps })
+    } else {
+      if (curr.steps > prev.steps) {
+        regressions.push({ id, reason: "steps_increased", before: prev.steps, after: curr.steps })
+      }
+      const metricPairs = [
+        ["idCoverage", prev.metrics?.idCoverage, curr.metrics?.idCoverage],
+        ["glossaryCompliance", prev.metrics?.glossaryCompliance, curr.metrics?.glossaryCompliance],
+        ["referenceMatches", prev.metrics?.referenceMatches?.ratio, curr.metrics?.referenceMatches?.ratio],
+        ["toolPrecision", prev.metrics?.tools?.precision, curr.metrics?.tools?.precision],
+        ["toolRecall", prev.metrics?.tools?.recall, curr.metrics?.tools?.recall],
+      ]
+      for (const [metric, beforeVal, afterVal] of metricPairs) {
+        if (Number.isFinite(beforeVal) && Number.isFinite(afterVal) && afterVal < beforeVal) {
+          regressions.push({ id, reason: `${metric}_dropped`, before: beforeVal, after: afterVal })
+        }
+      }
     }
   }
   for (const id of baseById.keys()) {
-    if (!currById.has(id)) removed.push({ id })
+    if (!currById.has(id)) {
+      removed.push({ id })
+      regressions.push({ id, reason: "case_removed" })
+    }
   }
 
   return {

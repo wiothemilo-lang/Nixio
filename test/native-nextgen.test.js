@@ -227,4 +227,49 @@ test("image-processing async routers honor capabilities, worker preference, and 
   })
   assert.equal(nativeCalls, 1)
   assert.equal(regionWorkerPref.backend, "js")
+
+  // Reject mismatched split buffer lengths before packing, and preserve native DIMENSION_MISMATCH ok:false
+  await assert.rejects(
+    () => computeImageDiffAsync(rgba, new Uint8Array(16), 32, 32, { forceNative: true }, {
+      native: failingNative,
+      capabilities: { operations: ["image_diff"] },
+      worker: null,
+      preferences: { processingEngine: "auto" },
+    }),
+    RangeError,
+  )
+
+  const nativeMismatch = await computeImageDiffAsync(rgba, after, 32, 32, { forceNative: true }, {
+    native: async () => ({ result: { ok: false, code: "DIMENSION_MISMATCH" }, data: new Uint8Array(0) }),
+    capabilities: { operations: ["image_diff"] },
+    worker: null,
+    preferences: { processingEngine: "auto" },
+  })
+  assert.equal(nativeMismatch.ok, false)
+  assert.equal(nativeMismatch.code, "DIMENSION_MISMATCH")
+
+  // analyzeImageRegionsAsync must not leak KTR1 envelope keys from native reply
+  const cleanRegion = await analyzeImageRegionsAsync(rgba, 32, 32, { forceNative: true }, {
+    native: async () => ({
+      result: {
+        ok: true,
+        protocol: 1,
+        requestId: "leak-check",
+        width: 32,
+        height: 32,
+        stride: 1,
+        sampledPixels: 1024,
+        ocrQuality: { score: 0.9 },
+        bands: [],
+        tiles: [],
+        tileCols: 4,
+        tileRows: 4,
+      },
+    }),
+    capabilities: { operations: ["region_analysis"] },
+    worker: null,
+    preferences: { processingEngine: "auto" },
+  })
+  assert.equal(cleanRegion.backend, "native")
+  assert.equal("requestId" in cleanRegion, false)
 })

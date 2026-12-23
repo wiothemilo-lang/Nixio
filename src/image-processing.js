@@ -1,11 +1,23 @@
+import { nativeCapabilities } from "./native.js"
 import { normalizeRankOptions } from "./rank-filter.js"
 import { loadPersonalPreferences } from "./personal-preferences.js"
 import { runImageWorker } from "./image-worker-client.js"
 import { transformPixels } from "./pixel-ops.js"
 import { psdHeader, readPsdPage, PsdImportError } from "./psd-import.js"
 import { computeQaPixelMetricsJs, shouldUseNativeQaMetrics } from "./qa-metrics.js"
-import { computeImageDiffJs, shouldUseNativeImageDiff } from "./image-diff.js"
+import { IMAGE_DIFF_MAX_PIXELS, computeImageDiffJs, shouldUseNativeImageDiff } from "./image-diff.js"
 import { analyzeImageRegionsJs, shouldUseNativeRegionAnalysis } from "./region-analysis.js"
+
+async function resolveNativeOpSupport(native, capabilities, opName) {
+  if (capabilities) return Boolean(capabilities.operations?.includes(opName))
+  if (native && native === globalThis.khungThoaiDesktop?.native) {
+    try {
+      const caps = await nativeCapabilities()
+      if (caps?.operations) return caps.operations.includes(opName)
+    } catch { /* Fall through to guarded attempt. */ }
+  }
+  return Boolean(native)
+}
 
 export async function processImagePixels(operation, options, bytes, {
   native = globalThis.khungThoaiDesktop?.native,
@@ -38,7 +50,7 @@ export async function computeQaPixelMetricsAsync(rgba, width, height, rois, opti
   worker = runImageWorker,
   preferences = loadPersonalPreferences(),
 } = {}) {
-  const hasNativeOp = !capabilities || capabilities.operations?.includes("qa_pixel_metrics")
+  const hasNativeOp = await resolveNativeOpSupport(native, capabilities, "qa_pixel_metrics")
   const useNative = preferences.processingEngine !== "worker" && Boolean(native) && hasNativeOp &&
     (options.forceNative === true || shouldUseNativeQaMetrics(width, height, Array.isArray(rois) ? rois.length : 0, options))
   if (useNative) {
@@ -70,58 +82,96 @@ export async function computeImageDiffAsync(beforeRgba, afterRgba, width, height
   worker = runImageWorker,
   preferences = loadPersonalPreferences(),
 } = {}) {
+  if (!(beforeRgba instanceof Uint8Array || beforeRgba instanceof Uint8ClampedArray) ||
+      !(afterRgba instanceof Uint8Array || afterRgba instanceof Uint8ClampedArray)) {
+    throw new TypeError("Image diff inputs must be typed RGBA byte arrays.")
+  }
   const afterWidth = Number.isInteger(options.afterWidth) ? options.afterWidth : width
   const afterHeight = Number.isInteger(options.afterHeight) ? options.afterHeight : height
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0 ||
+      !Number.isInteger(afterWidth) || !Number.isInteger(afterHeight) || afterWidth <= 0 || afterHeight <= 0) {
+    throw new RangeError("Invalid image dimensions.")
+  }
   if (width !== afterWidth || height !== afterHeight) {
     return { ...computeImageDiffJs(beforeRgba, afterRgba, width, height, { ...options, afterWidth, afterHeight }), backend: "js" }
   }
-  const hasNativeOp = !capabilities || capabilities.operations?.includes("image_diff")
+  const pixels = width * height
+  if (pixels > IMAGE_DIFF_MAX_PIXELS) {
+    throw new RangeError("Image exceeds maximum pixel limit.")
+  }
+  const expectedBytes = pixels * 4
+  if (beforeRgba.byteLength !== expectedBytes || afterRgba.byteLength !== expectedBytes) {
+    throw new RangeError("Image diff buffers must each match width * height * 4 bytes.")
+  }
+  const wantsHeatmap = options.includeHeatmap === true
+  const hasNativeOp = await resolveNativeOpSupport(native, capabilities, "image_diff")
   const useNative = preferences.processingEngine !== "worker" && Boolean(native) && hasNativeOp &&
     (options.forceNative === true || shouldUseNativeImageDiff(width, height))
+  let packed = null
+  const getPacked = () => {
+    if (!packed) {
+      packed = new Uint8Array(expectedBytes * 2)
+      packed.set(beforeRgba, 0)
+      packed.set(afterRgba, expectedBytes)
+    }
+    return packed
+  }
   if (useNative) {
     try {
-      const packed = new Uint8Array(beforeRgba.byteLength + afterRgba.byteLength)
-      packed.set(beforeRgba, 0)
-      packed.set(afterRgba, beforeRgba.byteLength)
-      const response = await native("image_diff", { ...options, width, height, afterWidth, afterHeight }, packed)
+      const response = await native("image_diff", { ...options, width, height, afterWidth, afterHeight }, getPacked())
       if (response?.result) {
-        if (response.result.mismatch) return { ok: false, ...response.result, backend: "native" }
+        if (response.result.mismatch || response.result.ok === false) {
+          return {
+            ok: false,
+            code: response.result.code ?? "NATIVE_FAILED",
+            diagnostic: response.result.diagnostic,
+            beforeWidth: response.result.beforeWidth,
+            beforeHeight: response.result.beforeHeight,
+            afterWidth: response.result.afterWidth,
+            afterHeight: response.result.afterHeight,
+            backend: "native",
+          }
+        }
         const hmW = response.result.heatmapWidth || 0
         const hmH = response.result.heatmapHeight || 0
-        const heatmap = hmW > 0 && hmH > 0 && response.data?.byteLength === hmW * hmH * 4
-          ? { width: hmW, height: hmH, data: new Uint8ClampedArray(response.data) }
-          : null
-        return {
-          ok: true,
-          width: response.result.width,
-          height: response.result.height,
-          threshold: response.result.threshold,
-          totalPixels: response.result.totalPixels,
-          changedPixels: response.result.changedPixels,
-          changedRatio: response.result.changedRatio,
-          alphaDiffPixels: response.result.alphaDiffPixels,
-          meanAbsDiff: response.result.meanAbsDiff,
-          maxAbsDiff: response.result.maxAbsDiff,
-          changedBounds: response.result.changedBounds ?? null,
-          changedTileCount: response.result.changedTileCount,
-          topTiles: response.result.topTiles,
-          heatmap,
-          backend: "native",
+        const hmValid = !wantsHeatmap || (hmW > 0 && hmH > 0 && response.data?.byteLength === hmW * hmH * 4)
+        if (hmValid) {
+          const heatmap = wantsHeatmap
+            ? { width: hmW, height: hmH, data: new Uint8ClampedArray(response.data) }
+            : null
+          return {
+            ok: true,
+            width: response.result.width,
+            height: response.result.height,
+            threshold: response.result.threshold,
+            totalPixels: response.result.totalPixels,
+            changedPixels: response.result.changedPixels,
+            changedRatio: response.result.changedRatio,
+            alphaDiffPixels: response.result.alphaDiffPixels,
+            meanAbsDiff: response.result.meanAbsDiff,
+            maxAbsDiff: response.result.maxAbsDiff,
+            changedBounds: response.result.changedBounds ?? null,
+            changedTileCount: response.result.changedTileCount,
+            topTiles: response.result.topTiles,
+            heatmap,
+            backend: "native",
+          }
         }
       }
     } catch { /* Fall back to Worker/JS. */ }
   }
   if (worker) {
     try {
-      const packed = new Uint8Array(beforeRgba.byteLength + afterRgba.byteLength)
-      packed.set(beforeRgba, 0)
-      packed.set(afterRgba, beforeRgba.byteLength)
-      const response = await worker("image_diff", { ...options, width, height, afterWidth, afterHeight }, packed)
+      const response = await worker("image_diff", { ...options, width, height, afterWidth, afterHeight }, getPacked())
       if (response?.ok && response.report) {
-        const heatmap = response.report.heatmap && response.data?.byteLength
-          ? { ...response.report.heatmap, data: new Uint8ClampedArray(response.data) }
-          : null
-        return { ...response.report, heatmap, backend: "worker" }
+        const hm = response.report.heatmap
+        const hmValid = !wantsHeatmap || (hm && hm.width > 0 && hm.height > 0 && response.data?.byteLength === hm.width * hm.height * 4)
+        if (hmValid) {
+          const heatmap = wantsHeatmap
+            ? { ...hm, data: new Uint8ClampedArray(response.data) }
+            : null
+          return { ...response.report, heatmap, backend: "worker" }
+        }
       }
     } catch { /* Fall back to pure JS. */ }
   }
@@ -134,14 +184,25 @@ export async function analyzeImageRegionsAsync(rgba, width, height, options = {}
   worker = runImageWorker,
   preferences = loadPersonalPreferences(),
 } = {}) {
-  const hasNativeOp = !capabilities || capabilities.operations?.includes("region_analysis")
+  const hasNativeOp = await resolveNativeOpSupport(native, capabilities, "region_analysis")
   const useNative = preferences.processingEngine !== "worker" && Boolean(native) && hasNativeOp &&
     (options.forceNative === true || shouldUseNativeRegionAnalysis(width, height))
   if (useNative) {
     try {
       const response = await native("region_analysis", { ...options, width, height }, rgba)
       if (response?.result?.ocrQuality && response?.result?.bands) {
-        return { ...response.result, backend: "native" }
+        return {
+          width: response.result.width,
+          height: response.result.height,
+          stride: response.result.stride,
+          sampledPixels: response.result.sampledPixels,
+          ocrQuality: response.result.ocrQuality,
+          bands: response.result.bands,
+          tiles: response.result.tiles,
+          tileCols: response.result.tileCols,
+          tileRows: response.result.tileRows,
+          backend: "native",
+        }
       }
     } catch { /* Fall back to Worker/JS. */ }
   }

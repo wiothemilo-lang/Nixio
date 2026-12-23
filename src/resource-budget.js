@@ -39,7 +39,14 @@ export function createThumbnailLru({
       return entry.value
     },
     set(key, value) {
-      const bytes = typeof value === "string" ? value.length * 2 : 1024
+      if (maxItems <= 0) return false
+      const bytes = typeof Blob !== "undefined" && value instanceof Blob
+        ? value.size
+        : ArrayBuffer.isView(value) || value instanceof ArrayBuffer
+          ? value.byteLength
+          : typeof value === "string"
+            ? value.length * 2
+            : 1024
       if (bytes > maxBytes) return false
       if (map.has(key)) remove(key)
       map.set(key, { value, bytes })
@@ -95,7 +102,7 @@ export function createPriorityScheduler({ concurrency = 1 } = {}) {
         continue
       }
       running++
-      active.set(item.id, item)
+      active.set(item.seq, item)
       const start = performance.now()
       Promise.resolve()
         .then(() => item.run(item.controller.signal))
@@ -108,11 +115,28 @@ export function createPriorityScheduler({ concurrency = 1 } = {}) {
           item.reject(error)
         })
         .finally(() => {
-          active.delete(item.id)
+          active.delete(item.seq)
           running = Math.max(0, running - 1)
           drain()
         })
     }
+  }
+
+  function cancel(id) {
+    let matched = false
+    for (let i = queue.length - 1; i >= 0; i--) {
+      if (queue[i].id !== id) continue
+      const [item] = queue.splice(i, 1)
+      item.controller.abort()
+      item.reject(new DOMException("Task cancelled.", "AbortError"))
+      matched = true
+    }
+    for (const item of active.values()) {
+      if (item.id !== id) continue
+      item.controller.abort()
+      matched = true
+    }
+    return matched
   }
 
   return {
@@ -123,23 +147,9 @@ export function createPriorityScheduler({ concurrency = 1 } = {}) {
       const promise = new Promise((res, rej) => { resolve = res; reject = rej })
       queue.push({ id, kind, priority, seq: ++seq, run, controller, resolve, reject })
       drain()
-      return { id, promise, cancel: () => this.cancel(id) }
+      return { id, promise, cancel: () => cancel(id) }
     },
-    cancel(id) {
-      const qIndex = queue.findIndex((item) => item.id === id)
-      if (qIndex >= 0) {
-        const [item] = queue.splice(qIndex, 1)
-        item.controller.abort()
-        item.reject(new DOMException("Task cancelled.", "AbortError"))
-        return true
-      }
-      const runningItem = active.get(id)
-      if (runningItem) {
-        runningItem.controller.abort()
-        return true
-      }
-      return false
-    },
+    cancel,
     cancelAll(kind = null) {
       let cancelled = 0
       for (let i = queue.length - 1; i >= 0; i--) {

@@ -71,7 +71,9 @@ export async function inspectCleanupMetricsBatch(sampleCanvas, page, options = {
   if (!sampleCanvas?.width || !sampleCanvas?.height) {
     return { metrics: [], aggregate: { totalRois: 0, measuredRois: 0, incompleteRois: 0, maxBorderDelta: 0, maxInteriorStdDev: 0, flaggedRoiIds: [] }, backend: "none", incomplete: true }
   }
-  const boxes = (page?.boxes ?? []).slice(0, 256).filter((b) => b.cleanup)
+  const allCleanup = (page?.boxes ?? []).filter((b) => b.cleanup)
+  const truncated = allCleanup.length > 256
+  const boxes = allCleanup.slice(0, 256)
   if (!boxes.length) {
     return { metrics: [], aggregate: { totalRois: 0, measuredRois: 0, incompleteRois: 0, maxBorderDelta: 0, maxInteriorStdDev: 0, flaggedRoiIds: [] }, backend: "none", incomplete: false }
   }
@@ -81,7 +83,7 @@ export async function inspectCleanupMetricsBatch(sampleCanvas, page, options = {
   })
   const imageData = sampleCanvas.getContext("2d").getImageData(0, 0, sampleCanvas.width, sampleCanvas.height)
   const report = await computeQaPixelMetricsAsync(imageData.data, sampleCanvas.width, sampleCanvas.height, rois, options)
-  return { ...report, incomplete: report.aggregate.incompleteRois > 0 }
+  return { ...report, incomplete: truncated || report.aggregate.incompleteRois > 0 }
 }
 
 // Sample at most 48 x 48 points. Sparse dark runs on a bright background

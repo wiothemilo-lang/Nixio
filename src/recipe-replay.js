@@ -20,9 +20,9 @@ export function buildRecipeTimeline({
 } = {}) {
   const cleanSteps = (steps ?? []).slice(0, MAX_RECIPE_STEPS).map((step, index) => ({
     stepIndex: index + 1,
-    kind: String(step?.kind ?? "action").slice(0, 40),
-    id: String(step?.id ?? `step-${index + 1}`).slice(0, 80),
-    toolOrRecipeId: String(step?.toolOrRecipeId ?? step?.toolName ?? "").slice(0, 80),
+    kind: redactSensitiveString(String(step?.kind ?? "action")).slice(0, 40),
+    id: redactSensitiveString(String(step?.id ?? `step-${index + 1}`)).slice(0, 80),
+    toolOrRecipeId: redactSensitiveString(String(step?.toolOrRecipeId ?? step?.toolName ?? "")).slice(0, 80),
     inputRevision: Number.isInteger(step?.inputRevision) ? step.inputRevision : projectRevision,
     status: ["done", "skipped", "failed", "pending", "cancelled"].includes(step?.status) ? step.status : "done",
     changedAssetsSummary: redactSensitiveString(String(step?.changedAssetsSummary ?? "")).slice(0, 200),
@@ -113,12 +113,15 @@ export function dryRunRecipeTimeline(timeline, {
     dryRunOnly: true,
     writesApplied: 0,
     paidCallsSent: 0,
-    steps: (timeline.steps ?? []).map((s) => ({
-      stepIndex: s.stepIndex,
-      id: s.id,
-      toolOrRecipeId: s.toolOrRecipeId,
-      wouldExecute: !hasHardBlocker && (!s.paidCall || userApprovedReplay),
-      requiresApproval: s.paidCall || s.kind === "write",
-    })),
+    steps: (timeline.steps ?? []).map((s) => {
+      const requiresApproval = s.paidCall || s.kind === "write"
+      return {
+        stepIndex: s.stepIndex,
+        id: s.id,
+        toolOrRecipeId: s.toolOrRecipeId,
+        wouldExecute: !hasHardBlocker && (!requiresApproval || userApprovedReplay),
+        requiresApproval,
+      }
+    }),
   }
 }

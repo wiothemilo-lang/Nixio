@@ -76,7 +76,7 @@ export function transitionPlanStep(plan, stepIndex, nextStatus, { summary = null
   if (!plan || !PLAN_STEP_STATES.includes(nextStatus)) return { ok: false, code: "INVALID_STATUS" }
   const step = plan.steps[stepIndex]
   if (!step) return { ok: false, code: "STEP_NOT_FOUND" }
-  if (step.status === "done" && nextStatus === "running" && step.hasSideEffects) {
+  if (step.status === "done" && nextStatus !== "done" && step.hasSideEffects) {
     return { ok: false, code: "NO_SIDE_EFFECT_REPLAY" }
   }
   step.status = nextStatus
@@ -110,6 +110,7 @@ export function validatePlanResumption(plan, {
   if (!plan) return { ok: false, code: "PLAN_MISSING", nextStepIndex: -1 }
   if (!plan.approved) return { ok: false, code: "PLAN_NOT_APPROVED", nextStepIndex: -1 }
   if (plan.status === "cancelled") return { ok: false, code: "PLAN_CANCELLED", nextStepIndex: -1 }
+  if (plan.status === "stale") return { ok: false, code: "STALE_REVISION", nextStepIndex: -1 }
   if (plan.projectId !== currentProjectId) {
     plan.status = "stale"
     return { ok: false, code: "PROJECT_SWITCHED", nextStepIndex: -1 }
@@ -118,7 +119,9 @@ export function validatePlanResumption(plan, {
     plan.status = "stale"
     return { ok: false, code: "STALE_REVISION", nextStepIndex: -1 }
   }
-  if (plan.budgetLimitUsd > 0 && currentBudgetLimitUsd > 0 && currentBudgetLimitUsd < plan.budgetLimitUsd) {
+  const tightenedFromUnlimited = plan.budgetLimitUsd === 0 && currentBudgetLimitUsd > 0
+  const tightenedBelowPlan = plan.budgetLimitUsd > 0 && currentBudgetLimitUsd > 0 && currentBudgetLimitUsd < plan.budgetLimitUsd
+  if (tightenedFromUnlimited || tightenedBelowPlan) {
     plan.status = "blocked"
     return { ok: false, code: "BUDGET_CHANGED", nextStepIndex: -1 }
   }

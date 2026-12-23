@@ -2,11 +2,18 @@
 // Extracts outlier-robust (median/IQR) lettering style statistics from user-authored boxes into
 // a versioned local recipe. Never copies artwork, dialogue text, font binaries, or secrets.
 
-import { allFonts } from "./fonts.js"
+import { allFonts, FONT_STATES, fontStatus, normalizeFontName } from "./fonts.js"
 import { layerLocked, pageLayers } from "./layers.js"
 import { inspectPrivate, requireData, string } from "./production-data.js"
 
 export const BLUEPRINT_SCHEMA_VERSION = 1
+const HEX_COLOR_RE = /^#[\da-f]{6}$/i
+const VALID_ALIGNS = new Set(["left", "center", "right"])
+
+function textLayerLocked(page) {
+  const layers = pageLayers(page).filter((l) => l.kind === "text")
+  return !layers.length || layers.some((l) => layerLocked(l))
+}
 
 function median(values) {
   if (!values.length) return 0
@@ -93,15 +100,31 @@ export function serializeStyleBlueprint(blueprint) {
 
 export function parseStyleBlueprint(text) {
   const parsed = JSON.parse(String(text ?? ""))
+  const stats = parsed?.stats
+  const cleanFont = normalizeFontName(stats?.font)
   requireData(
     parsed?.schema === "nixio.style-blueprint" &&
     parsed?.version === BLUEPRINT_SCHEMA_VERSION &&
-    parsed?.stats &&
-    typeof parsed.stats.font === "string" &&
-    Number.isFinite(parsed.stats.sizeToWidthRatio) &&
-    parsed.stats.sizeToWidthRatio > 0 &&
-    parsed.stats.sizeToWidthRatio < 0.5,
+    stats &&
+    typeof stats === "object" &&
+    Boolean(cleanFont) &&
+    Number.isFinite(stats.sizeToWidthRatio) &&
+    stats.sizeToWidthRatio > 0 &&
+    stats.sizeToWidthRatio < 0.5 &&
+    Number.isFinite(stats.lineHeight) &&
+    stats.lineHeight >= 0.8 &&
+    stats.lineHeight <= 2.2 &&
+    Number.isFinite(stats.strokeToSizeRatio) &&
+    stats.strokeToSizeRatio >= 0 &&
+    stats.strokeToSizeRatio <= 1 &&
+    VALID_ALIGNS.has(stats.align) &&
+    typeof stats.color === "string" &&
+    HEX_COLOR_RE.test(stats.color) &&
+    typeof stats.strokeColor === "string" &&
+    HEX_COLOR_RE.test(stats.strokeColor) &&
+    typeof stats.bubbleFit === "boolean",
   )
+  parsed.stats = { ...stats, font: cleanFont }
   inspectPrivate(parsed)
   return parsed
 }
@@ -114,17 +137,21 @@ export function planBlueprintApplication(blueprint, targetPages = [], {
   projectId = null,
   revision = 0,
   catalogueFonts = allFonts(),
+  statusFn = fontStatus,
 } = {}) {
   if (!blueprint?.stats) return { ok: false, code: "INVALID_BLUEPRINT", changes: [] }
   const available = new Set(catalogueFonts)
-  const fontAvailable = available.has(blueprint.stats.font)
+  const runtimeStatus = statusFn(blueprint.stats.font)
+  const fontAvailable = available.has(blueprint.stats.font) &&
+    runtimeStatus.state !== FONT_STATES.MISSING &&
+    runtimeStatus.state !== FONT_STATES.FAILED
   const changes = []
   let lockedSkipped = 0
 
   for (let pIdx = 0; pIdx < (targetPages ?? []).length; pIdx++) {
     const page = targetPages[pIdx]
-    const textLayer = pageLayers(page).find((l) => l.kind === "text")
-    if (!textLayer || layerLocked(textLayer)) {
+    if (!page) continue
+    if (textLayerLocked(page)) {
       lockedSkipped += (page.boxes ?? []).length
       continue
     }
@@ -172,24 +199,33 @@ export function planBlueprintApplication(blueprint, targetPages = [], {
   }
 }
 
-export function applyBlueprintPlan(targetPages = [], plan, { checkpoint = null } = {}) {
-  if (!plan?.ok || !Array.isArray(plan.changes)) return { ok: false, applied: 0 }
+export function applyBlueprintPlan(targetPages = [], plan, {
+  currentProjectId = undefined,
+  currentRevision = undefined,
+  checkpoint = null,
+} = {}) {
+  if (!plan?.ok || !Array.isArray(plan.changes)) return { ok: false, code: "INVALID_PLAN", applied: 0 }
+  if (currentProjectId !== undefined && plan.projectId !== null && plan.projectId !== currentProjectId) {
+    return { ok: false, code: "PROJECT_MISMATCH", applied: 0 }
+  }
+  if (currentRevision !== undefined && plan.revision !== currentRevision) {
+    return { ok: false, code: "STALE_REVISION", applied: 0 }
+  }
   const pageById = new Map((targetPages ?? []).map((p) => [p.id, p]))
   const writes = []
   for (const item of plan.changes) {
     const page = pageById.get(item.pageId)
     if (!page) continue
-    const textLayer = pageLayers(page).find((l) => l.kind === "text")
-    if (!textLayer || layerLocked(textLayer)) continue
+    if (textLayerLocked(page)) continue
     const box = (page.boxes ?? []).find((b) => b.id === item.boxId)
     if (!box) continue
     writes.push({ box, patch: item.patch })
   }
-  if (!writes.length) return { ok: true, applied: 0 }
+  if (!writes.length) return { ok: true, code: null, applied: 0 }
   checkpoint?.()
   for (const { box, patch } of writes) {
     const { text: _neverTouchText, ...styleOnly } = patch
     Object.assign(box, styleOnly)
   }
-  return { ok: true, applied: writes.length }
+  return { ok: true, code: null, applied: writes.length }
 }

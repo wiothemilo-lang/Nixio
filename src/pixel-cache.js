@@ -25,8 +25,14 @@ function estimateEntryBytes(value) {
   return 64
 }
 
-function keyOf({ projectId, pageId, revision, kind, paramsHash = "" }) {
-  return [String(projectId || ""), String(pageId || ""), String(revision ?? ""), String(kind || ""), String(paramsHash || "")].join("|")
+function keyOf({ projectId, pageId, revision, kind, paramsHash = "" } = {}) {
+  return JSON.stringify([
+    String(projectId ?? ""),
+    String(pageId ?? ""),
+    String(revision ?? ""),
+    String(kind ?? ""),
+    String(paramsHash ?? ""),
+  ])
 }
 
 export function createPixelAnalysisCache({
@@ -53,19 +59,19 @@ export function createPixelAnalysisCache({
   }
 
   function evictIfNeeded(targetProjectId) {
-    while (entries.size > maxEntries || totalBytes > maxBytes) {
-      const oldestKey = entries.keys().next().value
-      if (!oldestKey) break
-      removeEntry(oldestKey)
-      evictions++
-    }
-    if (targetProjectId && (projectBytes.get(targetProjectId) ?? 0) > maxProjectBytes) {
+    if (projectBytes.has(targetProjectId) && (projectBytes.get(targetProjectId) ?? 0) > maxProjectBytes) {
       for (const [key, entry] of entries) {
         if (entry.projectId !== targetProjectId) continue
         removeEntry(key)
         evictions++
         if ((projectBytes.get(targetProjectId) ?? 0) <= maxProjectBytes) break
       }
+    }
+    while (entries.size > maxEntries || totalBytes > maxBytes) {
+      const oldestKey = entries.keys().next().value
+      if (!oldestKey) break
+      removeEntry(oldestKey)
+      evictions++
     }
   }
 
@@ -85,10 +91,11 @@ export function createPixelAnalysisCache({
     },
 
     set(descriptor, value, explicitBytes = null) {
-      const projectId = String(descriptor?.projectId || "")
-      const pageId = String(descriptor?.pageId || "")
+      if (maxEntries <= 0) return false
+      const projectId = String(descriptor?.projectId ?? "")
+      const pageId = String(descriptor?.pageId ?? "")
       const revision = String(descriptor?.revision ?? "")
-      const kind = String(descriptor?.kind || "")
+      const kind = String(descriptor?.kind ?? "")
       const key = keyOf(descriptor)
       const bytes = Number.isFinite(explicitBytes) && explicitBytes >= 0 ? explicitBytes : estimateEntryBytes(value)
       if (bytes > maxProjectBytes || bytes > maxBytes) return false
@@ -101,8 +108,8 @@ export function createPixelAnalysisCache({
     },
 
     invalidatePage(projectId, pageId) {
-      const pid = String(projectId || "")
-      const pgid = String(pageId || "")
+      const pid = String(projectId ?? "")
+      const pgid = String(pageId ?? "")
       let removed = 0
       for (const [key, entry] of [...entries]) {
         if (entry.projectId === pid && entry.pageId === pgid) {

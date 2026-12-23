@@ -5,7 +5,7 @@
 // unlicensed fonts in handoffs.
 
 import { textOverflows } from "./canvas.js"
-import { allFonts, auditPagesFonts, bundledFonts, builtInFonts, FONT_STATES, fontStatus } from "./fonts.js"
+import { allFonts, bundledFonts, builtInFonts, FONT_STATES, fontStatus, normalizeFontName } from "./fonts.js"
 import { layerLocked, pageLayers } from "./layers.js"
 
 const VIETNAMESE_RE = /[\u00C0-\u024F\u1E00-\u1EFF\u0300-\u036F]/
@@ -58,6 +58,64 @@ export function fontLicenseInfo(family) {
   return { family, license: "user-custom-unverified", embeddable: false }
 }
 
+function textLayerLocked(page) {
+  const layers = pageLayers(page).filter((l) => l.kind === "text")
+  return !layers.length || layers.some((l) => layerLocked(l))
+}
+
+function buildFontAuditWithStatus(targetPages, statusFn) {
+  const byFamily = new Map()
+  let hasTextBoxes = false
+  for (const { page, pageIndex } of targetPages) {
+    if (!page || !Array.isArray(page.boxes) || !page.boxes.length) continue
+    for (const box of page.boxes) {
+      hasTextBoxes = true
+      const family = normalizeFontName(box?.font)
+      if (!family) continue
+      let entry = byFamily.get(family)
+      if (!entry) {
+        entry = {
+          family,
+          status: statusFn(family),
+          pages: [],
+          pageMap: new Map(),
+          boxCount: 0,
+          firstPage: page,
+          firstBox: box,
+          references: [],
+        }
+        byFamily.set(family, entry)
+      }
+      let pageEntry = entry.pageMap.get(page)
+      if (!pageEntry) {
+        pageEntry = { page, pageIndex, pageName: page.name ?? "", boxes: [] }
+        entry.pageMap.set(page, pageEntry)
+        entry.pages.push(pageEntry)
+      }
+      pageEntry.boxes.push(box)
+      entry.boxCount++
+      entry.references.push({ page, pageIndex, box })
+    }
+  }
+  const entries = [...byFamily.values()].map(({ pageMap, ...entry }) => ({
+    ...entry,
+    pageCount: entry.pages.length,
+  }))
+  const fallback = entries.filter((entry) => entry.status?.fallback)
+  const loading = entries.filter((entry) => entry.status?.loading)
+  const unverified = entries.filter((entry) => entry.status?.state === FONT_STATES.SYSTEM_UNVERIFIED)
+  const loaded = entries.filter((entry) => entry.status?.state === FONT_STATES.LOADED)
+  return {
+    pending: loading.length > 0,
+    hasTextBoxes,
+    entries,
+    fallback,
+    loading,
+    unverified,
+    loaded,
+  }
+}
+
 /**
  * Performs a detailed glyph/script and fallback audit across pages using only local catalogue info.
  */
@@ -66,19 +124,35 @@ export function inspectFontCompatibility(pages = [], {
   statusFn = fontStatus,
   catalogueFonts = allFonts(),
 } = {}) {
+  const pageList = Array.isArray(pages) ? pages : []
   const targetPages = Number.isInteger(pageIndex)
-    ? (pages[pageIndex - 1] ? [{ page: pages[pageIndex - 1], pageIndex }] : [])
-    : (pages ?? []).map((page, i) => ({ page, pageIndex: i + 1 }))
+    ? (pageList[pageIndex - 1] ? [{ page: pageList[pageIndex - 1], pageIndex }] : [])
+    : pageList.filter(Boolean).map((page, i) => ({ page, pageIndex: i + 1 }))
 
-  const rawAudit = auditPagesFonts(targetPages.map((p) => p.page), { statusFn })
+  const rawAudit = buildFontAuditWithStatus(targetPages, statusFn)
   const findings = []
 
   for (const { page, pageIndex: pNum } of targetPages) {
     for (let bi = 0; bi < (page.boxes ?? []).length; bi++) {
       const box = page.boxes[bi]
-      const family = box.font || "Arial"
+      const family = normalizeFontName(box?.font)
+      const scripts = inspectTextScripts(box?.text)
+      if (!family) {
+        findings.push({
+          pageId: page.id,
+          pageIndex: pNum,
+          pageName: page.name ?? "",
+          boxId: box.id,
+          boxIndex: bi,
+          family: "",
+          fontState: FONT_STATES.MISSING,
+          reasons: ["missing-font"],
+          scripts,
+          license: fontLicenseInfo(""),
+        })
+        continue
+      }
       const status = statusFn(family)
-      const scripts = inspectTextScripts(box.text)
       const coverage = FONT_SCRIPT_COVERAGE[family] ?? null
       const reasons = []
 
@@ -90,7 +164,10 @@ export function inspectFontCompatibility(pages = [], {
       if (coverage) {
         if (scripts.hasJapaneseOrCjk && !coverage.cjk) reasons.push("unavailable-cjk-glyph")
         if (scripts.hasEmoji && !coverage.emoji) reasons.push("unavailable-emoji-glyph")
-      } else if (scripts.hasVietnamese || scripts.hasJapaneseOrCjk || scripts.hasEmoji) {
+        if (scripts.hasCombiningMarks && status.state === FONT_STATES.SYSTEM_UNVERIFIED) {
+          reasons.push("combining-marks-uncertain")
+        }
+      } else if (scripts.hasVietnamese || scripts.hasCombiningMarks || scripts.hasJapaneseOrCjk || scripts.hasEmoji) {
         if (!reasons.includes("missing-font") && !reasons.includes("font-load-failed")) {
           reasons.push("fallback-uncertain")
         }
@@ -142,8 +219,8 @@ export function rehearseFontSubstitution(pages = [], {
   statusFn = fontStatus,
   catalogueFonts = allFonts(),
 } = {}) {
-  const sourceFamily = String(fromFont ?? "").trim()
-  const targetFamily = String(toFont ?? "").trim()
+  const sourceFamily = normalizeFontName(fromFont)
+  const targetFamily = normalizeFontName(toFont)
   if (!sourceFamily || !targetFamily) {
     return { ok: false, code: "BAD_ARGS", error: "Both fromFont and toFont are required." }
   }
@@ -151,26 +228,29 @@ export function rehearseFontSubstitution(pages = [], {
   if (!available.has(targetFamily)) {
     return { ok: false, code: "FONT_NOT_IN_CATALOGUE", error: `Font "${targetFamily}" is not in the local catalogue.` }
   }
+  const pageList = Array.isArray(pages) ? pages : []
   const targetStatus = statusFn(targetFamily)
   const impacted = []
   let overflowBefore = 0
   let overflowAfter = 0
+  let unmeasuredBoxes = 0
   let lockedSkipped = 0
 
-  for (let pIdx = 0; pIdx < (pages ?? []).length; pIdx++) {
-    const page = pages[pIdx]
-    const textLayer = pageLayers(page).find((l) => l.kind === "text")
-    const locked = !textLayer || layerLocked(textLayer)
+  for (let pIdx = 0; pIdx < pageList.length; pIdx++) {
+    const page = pageList[pIdx]
+    if (!page) continue
+    const locked = textLayerLocked(page)
     for (let bi = 0; bi < (page.boxes ?? []).length; bi++) {
       const box = page.boxes[bi]
-      if (box.font !== sourceFamily) continue
+      if (normalizeFontName(box?.font) !== sourceFamily) continue
       if (locked) { lockedSkipped++; continue }
-      let beforeOv = false
-      let afterOv = false
-      try { beforeOv = Boolean(overflowFn(page, box)) } catch { beforeOv = false }
-      try { afterOv = Boolean(overflowFn(page, { ...box, font: targetFamily })) } catch { afterOv = false }
-      if (beforeOv) overflowBefore++
-      if (afterOv) overflowAfter++
+      let beforeOv = null
+      let afterOv = null
+      try { beforeOv = Boolean(overflowFn(page, box)) } catch { beforeOv = null }
+      try { afterOv = Boolean(overflowFn(page, { ...box, font: targetFamily })) } catch { afterOv = null }
+      if (beforeOv === null || afterOv === null) unmeasuredBoxes++
+      if (beforeOv === true) overflowBefore++
+      if (afterOv === true) overflowAfter++
       impacted.push({
         pageId: page.id,
         pageIndex: pIdx + 1,
@@ -189,6 +269,7 @@ export function rehearseFontSubstitution(pages = [], {
     targetLicense: fontLicenseInfo(targetFamily),
     affectedBoxes: impacted.length,
     lockedSkipped,
+    unmeasuredBoxes,
     overflowBefore,
     overflowAfter,
     overflowDelta: overflowAfter - overflowBefore,
@@ -200,25 +281,37 @@ export function rehearseFontSubstitution(pages = [], {
  * Applies a rehearsed font substitution in one Undo checkpoint.
  * Does not silently alter global defaults or touch locked text layers.
  */
-export function applyFontSubstitution(pages = [], { fromFont, toFont, checkpoint = null } = {}) {
-  const sourceFamily = String(fromFont ?? "").trim()
-  const targetFamily = String(toFont ?? "").trim()
+export function applyFontSubstitution(pages = [], {
+  fromFont,
+  toFont,
+  catalogueFonts = allFonts(),
+  preserveManual = true,
+  checkpoint = null,
+} = {}) {
+  const sourceFamily = normalizeFontName(fromFont)
+  const targetFamily = normalizeFontName(toFont)
   if (!sourceFamily || !targetFamily || sourceFamily === targetFamily) {
-    return { ok: false, applied: 0, lockedSkipped: 0 }
+    return { ok: false, code: "BAD_ARGS", applied: 0, lockedSkipped: 0, manualSkipped: 0 }
   }
+  if (Array.isArray(catalogueFonts) && !catalogueFonts.includes(targetFamily)) {
+    return { ok: false, code: "FONT_NOT_IN_CATALOGUE", applied: 0, lockedSkipped: 0, manualSkipped: 0 }
+  }
+  const pageList = Array.isArray(pages) ? pages : []
   const targets = []
   let lockedSkipped = 0
-  for (const page of pages ?? []) {
-    const textLayer = pageLayers(page).find((l) => l.kind === "text")
-    const locked = !textLayer || layerLocked(textLayer)
+  let manualSkipped = 0
+  for (const page of pageList) {
+    if (!page) continue
+    const locked = textLayerLocked(page)
     for (const box of page.boxes ?? []) {
-      if (box.font !== sourceFamily) continue
+      if (normalizeFontName(box?.font) !== sourceFamily) continue
       if (locked) { lockedSkipped++; continue }
+      if (preserveManual && box.script?.status === "manual") { manualSkipped++; continue }
       targets.push(box)
     }
   }
-  if (!targets.length) return { ok: true, applied: 0, lockedSkipped }
+  if (!targets.length) return { ok: true, applied: 0, lockedSkipped, manualSkipped }
   checkpoint?.()
   for (const box of targets) box.font = targetFamily
-  return { ok: true, applied: targets.length, lockedSkipped }
+  return { ok: true, applied: targets.length, lockedSkipped, manualSkipped }
 }

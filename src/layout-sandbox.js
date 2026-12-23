@@ -8,6 +8,11 @@ import { applyAcceptedChanges, clonePagesForDraft, createReviewSession, diffPage
 import { layerLocked, pageLayers } from "./layers.js"
 import { firstPriorCollisions } from "./spatial-index.js"
 
+function textLayerLocked(page) {
+  const layers = pageLayers(page).filter((l) => l.kind === "text")
+  return !layers.length || layers.some((l) => layerLocked(l))
+}
+
 function scorePageLayout(page, overflowFn) {
   const boxes = page.boxes ?? []
   let overflowCount = 0
@@ -82,8 +87,7 @@ export function createLayoutSandbox(pages = [], {
   const pageIndex = (pages ?? []).findIndex((p) => p.id === pageId)
   if (pageIndex < 0) return { ok: false, code: "PAGE_MISSING" }
   const livePage = pages[pageIndex]
-  const textLayer = pageLayers(livePage).find((l) => l.kind === "text")
-  const locked = !textLayer || layerLocked(textLayer)
+  const locked = textLayerLocked(livePage)
   const targetSet = Array.isArray(boxIds) && boxIds.length ? new Set(boxIds) : null
 
   const baselineScore = scorePageLayout(livePage, overflowFn)
@@ -137,14 +141,37 @@ export function createLayoutSandbox(pages = [], {
       if (disposed) return { ok: false, code: "DISPOSED", applied: 0, conflicts: [] }
       if (currentProjectId !== projectId) return { ok: false, code: "PROJECT_MISMATCH", applied: 0, conflicts: [] }
       if (currentRevision !== baseRevision) return { ok: false, code: "STALE_REVISION", applied: 0, conflicts: [] }
+      const targetLivePage = (livePages ?? []).find((p) => p.id === pageId)
+      if (!targetLivePage) return { ok: false, code: "PAGE_MISSING", applied: 0, conflicts: [] }
+      if (textLayerLocked(targetLivePage)) return { ok: false, code: "LAYER_LOCKED", applied: 0, conflicts: [] }
       const scenario = scenarios.find((s) => s.scenarioId === scenarioId)
       if (!scenario) return { ok: false, code: "SCENARIO_NOT_FOUND", applied: 0, conflicts: [] }
       const idFilter = Array.isArray(selectedChangeIds) ? new Set(selectedChangeIds) : null
       const chosen = (idFilter ? scenario.changes.filter((c) => idFilter.has(c.id)) : scenario.changes)
         .map((c) => ({ ...c, status: "accepted" }))
+      if (!chosen.length) return { ok: true, code: null, applied: 0, conflicts: [] }
+
+      // Probe against a draft copy first so a 100%-conflicting apply never records a bogus Undo checkpoint.
+      const probePages = clonePagesForDraft([targetLivePage])
+      const probeSession = createReviewSession({ projectId, pages: probePages })
+      probeSession.add(chosen.map((c) => ({ ...c })))
+      const probe = applyAcceptedChanges({
+        pages: probePages,
+        session: probeSession,
+        projectId: currentProjectId,
+      })
+      if (!probe.applied.length) {
+        return {
+          ok: probe.conflicted.length === 0,
+          code: probe.conflicted.length ? "CONFLICT" : null,
+          applied: 0,
+          conflicts: probe.conflicted,
+        }
+      }
+
       const session = createReviewSession({ projectId, pages: livePages })
       session.add(chosen)
-      if (chosen.length) checkpoint?.()
+      checkpoint?.()
       const result = applyAcceptedChanges({
         pages: livePages,
         session,

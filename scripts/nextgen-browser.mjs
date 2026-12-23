@@ -106,17 +106,22 @@ try {
     // Exercise Readiness dry-run & support bundle download
     await modal.locator("[data-view=readiness]").click()
     await modal.getByRole("button", { name: "Chạy dự toán xuất" }).click()
-    await modal.locator(".prod-body").getByText(/no files written/).waitFor()
+    await modal.locator(".prod-body").getByText(/nixio-goc\.zip:.*không ghi tệp/).waitFor()
     const dlPromise = page.waitForEvent("download", { timeout: 10000 })
     await modal.getByRole("button", { name: "Tải gói chẩn đoán JSON" }).click()
     const dl = await dlPromise
     const bundleContent = await readFile(await dl.path(), "utf8")
-    assert.match(bundleContent, /anonymous-redacted-local-only/)
+    const parsedBundle = JSON.parse(bundleContent)
+    assert.equal(parsedBundle.schema, "nixio.support-bundle", "support bundle must not be double-wrapped")
+    assert.equal(parsedBundle.privacyMode, "anonymous-redacted-local-only")
 
-    // Exercise Creative Lab A/B variants & layout sandbox
+    // Exercise Creative Lab A/B variants (apply twice to verify no post-apply freeze) & layout sandbox
     await modal.locator("[data-view=lab]").click()
     await modal.getByRole("button", { name: "Tạo phương án A/B" }).click()
-    await modal.getByRole("button", { name: "Áp dụng (1 Hoàn tác)" }).first().waitFor()
+    const applyVariantButtons = modal.getByRole("button", { name: "Áp dụng (1 Hoàn tác)" })
+    await applyVariantButtons.first().waitFor()
+    await applyVariantButtons.first().click()
+    await applyVariantButtons.nth(1).click()
     await modal.getByRole("button", { name: "Chạy 3 kịch bản bố cục" }).click()
     await modal.getByRole("button", { name: "Áp dụng kịch bản" }).first().waitFor()
 

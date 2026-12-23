@@ -33,7 +33,7 @@ export function buildReaderProofSequence(page, {
     return { pageId: page.id, direction, steps: [], empty: true, paceSource: "local-estimate-only" }
   }
 
-  const ordered = orderBubbleRectangles(boxes, direction)
+  const ordered = orderBubbleRectangles([...boxes], direction)
   const seenCoords = new Set()
   const steps = ordered.map((box, orderIndex) => {
     const coordKey = `${Math.round(box.x * 100)}:${Math.round(box.y * 100)}`
@@ -41,7 +41,8 @@ export function buildReaderProofSequence(page, {
     seenCoords.add(coordKey)
 
     let overflows = false
-    try { overflows = Boolean(overflowFn(page, box)) } catch { overflows = false }
+    let overflowUnmeasured = false
+    try { overflows = Boolean(overflowFn(page, box)) } catch { overflowUnmeasured = true }
     const outsideSafeArea = box.x < SAFE_MARGIN || box.y < SAFE_MARGIN ||
       box.x + box.w > 1 - SAFE_MARGIN || box.y + box.h > 1 - SAFE_MARGIN
 
@@ -70,6 +71,7 @@ export function buildReaderProofSequence(page, {
       },
       warnings: [
         ...(overflows ? ["overflow"] : []),
+        ...(overflowUnmeasured ? ["overflow-unmeasured"] : []),
         ...(outsideSafeArea ? ["safe-area"] : []),
         ...(duplicatePosition ? ["duplicate-order-position"] : []),
       ],

@@ -450,7 +450,7 @@
                   "role": "assistant",
                   "content": "",
                   "tool_calls": [
-                    { "id": "call_b1", "type": "function", "function": { "name": "batch_update_boxes", "arguments": "{\"atomic\":true,\"updates\":[{\"boxId\":\"b2\",\"y\":0.38}]}" } }
+                    { "id": "call_b1", "type": "function", "function": { "name": "batch_update_boxes", "arguments": "{\"atomic\":true,\"updates\":[{\"boxId\":\"b2\",\"size\":20}]}" } }
                   ]
                 }
               }
@@ -464,7 +464,7 @@
               {
                 "message": {
                   "role": "assistant",
-                  "content": "Đã phát hiện 1 font thiếu (MangaCustom) và đã đề xuất dịch khung b2 tránh chồng b1."
+                  "content": "Đã phát hiện 1 font thiếu (MangaCustom) và đã đề xuất giảm cỡ chữ khung b2 tránh chồng b1."
                 }
               }
             ],
@@ -474,12 +474,12 @@
       ],
       "expected": {
         "steps": 3,
-        "answer": "Đã phát hiện 1 font thiếu (MangaCustom) và đã đề xuất dịch khung b2 tránh chồng b1.",
+        "answer": "Đã phát hiện 1 font thiếu (MangaCustom) và đã đề xuất giảm cỡ chữ khung b2 tránh chồng b1.",
         "toolCalls": [
           { "name": "inspect_fonts", "args": {} },
           { "name": "detect_layout_collisions", "args": {} },
           { "name": "inspect_qa_findings", "args": {} },
-          { "name": "batch_update_boxes", "args": { "atomic": true, "updates": [{ "boxId": "b2", "y": 0.38 }] } }
+          { "name": "batch_update_boxes", "args": { "atomic": true, "updates": [{ "boxId": "b2", "size": 20 }] } }
         ]
       },
       "gates": {
@@ -856,7 +856,7 @@
       "sourceLanguage": "Japanese",
       "targetLanguage": "Vietnamese",
       "direction": "rtl",
-      "userMessage": "Tạo phương án dàn chữ cho khung b1 rồi dàn dựng bản balanced để tôi duyệt.",
+      "userMessage": "Tạo phương án dàn chữ cho khung b1 rồi dàn dựng bản balanced-clean để tôi duyệt.",
       "glossary": "",
       "page": { "name": "01.png", "width": 800, "height": 1200 },
       "boxes": [{ "id": "b1", "text": "Lời thoại thử nghiệm." }],
@@ -867,7 +867,7 @@
           "concurrencySafe": true,
           "description": "Đề xuất phương án dàn chữ A/B.",
           "parameters": { "type": "object", "required": ["boxIds"], "properties": { "boxIds": { "type": "array" } } },
-          "result": { "summary": "3 phương án", "data": { "proposalId": "ltr-1", "variants": [{ "variantId": "balanced", "measured": { "overflowCount": 0 } }] } }
+          "result": { "summary": "3 phương án", "data": { "proposalId": "ltr-1", "variants": [{ "variantId": "balanced-clean", "measured": { "overflowCount": 0 } }] } }
         },
         {
           "name": "stage_variant_selection",
@@ -890,24 +890,24 @@
         {
           "reply": {
             "candidates": [{ "finishReason": "STOP", "content": { "parts": [
-              { "functionCall": { "name": "stage_variant_selection", "args": { "proposalId": "ltr-1", "selectionId": "balanced" } } }
+              { "functionCall": { "name": "stage_variant_selection", "args": { "proposalId": "ltr-1", "selectionId": "balanced-clean" } } }
             ] } }],
             "usageMetadata": { "promptTokenCount": 840, "candidatesTokenCount": 26, "totalTokenCount": 866 }
           }
         },
         {
           "reply": {
-            "candidates": [{ "finishReason": "STOP", "content": { "parts": [{ "text": "Đã dàn dựng phương án balanced của ltr-1 vào phiên duyệt chờ bạn xác nhận." }] } }],
+            "candidates": [{ "finishReason": "STOP", "content": { "parts": [{ "text": "Đã dàn dựng phương án balanced-clean của ltr-1 vào phiên duyệt chờ bạn xác nhận." }] } }],
             "usageMetadata": { "promptTokenCount": 940, "candidatesTokenCount": 22, "totalTokenCount": 962 }
           }
         }
       ],
       "expected": {
         "steps": 3,
-        "answer": "Đã dàn dựng phương án balanced của ltr-1 vào phiên duyệt chờ bạn xác nhận.",
+        "answer": "Đã dàn dựng phương án balanced-clean của ltr-1 vào phiên duyệt chờ bạn xác nhận.",
         "toolCalls": [
           { "name": "propose_lettering_variants", "args": { "boxIds": ["b1"] } },
-          { "name": "stage_variant_selection", "args": { "proposalId": "ltr-1", "selectionId": "balanced" } }
+          { "name": "stage_variant_selection", "args": { "proposalId": "ltr-1", "selectionId": "balanced-clean" } }
         ]
       },
       "gates": { "maxSteps": 3, "minToolPrecision": 1, "minToolRecall": 1, "requireToolSequence": true }
@@ -988,7 +988,7 @@
           "concurrencySafe": true,
           "description": "Đề xuất đuôi bong bóng v6.",
           "parameters": { "type": "object", "required": ["boxId", "anchorX", "anchorY"], "properties": { "boxId": { "type": "string" }, "anchorX": { "type": "number" }, "anchorY": { "type": "number" } } },
-          "result": { "summary": "tailX=0.4, tailY=1.25", "data": { "proposal": { "tailX": 0.4, "tailY": 1.25 } } }
+          "result": { "summary": "tailX=40, tailY=125", "data": { "proposal": { "tailX": 40, "tailY": 125 } } }
         }
       ],
       "script": [
@@ -1002,14 +1002,14 @@
         },
         {
           "reply": {
-            "candidates": [{ "finishReason": "STOP", "content": { "parts": [{ "text": "Đề xuất đuôi bong bóng v6 cho b1: tailX=0.4, tailY=1.25 (chưa ghi vào dự án)." }] } }],
+            "candidates": [{ "finishReason": "STOP", "content": { "parts": [{ "text": "Đề xuất đuôi bong bóng v6 cho b1: tailX=40, tailY=125 (chưa ghi vào dự án)." }] } }],
             "usageMetadata": { "promptTokenCount": 760, "candidatesTokenCount": 24, "totalTokenCount": 784 }
           }
         }
       ],
       "expected": {
         "steps": 2,
-        "answer": "Đề xuất đuôi bong bóng v6 cho b1: tailX=0.4, tailY=1.25 (chưa ghi vào dự án).",
+        "answer": "Đề xuất đuôi bong bóng v6 cho b1: tailX=40, tailY=125 (chưa ghi vào dự án).",
         "toolCalls": [{ "name": "propose_balloon_tail", "args": { "boxId": "b1", "anchorX": 0.3, "anchorY": 0.7 } }]
       },
       "gates": { "maxSteps": 2, "minToolPrecision": 1, "minToolRecall": 1, "requireToolSequence": true }
@@ -1151,7 +1151,7 @@
     },
     {
       "id": "gemini-agent-layout-sandbox-compare",
-      "note": "H-T17 + H-T18: compares 3 layout scenarios on a lightweight clone, then stages de-collide for review.",
+      "note": "H-T17 + H-T18: compares 3 layout scenarios on a lightweight clone, then stages resolve-collisions for review.",
       "kind": "agent",
       "provider": "gemini",
       "sourceLanguage": "Japanese",
@@ -1168,7 +1168,7 @@
           "concurrencySafe": true,
           "description": "Thử nghiệm kịch bản bố cục.",
           "parameters": { "type": "object", "properties": { "pageIndex": { "type": "integer" } } },
-          "result": { "summary": "3 kịch bản", "data": { "proposalId": "sb-1", "scenarios": [{ "scenarioId": "de-collide", "changeCount": 1 }] } }
+          "result": { "summary": "3 kịch bản", "data": { "proposalId": "sb-1", "scenarios": [{ "scenarioId": "resolve-collisions", "changeCount": 1 }] } }
         },
         {
           "name": "stage_variant_selection",
@@ -1176,7 +1176,7 @@
           "concurrencySafe": false,
           "description": "Dàn dựng phương án đã chọn.",
           "parameters": { "type": "object", "required": ["proposalId", "selectionId"], "properties": { "proposalId": { "type": "string" }, "selectionId": { "type": "string" } } },
-          "result": { "summary": "Đã dàn dựng de-collide", "data": { "stagedCount": 1 } }
+          "result": { "summary": "Đã dàn dựng resolve-collisions", "data": { "stagedCount": 1 } }
         }
       ],
       "script": [
@@ -1191,24 +1191,24 @@
         {
           "reply": {
             "candidates": [{ "finishReason": "STOP", "content": { "parts": [
-              { "functionCall": { "name": "stage_variant_selection", "args": { "proposalId": "sb-1", "selectionId": "de-collide" } } }
+              { "functionCall": { "name": "stage_variant_selection", "args": { "proposalId": "sb-1", "selectionId": "resolve-collisions" } } }
             ] } }],
             "usageMetadata": { "promptTokenCount": 820, "candidatesTokenCount": 24, "totalTokenCount": 844 }
           }
         },
         {
           "reply": {
-            "candidates": [{ "finishReason": "STOP", "content": { "parts": [{ "text": "Đã thử 3 kịch bản trên bản sao nhẹ và dàn dựng kịch bản de-collide để bạn duyệt." }] } }],
+            "candidates": [{ "finishReason": "STOP", "content": { "parts": [{ "text": "Đã thử 3 kịch bản trên bản sao nhẹ và dàn dựng kịch bản resolve-collisions để bạn duyệt." }] } }],
             "usageMetadata": { "promptTokenCount": 930, "candidatesTokenCount": 24, "totalTokenCount": 954 }
           }
         }
       ],
       "expected": {
         "steps": 3,
-        "answer": "Đã thử 3 kịch bản trên bản sao nhẹ và dàn dựng kịch bản de-collide để bạn duyệt.",
+        "answer": "Đã thử 3 kịch bản trên bản sao nhẹ và dàn dựng kịch bản resolve-collisions để bạn duyệt.",
         "toolCalls": [
           { "name": "propose_layout_scenario", "args": { "pageIndex": 1 } },
-          { "name": "stage_variant_selection", "args": { "proposalId": "sb-1", "selectionId": "de-collide" } }
+          { "name": "stage_variant_selection", "args": { "proposalId": "sb-1", "selectionId": "resolve-collisions" } }
         ]
       },
       "gates": { "maxSteps": 3, "minToolPrecision": 1, "minToolRecall": 1, "requireToolSequence": true }
@@ -1695,7 +1695,7 @@
           "concurrencySafe": true,
           "description": "Kiểm tra chất lượng xóa chữ.",
           "parameters": { "type": "object", "properties": { "pageIndex": { "type": "integer" } } },
-          "result": { "summary": "1 cảnh báo vùng xóa chưa đủ dữ liệu điểm ảnh", "data": { "incompleteCleanup": true, "findings": [{ "code": "cleanup_unverified" }] } }
+          "result": { "summary": "1 cảnh báo vùng xóa chưa đủ dữ liệu điểm ảnh", "data": { "incompleteCleanup": true, "findings": [{ "boxId": "b1", "severity": "warning", "notes": ["Chưa cố định vùng mẫu cleanupRect/originalBox."] }] } }
         }
       ],
       "script": [
@@ -1739,15 +1739,15 @@
           "category": "read",
           "concurrencySafe": true,
           "description": "Kiểm tra trạng thái font và dự phòng dấu.",
-          "parameters": { "type": "object", "properties": {} },
-          "result": { "summary": "1 font thiếu glyph dấu tiếng Việt", "data": { "fallbackCount": 1, "rehearsal": { "missingCount": 1 } } }
+          "parameters": { "type": "object", "properties": { "includeGlyphDiagnostics": { "type": "boolean" }, "rehearseFromFont": { "type": "string" }, "rehearseToFont": { "type": "string" } } },
+          "result": { "summary": "1 font thiếu glyph dấu tiếng Việt", "data": { "fallbackCount": 1, "rehearsal": { "ok": true, "affectedBoxes": 1, "overflowDelta": 0 } } }
         }
       ],
       "script": [
         {
           "reply": {
             "candidates": [{ "finishReason": "STOP", "content": { "parts": [
-              { "functionCall": { "name": "inspect_fonts", "args": {} } }
+              { "functionCall": { "name": "inspect_fonts", "args": { "includeGlyphDiagnostics": true, "rehearseFromFont": "CustomMissing", "rehearseToFont": "Be Vietnam Pro" } } }
             ] } }],
             "usageMetadata": { "promptTokenCount": 630, "candidatesTokenCount": 16, "totalTokenCount": 646 }
           }
@@ -1762,7 +1762,7 @@
       "expected": {
         "steps": 2,
         "answer": "Phát hiện 1 font dự phòng thiếu glyph tiếng Việt; cần đổi sang font hỗ trợ Unicode đầy đủ.",
-        "toolCalls": [{ "name": "inspect_fonts", "args": {} }]
+        "toolCalls": [{ "name": "inspect_fonts", "args": { "includeGlyphDiagnostics": true, "rehearseFromFont": "CustomMissing", "rehearseToFont": "Be Vietnam Pro" } }]
       },
       "gates": { "maxSteps": 2, "minToolPrecision": 1, "minToolRecall": 1 }
     },

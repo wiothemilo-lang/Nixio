@@ -6,11 +6,14 @@ import { normalizedSearch } from "./io.js"
 export const NAVIGATOR_FILTERS = Object.freeze(["all", "unresolved", "qa", "draft", "done"])
 
 export function classifyPageNavStatus(page, statusMeta = null) {
+  if (!page) return "draft"
   if (statusMeta?.hasBlockers || statusMeta?.hasQaIssues || (page?.unplaced?.length ?? 0) > 0) {
     return "qa"
   }
+  if (page.image && !((page.image.naturalWidth || page.image.width || 0) > 0)) return "draft"
   if (!page?.boxes?.length) return "draft"
-  if (page.translationJob?.state === "error" || page.translationJob?.state === "pending") return "draft"
+  const jobState = page.translationJob?.state
+  if (jobState === "error" || jobState === "pending" || jobState === "running") return "draft"
   return "done"
 }
 
@@ -25,13 +28,14 @@ export function isPageUnresolved(page, statusMeta = null) {
  */
 export function filterNavigatorPages(pages = [], { query = "", statusFilter = "all", statusByPageId = null } = {}) {
   const list = Array.isArray(pages) ? pages : []
-  const cleanQuery = normalizedSearch(query).trim()
+  const cleanQuery = normalizedSearch(String(query ?? "")).trim()
   const numericQuery = /^\d+$/.test(cleanQuery) ? Number(cleanQuery) : null
   const filter = NAVIGATOR_FILTERS.includes(statusFilter) ? statusFilter : "all"
 
   const result = []
   for (let i = 0; i < list.length; i++) {
     const page = list[i]
+    if (!page) continue
     const pageIndex = i + 1
     const meta = statusByPageId?.get?.(page.id) ?? statusByPageId?.[page.id] ?? null
     const navStatus = classifyPageNavStatus(page, meta)
@@ -70,10 +74,10 @@ export function virtualWindow(totalCount, { scrollTop = 0, viewportHeight = 480,
   const rowH = Math.max(16, Number(itemHeight) || 52)
   const viewH = Math.max(rowH, Number(viewportHeight) || 480)
   const top = Math.max(0, Number(scrollTop) || 0)
-  const visibleRows = Math.ceil(viewH / rowH)
+  const pad = Math.max(0, Math.trunc(overscan) || 0)
   const firstVisible = Math.floor(top / rowH)
-  const start = Math.max(0, firstVisible - Math.max(0, Math.trunc(overscan) || 0))
-  const end = Math.min(count, firstVisible + visibleRows + Math.max(0, Math.trunc(overscan) || 0))
+  const start = Math.max(0, firstVisible - pad)
+  const end = Math.min(count, Math.ceil((top + viewH) / rowH) + pad)
   return {
     start,
     end,
@@ -88,12 +92,14 @@ export function virtualWindow(totalCount, { scrollTop = 0, viewportHeight = 480,
 export function findNextUnresolvedPage(pages = [], currentPageId = null, statusByPageId = null) {
   const list = Array.isArray(pages) ? pages : []
   if (!list.length) return null
-  const startIdx = list.findIndex((p) => p.id === currentPageId)
+  const startIdx = list.findIndex((p) => p?.id === currentPageId)
   for (let offset = 1; offset <= list.length; offset++) {
     const idx = (Math.max(-1, startIdx) + offset) % list.length
     const page = list[idx]
+    if (!page) continue
     const meta = statusByPageId?.get?.(page.id) ?? statusByPageId?.[page.id] ?? null
-    if (isPageUnresolved(page, meta)) return { page, pageIndex: idx + 1 }
+    const status = classifyPageNavStatus(page, meta)
+    if (status === "qa" || status === "draft") return { page, pageIndex: idx + 1, status }
   }
   return null
 }

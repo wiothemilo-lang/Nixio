@@ -4,16 +4,18 @@
 
 export const QA_METRICS_MAX_ROIS = 256
 export const QA_METRICS_MAX_PIXELS = 28_000_000
-export const QA_METRICS_NATIVE_PIXEL_THRESHOLD = 262_144
-export const QA_METRICS_NATIVE_ROI_THRESHOLD = 6
+export const QA_METRICS_NATIVE_PIXEL_THRESHOLD = 4_000_000
+export const QA_METRICS_NATIVE_ROI_THRESHOLD = 32
 
 const DEFAULT_BORDER_PAD = 3
 const DEFAULT_MAX_SAMPLES_PER_AXIS = 64
 const DARK_INK_THRESHOLD = 90
 const LIGHT_PAPER_THRESHOLD = 210
 
-function clampInt(value, min, max) {
-  return Math.max(min, Math.min(max, Math.trunc(value)))
+function clampInt(value, min, max, fallback = min) {
+  const n = Number(value)
+  const v = Number.isFinite(n) ? Math.trunc(n) : fallback
+  return Math.max(min, Math.min(max, v))
 }
 
 // Deterministic integer BT.601 luminance composited over opaque white background (0..255).
@@ -79,8 +81,8 @@ export function computeQaPixelMetricsJs(rgba, width, height, rois, options = {})
     throw new TypeError("RGBA pixel buffer must be a typed byte array.")
   }
   validateQaDimensions(width, height, rgba.byteLength)
-  const pad = clampInt(options.pad ?? DEFAULT_BORDER_PAD, 1, 16)
-  const maxAxisSamples = clampInt(options.maxAxisSamples ?? DEFAULT_MAX_SAMPLES_PER_AXIS, 8, 128)
+  const pad = clampInt(options.pad, 1, 16, DEFAULT_BORDER_PAD)
+  const maxAxisSamples = clampInt(options.maxAxisSamples, 8, 128, DEFAULT_MAX_SAMPLES_PER_AXIS)
   const seamDeltaThreshold = Number.isFinite(options.seamDeltaThreshold) ? options.seamDeltaThreshold : 28
   const seamStdDevThreshold = Number.isFinite(options.seamStdDevThreshold) ? options.seamStdDevThreshold : 55
   const residueStdDevThreshold = Number.isFinite(options.residueStdDevThreshold) ? options.residueStdDevThreshold : 18

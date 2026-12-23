@@ -113,3 +113,30 @@ test("resource-budget scheduler enforces priority ordering, low-spec concurrency
   assert.equal(cleared.thumbnailsCleared, 2)
   assert.equal(cleared.analysisCleared, 1)
 })
+
+test("perf-modules audit regressions: negative maxPairs, empty projectId cache quota, destructured scheduler cancel & duplicate IDs", async () => {
+  // Spatial index clamps negative maxPairs to 0
+  const boxes = [
+    { x: 0.1, y: 0.1, w: 0.3, h: 0.2 },
+    { x: 0.12, y: 0.12, w: 0.3, h: 0.2 },
+  ]
+  assert.deepEqual(findPairwiseCollisions(boxes, { maxPairs: -1 }), [])
+
+  // Pixel cache enforces per-project limit even for empty projectId and prevents '|' key collisions
+  const cache = createPixelAnalysisCache({ maxEntries: 10, maxBytes: 1000, maxProjectBytes: 250 })
+  cache.set({ projectId: "", pageId: "a|b", revision: 1, kind: "qa" }, { v: 1 }, 150)
+  cache.set({ projectId: "", pageId: "a", revision: "b|1", kind: "qa" }, { v: 2 }, 150)
+  assert.ok(cache.stats().estimatedBytes <= 250)
+
+  // Destructured cancel() works & duplicate task IDs do not corrupt active tracking
+  const sched = createPriorityScheduler({ concurrency: 2 })
+  sched.pause()
+  const { cancel, promise } = sched.schedule({ id: "dup", priority: "batch", run: async () => "x" })
+  cancel()
+  await assert.rejects(() => promise, /AbortError|cancelled/i)
+  const t1 = sched.schedule({ id: "same", priority: "visible", run: async () => 1 })
+  const t2 = sched.schedule({ id: "same", priority: "visible", run: async () => 2 })
+  sched.resume()
+  assert.deepEqual(await Promise.all([t1.promise, t2.promise]), [1, 2])
+  assert.equal(sched.status().running, 0)
+})

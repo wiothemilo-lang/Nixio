@@ -16,12 +16,31 @@ internal static class ImageDiff
         int Tx, int Ty, int X, int Y, int W, int H,
         int ChangedPixels, double ChangedRatio, double MeanDiff, byte MaxDiff);
 
+    private static int ReadExactInt(JsonNode? node, int fallback)
+    {
+        if (node is JsonValue value && value.TryGetValue<double>(out var num) && double.IsFinite(num) && Math.Truncate(num) == num && num >= int.MinValue && num <= int.MaxValue)
+            return (int)num;
+        return fallback;
+    }
+
+    private static int ReadClampedInt(JsonNode? node, int fallback, int min, int max)
+    {
+        if (node is JsonValue value && value.TryGetValue<double>(out var num) && double.IsFinite(num))
+            return Math.Clamp((int)Math.Clamp(Math.Truncate(num), int.MinValue, int.MaxValue), min, max);
+        return Math.Clamp(fallback, min, max);
+    }
+
+    private static bool ReadBoolStrict(JsonNode? node)
+    {
+        return node is JsonValue value && value.TryGetValue<bool>(out var b) && b;
+    }
+
     internal static (JsonObject, byte[]) Execute(JsonObject options, byte[] data)
     {
-        var width = (int?)options["width"] ?? 0;
-        var height = (int?)options["height"] ?? 0;
-        var afterWidth = (int?)options["afterWidth"] ?? width;
-        var afterHeight = (int?)options["afterHeight"] ?? height;
+        var width = ReadExactInt(options["width"], 0);
+        var height = ReadExactInt(options["height"], 0);
+        var afterWidth = ReadExactInt(options["afterWidth"], width);
+        var afterHeight = ReadExactInt(options["afterHeight"], height);
         if (width <= 0 || height <= 0 || afterWidth <= 0 || afterHeight <= 0)
             throw new InvalidDataException("Invalid image dimensions.");
 
@@ -55,24 +74,20 @@ internal static class ImageDiff
             throw new InvalidDataException("Image dimensions overflowed.");
         }
 
-        var threshold = Math.Clamp((int?)options["threshold"] ?? 4, 0, 255);
-        var tileSize = Math.Clamp((int?)options["tileSize"] ?? 64, 16, 256);
-        var maxTiles = Math.Clamp((int?)options["maxTiles"] ?? 24, 1, MaxTopTiles);
-        var includeHeatmap = (bool?)options["includeHeatmap"] ?? false;
-        var heatmapMaxDim = Math.Clamp((int?)options["heatmapMaxDim"] ?? 256, 16, MaxHeatmapDim);
+        var threshold = ReadClampedInt(options["threshold"], 4, 0, 255);
+        var tileSize = ReadClampedInt(options["tileSize"], 64, 16, 256);
+        var maxTiles = ReadClampedInt(options["maxTiles"], 24, 1, MaxTopTiles);
+        var includeHeatmap = ReadBoolStrict(options["includeHeatmap"]);
+        var heatmapMaxDim = ReadClampedInt(options["heatmapMaxDim"], 256, 16, MaxHeatmapDim);
 
         var tilesX = (width + tileSize - 1) / tileSize;
         var tilesY = (height + tileSize - 1) / tileSize;
         var tileCount = checked(tilesX * tilesY);
 
-        var tileChanged = ArrayPool<int>.Shared.Rent(tileCount);
-        var tileDiffSum = ArrayPool<double>.Shared.Rent(tileCount);
-        var tileMaxDiff = ArrayPool<byte>.Shared.Rent(tileCount);
-        var tilePixels = ArrayPool<int>.Shared.Rent(tileCount);
-        Array.Clear(tileChanged, 0, tileCount);
-        Array.Clear(tileDiffSum, 0, tileCount);
-        Array.Clear(tileMaxDiff, 0, tileCount);
-        Array.Clear(tilePixels, 0, tileCount);
+        int[]? tileChanged = null;
+        double[]? tileDiffSum = null;
+        byte[]? tileMaxDiff = null;
+        int[]? tilePixels = null;
 
         var hmWidth = 0;
         var hmHeight = 0;
@@ -84,6 +99,14 @@ internal static class ImageDiff
 
         try
         {
+            tileChanged = ArrayPool<int>.Shared.Rent(tileCount);
+            tileDiffSum = ArrayPool<double>.Shared.Rent(tileCount);
+            tileMaxDiff = ArrayPool<byte>.Shared.Rent(tileCount);
+            tilePixels = ArrayPool<int>.Shared.Rent(tileCount);
+            Array.Clear(tileChanged, 0, tileCount);
+            Array.Clear(tileDiffSum, 0, tileCount);
+            Array.Clear(tileMaxDiff, 0, tileCount);
+            Array.Clear(tilePixels, 0, tileCount);
             if (includeHeatmap)
             {
                 var scale = Math.Min(1.0, (double)heatmapMaxDim / Math.Max(width, height));
@@ -126,29 +149,29 @@ internal static class ImageDiff
                 else
                 {
                     // Partition by heatmap row groups so each worker writes exclusively to disjoint tile and heatmap slices.
-                    var perTileHmSum = new double[tilesY][];
-                    var perTileHmCount = new int[tilesY][];
-                    var perTileHmMax = new byte[tilesY][];
+                    var perTileHmSum = new double[]?[tilesY];
+                    var perTileHmCount = new int[]?[tilesY];
+                    var perTileHmMax = new byte[]?[tilesY];
                     var perTileHmStart = new int[tilesY];
                     var perTileHmRows = new int[tilesY];
-                    for (var ty = 0; ty < tilesY; ty++)
-                    {
-                        var y0 = ty * tileSize;
-                        var y1 = Math.Min(height, y0 + tileSize) - 1;
-                        var h0 = Math.Min(hmHeight - 1, (int)((long)y0 * hmHeight / height));
-                        var h1 = Math.Min(hmHeight - 1, (int)((long)y1 * hmHeight / height));
-                        perTileHmStart[ty] = h0;
-                        perTileHmRows[ty] = h1 - h0 + 1;
-                        var sliceLen = perTileHmRows[ty] * hmWidth;
-                        perTileHmSum[ty] = ArrayPool<double>.Shared.Rent(sliceLen);
-                        perTileHmCount[ty] = ArrayPool<int>.Shared.Rent(sliceLen);
-                        perTileHmMax[ty] = ArrayPool<byte>.Shared.Rent(sliceLen);
-                        Array.Clear(perTileHmSum[ty], 0, sliceLen);
-                        Array.Clear(perTileHmCount[ty], 0, sliceLen);
-                        Array.Clear(perTileHmMax[ty], 0, sliceLen);
-                    }
                     try
                     {
+                        for (var ty = 0; ty < tilesY; ty++)
+                        {
+                            var y0 = ty * tileSize;
+                            var y1 = Math.Min(height, y0 + tileSize) - 1;
+                            var h0 = Math.Min(hmHeight - 1, (int)((long)y0 * hmHeight / height));
+                            var h1 = Math.Min(hmHeight - 1, (int)((long)y1 * hmHeight / height));
+                            perTileHmStart[ty] = h0;
+                            perTileHmRows[ty] = h1 - h0 + 1;
+                            var sliceLen = perTileHmRows[ty] * hmWidth;
+                            perTileHmSum[ty] = ArrayPool<double>.Shared.Rent(sliceLen);
+                            perTileHmCount[ty] = ArrayPool<int>.Shared.Rent(sliceLen);
+                            perTileHmMax[ty] = ArrayPool<byte>.Shared.Rent(sliceLen);
+                            Array.Clear(perTileHmSum[ty]!, 0, sliceLen);
+                            Array.Clear(perTileHmCount[ty]!, 0, sliceLen);
+                            Array.Clear(perTileHmMax[ty]!, 0, sliceLen);
+                        }
                         Parallel.For(0, tilesY, parallelOptions, ty =>
                         {
                             rowTotals[ty] = ProcessTileRow(data, singleBytes, width, height, ty, tileSize, tilesX, threshold,
@@ -159,9 +182,9 @@ internal static class ImageDiff
                         {
                             var baseIdx = perTileHmStart[ty] * hmWidth;
                             var sliceLen = perTileHmRows[ty] * hmWidth;
-                            var s = perTileHmSum[ty];
-                            var c = perTileHmCount[ty];
-                            var m = perTileHmMax[ty];
+                            var s = perTileHmSum[ty]!;
+                            var c = perTileHmCount[ty]!;
+                            var m = perTileHmMax[ty]!;
                             for (var k = 0; k < sliceLen; k++)
                             {
                                 hmSum![baseIdx + k] += s[k];
@@ -174,9 +197,9 @@ internal static class ImageDiff
                     {
                         for (var ty = 0; ty < tilesY; ty++)
                         {
-                            ArrayPool<double>.Shared.Return(perTileHmSum[ty]);
-                            ArrayPool<int>.Shared.Return(perTileHmCount[ty]);
-                            ArrayPool<byte>.Shared.Return(perTileHmMax[ty]);
+                            if (perTileHmSum[ty] is not null) ArrayPool<double>.Shared.Return(perTileHmSum[ty]!);
+                            if (perTileHmCount[ty] is not null) ArrayPool<int>.Shared.Return(perTileHmCount[ty]!);
+                            if (perTileHmMax[ty] is not null) ArrayPool<byte>.Shared.Return(perTileHmMax[ty]!);
                         }
                     }
                 }
@@ -307,10 +330,10 @@ internal static class ImageDiff
         }
         finally
         {
-            ArrayPool<int>.Shared.Return(tileChanged);
-            ArrayPool<double>.Shared.Return(tileDiffSum);
-            ArrayPool<byte>.Shared.Return(tileMaxDiff);
-            ArrayPool<int>.Shared.Return(tilePixels);
+            if (tileChanged is not null) ArrayPool<int>.Shared.Return(tileChanged);
+            if (tileDiffSum is not null) ArrayPool<double>.Shared.Return(tileDiffSum);
+            if (tileMaxDiff is not null) ArrayPool<byte>.Shared.Return(tileMaxDiff);
+            if (tilePixels is not null) ArrayPool<int>.Shared.Return(tilePixels);
             if (hmSum is not null) ArrayPool<double>.Shared.Return(hmSum);
             if (hmCount is not null) ArrayPool<int>.Shared.Return(hmCount);
             if (hmMax is not null) ArrayPool<byte>.Shared.Return(hmMax);

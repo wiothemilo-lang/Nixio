@@ -9,6 +9,11 @@ import { layerLocked, pageLayers } from "./layers.js"
 
 export const SFX_EMPHASIS_LEVELS = Object.freeze(["subtle", "impact", "explosive"])
 
+function textLayerLocked(page) {
+  const layers = pageLayers(page).filter((l) => l.kind === "text")
+  return !layers.length || layers.some((l) => layerLocked(l))
+}
+
 function suggestLineBreaks(text, vertical) {
   const clean = String(text ?? "").trim()
   if (!clean || vertical || clean.length <= 10 || clean.includes("\n")) return clean
@@ -27,8 +32,7 @@ export function generateSfxTreatments(page, box, {
   statusFn = fontStatus,
 } = {}) {
   if (!page || !box) return { ok: false, code: "BOX_MISSING", treatments: [] }
-  const textLayer = pageLayers(page).find((l) => l.kind === "text")
-  const locked = !textLayer || layerLocked(textLayer)
+  const locked = textLayerLocked(page)
   const level = SFX_EMPHASIS_LEVELS.includes(emphasis) ? emphasis : "impact"
   const currentFont = box.font || "Baloo 2"
   const fontInfo = statusFn(currentFont)
@@ -54,6 +58,7 @@ export function generateSfxTreatments(page, box, {
       patch: {
         size: baseSize,
         bold: true,
+        italic: false,
         uppercase: true,
         vertical: false,
         rotation: level === "explosive" ? -14 : level === "impact" ? -8 : -4,
@@ -69,6 +74,7 @@ export function generateSfxTreatments(page, box, {
         lineHeight: 1.02,
       },
       psdEditablePreserved: true,
+      psdWarpPreserved: false,
     },
     {
       id: `sfx-wave-${level}`,
@@ -94,6 +100,7 @@ export function generateSfxTreatments(page, box, {
         lineHeight: 1.05,
       },
       psdEditablePreserved: true,
+      psdWarpPreserved: false,
     },
     {
       id: `sfx-vertical-punch-${level}`,
@@ -119,6 +126,7 @@ export function generateSfxTreatments(page, box, {
         lineHeight: 0.98,
       },
       psdEditablePreserved: true,
+      psdWarpPreserved: true,
     },
   ]
 
@@ -135,12 +143,12 @@ export function generateSfxTreatments(page, box, {
 
 export function applySfxTreatment(page, boxId, treatment, { applyLineBreaks = false, checkpoint = null } = {}) {
   if (!page || !treatment?.patch) return { ok: false, code: "INVALID_ARGS" }
-  const textLayer = pageLayers(page).find((l) => l.kind === "text")
-  if (!textLayer || layerLocked(textLayer)) return { ok: false, code: "LAYER_LOCKED" }
+  if (textLayerLocked(page)) return { ok: false, code: "LAYER_LOCKED" }
   const box = (page.boxes ?? []).find((b) => b.id === boxId)
   if (!box) return { ok: false, code: "BOX_MISSING" }
   checkpoint?.()
-  Object.assign(box, treatment.patch)
+  const { text: _ignoredText, ...styleOnly } = treatment.patch
+  Object.assign(box, styleOnly)
   if (applyLineBreaks && treatment.suggestedTextLayout) {
     box.text = treatment.suggestedTextLayout
   }

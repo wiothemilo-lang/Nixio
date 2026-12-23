@@ -16,6 +16,7 @@ export const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/
 export const RESPONSES_TOOL_NAMESPACE = "nixio"
 
 const DATA_URL_PATTERN = /^data:([a-z]+\/[a-z0-9.+-]+);base64,(.+)$/i
+let responsesCallSeq = 0
 
 function parseArguments(text) {
   if (typeof text !== "string" || !text.trim()) return {}
@@ -339,7 +340,7 @@ export function createResponsesStreamDecoder(onDelta) {
     result() {
       const toolCalls = [...calls.entries()]
         .sort(([a], [b]) => a - b)
-        .map(([, item], index) => {
+        .map(([, item]) => {
           let args = {}
           let argsError = false
           try {
@@ -349,7 +350,7 @@ export function createResponsesStreamDecoder(onDelta) {
             argsError = true
           }
           return {
-            id: item.call_id || "call_" + (index + 1),
+            id: item.call_id || "call_" + (++responsesCallSeq),
             name: item.name || "",
             args,
             ...(item.namespace && { namespace: item.namespace }),

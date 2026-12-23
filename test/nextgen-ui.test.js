@@ -82,7 +82,9 @@ function makeUiHarness({ state, locale = "vi", extras = {} } = {}) {
     body,
     dialog: { open: true, close() { dialogClosed = true; this.open = false } },
     t,
-    locale,
+    tr: (id, params) => t("prod." + id, params),
+    session: {},
+    locale: () => locale,
     live: () => true,
     say: (msg) => statusMessages.push(msg),
     save: (name, blob) => savedFiles.push({ name, blob }),
@@ -159,12 +161,15 @@ test("readinessView renders blockers/warnings/unknown, dry-run export, cache cle
     assert.equal(pixelCache.stats().entries, 0)
     assert.ok(h.statusMessages.some((m) => m.includes("1")))
 
-    // Trigger support bundle download
+    // Trigger support bundle download (verifies not double-wrapped and handles function locale)
     buttons.find((b) => b.textContent === "Download redacted JSON bundle").click()
     assert.equal(h.savedFiles.length, 1)
     assert.equal(h.savedFiles[0].name, "nixio-support-bundle.json")
     const bundleJson = await h.savedFiles[0].blob.text()
-    assert.match(bundleJson, /anonymous-redacted-local-only/)
+    const parsedBundle = JSON.parse(bundleJson)
+    assert.equal(parsedBundle.schema, "nixio.support-bundle")
+    assert.equal(parsedBundle.privacyMode, "anonymous-redacted-local-only")
+    assert.equal(parsedBundle.environment.locale, "en")
   } finally {
     h.restore()
   }
@@ -214,12 +219,15 @@ test("creativeLabView generates A/B variants, layout scenarios, style blueprint,
     creativeLabView(h.ui)
     const findBtn = (label) => h.body.findAll((n) => n.tagName === "BUTTON" && n.textContent === label)[0]
 
-    // Generate & apply lettering variant (1 Undo, never mutates dialogue text!)
+    // Generate & apply lettering variant twice (verifies post-apply does not freeze, 1 Undo per apply, never mutates dialogue text!)
     findBtn("Tạo phương án A/B").click()
     const applyBtns = h.body.findAll((n) => n.tagName === "BUTTON" && n.textContent === "Áp dụng (1 Hoàn tác)")
     assert.ok(applyBtns.length >= 2)
     applyBtns[0].click()
     assert.equal(h.checkpoints, 1)
+    assert.equal(state.pages[0].boxes[0].text, "Lời thoại gốc không được đổi!")
+    applyBtns[1].click()
+    assert.equal(h.checkpoints, 2)
     assert.equal(state.pages[0].boxes[0].text, "Lời thoại gốc không được đổi!")
 
     // Layout sandbox
@@ -230,11 +238,21 @@ test("creativeLabView generates A/B variants, layout scenarios, style blueprint,
     // Style blueprint extract + apply to page 2
     findBtn("Trích xuất bản mẫu trang hiện tại").click()
     findBtn("Áp dụng bản mẫu sang các trang khác").click()
-    assert.equal(h.checkpoints, 2)
+    assert.equal(h.checkpoints, 3)
 
-    // Export Alt-Text sidecar (no hallucinated descriptions)
-    findBtn("Xuất phụ lục Alt-Text (Markdown)").click()
-    assert.ok(h.savedFiles.some((f) => f.name === "nixio-alt-text.md"))
+    // Export Alt-Text sidecar refuses empty input (no hallucinated descriptions) then exports real JSON when authored
+    findBtn("Xuất phụ lục Alt-Text (JSON)").click()
+    assert.equal(h.savedFiles.some((f) => f.name === "accessibility-alt.json"), false)
+    const altArea = h.body.findAll((n) => n.tagName === "TEXTAREA")[0]
+    assert.ok(altArea)
+    altArea.value = "Nhân vật chính đứng trước cổng trường."
+    findBtn("Xuất phụ lục Alt-Text (JSON)").click()
+    const altSaved = h.savedFiles.find((f) => f.name === "accessibility-alt.json")
+    assert.ok(altSaved)
+    const altParsed = JSON.parse(await altSaved.blob.text())
+    assert.equal(altParsed.schema, "nixio.accessibility-alt-sidecar")
+    assert.equal(altParsed.panels.length, 1)
+    assert.equal(altParsed.panels[0].authoredByUser, true)
 
     // Toggle cleanliness overlay
     findBtn("Lớp phủ phổ xóa chữ").click()

@@ -8,7 +8,8 @@ import { evaluateAccessibilityProof } from "./accessibility-proof.js"
 import { proposeBalloonTail } from "./balloon-assistant.js"
 import { textOverflows as defaultTextOverflows } from "./canvas.js"
 import { buildExportDryRun } from "./export-verify.js"
-import { layerLocked, pageLayers } from "./layers.js"
+import { normalizeFontName } from "./fonts.js"
+import { layerLocked, layerVisible, pageLayers } from "./layers.js"
 import { createLayoutSandbox } from "./layout-sandbox.js"
 import { generateLetteringVariants } from "./lettering-lab.js"
 import { buildOcrReviewLedger } from "./ocr-review.js"
@@ -18,13 +19,37 @@ import { dryRunRecipeTimeline } from "./recipe-replay.js"
 import { analyzeVisualRhythm } from "./rhythm-map.js"
 import { extractStyleBlueprint, planBlueprintApplication } from "./style-blueprint.js"
 import { buildTranslationDelta } from "./translation-delta.js"
-import { lintDialogueVoice } from "./voice-studio.js"
+import { lintDialogueVoice, normalizeVoiceCard } from "./voice-studio.js"
 
 const pageIndexSchema = { type: "integer", minimum: 1, description: "Số trang (1-based)." }
+const STAGED_ALLOWED_STYLE_FIELDS = new Set([
+  "size", "font", "color", "align", "rotation",
+  "bold", "italic", "uppercase", "vertical", "bubbleFit",
+  "warp", "warpAmount", "lineHeight", "strokeWidth", "strokeColor",
+  "shadowBlur", "shadowColor", "fill", "fillShape", "fillColor", "tailX", "tailY",
+])
+const STAGED_ALLOWED_LAYOUT_FIELDS = new Set([
+  ...STAGED_ALLOWED_STYLE_FIELDS,
+  "x", "y", "w", "h",
+])
 
 function textLayerUnlocked(page) {
-  const layer = pageLayers(page).find((l) => l.kind === "text")
-  return Boolean(layer && !layerLocked(layer))
+  const layers = pageLayers(page).filter((l) => l.kind === "text")
+  return layers.length > 0 && !layers.some((l) => layerLocked(l))
+}
+
+function sanitizeStagedPatch(patch, allowedFields) {
+  const clean = {}
+  for (const [key, value] of Object.entries(patch ?? {})) {
+    if (!allowedFields.has(key)) continue
+    if (key === "font") {
+      const normalized = normalizeFontName(value)
+      if (normalized) clean.font = normalized
+    } else {
+      clean[key] = value
+    }
+  }
+  return clean
 }
 
 function typedError(code, message) {
@@ -52,7 +77,7 @@ export function nextGenAgentTools({
   getRecipeTimeline = null,
   getAvailableCapabilities = () => [],
   proposalStore = new Map(),
-  stagedProposals = new Set(),
+  stagedProposals = new Map(),
 }) {
   const currentProjectId = () => state.projectId ?? null
   const currentRevision = () => Number(getProjectRevision?.() ?? 0) || 0
@@ -135,10 +160,14 @@ export function nextGenAgentTools({
         additionalProperties: false,
       },
       async run(args = {}) {
+        if (!getQueueSnapshot) {
+          return {
+            summary: "Trình theo dõi hàng đợi tác vụ chưa được kết nối trong phiên này.",
+            data: { available: false, activeCount: 0, runningCount: 0, failedCount: 0, jobs: [] },
+          }
+        }
         const filter = args.state && args.state !== "all" ? args.state : null
-        const snap = getQueueSnapshot
-          ? getQueueSnapshot(filter)
-          : { activeCount: 0, runningCount: 0, failedCount: 0, jobs: [] }
+        const snap = getQueueSnapshot(filter)
         const limit = Math.min(40, Math.max(1, args.limit ?? 20))
         const jobs = (snap.jobs ?? []).slice(0, limit).map((j) => ({
           id: j.id,
@@ -153,6 +182,7 @@ export function nextGenAgentTools({
         return {
           summary: `Hàng đợi tác vụ: ${snap.activeCount ?? 0} đang hoạt động, ${snap.failedCount ?? 0} lỗi`,
           data: {
+            available: true,
             activeCount: snap.activeCount ?? 0,
             runningCount: snap.runningCount ?? 0,
             failedCount: snap.failedCount ?? 0,
@@ -255,7 +285,8 @@ export function nextGenAgentTools({
         const delta = buildTranslationDelta(state.pages ?? [], {
           pageIndex: args.pageIndex ?? null,
           settings,
-          styleGuide: state.styleGuide ?? null,
+          styleGuide: settings.styleGuide ?? state.styleGuide ?? null,
+          seriesRevision: settings.seriesRevision ?? "",
           stateFilter: args.stateFilter ?? "all",
           limit: args.limit ?? 60,
         })
@@ -440,13 +471,18 @@ export function nextGenAgentTools({
         additionalProperties: false,
       },
       async run(args = {}) {
-        const rhythm = analyzeVisualRhythm(state.pages ?? [], {
-          pageIndices: args.pageIndices ?? null,
+        const allPages = state.pages ?? []
+        const requestedIndices = Array.isArray(args.pageIndices) && args.pageIndices.length
+          ? [...new Set(args.pageIndices)]
+          : (allPages.length > 20 ? Array.from({ length: 20 }, (_, i) => i + 1) : null)
+        const truncated = !args.pageIndices && allPages.length > 20
+        const rhythm = analyzeVisualRhythm(allPages, {
+          pageIndices: requestedIndices,
           profileId: args.profileId ?? "webtoon-canvas",
         })
         return {
           summary: `Nhịp đọc (${rhythm.pageCount} trang, hồ sơ ${rhythm.profileId})`,
-          data: rhythm,
+          data: { ...rhythm, truncated },
         }
       },
     },
@@ -510,14 +546,19 @@ export function nextGenAgentTools({
         const extracted = extractStyleBlueprint(sourcePage, args.sourceBoxIds ?? null)
         if (!extracted.ok) throw new Error(`${extracted.code}: ${extracted.error}`)
         const targets = Array.isArray(args.targetPageIndices) && args.targetPageIndices.length
-          ? args.targetPageIndices.map((i) => state.pages?.[i - 1]).filter(Boolean)
+          ? [...new Set(args.targetPageIndices)].map((i) => state.pages?.[i - 1]).filter(Boolean)
           : (state.pages ?? []).filter((p) => p.id !== sourcePage.id)
         const plan = planBlueprintApplication(extracted.blueprint, targets, {
           projectId: currentProjectId(),
           revision: currentRevision(),
         })
         if (!plan.ok) throw new Error(`${plan.code}: Không lập được kế hoạch bản mẫu kiểu chữ.`)
-        storeProposal({ kind: "style-blueprint", blueprint: extracted.blueprint, ...plan })
+        const remappedChanges = plan.changes.map((c) => {
+          const realIdx = (state.pages ?? []).findIndex((p) => p.id === c.pageId)
+          return { ...c, pageIndex: realIdx >= 0 ? realIdx + 1 : c.pageIndex }
+        })
+        const remappedPlan = { ...plan, changes: remappedChanges }
+        storeProposal({ kind: "style-blueprint", blueprint: extracted.blueprint, ...remappedPlan })
         return {
           summary: `Bản mẫu kiểu chữ (${extracted.blueprint.stats.font}): dự toán sửa ${plan.affectedBoxes} khung (mã ${plan.proposalId})`,
           data: {
@@ -527,7 +568,7 @@ export function nextGenAgentTools({
             fontWarning: plan.fontWarning,
             lockedSkipped: plan.lockedSkipped,
             affectedBoxes: plan.affectedBoxes,
-            previewChanges: plan.changes.slice(0, 30),
+            previewChanges: remappedChanges.slice(0, 30),
           },
         }
       },
@@ -553,10 +594,15 @@ export function nextGenAgentTools({
         const settings = readTranslationSettings?.() ?? {}
         const board = getContinuityBoard ? getContinuityBoard() : null
         const boardReport = board
-          ? board.inspect()
+          ? board.inspect({ expectedLocale: settings.target ?? "" })
           : { ok: false, code: "SERIES_DETACHED", discrepancies: [], annotations: [], externalCallsSent: 0 }
-        const voiceCards = getVoiceCards?.() ?? []
-        const voiceLint = lintDialogueVoice(state.pages ?? [], voiceCards, {
+        const rawCards = getVoiceCards?.() ?? []
+        const validCards = []
+        let invalidCardCount = 0
+        for (const card of Array.isArray(rawCards) ? rawCards : []) {
+          try { validCards.push(normalizeVoiceCard(card)) } catch { invalidCardCount++ }
+        }
+        const voiceLint = lintDialogueVoice(state.pages ?? [], validCards, {
           sourceLanguage: settings.source ?? "",
           targetLanguage: settings.target ?? "",
           pageIndex: args.pageIndex ?? null,
@@ -566,6 +612,7 @@ export function nextGenAgentTools({
           data: {
             board: boardReport,
             voiceLint,
+            ...(invalidCardCount ? { invalidCardCount } : {}),
           },
         }
       },
@@ -670,6 +717,13 @@ export function nextGenAgentTools({
       category: "write",
       group: "lettering",
       forceManualReview: true,
+      requiresApproval: (args) => {
+        if (Array.isArray(args?.boxIds) && args.boxIds.length > 5) return true
+        const p = proposalStore.get(args?.proposalId)
+        if (!p) return false
+        if (p.kind === "style-blueprint") return true
+        return (p.boxIds?.length ?? p.changes?.length ?? 0) > 5
+      },
       isConcurrencySafe: false,
       description:
         "Dàn dựng phương án đã chọn từ propose_lettering_variants, plan_style_blueprint hoặc propose_layout_scenario vào phiên duyệt agent-review. Luôn kiểm tra dự án/phiên bản/lớp khóa và yêu cầu người dùng duyệt trước khi áp dụng.",
@@ -696,15 +750,19 @@ export function nextGenAgentTools({
           throw typedError("CONFLICT", "Trang đã thay đổi sau khi tạo đề xuất; hãy tạo lại đề xuất mới.")
         }
 
-        const idempotenceKey = `${args.proposalId}|${args.selectionId}|${(args.boxIds ?? []).join(",")}`
-        if (stagedProposals.has(idempotenceKey)) {
+        const sortedIds = [...new Set((args.boxIds ?? []).map(String))].sort()
+        const idempotenceKey = `${args.proposalId}|${args.selectionId}|${sortedIds.join(",")}`
+        const alreadyActive = stagedProposals instanceof Map
+          ? stagedProposals.get(args.proposalId) === idempotenceKey
+          : stagedProposals.has(idempotenceKey)
+        if (alreadyActive) {
           return {
             summary: `Phương án "${args.selectionId}" của đề xuất ${args.proposalId} đã được dàn dựng trước đó (không nhân bản).`,
             data: { idempotentReplay: true, stagedCount: 0, proposalId: args.proposalId, selectionId: args.selectionId },
           }
         }
 
-        const boxFilter = Array.isArray(args.boxIds) && args.boxIds.length ? new Set(args.boxIds) : null
+        const boxFilter = sortedIds.length ? new Set(sortedIds) : null
         let stagedCount = 0
 
         if (proposal.kind === "lettering-variants") {
@@ -717,23 +775,32 @@ export function nextGenAgentTools({
             if (boxFilter && !boxFilter.has(item.boxId)) continue
             const box = (page.boxes ?? []).find((b) => b.id === item.boxId)
             if (!box) continue
-            const { text: _neverMutateText, ...styleOnly } = item.patch
-            Object.assign(box, styleOnly)
-            stagedCount++
+            const styleOnly = sanitizeStagedPatch(item.patch, STAGED_ALLOWED_STYLE_FIELDS)
+            if (Object.keys(styleOnly).length) {
+              Object.assign(box, styleOnly)
+              stagedCount++
+            }
           }
         } else if (proposal.kind === "style-blueprint") {
           if (args.selectionId !== proposal.blueprintId && args.selectionId !== "apply-blueprint") {
             throw typedError("BAD_ARGS", `selectionId không khớp blueprint "${proposal.blueprintId}".`)
           }
+          let lockedPagesHit = 0
           for (const item of proposal.changes ?? []) {
             if (boxFilter && !boxFilter.has(item.boxId)) continue
             const page = (state.pages ?? []).find((p) => p.id === item.pageId)
-            if (!page || !textLayerUnlocked(page)) continue
+            if (!page) continue
+            if (!textLayerUnlocked(page)) { lockedPagesHit++; continue }
             const box = (page.boxes ?? []).find((b) => b.id === item.boxId)
             if (!box) continue
-            const { text: _neverMutateText, ...styleOnly } = item.patch
-            Object.assign(box, styleOnly)
-            stagedCount++
+            const styleOnly = sanitizeStagedPatch(item.patch, STAGED_ALLOWED_STYLE_FIELDS)
+            if (Object.keys(styleOnly).length) {
+              Object.assign(box, styleOnly)
+              stagedCount++
+            }
+          }
+          if (stagedCount === 0 && lockedPagesHit > 0) {
+            throw typedError("CONFLICT", "Tất cả trang đích của bản mẫu kiểu chữ đang khóa lớp chữ.")
           }
         } else if (proposal.kind === "layout-scenario") {
           const page = (state.pages ?? []).find((p) => p.id === proposal.pageId)
@@ -743,10 +810,17 @@ export function nextGenAgentTools({
           if (!scenario) throw typedError("BAD_ARGS", `Không tồn tại kịch bản "${args.selectionId}".`)
           for (const change of scenario.changes ?? []) {
             if (boxFilter && !boxFilter.has(change.boxId)) continue
+            if (!change.field || !STAGED_ALLOWED_LAYOUT_FIELDS.has(change.field)) continue
             const box = (page.boxes ?? []).find((b) => b.id === change.boxId)
-            if (!box || !change.field) continue
-            box[change.field] = change.after
-            stagedCount++
+            if (!box) continue
+            if (["x", "y", "w", "h"].includes(change.field) && box.cleanup && !box.cleanupRect && !box.originalBox) {
+              box.cleanupRect = { x: box.x, y: box.y, w: box.w, h: box.h }
+            }
+            const cleanPatch = sanitizeStagedPatch({ [change.field]: change.after }, STAGED_ALLOWED_LAYOUT_FIELDS)
+            if (Object.hasOwn(cleanPatch, change.field)) {
+              box[change.field] = cleanPatch[change.field]
+              stagedCount++
+            }
           }
         } else {
           throw typedError("BAD_ARGS", "Loại đề xuất không được hỗ trợ.")
@@ -754,7 +828,13 @@ export function nextGenAgentTools({
 
         return {
           summary: `Đã dàn dựng phương án "${args.selectionId}" (${stagedCount} mục) vào phiên duyệt chờ người dùng xác nhận.`,
-          data: { proposalId: args.proposalId, selectionId: args.selectionId, stagedCount, idempotentReplay: false, idempotenceKey },
+          data: {
+            proposalId: args.proposalId,
+            selectionId: args.selectionId,
+            stagedCount,
+            idempotentReplay: false,
+            idempotenceKey,
+          },
         }
       },
     },
@@ -814,16 +894,21 @@ export function nextGenAgentTools({
         const { page, index } = resolvePage(args.pageIndex)
         if (!page) throw new Error("Không tìm thấy trang chỉ định.")
         const textLayer = pageLayers(page).find((l) => l.kind === "text")
+        const effectiveOpacity = textLayer && !layerVisible(textLayer) ? 0 : (textLayer?.opacity ?? 1)
         const report = evaluateAccessibilityProof(page, {
           displayWidth: args.displayWidth,
           mode: args.mode ?? "normal",
-          textLayerOpacity: textLayer?.opacity ?? 1,
+          textLayerOpacity: effectiveOpacity,
           overflowFn: textOverflows,
         })
         if (!report.ok) throw new Error(`${report.code}: ${report.error}`)
         return {
           summary: `Kiểm tra khả năng đọc Tr.${index + 1} (${args.displayWidth}px): ${report.summary.smallTextCount} chữ nhỏ, ${report.summary.lowContrastCount} tương phản thấp, ${report.summary.unknownContrastCount} chưa đo mẫu nền`,
-          data: report,
+          data: {
+            ...report,
+            diagnosticsTruncated: report.diagnostics.length > 60,
+            diagnostics: report.diagnostics.slice(0, 60),
+          },
         }
       },
     },

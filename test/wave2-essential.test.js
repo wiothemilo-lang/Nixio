@@ -70,6 +70,7 @@ test("E01: evaluateChapterReadiness separates blockers, warnings, and unknown (i
     }),
     makePage("p2", "02.png", {
       originalImage: null,
+      file: null,
       unplaced: [{ id: "u1", text: "Pending line" }],
       boxes: [
         { id: "b2", text: "Low OCR", x: 0.1, y: 0.1, w: 0.2, h: 0.1, size: 24, font: "Arial", ocrConfidence: 42 },
@@ -100,6 +101,12 @@ test("E01: evaluateChapterReadiness separates blockers, warnings, and unknown (i
   assert.equal(report.pages[2].steps.order, READINESS_LEVELS.WARNING)
   assert.equal(report.pages[3].steps.export, READINESS_LEVELS.BLOCKER)
   assert.equal(report.pages[4].overall, READINESS_LEVELS.READY)
+
+  // Untouched Nixio page (image + file, no originalImage yet) must report source READY, not UNKNOWN
+  const untouched = makePage("p6", "06.png", { originalImage: null, boxes: [{ id: "b6", text: "OK", x: 0.2, y: 0.2, w: 0.2, h: 0.1, size: 24, font: "Arial", ocrConfidence: 95 }] })
+  const untouchedReport = evaluateChapterReadiness([untouched], { overflowFn: () => false })
+  assert.equal(untouchedReport.pages[0].steps.source, READINESS_LEVELS.READY)
+  assert.equal(untouchedReport.pages[0].overall, READINESS_LEVELS.READY)
 
   const blockersOnly = filterReadinessFindings(report, { level: "blockers" })
   assert.ok(blockersOnly.total >= 2)
@@ -382,4 +389,22 @@ test("E08: translation-delta detects glossary/source changes, preserves #224 Kee
 
   const csv = exportUnresolvedDelta(delta, "csv")
   assert.match(csv, /^pageIndex,pageName,boxId/)
+
+  // Regression: bulk accept preserves object-form manualText decisions (#224) and real translationStamp terms
+  const p2 = makePage("p2", "02.png", {
+    boxes: [{
+      id: "m1",
+      text: "Tay cũ",
+      script: { source: "剣", speaker: "A", notes: "", status: "translated" },
+      translationStamp: { hash: "h1", source: "剣", output: "Tay cũ", terms: [{ source: "剣", target: "Kiếm cũ" }] },
+    }],
+  })
+  const d2 = buildTranslationDelta([p2], {
+    settings: { glossary: "剣 = Kiếm mới" },
+    incomingByBoxId: { m1: { source: "剣", text: "Kiếm mới" } },
+  })
+  assert.equal(d2.rows[0].state, "changed-glossary")
+  const preservedObj = selectBulkDeltaAccept(d2.rows, { m1: { manualText: "Tự viết riêng" } })
+  assert.equal(preservedObj.preserved, 1)
+  assert.deepEqual(preservedObj.decisions.m1, { manualText: "Tự viết riêng" })
 })

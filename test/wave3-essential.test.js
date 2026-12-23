@@ -141,7 +141,7 @@ test("E10: export-verify computes exact 99/100/101 padding dry-run and verifies 
       plan: {
         targetWidth: 800,
         targetHeight: 1600,
-        slices: [{ order: 1, fileName: drySmall.entries[0].fileName, width: 800, height: 1600, top: 0 }],
+        slices: [{ order: 1, fileName: drySmall.entries[0].fileName, canvasWidth: 800, canvasHeight: 1600, top: 0 }],
       },
     }],
   })
@@ -154,6 +154,18 @@ test("E10: export-verify computes exact 99/100/101 padding dry-run and verifies 
   assert.equal(verified.entries[0].width, 800)
   assert.equal(verified.entries[0].height, 1600)
   assert.equal(verified.psdCompatibilityClaim, "ag-psd-readback-only")
+
+  // Corrupt manifest with missing slice dimensions must fail verification instead of false-PASS
+  const badZip = new JSZip()
+  writeArchiveEntry(badZip, drySmall.entries[0].fileName, makeMinimalPng(800, 1600))
+  writeArchiveEntry(badZip, "manifest.json", JSON.stringify({
+    version: 1,
+    profile: { id: "webtoon-canvas" },
+    slices: [{ order: 1, file: drySmall.entries[0].fileName }],
+  }))
+  const badVerified = await verifyBuiltProfileZip(await badZip.generateAsync({ type: "uint8array" }), drySmall)
+  assert.equal(badVerified.ok, false)
+  assert.ok(badVerified.issues.some((i) => i.code === "invalid-manifest-dimensions"))
 })
 
 test("E11: preset-governance validates versioned schema, rejects secrets, diffs inherited/custom, and resolves conflicts without mutating", () => {
@@ -288,12 +300,25 @@ test("E15: handoff-reconcile inspects font-free ZIP offline, warns on full proje
 })
 
 test("E16: support-bundle redacts nested secrets, URL query keys, and personal paths and produces deterministic ZIP", async () => {
-  const red = redactSensitiveString("Bearer eyJhbGciOiJIUzI1NiJ9.abc at https://user:pass@host/api?api_key=xyz123 in /home/alice/secret.txt and C:\\Users\\Bob\\keys.json")
+  const red = redactSensitiveString("bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig12345 at https://tokenonly@host/api?api_key=xyz123 in /home/alice/my manga/secret.txt and C:\\Users\\Bob\\keys.json")
   assert.equal(red.includes("eyJhbGciOi"), false)
-  assert.equal(red.includes("pass@"), false)
+  assert.equal(red.includes("tokenonly@"), false)
   assert.equal(red.includes("xyz123"), false)
   assert.equal(red.includes("alice"), false)
   assert.equal(red.includes("Bob"), false)
+
+  // Fail-closed provider diagnostics on missing OpenAI model & bad URL
+  const badOpenAi = examineProviderSafety({
+    settings: { provider: "openai", baseUrl: "http://169.254.169.254/v1", llmModel: "" },
+  })
+  assert.ok(badOpenAi.blockingReasons.some((r) => r.code === "MODEL_REQUIRED"))
+  assert.ok(badOpenAi.blockingReasons.some((r) => r.code === "INVALID_ENDPOINT"))
+  const blockedProbe = await runApprovedConnectionTest({
+    diagnostics: badOpenAi,
+    userApproved: true,
+    executeProbe: async () => ({ ok: true }),
+  })
+  assert.equal(blockedProbe.ok, false)
 
   const log = createDiagnosticLog()
   log.record("PROVIDER_ERR", {

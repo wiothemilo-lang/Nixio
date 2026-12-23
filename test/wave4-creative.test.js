@@ -359,3 +359,50 @@ test("N12: recipe-replay redacts secrets, detects missing capabilities/project m
   assert.equal(unapproved.canExecute, false)
   assert.equal(unapproved.paidCallsSent, 0)
 })
+
+test("Wave 4 audit regressions: reader-proof non-mutation, 3-digit hex & WCAG 24px large text, voice word-boundary, sandbox 0-checkpoint on conflict", () => {
+  // Reader proof must NEVER mutate page.boxes in place
+  const rpPage = makePage("rp", "01.png", 800, 1200, [
+    { id: "left", text: "A", x: 0.1, y: 0.1, w: 0.2, h: 0.1 },
+    { id: "right", text: "B", x: 0.7, y: 0.1, w: 0.2, h: 0.1 },
+  ])
+  const seq = buildReaderProofSequence(rpPage, { direction: "rtl" })
+  assert.equal(seq.steps[0].boxId, "right")
+  assert.deepEqual(rpPage.boxes.map((b) => b.id), ["left", "right"])
+
+  // Accessibility proof expands 3-digit #fff hex and enforces WCAG 2.1 24px large text threshold
+  const a11yPage = makePage("ap", "01.png", 800, 1200, [
+    { id: "white-on-black", text: "Hi", x: 0.1, y: 0.1, w: 0.2, h: 0.1, size: 24, color: "#fff", fill: true, fillColor: "#000" },
+    { id: "medium-gray", text: "Hi", x: 0.1, y: 0.3, w: 0.2, h: 0.1, size: 20, color: "#767676", fill: true, fillColor: "#ffffff" },
+  ])
+  const a11y = evaluateAccessibilityProof(a11yPage, { displayWidth: 800, mode: "high-contrast" })
+  assert.equal(a11y.diagnostics[0].contrastRatio, 21)
+  assert.ok(a11y.diagnostics[1].warnings.includes("low-contrast"), "high-contrast mode applies AAA threshold")
+
+  // Voice studio uses word boundaries so "ta" does not false-positive inside "tất cả"
+  const voicePage = makePage("vp", "01.png", 800, 1200, [
+    { id: "v1", text: "Tôi thích tất cả mọi người.", x: 0.1, y: 0.1, w: 0.2, h: 0.1, script: { speaker: "Hero", status: "translated", notes: "", source: "" } },
+    { id: "v2", text: "Ta sẽ chiến thắng!", x: 0.1, y: 0.3, w: 0.2, h: 0.1, script: { speaker: "Hero", status: "translated", notes: "", source: "" } },
+  ])
+  const vReport = lintDialogueVoice([voicePage], [{ canonical: "Hero", preferredPronouns: ["tôi"], forbiddenPronouns: ["ta"] }])
+  assert.equal(vReport.findingCount, 1)
+  assert.equal(vReport.findings[0].boxId, "v2")
+
+  // Layout sandbox 100% conflict must not call checkpoint()
+  const sbPage = makePage("sb", "01.png", 800, 1200, [
+    { id: "s1", text: "A", x: 0.1, y: 0.1, w: 0.3, h: 0.15, size: 24 },
+    { id: "s2", text: "B", x: 0.12, y: 0.12, w: 0.3, h: 0.15, size: 24 },
+  ])
+  const sb = createLayoutSandbox([sbPage], { projectId: "p1", pageId: "sb", baseRevision: 1, overflowFn: () => false })
+  sbPage.boxes[1].y = 0.55 // mutate after sandbox creation so resolve-collisions conflicts
+  let cpCalls = 0
+  const applyRes = sb.applyScenario([sbPage], "resolve-collisions", {
+    currentProjectId: "p1",
+    currentRevision: 1,
+    checkpoint: () => cpCalls++,
+  })
+  assert.equal(applyRes.code, "CONFLICT")
+  assert.equal(applyRes.applied, 0)
+  assert.equal(cpCalls, 0)
+  sb.dispose()
+})

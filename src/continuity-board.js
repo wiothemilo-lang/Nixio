@@ -49,6 +49,7 @@ export function createContinuityBoard({ seriesId = null, sourceLanguage = "", ta
     },
 
     addAnnotation({ chapterId, pageIndex = 1, text, tag = "" }) {
+      if (!linkedSeriesId) return { ok: false, code: "SERIES_NOT_LINKED" }
       if (annotations.length >= MAX_CONTINUITY_ANNOTATIONS) return { ok: false, code: "LIMIT_REACHED" }
       const cleanText = String(text ?? "").trim().slice(0, 400)
       if (!cleanText) return { ok: false, code: "EMPTY_TEXT" }
@@ -60,6 +61,7 @@ export function createContinuityBoard({ seriesId = null, sourceLanguage = "", ta
         text: cleanText,
         status: "needs-review",
       }
+      inspectPrivate(item)
       annotations.push(item)
       return { ok: true, annotation: item }
     },

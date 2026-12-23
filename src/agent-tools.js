@@ -236,7 +236,7 @@ export function createAgentTools({
   // Spilled tool output lives with this tools object, so one chat session never reads another's.
   const spillStore = createSpillStore()
   const proposalStore = new Map()
-  const stagedProposals = new Set()
+  const stagedProposals = new Map()
   // Spilled tool output belongs to the project it was read from: the ids are sequential, so
   // without this a later project could recall the previous project's dialogue by guessing one.
   const liveActivity = state
@@ -2170,7 +2170,9 @@ export function createAgentTools({
     context.session.add(changes)
     context.proposals = proposed
     context.working = working
-    if (outcome?.data?.idempotenceKey) stagedProposals.add(outcome.data.idempotenceKey)
+    if (outcome?.data?.idempotenceKey && outcome?.data?.proposalId) {
+      stagedProposals.set(outcome.data.proposalId, outcome.data.idempotenceKey)
+    }
 
     if (!changes.length) {
       return {
@@ -2269,6 +2271,7 @@ export function createAgentTools({
       reviewContext = null
       reviewRejections = Array.isArray(rejections) ? rejections : []
       reviewScope = reviewSession && scope && typeof scope === "object" ? scope : null
+      stagedProposals.clear()
       return Boolean(reviewSession)
     },
     endReview() {
@@ -2277,6 +2280,7 @@ export function createAgentTools({
       reviewContext = null
       reviewRejections = []
       reviewScope = null
+      stagedProposals.clear()
     },
     isReviewing() {
       return Boolean(reviewSession)
