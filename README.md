@@ -42,7 +42,7 @@ Chọn **Bắt đầu hướng dẫn** hoặc **Thử với truyện mẫu** ở
 | **Thư viện chương** tìm và đề xuất truyện raw từ danh mục trực tuyến được phép, xem trước, nhập ảnh theo thứ tự hoặc tải ZIP | Có | Có |
 | **Workspace IDE**: canvas trung tâm, thanh hoạt động, explorer/lớp, tab trang, panel dưới và Agent dock có thể thu gọn/đổi kích thước; bảng lệnh tìm kiếm không dấu; giao diện Tối/Sáng/Hệ thống | Có | Có |
 | **Cửa sổ Cài đặt**: 5 nhóm Chung / Biên tập / Xử lý ảnh / AI / Giới thiệu, tìm kiếm xuyên nhóm, `Ctrl/Cmd+,`; cá nhân hóa cỡ giao diện, nền bàn vẽ, cỡ cọ, zoom, engine và dò bong bóng | Có | Có |
-| **Đa ngôn ngữ & trợ năng**: giao diện `vi`/`en`/`ja` đổi ngay không tải lại (1311 khoá, dự phòng tiếng Việt), ngày giờ theo locale; live region cho trạng thái, tên nút/ô nhập cho trình đọc màn hình và focus ring rõ ràng | Có | Có |
+| **Đa ngôn ngữ & trợ năng**: giao diện `vi`/`en`/`ja` đổi ngay không tải lại (1989 khoá, dự phòng tiếng Việt), ngày giờ theo locale; live region cho trạng thái, tên nút/ô nhập cho trình đọc màn hình và focus ring rõ ràng | Có | Có |
 | **Kiểm tra cập nhật & Trung tâm Thông báo** (kiểm tra GitHub Releases theo SemVer 2.0, tự nhận diện hệ thống và đề xuất gói cập nhật phù hợp — gói nhẹ `.nxupdate` hoặc `.deb`/`.rpm`/`.tar.gz`/`.exe`/`.zip`/`.dmg`, ghi chú phát hành, bỏ qua phiên bản; toast có nút 1 chạm cho tràn chữ / nhắc lưu / hoàn tác AI / trạng thái mạng) | Có (lọc và ưu tiên gói khớp trình duyệt/HĐH) | Có (một nút cập nhật và khởi động lại, tải nền không tự khởi động lại, tùy chọn tự tải bản nhẹ tương thích, quay lui khi khởi động lỗi) |
 | OCR cục bộ offline (Tesseract, tiền xử lý phóng lớn/giảm nhiễu/xoay 0–270°, chữ dọc Nhật `jpn_vert`, gom dòng & cửa sổ duyệt kết quả có độ tin cậy) | — | Có |
 | Tìm & thay thế toàn chương, xuất kịch bản (`TXT` / `CSV` / `JSON`), **Glossary & QA Linter 0-token** + rà trước khi xuất (**Export Preflight**, gồm kiểm tra font dự phòng theo trang chọn và lưu ý font cho PSD lớp chữ) | Có | Có |
@@ -352,7 +352,7 @@ Nixio/
 │   ├── translation-memory.js, incremental-translation.js  # Bộ nhớ dịch exact/near, dấu vân tay đầu vào & resume chỉ khung đã cũ
 │   ├── provider-registry.js, provider-bridge.js, credential-settings.js  # Registry nhà cung cấp, transport (main giữ khóa trên Desktop) & hợp đồng kho khóa
 │   ├── provider-formats.js, custom-providers.js  # Chuyển đổi Anthropic Messages / Responses API & cấu hình model riêng kiểu OpenCode
-│   ├── agent-context.js, agent-harness.js, agent-pipeline.js, agent-tools.js, tool-registry.js, agent-guards.js, agent-skills.js, agent-commands.js  # Agent Harness v3 (AI Vision, SSE streaming, context budget, 57 công cụ)
+│   ├── agent-context.js, agent-harness.js, agent-pipeline.js, agent-tools.js, agent-nextgen-tools.js, agent-plan.js, tool-registry.js, agent-guards.js, agent-skills.js, agent-commands.js  # Agent Harness v3 (AI Vision, SSE streaming, context budget, 75 công cụ, 16 kỹ năng, 22 lệnh nhanh)
 │   ├── agent-review.js, agent-replay.js, token-accounting.js  # Duyệt từng thay đổi (diff trên bản nháp), ghi/phát lại lượt chạy & sổ token/chi phí kèm hạn mức
 │   ├── web-search.js           # Client tìm kiếm web & chuẩn hóa nội dung an toàn
 │   ├── notifications.js        # NotificationStore & Trung tâm Thông báo + Toast có nút hành động
@@ -397,7 +397,7 @@ Nixio/
 │   ├── visual-regression.mjs   # So khớp ảnh chụp giao diện với baseline (chỉ cập nhật khi có phê duyệt)
 │   ├── check-release-notes.mjs # Kiểm tra ghi chú phát hành khớp tag & thay đổi
 │   └── generate-comic-fixtures.mjs  # Sinh fixture truyện tranh cho benchmark
-├── test/                       # 159 tệp test (Node.js test runner) + fixtures, eval, visual, browser
+├── test/                       # 189 tệp test (Node.js test runner) + fixtures, eval, visual, browser
 └── .github/workflows/
     ├── verify.yml              # CI Node 24 build, test C#/Node, benchmark, visual, eval & smoke test trên Linux + Windows + macOS
     └── release.yml             # CD Node 24 tự động đóng gói (.deb/.rpm/.tar.gz/.exe/.zip/.dmg), ký gói nhẹ, kiểm chứng nâng cấp bộ cài & gói nhẹ đã ký rồi mới phát hành GitHub Release khi gắn tag v*.*.*

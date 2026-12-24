@@ -405,4 +405,51 @@ test("Wave 4 audit regressions: reader-proof non-mutation, 3-digit hex & WCAG 24
   assert.equal(applyRes.applied, 0)
   assert.equal(cpCalls, 0)
   sb.dispose()
+
+  // Second-pass regressions:
+  // 1. N05 rejects empty/null/boolean anchors instead of silently fabricating (0, 0)
+  const speechPage = makePage("sp", "01.png", 800, 1200, [
+    { id: "b1", text: "Hi", x: 0.3, y: 0.3, w: 0.3, h: 0.15, fill: true, fillShape: "speech" },
+  ])
+  for (const badAnchor of [{ x: "", y: 0.5 }, { x: null, y: 0.5 }, { x: false, y: 0.5 }, { x: 0.5, y: "" }]) {
+    const res = proposeBalloonTail(speechPage, speechPage.boxes[0], badAnchor)
+    assert.equal(res.ok, false)
+    assert.equal(res.code, "NEEDS_ANCHOR")
+  }
+
+  // 2. N11 guards NaN opacity and uses separate downsampled pageRgbaWidth/Height without distorting effectivePx
+  const whiteDownsampled = new Uint8ClampedArray(100 * 150 * 4).fill(255)
+  const nanPage = makePage("np", "01.png", 1600, 2400, [
+    { id: "low-c", text: "Hi", x: 0.1, y: 0.1, w: 0.3, h: 0.1, size: 32, color: "#cccccc", fill: false },
+  ])
+  const nanRes = evaluateAccessibilityProof(nanPage, {
+    displayWidth: 400,
+    textLayerOpacity: Number.NaN,
+    pageRgba: whiteDownsampled,
+    pageRgbaWidth: 100,
+    pageRgbaHeight: 150,
+  })
+  assert.equal(nanRes.diagnostics[0].effectiveCssPx, 8, "effectiveCssPx scales against real 1600px naturalWidth, not 100px RGBA")
+  assert.ok(Number.isFinite(nanRes.diagnostics[0].contrastRatio))
+  assert.ok(nanRes.diagnostics[0].warnings.includes("low-contrast"))
+
+  // 3. N10 layout-sandbox tags page 2 changes with real pageIndex === 2
+  const pOne = makePage("p1", "01.png", 800, 1200, [])
+  const pTwo = makePage("p2", "02.png", 800, 1200, [
+    { id: "c1", text: "A", x: 0.1, y: 0.1, w: 0.3, h: 0.15, size: 24 },
+    { id: "c2", text: "B", x: 0.12, y: 0.12, w: 0.3, h: 0.15, size: 24 },
+  ])
+  const sb2 = createLayoutSandbox([pOne, pTwo], { projectId: "p1", pageId: "p2", baseRevision: 1, overflowFn: () => false })
+  const colScenario = sb2.getScenarios().find((s) => s.scenarioId === "resolve-collisions")
+  assert.ok(colScenario.changes.length > 0)
+  assert.equal(colScenario.changes[0].pageIndex, 2)
+  sb2.dispose()
+
+  // 4. N09 continuity board supports attachSeries() dynamically
+  const dynBoard = createContinuityBoard()
+  assert.equal(dynBoard.isLinked(), false)
+  assert.equal(dynBoard.attachSeries("series-42"), true)
+  assert.equal(dynBoard.isLinked(), true)
+  assert.equal(dynBoard.seriesId(), "series-42")
+  assert.equal(dynBoard.inspect().ok, true)
 })

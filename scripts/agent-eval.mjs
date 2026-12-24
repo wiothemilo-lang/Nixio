@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url"
 import { runAgentTurn } from "../src/agent-harness.js"
 import { normalizedSearch } from "../src/io.js"
 import { lintChapter, parseGlossary } from "../src/linter.js"
+import { validateToolArgs } from "../src/tool-registry.js"
 import { translateBoxesForProvider } from "../src/translation.js"
 
 export const SUPPORTED_SCHEMA_VERSION = 1
@@ -266,6 +267,17 @@ export function createStubToolRegistry(caseDef) {
           category: "write",
           code: "TOOL_APPROVAL_UNAVAILABLE",
           error: `Công cụ "${name}" yêu cầu xác nhận sau khi đọc nội dung web.`,
+        }
+      }
+      if (tool.parameters) {
+        const validation = validateToolArgs(tool.parameters, args)
+        if (!validation.ok) {
+          return {
+            ok: false,
+            category: tool.category ?? "read",
+            code: "BAD_ARGS",
+            error: `Tham số không hợp lệ cho "${name}": ${validation.error}`,
+          }
         }
       }
       const call = { name, args: JSON.parse(JSON.stringify(args)) }

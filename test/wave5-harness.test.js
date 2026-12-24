@@ -349,3 +349,92 @@ test("Wave 5 H10: offline eval corpus has >= 25 passing fixtures and compareEval
   assert.equal(diff.hasRegressions, true)
   assert.equal(diff.failedDelta, 1)
 })
+
+test("Wave 5 second-pass regressions: layout-scenario bulk approval, selection-switch clean replacement, and inspect_fonts onlyVisibleText", async () => {
+  // 1. Bulk approval (> 5 boxes) + clean replacement when switching layout-scenario selectionId on same proposalId
+  const bulkBoxes = Array.from({ length: 7 }, (_, i) => ({
+    id: `bx${i + 1}`,
+    text: `Long dialogue line ${i + 1}`,
+    x: 0.1 + (i % 2) * 0.05,
+    y: 0.1 + i * 0.08,
+    w: 0.25,
+    h: 0.1,
+    size: 28,
+    lineHeight: 1.3,
+    font: "Arial",
+    color: "#111111",
+    align: "center",
+    rotation: 0,
+    fill: true,
+  }))
+  const pages = [
+    {
+      id: "p1",
+      name: "01.png",
+      image: { naturalWidth: 800, naturalHeight: 1200 },
+      boxes: bulkBoxes,
+      unplaced: [],
+      layers: [{ id: "l-text", kind: "text", name: "Text", visible: true, opacity: 1, locked: false }],
+    },
+    {
+      id: "p2",
+      name: "02.png",
+      image: { naturalWidth: 800, naturalHeight: 1200 },
+      boxes: [{ id: "hidden-b", text: "Ẩn chữ", x: 0.1, y: 0.1, w: 0.2, h: 0.1, size: 24, font: "Arial" }],
+      unplaced: [],
+      layers: [{ id: "l-text-2", kind: "text", name: "Text", visible: false, opacity: 1, locked: false }],
+    },
+  ]
+  const state = { projectId: "proj-reg", pageId: "p1", pages, queue: [], presets: [] }
+  const tools = createAgentTools({
+    state,
+    byId: () => null,
+    selectedPage: () => pages[0],
+    selectedIndex: () => 0,
+    checkpoint: () => {},
+    render: () => {},
+    textOverflowsFn: () => true,
+    getProjectRevision: () => 5,
+  })
+  const rev = createReviewSession({ projectId: "proj-reg" })
+  tools.beginReview(rev)
+
+  const scenRes = await tools.execute("propose_layout_scenario", { pageIndex: 1 })
+  assert.equal(scenRes.ok, true)
+  const pid = scenRes.data.proposalId
+  assert.equal(
+    tools.needsApproval("stage_variant_selection", { proposalId: pid, selectionId: "tight-fit" }, { confirmBulkEdits: true }),
+    true,
+    "layout-scenario affecting 7 boxes must trigger bulk-edit confirmation",
+  )
+
+  const stageA = await tools.execute("stage_variant_selection", { proposalId: pid, selectionId: "tight-fit" })
+  assert.equal(stageA.ok, true)
+  assert.ok(rev.changes.some((c) => c.field === "size"))
+
+  // Switch selection to expand-bubbles: prior tight-fit size/lineHeight edits must NOT leak into rev.changes
+  const stageB = await tools.execute("stage_variant_selection", { proposalId: pid, selectionId: "expand-bubbles" })
+  assert.equal(stageB.ok, true)
+  assert.equal(rev.changes.some((c) => c.field === "size"), false, "switching selection must revert prior selection fields")
+  assert.ok(rev.changes.some((c) => c.field === "w" || c.field === "h"))
+  tools.endReview()
+
+  // 2. inspect_fonts respects onlyVisibleText: true for both glyph diagnostics and font substitution rehearsal
+  const fontsVisible = await tools.execute("inspect_fonts", {
+    onlyVisibleText: true,
+    includeGlyphDiagnostics: true,
+    rehearseFromFont: "Arial",
+    rehearseToFont: "Baloo 2",
+  })
+  assert.equal(fontsVisible.ok, true)
+  assert.equal(
+    fontsVisible.data.rehearsal.impacted.some((item) => item.pageId === "p2"),
+    false,
+    "hidden text layer page p2 must be excluded from rehearsal when onlyVisibleText is true",
+  )
+  assert.equal(
+    fontsVisible.data.glyphFindings.some((f) => f.pageId === "p2"),
+    false,
+    "hidden text layer page p2 must be excluded from glyph diagnostics when onlyVisibleText is true",
+  )
+})

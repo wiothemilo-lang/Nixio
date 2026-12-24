@@ -112,6 +112,8 @@ export function setupProduction(deps) {
   }
   function show(key) {
     if (pending) return say(tr("busy"))
+    session.viewCleanup?.()
+    delete session.viewCleanup
     active = key
     const id = ++token
     body.replaceChildren()
@@ -131,6 +133,7 @@ export function setupProduction(deps) {
     token++
     body.replaceChildren()
     if (document.activeElement === document.body) byId("menu-file-trigger").focus()
+    session.viewCleanup?.()
     session.cleanup?.()
     for (const key of Object.keys(session)) delete session[key]
   }

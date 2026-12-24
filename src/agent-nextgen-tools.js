@@ -58,6 +58,27 @@ function typedError(code, message) {
   return error
 }
 
+function samplePageRgbaForProof(page) {
+  if (!page?.image?.naturalWidth || !page?.image?.naturalHeight) return null
+  if (typeof document === "undefined") return null
+  try {
+    const natW = page.image.naturalWidth
+    const natH = page.image.naturalHeight
+    const scale = Math.min(1, 640 / Math.max(natW, natH))
+    const w = Math.max(1, Math.round(natW * scale))
+    const h = Math.max(1, Math.round(natH * scale))
+    const canvas = document.createElement("canvas")
+    canvas.width = w
+    canvas.height = h
+    const ctx = canvas.getContext("2d")
+    if (!ctx) return null
+    ctx.drawImage(page.image, 0, 0, w, h)
+    return { data: ctx.getImageData(0, 0, w, h).data, width: w, height: h }
+  } catch {
+    return null
+  }
+}
+
 export function nextGenAgentTools({
   state,
   selectedPage,
@@ -722,6 +743,14 @@ export function nextGenAgentTools({
         const p = proposalStore.get(args?.proposalId)
         if (!p) return false
         if (p.kind === "style-blueprint") return true
+        if (p.kind === "layout-scenario") {
+          const chosen = (p.scenarios ?? []).find((s) => s.scenarioId === args?.selectionId)
+          if (chosen) {
+            return new Set((chosen.changes ?? []).map((c) => c.boxId)).size > 5
+          }
+          const maxBoxes = Math.max(0, ...(p.scenarios ?? []).map((s) => new Set((s.changes ?? []).map((c) => c.boxId)).size))
+          return maxBoxes > 5
+        }
         return (p.boxIds?.length ?? p.changes?.length ?? 0) > 5
       },
       isConcurrencySafe: false,
@@ -752,14 +781,45 @@ export function nextGenAgentTools({
 
         const sortedIds = [...new Set((args.boxIds ?? []).map(String))].sort()
         const idempotenceKey = `${args.proposalId}|${args.selectionId}|${sortedIds.join(",")}`
+        const priorEntry = stagedProposals instanceof Map ? stagedProposals.get(args.proposalId) : null
+        const priorKey = typeof priorEntry === "string" ? priorEntry : priorEntry?.key
         const alreadyActive = stagedProposals instanceof Map
-          ? stagedProposals.get(args.proposalId) === idempotenceKey
+          ? priorKey === idempotenceKey
           : stagedProposals.has(idempotenceKey)
         if (alreadyActive) {
           return {
             summary: `Phương án "${args.selectionId}" của đề xuất ${args.proposalId} đã được dàn dựng trước đó (không nhân bản).`,
             data: { idempotentReplay: true, stagedCount: 0, proposalId: args.proposalId, selectionId: args.selectionId },
           }
+        }
+
+        // Switching selections on the same proposalId restores prior mutated fields to pre-proposal
+        // baseline first so mutually exclusive variants/scenarios never merge into a hybrid diff.
+        if (Array.isArray(priorEntry?.restore) && priorEntry.restore.length) {
+          for (const rec of priorEntry.restore) {
+            const page = (state.pages ?? []).find((p) => p.id === rec.pageId)
+            const box = page?.boxes?.find((b) => b.id === rec.boxId)
+            if (!box) continue
+            if (rec.hadKey) box[rec.field] = rec.value
+            else delete box[rec.field]
+          }
+        }
+
+        const recordedKeys = new Set()
+        const restoreSnapshot = []
+        const captureField = (pageId, box, field) => {
+          const k = `${pageId}|${box.id}|${field}`
+          if (recordedKeys.has(k)) return
+          recordedKeys.add(k)
+          const hadKey = Object.hasOwn(box, field)
+          const raw = box[field]
+          restoreSnapshot.push({
+            pageId,
+            boxId: box.id,
+            field,
+            hadKey,
+            value: raw && typeof raw === "object" ? { ...raw } : raw,
+          })
         }
 
         const boxFilter = sortedIds.length ? new Set(sortedIds) : null
@@ -776,7 +836,9 @@ export function nextGenAgentTools({
             const box = (page.boxes ?? []).find((b) => b.id === item.boxId)
             if (!box) continue
             const styleOnly = sanitizeStagedPatch(item.patch, STAGED_ALLOWED_STYLE_FIELDS)
-            if (Object.keys(styleOnly).length) {
+            const keys = Object.keys(styleOnly)
+            if (keys.length) {
+              for (const field of keys) captureField(page.id, box, field)
               Object.assign(box, styleOnly)
               stagedCount++
             }
@@ -794,7 +856,9 @@ export function nextGenAgentTools({
             const box = (page.boxes ?? []).find((b) => b.id === item.boxId)
             if (!box) continue
             const styleOnly = sanitizeStagedPatch(item.patch, STAGED_ALLOWED_STYLE_FIELDS)
-            if (Object.keys(styleOnly).length) {
+            const keys = Object.keys(styleOnly)
+            if (keys.length) {
+              for (const field of keys) captureField(page.id, box, field)
               Object.assign(box, styleOnly)
               stagedCount++
             }
@@ -814,10 +878,12 @@ export function nextGenAgentTools({
             const box = (page.boxes ?? []).find((b) => b.id === change.boxId)
             if (!box) continue
             if (["x", "y", "w", "h"].includes(change.field) && box.cleanup && !box.cleanupRect && !box.originalBox) {
+              captureField(page.id, box, "cleanupRect")
               box.cleanupRect = { x: box.x, y: box.y, w: box.w, h: box.h }
             }
             const cleanPatch = sanitizeStagedPatch({ [change.field]: change.after }, STAGED_ALLOWED_LAYOUT_FIELDS)
             if (Object.hasOwn(cleanPatch, change.field)) {
+              captureField(page.id, box, change.field)
               box[change.field] = cleanPatch[change.field]
               stagedCount++
             }
@@ -835,6 +901,7 @@ export function nextGenAgentTools({
             idempotentReplay: false,
             idempotenceKey,
           },
+          _stagedRestore: restoreSnapshot,
         }
       },
     },
@@ -895,10 +962,15 @@ export function nextGenAgentTools({
         if (!page) throw new Error("Không tìm thấy trang chỉ định.")
         const textLayer = pageLayers(page).find((l) => l.kind === "text")
         const effectiveOpacity = textLayer && !layerVisible(textLayer) ? 0 : (textLayer?.opacity ?? 1)
+        const needsBgSample = (page.boxes ?? []).some((b) => !b.fill)
+        const sampled = needsBgSample ? samplePageRgbaForProof(page) : null
         const report = evaluateAccessibilityProof(page, {
           displayWidth: args.displayWidth,
           mode: args.mode ?? "normal",
           textLayerOpacity: effectiveOpacity,
+          pageRgba: sampled?.data ?? null,
+          pageRgbaWidth: sampled?.width ?? null,
+          pageRgbaHeight: sampled?.height ?? null,
           overflowFn: textOverflows,
         })
         if (!report.ok) throw new Error(`${report.code}: ${report.error}`)

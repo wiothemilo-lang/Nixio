@@ -10,7 +10,7 @@ import { clamp, drawLetteringPreview, drawPage, scanSourceImage } from "./canvas
 import { cleanupRectangle } from "./cleanup.js"
 import { allFonts, auditPagesFonts, fontStatus } from "./fonts.js"
 import { inspectFontCompatibility, rehearseFontSubstitution } from "./font-rehearsal.js"
-import { computeQaPixelMetricsJs } from "./qa-metrics.js"
+import { computeQaPixelMetricsAsync } from "./image-processing.js"
 import { layerLocked, layerOpacity, layerVisible, pageLayers } from "./layers.js"
 import { lintChapter } from "./linter.js"
 import { overlapScore, toCoordinates, toRectangle } from "./placement.js"
@@ -296,6 +296,7 @@ export function specializedMangaTools({
   textOverflows,
   qaReview,
   translationMemory,
+  pixelCache = null,
   getReviewState,
   draft = false,
   drawPageFn = drawPage,
@@ -681,14 +682,28 @@ export function specializedMangaTools({
           state: fontStatus(family).state,
           source: fontStatus(family).source,
         }))
-        const glyphReport = args?.includeGlyphDiagnostics
-          ? inspectFontCompatibility(state.pages, {
-              pageIndex: args?.pageIndex ?? null,
+        const visibleTargetPages = args?.onlyVisibleText
+          ? targetPages.filter((p) => {
+              const textLayers = pageLayers(p).filter((l) => l.kind === "text")
+              return !textLayers.length || textLayers.some((l) => layerVisible(l))
+            })
+          : targetPages
+        const rawGlyphReport = args?.includeGlyphDiagnostics
+          ? inspectFontCompatibility(visibleTargetPages, {
               catalogueFonts: allFonts(),
             })
           : null
+        const glyphReport = rawGlyphReport
+          ? {
+              ...rawGlyphReport,
+              findings: (rawGlyphReport.findings ?? []).map((f) => {
+                const realIdx = state.pages.findIndex((p) => p.id === f.pageId)
+                return realIdx >= 0 ? { ...f, pageIndex: realIdx + 1 } : f
+              }),
+            }
+          : null
         const rawRehearsal = args?.rehearseFromFont && args?.rehearseToFont
-          ? rehearseFontSubstitution(targetPages, {
+          ? rehearseFontSubstitution(visibleTargetPages, {
               fromFont: args.rehearseFromFont,
               toFont: args.rehearseToFont,
               overflowFn: textOverflows,
@@ -1218,7 +1233,14 @@ export function specializedMangaTools({
                 const r = b.cleanupRect ?? cleanupRectangle(b)
                 return { id: b.id, x: r.x, y: r.y, w: r.w, h: r.h, space: "normalized" }
               })
-              const qa = computeQaPixelMetricsJs(imageData.data, cleanupCanvas.width, cleanupCanvas.height, rois)
+              const cacheKey = pixelCache
+                ? `${page.id}:qa:${cleanupCanvas.width}x${cleanupCanvas.height}:${rois.map((r) => `${r.id}:${r.x.toFixed(3)},${r.y.toFixed(3)},${r.w.toFixed(3)},${r.h.toFixed(3)}`).join("|")}`
+                : null
+              let qa = cacheKey ? pixelCache.get(cacheKey) : null
+              if (!qa) {
+                qa = await computeQaPixelMetricsAsync(imageData.data, cleanupCanvas.width, cleanupCanvas.height, rois)
+                if (cacheKey) pixelCache.set(cacheKey, qa, { projectId: state.projectId ?? null, byteSize: rois.length * 192 })
+              }
               batchMetricsById = new Map(qa.metrics.map((m) => [m.id, m]))
               incompleteCleanup = incompleteCleanup || qa.aggregate.incompleteRois > 0
             } catch {

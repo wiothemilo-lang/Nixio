@@ -39,7 +39,7 @@ function srgbToLinear(channel) {
 }
 
 export function relativeLuminance({ r, g, b }) {
-  return 0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.722 * 0 + 0.0722 * srgbToLinear(b)
+  return 0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b)
 }
 
 function toGrayscaleRgb({ r, g, b }) {
@@ -96,6 +96,8 @@ export function evaluateAccessibilityProof(page, {
   mode = "normal",
   textLayerOpacity = 1,
   pageRgba = null,
+  pageRgbaWidth = null,
+  pageRgbaHeight = null,
   overflowFn = textOverflows,
 } = {}) {
   if (!page) return { ok: false, code: "PAGE_MISSING", diagnostics: [] }
@@ -106,8 +108,11 @@ export function evaluateAccessibilityProof(page, {
   const activeMode = ACCESSIBILITY_MODES.includes(mode) ? mode : "normal"
   const natW = page.image?.naturalWidth || 800
   const natH = page.image?.naturalHeight || 1200
+  const rgbaW = Number.isInteger(pageRgbaWidth) && pageRgbaWidth > 0 ? pageRgbaWidth : natW
+  const rgbaH = Number.isInteger(pageRgbaHeight) && pageRgbaHeight > 0 ? pageRgbaHeight : natH
   const scale = (widthPx / natW) * (activeMode === "reduced-zoom" ? 0.75 : 1)
-  const opacity = Math.max(0, Math.min(1, Number(textLayerOpacity ?? 1)))
+  const rawOp = textLayerOpacity === null || textLayerOpacity === undefined ? 1 : Number(textLayerOpacity)
+  const opacity = Number.isFinite(rawOp) ? Math.max(0, Math.min(1, rawOp)) : 1
 
   const diagnostics = []
   let smallTextCount = 0
@@ -120,7 +125,7 @@ export function evaluateAccessibilityProof(page, {
     const box = page.boxes[i]
     const effectivePx = Math.round((Number(box.size) || 24) * scale * 10) / 10
     const fgRaw = parseHexRgb(box.color || "#171717")
-    const bgRgb = sampleBackgroundRgb(box, pageRgba, natW, natH)
+    const bgRgb = sampleBackgroundRgb(box, pageRgba, rgbaW, rgbaH)
     const warnings = []
 
     if (effectivePx < MIN_READABLE_CSS_PX) {

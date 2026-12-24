@@ -18,9 +18,9 @@ Tài liệu truy vết thực tế cho nhánh `feat/nextgen-platform` (xuất ph
 | Hạng mục | Lệnh thực thi | Kết quả thực tế |
 |---|---|---|
 | Build C# native worker | `KHUNG_THOAI_DOTNET=... npm run desktop:native` | **PASS** (0 cảnh báo, `net10.0` linux-x64 trimmed) |
-| Build Web (Vite 8) | `npm run build` | **PASS** (248 modules, 1.38s–1.67s) |
-| Full test suite + C# native + Coverage | `REQUIRE_NATIVE=1 npm run test:coverage -- --test-concurrency=2` | **1779/1779 PASS**, 0 fail, 0 skip; all-files **81.93%**, mọi controller ≥ 57.10% (floor 25%) |
-| Offline Agent Eval (H10) | `npm run eval:agent` | **35/35 PASS** (0 mạng, 100% tất định, cả OpenAI & Gemini) |
+| Build Web (Vite 8) | `npm run build` | **PASS** (249 modules) |
+| Full test suite + C# native + Coverage | `REQUIRE_NATIVE=1 npm run test:coverage -- --test-concurrency=2` | **1782/1782 PASS**, 0 fail, 0 skip; all-files **82.14%**, mọi controller ≥ 57.10% (floor 25%) |
+| Offline Agent Eval (H10) | `npm run eval:agent` | **35/35 PASS** (0 mạng, kiểm schema `validateToolArgs`, 100% tất định, cả OpenAI & Gemini) |
 | Visual Regression | `npm run test:visual` | **3/3 PASS** (`editor-light`: **0 px**, `editor-dark`: **0 px**, `library`: **0 px**) |
 | Autosave multi-tab browser | `npm run test:autosave` | **6/6 PASS** |
 | Next-Gen UI browser E2E | `node scripts/nextgen-browser.mjs` | **PASS** (1366×768 sáng/tối, 1920×1080 tối, 0 lỗi console/trang) |

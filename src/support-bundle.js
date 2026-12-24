@@ -12,7 +12,7 @@ export const SUPPORT_BUNDLE_MAX_BYTES = 512 * 1024
 const SECRET_KEY_RE = /(api[_-]?key|token|secret|password|passwd|pwd|authorization|auth|bearer|cookie|set-cookie|credential|private[_-]?key|passphrase|x-api-key|x-goog-api-key)/i
 const PEM_BLOCK_RE = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]{0,8192}?-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----/g
 const SECRET_VALUE_RE = /(?:(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}|(?:sk|rk|pk)-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|tvly-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|gsk_[A-Za-z0-9]{20,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})/gi
-const INLINE_SECRET_RE = /\b(api[_-]?key|authorization|x-api-key|x-goog-api-key|password|passwd|client_secret|access_token|refresh_token)\s*[:=]\s*[^\s,;'"`]{4,256}/gi
+const INLINE_SECRET_RE = /(["']?\b(?:api[_-]?key|authorization|x-api-key|x-goog-api-key|password|passwd|client_secret|access_token|refresh_token)\b["']?\s*[:=]\s*)(?:["'][^"'\r\n]{1,256}["']|[^\s,;'"`]{4,256})/gi
 const URL_CRED_RE = /([a-z][a-z0-9+.-]{0,24}:\/\/)[^\s/?#@]{1,256}@/gi
 const URL_QUERY_SECRET_RE = /([?&](?:api[-_]?key|apiKey|key|token|access_token|refresh_token|id_token|client_secret|auth|secret|password|sig|signature|x-api-key)=)[^&\s"'<>#]{0,512}/gi
 const FILE_URL_RE = /file:\/\/[^\s"'`<>]{1,512}/gi
@@ -28,7 +28,7 @@ export function redactSensitiveString(value) {
     .replace(URL_QUERY_SECRET_RE, "$1[REDACTED]")
     .replace(FILE_URL_RE, "[REDACTED_PATH]")
     .replace(SECRET_VALUE_RE, "[REDACTED_SECRET]")
-    .replace(INLINE_SECRET_RE, "$1=[REDACTED]")
+    .replace(INLINE_SECRET_RE, "$1[REDACTED]")
     .replace(UNIX_PATH_RE, "[REDACTED_PATH]")
     .replace(WIN_PATH_RE, "[REDACTED_PATH]")
 }

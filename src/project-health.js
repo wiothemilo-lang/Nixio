@@ -215,17 +215,27 @@ export async function diagnoseProjectBlob(blob) {
     let offset = payloadStart
     for (const page of manifestPages) {
       const size = Number(page?.size)
-      const panelBytes = Array.isArray(page?.comicLayout?.panels)
-        ? page.comicLayout.panels.reduce((sum, panel) => sum + (Number(panel?.asset?.size) || 0), 0)
-        : 0
+      let panelBytes = 0
+      let panelsValid = true
+      if (Array.isArray(page?.comicLayout?.panels)) {
+        for (const panel of page.comicLayout.panels) {
+          if (!panel?.artwork) continue
+          const pSize = Number(panel.artwork.size)
+          if (!Number.isInteger(pSize) || pSize <= 0) {
+            panelsValid = false
+            break
+          }
+          panelBytes += pSize
+        }
+      }
       const okMain = Number.isInteger(size) && size > 0 && offset + size <= blob.size
-      const okPanels = offset + (okMain ? size : 0) + panelBytes <= blob.size
+      const okPanels = panelsValid && offset + (okMain ? size : 0) + panelBytes <= blob.size
       if (okMain && okPanels) {
         diagnostics.repairablePages++
         offset += size + panelBytes
       } else {
         diagnostics.missingAssets++
-        if (Number.isInteger(size) && size > 0) offset += size + panelBytes
+        if (Number.isInteger(size) && size > 0 && panelsValid) offset += size + panelBytes
       }
     }
     if (diagnostics.missingAssets > 0) {
@@ -266,21 +276,61 @@ export async function buildSafeRepairedCopy(blob) {
     for (const page of manifest.pages) {
       const size = Number(page?.size)
       if (!Number.isInteger(size) || size <= 0 || offset + size > blob.size) break
+      const pageStart = offset
       const file = new File([blob.slice(offset, offset + size)], String(page.name || "page.png"), { type: page.type || "image/png" })
       offset += size
-      salvaged.push({ ...page, file })
+      let comicLayout = page.comicLayout
+      let panelsOk = true
+      if (comicLayout && Array.isArray(comicLayout.panels)) {
+        const panels = []
+        for (const panel of comicLayout.panels) {
+          if (!panel?.artwork) {
+            panels.push(panel)
+            continue
+          }
+          const pSize = Number(panel.artwork.size)
+          if (!Number.isInteger(pSize) || pSize <= 0 || offset + pSize > blob.size) {
+            panelsOk = false
+            break
+          }
+          const artwork = new File(
+            [blob.slice(offset, offset + pSize)],
+            String(panel.artwork.name || "panel.png"),
+            { type: panel.artwork.type || "image/png" },
+          )
+          offset += pSize
+          panels.push({ ...panel, artwork })
+        }
+        if (!panelsOk) {
+          offset = pageStart
+          break
+        }
+        comicLayout = { ...comicLayout, panels }
+      }
+      salvaged.push({ ...page, file, ...(comicLayout && { comicLayout }) })
     }
     if (!salvaged.length) {
       return { ok: false, code: "NO_VALID_PAGES", file: null, keptPages: 0, droppedPages: manifest.pages.length }
     }
-    const repairedBlob = writeProject({
-      projectId: crypto.randomUUID(),
-      settings: manifest.settings ?? {},
-      pages: salvaged,
-      presets: manifest.presets ?? [],
-      queue: manifest.queue ?? [],
-      currentPage: Math.min(manifest.currentPage ?? 0, salvaged.length - 1),
-    })
+    let repairedBlob
+    try {
+      repairedBlob = writeProject({
+        projectId: crypto.randomUUID(),
+        settings: manifest.settings ?? {},
+        pages: salvaged,
+        presets: manifest.presets ?? [],
+        queue: manifest.queue ?? [],
+        fit: typeof manifest.fit === "boolean" ? manifest.fit : true,
+        currentPage: Math.min(Math.max(0, manifest.currentPage ?? 0), salvaged.length - 1),
+        ...(manifest.templateId !== undefined && { templateId: manifest.templateId }),
+        ...(manifest.defaultFont !== undefined && { defaultFont: manifest.defaultFont }),
+        ...(manifest.translationMemory !== undefined && { translationMemory: manifest.translationMemory }),
+        ...(manifest.styleGuide !== undefined && { styleGuide: manifest.styleGuide }),
+        ...(manifest.qaReview !== undefined && { qaReview: manifest.qaReview }),
+      })
+    } catch {
+      return { ok: false, code: "UNREADABLE_ARCHIVE", file: null, keptPages: 0, droppedPages: manifest.pages.length }
+    }
     return {
       ok: true,
       code: null,

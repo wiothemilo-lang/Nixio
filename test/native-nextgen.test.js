@@ -272,4 +272,89 @@ test("image-processing async routers honor capabilities, worker preference, and 
   })
   assert.equal(cleanRegion.backend, "native")
   assert.equal("requestId" in cleanRegion, false)
+
+  // AbortSignal cancellation skips dispatch / throws AbortError cleanly
+  const controller = new AbortController()
+  controller.abort()
+  await assert.rejects(
+    () => computeQaPixelMetricsAsync(rgba, 32, 32, [{ id: "a", x: 0.1, y: 0.1, w: 0.5, h: 0.5 }], {}, { signal: controller.signal, native: null, worker: null }),
+    { name: "AbortError" },
+  )
+  await assert.rejects(
+    () => computeImageDiffAsync(rgba, after, 32, 32, {}, { signal: controller.signal, native: null, worker: null }),
+    { name: "AbortError" },
+  )
+  await assert.rejects(
+    () => analyzeImageRegionsAsync(rgba, 32, 32, {}, { signal: controller.signal, native: null, worker: null }),
+    { name: "AbortError" },
+  )
+})
+
+test("native parallel paths (>=131k px, odd dims), SequenceEqual fast-skip, tall-strip pooling, and null option parity", { skip: !available }, async () => {
+  const worker = new native.NativeWorker(executable)
+  try {
+    // 513x257 = 131,841 px (> 131,072 parallel threshold, odd dimensions)
+    const w = 513
+    const h = 257
+    const before = makeSeededImage(w, h, 99)
+    const after = new Uint8Array(before)
+    // Leave large spans byte-identical so SequenceEqual fast-skip triggers alongside changed bands
+    for (let y = 40; y < 95; y++) {
+      for (let x = 100; x < 310; x++) {
+        const o = (y * w + x) * 4
+        after[o] = (after[o] + 70) & 255
+        after[o + 1] = (after[o + 1] + 25) & 255
+      }
+    }
+    const packed = new Uint8Array(before.byteLength * 2)
+    packed.set(before, 0)
+    packed.set(after, before.byteLength)
+
+    // Parallel heatmap strip reduction parity
+    const jsHm = computeImageDiffJs(before, after, w, h, { threshold: null, tileSize: null, includeHeatmap: true, heatmapMaxDim: 128 })
+    const natHm = await worker.call("image_diff", { width: w, height: h, threshold: null, tileSize: null, includeHeatmap: true, heatmapMaxDim: 128 }, packed)
+    assert.equal(natHm.result.changedPixels, jsHm.changedPixels)
+    assert.equal(natHm.result.meanAbsDiff, jsHm.meanAbsDiff)
+    assert.deepEqual(natHm.result.changedBounds, jsHm.changedBounds)
+    assert.deepEqual(natHm.result.topTiles, jsHm.topTiles)
+    assert.deepEqual(new Uint8ClampedArray(natHm.data), jsHm.heatmap.data)
+
+    // Parallel non-heatmap SequenceEqual fast-skip parity
+    const jsNoHm = computeImageDiffJs(before, after, w, h, { threshold: 4, tileSize: 64, includeHeatmap: false })
+    const natNoHm = await worker.call("image_diff", { width: w, height: h, threshold: 4, tileSize: 64, includeHeatmap: false }, packed)
+    assert.equal(natNoHm.result.changedPixels, jsNoHm.changedPixels)
+    assert.equal(natNoHm.result.meanAbsDiff, jsNoHm.meanAbsDiff)
+    assert.deepEqual(natNoHm.result.topTiles, jsNoHm.topTiles)
+
+    // Tall webtoon strip safety: 16x16384 with tileSize=16 produces 1,024 tile rows -> bounded <= 12 ArrayPool rentals
+    const tw = 16
+    const th = 16384
+    const tallA = makeSeededImage(tw, th, 7)
+    const tallB = new Uint8Array(tallA)
+    tallB[40] ^= 0xff
+    tallB[tallB.length - 4] ^= 0x80
+    const tallPacked = new Uint8Array(tallA.byteLength * 2)
+    tallPacked.set(tallA, 0)
+    tallPacked.set(tallB, tallA.byteLength)
+    const jsTall = computeImageDiffJs(tallA, tallB, tw, th, { tileSize: 16, includeHeatmap: true, heatmapMaxDim: 256 })
+    const natTall = await worker.call("image_diff", { width: tw, height: th, tileSize: 16, includeHeatmap: true, heatmapMaxDim: 256 }, tallPacked)
+    assert.equal(natTall.result.changedPixels, jsTall.changedPixels)
+    assert.deepEqual(new Uint8ClampedArray(natTall.data), jsTall.heatmap.data)
+
+    // Parallel multi-strip region_analysis parity with null option fallback
+    const jsReg = analyzeImageRegionsJs(before, w, h, { stride: 1, bands: null, tileCols: 8, tileRows: 6 })
+    const natReg = await worker.call("region_analysis", { width: w, height: h, stride: 1, bands: null, tileCols: 8, tileRows: 6 }, before)
+    assert.deepEqual(natReg.result.ocrQuality, jsReg.ocrQuality)
+    assert.deepEqual(natReg.result.bands, jsReg.bands)
+    assert.deepEqual(natReg.result.tiles, jsReg.tiles)
+
+    // QA null-coord ROI parity (both JS and C# mark null x/y ROI invalid/incomplete)
+    const nullRois = [{ id: "bad-null", x: null, y: null, w: 0.5, h: 0.5 }]
+    const jsQaNull = computeQaPixelMetricsJs(before, w, h, nullRois, { pad: null })
+    const natQaNull = await worker.call("qa_pixel_metrics", { width: w, height: h, rois: nullRois, pad: null }, before)
+    assert.equal(jsQaNull.aggregate.incompleteRois, 1)
+    assert.equal(natQaNull.result.aggregate.incompleteRois, 1)
+  } finally {
+    worker.close()
+  }
 })

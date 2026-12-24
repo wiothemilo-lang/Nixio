@@ -51,8 +51,23 @@ export function readinessView(ui) {
     clearCaches = null,
     getDiagnosticEvents = () => [],
     getProjectHealth = null,
+    getNativeCapabilities = () => null,
+    appVersion = null,
     textOverflows = null,
   } = ui
+
+  const localizedSaveState = (raw) => {
+    if (raw === "saved") return t("readiness.save.saved")
+    if (raw === "pending") return t("readiness.save.pending")
+    return t("readiness.save.unknown")
+  }
+  const localizedBudgetMode = (raw) =>
+    raw === "low-spec" ? t("readiness.budgetMode.low-spec") : t("readiness.budgetMode.standard")
+  const localizedNavStatus = (raw) => {
+    if (raw === "qa") return t("readiness.navStatus.qa")
+    if (raw === "draft") return t("readiness.navStatus.draft")
+    return t("readiness.navStatus.done")
+  }
 
   const valid = isCurrent(state, projects)
   const headerBlock = group("section")
@@ -165,7 +180,7 @@ export function readinessView(ui) {
           original: integrity.originalAvailableCount,
           previewOnly: integrity.previewOnlyCount,
           missing: integrity.missingImageCount,
-          saveState: health?.saveHealth?.state ?? t("readiness.unknownValue"),
+          saveState: localizedSaveState(health?.saveHealth?.state),
           ocrLow: ocr.counts.lowConfidence,
           ocrUnknown: ocr.counts.unknownConfidence,
           deltaUnresolved: delta.unresolvedCount,
@@ -192,7 +207,7 @@ export function readinessView(ui) {
       el(
         "p",
         t("readiness.budgetSummary", {
-          mode: budget.mode,
+          mode: localizedBudgetMode(budget.mode),
           nativeState: budget.measured?.nativeAvailable ? t("readiness.nativeReady") : t("readiness.nativeFallback"),
           activeJobs: budget.measured?.activeJobs ?? 0,
           cacheKb,
@@ -241,8 +256,10 @@ export function readinessView(ui) {
     button(t("readiness.action.supportBundle"), () => {
       const activeLocale = typeof ui.locale === "function" ? ui.locale() : (ui.locale ?? "vi")
       const built = buildSupportPayload({
+        appVersion: appVersion || "unknown",
         locale: activeLocale,
         processingEngine: resourceBudget?.snapshot?.()?.measured?.nativeAvailable ? "native-csharp" : "web-worker",
+        nativeCapabilities: getNativeCapabilities?.() ?? null,
         resourceSummary: resourceBudget?.snapshot?.() ?? null,
         events: getDiagnosticEvents(),
       })
@@ -265,7 +282,7 @@ export function readinessView(ui) {
         say(t("readiness.status.noUnresolved"))
         return
       }
-      say(t("readiness.status.jumped", { page: next.pageIndex, reason: next.status }))
+      say(t("readiness.status.jumped", { page: next.pageIndex, reason: localizedNavStatus(next.status) }))
       focusTarget(next.pageIndex, null)
     }, true),
   )

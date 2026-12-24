@@ -4,7 +4,7 @@
 // `boxFingerprint`, `citedGlossary`, style guide, notes & speaker metadata.
 // Strictly preserves #224 Keep/manual decisions during bulk operations and never auto-accepts fuzzy TM.
 
-import { boxFingerprint, citedGlossary } from "./incremental-translation.js"
+import { boxFingerprint, citedGlossary, recordBoxTranslation } from "./incremental-translation.js"
 import { layerLocked, pageLayers } from "./layers.js"
 import { boxTextStamp } from "./qa-review.js"
 import { sourceTextOf } from "./translation-memory.js"
@@ -46,10 +46,16 @@ function lookupMapOrObject(container, ...keys) {
   return null
 }
 
-function sameStringArray(a, b) {
+function sameGlossaryTerms(a, b) {
   if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
   for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false
+    const ai = a[i]
+    const bi = b[i]
+    if (Array.isArray(ai) && Array.isArray(bi)) {
+      if (ai.length !== bi.length || ai[0] !== bi[0] || ai[1] !== bi[1]) return false
+    } else if (ai !== bi) {
+      return false
+    }
   }
   return true
 }
@@ -97,7 +103,7 @@ export function buildTranslationDelta(pages = [], {
       if (!box) continue
       const id = box.exchangeId || box.id
       const stamp = box.translationStamp ?? null
-      const currentSource = normalize(box.script?.source ?? stamp?.source ?? sourceTextOf(box))
+      const currentSource = normalize(box.script?.source || stamp?.source || sourceTextOf(box))
       const currentText = String(box.text ?? "")
       const incoming = lookupMapOrObject(incomingByBoxId, id, box.id)
       const priorDecision = lookupMapOrObject(decisionsByBoxId, id, box.id)
@@ -117,7 +123,7 @@ export function buildTranslationDelta(pages = [], {
       } else if (stamp.source && currentSource && normalize(stamp.source) !== currentSource) {
         deltaState = "conflicting-source"
         reason = "source-text-changed"
-      } else if (Array.isArray(stamp.terms) && !sameStringArray(stamp.terms, citedGlossary(effectiveSettings.glossary ?? "", stamp.source ?? currentSource))) {
+      } else if (Array.isArray(stamp.terms) && !sameGlossaryTerms(stamp.terms, citedGlossary(effectiveSettings.glossary ?? "", stamp.source ?? currentSource))) {
         deltaState = "changed-glossary"
         reason = "glossary-updated"
       } else if (stamp.glossaryHash && stamp.glossaryHash !== currentGlossaryHash) {
@@ -220,7 +226,7 @@ export function selectBulkDeltaAccept(rows = [], existingDecisions = {}) {
  * Preserves edited notes when source is unchanged, refuses locked text layers, protects #224
  * manual-kept lines from bulk overwrite, verifies live text hasn't drifted, and keeps stamps valid.
  */
-export function applyDeltaResolutions(pages = [], rows = [], decisions = {}, { checkpoint = null } = {}) {
+export function applyDeltaResolutions(pages = [], rows = [], decisions = {}, { checkpoint = null, settings = null } = {}) {
   const pageById = new Map((pages ?? []).filter(Boolean).map((p) => [p.id, p]))
   const writes = []
   const skipped = []
@@ -264,12 +270,12 @@ export function applyDeltaResolutions(pages = [], rows = [], decisions = {}, { c
       skipped.push({ id: row.id, reason: trimmed ? "text-too-long" : "empty-text" })
       continue
     }
-    writes.push({ box, row, nextText: trimmed, manual })
+    writes.push({ page, box, row, nextText: trimmed, manual })
   }
 
   if (!writes.length) return { ok: true, applied: 0, skipped }
   checkpoint?.()
-  for (const { box, row, nextText, manual } of writes) {
+  for (const { page, box, row, nextText, manual } of writes) {
     const preservedSource = box.script?.source || box.translationStamp?.source || row.source || ""
     box.text = nextText
     box.script = {
@@ -278,11 +284,14 @@ export function applyDeltaResolutions(pages = [], rows = [], decisions = {}, { c
       notes: String(box.script?.notes ?? ""),
       status: manual ? "manual" : "approved",
     }
-    // Keep translationStamp consistent with box.text so sourceTextOf() never mistakes the new
-    // translation for raw source text.
-    if (box.translationStamp) {
-      if (manual) delete box.translationStamp
-      else box.translationStamp = { ...box.translationStamp, output: nextText }
+    // Refresh or clear stale translationStamp so subsequent delta checks settle to approved/manual-kept
+    // and never leave outdated hash/terms/glossaryHash behind.
+    if (manual) {
+      delete box.translationStamp
+    } else if (settings) {
+      recordBoxTranslation(box, { source: preservedSource, settings, page })
+    } else {
+      delete box.translationStamp
     }
   }
   return { ok: true, applied: writes.length, skipped }

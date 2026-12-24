@@ -29,7 +29,7 @@ flowchart LR
 
     UI --> Bridge --> Trusted --> Allow
     Allow -->|"pixel ops: capabilities, mask, inpaint,<br/>content_aware_cleanup, seamless_clone,<br/>clean_raw, tone, wand, mask_adjust, preprocess, ocr, png, webtoon,<br/>qa_pixel_metrics, image_diff, region_analysis"| IW
-    Allow -->|"ocr / preprocess / png + taskId"| TQ --> TW
+    Allow -->|"ocr / preprocess / png / qa_pixel_metrics / image_diff / region_analysis + taskId"| TQ --> TW
     Trusted -->|"project-* channels"| PF --> FW
     Trusted -->|"web-search / fetch-url / check-update / open-external"| WS
 ```
@@ -164,7 +164,7 @@ Quy tắc đã kiểm chứng trong mã:
 
 ### 4.1 Tác vụ nền (TaskQueue)
 
-Chỉ `ocr`, `preprocess`, `png` đi qua hàng đợi khi renderer truyền `taskId` ([desktop/main.cjs:101-104](../desktop/main.cjs)); mỗi job chạy trên một worker isolated riêng, bị kill cả cây tiến trình khi hủy ([desktop/task-queue.cjs:52-63](../desktop/task-queue.cjs), [desktop/native-worker.cjs:125-141](../desktop/native-worker.cjs)).
+Chỉ `ocr`, `preprocess`, `png`, `qa_pixel_metrics`, `image_diff`, `region_analysis` đi qua hàng đợi khi renderer truyền `taskId` ([desktop/main.cjs:203](../desktop/main.cjs)); mỗi job chạy trên một worker isolated riêng, bị kill cả cây tiến trình khi hủy ([desktop/task-queue.cjs:52-63](../desktop/task-queue.cjs), [desktop/native-worker.cjs:125-141](../desktop/native-worker.cjs)).
 
 ```mermaid
 stateDiagram-v2

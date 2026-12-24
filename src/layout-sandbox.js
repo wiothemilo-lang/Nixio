@@ -98,6 +98,7 @@ export function createLayoutSandbox(pages = [], {
     if (!locked) runStrategy(draftPage, strategyId, targetSet, overflowFn)
     const score = scorePageLayout(draftPage, overflowFn)
     const changes = diffPages([livePage], [draftPage], { toolName: "layout_sandbox", toolCallId: strategyId })
+      .map((change) => ({ ...change, pageIndex: pageIndex + 1 }))
     return {
       scenarioId: strategyId,
       score,

@@ -408,3 +408,140 @@ test("E08: translation-delta detects glossary/source changes, preserves #224 Kee
   assert.equal(preservedObj.preserved, 1)
   assert.deepEqual(preservedObj.decisions.m1, { manualText: "Tự viết riêng" })
 })
+
+test("Second-pass regressions (E01/E04/E06/E08): tuple glossary stamps, scoped-preview project.js parity, truncated & v5 comic salvage, strict readiness", async () => {
+  const { recordBoxTranslation } = await import("../src/incremental-translation.js")
+  const { writeProject, readProject, projectSettingIds } = await import("../src/project.js")
+
+  // 1. E08: real recordBoxTranslation() tuple terms classify as approved (not false changed-glossary) and empty script.source falls back cleanly
+  const settings = { source: "Japanese", target: "Vietnamese", glossary: "師匠 = Sư phụ", notes: "" }
+  const pDelta = makePage("pd", "01.png", {
+    boxes: [{ id: "b1", text: "Sư phụ ơi!", script: { source: "", speaker: "", notes: "", status: "translated" } }],
+  })
+  recordBoxTranslation(pDelta.boxes[0], { source: "師匠！", settings, page: pDelta })
+  const freshDelta = buildTranslationDelta([pDelta], { settings })
+  assert.equal(freshDelta.rows[0].state, "approved")
+  assert.equal(freshDelta.rows[0].source, "師匠！")
+
+  // Accepting a proposed translation settles subsequent delta checks to approved
+  pDelta.boxes[0].translationStamp.glossaryHash = "old"
+  const staleDelta = buildTranslationDelta([pDelta], {
+    settings,
+    incomingByBoxId: { b1: { source: "師匠！", text: "Sư phụ!" } },
+  })
+  assert.equal(staleDelta.rows[0].state, "changed-glossary")
+  const appliedDelta = applyDeltaResolutions([pDelta], staleDelta.rows, { b1: "accept-proposed" }, { settings })
+  assert.equal(appliedDelta.applied, 1)
+  const settledDelta = buildTranslationDelta([pDelta], { settings })
+  assert.equal(settledDelta.rows[0].state, "approved")
+
+  // 2. E06: scoped-preview aligns with src/project.js schema (produces savable .khungthoai)
+  const pScoped = makePage("ps", "01.png", {
+    file: new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], "01.png", { type: "image/png" }),
+    boxes: [{
+      id: "sb1", text: "Hello", x: 0.1, y: 0.1, w: 0.3, h: 0.12,
+      size: 24, font: "Arial", color: "#111111", align: "center", rotation: 0, fill: true,
+    }],
+  })
+  const scopedPid = crypto.randomUUID()
+  const prev = buildScopedChangePreview([pScoped], {
+    projectId: scopedPid,
+    revision: 1,
+    scope: "all",
+    operation: "apply-preset",
+    params: {
+      style: {
+        cleanup: true,
+        cleanupMode: "content-aware",
+        fillShape: "speech",
+        warp: "arcDown",
+        warpAmount: 80,
+        shadowBlur: 35,
+        tailX: -18,
+        tailY: 95,
+      },
+    },
+  })
+  assert.equal(prev.rows.length, 1)
+  const applyScopedRes = applyScopedChangePreview([pScoped], prev, { projectId: scopedPid, currentRevision: 1 })
+  assert.equal(applyScopedRes.ok, true)
+  assert.equal(applyScopedRes.applied, 1)
+  assert.equal(pScoped.boxes[0].cleanupMode, "content-aware")
+  assert.equal(pScoped.boxes[0].fillShape, "speech")
+  assert.equal(pScoped.boxes[0].warp, "arcDown")
+  assert.equal(pScoped.boxes[0].warpAmount, 50)
+  assert.equal(pScoped.boxes[0].shadowBlur, 24)
+  assert.equal(pScoped.boxes[0].tailX, -18)
+  assert.equal(pScoped.boxes[0].tailY, 95)
+  const savedBlob = writeProject({
+    projectId: crypto.randomUUID(),
+    pages: [pScoped],
+    queue: [],
+    settings: Object.fromEntries(projectSettingIds.map((id) => [id, ""])),
+    currentPage: 0,
+    fit: true,
+  })
+  const reopened = await readProject(savedBlob)
+  assert.equal(reopened.pages[0].boxes[0].fillShape, "speech")
+
+  // 3. E04/E13: diagnoseProjectBlob + buildSafeRepairedCopy handle truncated archives & v5 comicLayout panel artwork
+  const pngA = new File([new Uint8Array(64).fill(1)], "01.png", { type: "image/png" })
+  const panelArt = new File([new Uint8Array(48).fill(2)], "panel.png", { type: "image/png" })
+  const pngB = new File([new Uint8Array(64).fill(3)], "02.png", { type: "image/png" })
+  const validComic = writeProject({
+    projectId: crypto.randomUUID(),
+    pages: [
+      {
+        name: "01.png", file: pngA, boxes: [], unplaced: [],
+        comicLayout: {
+          width: 1200,
+          height: 1800,
+          panels: [{ x: 60, y: 60, width: 1080, height: 800, zoom: 1, panX: 0.5, panY: 0.5, artwork: panelArt }],
+        },
+      },
+      { name: "02.png", file: pngB, boxes: [], unplaced: [] },
+    ],
+    queue: [],
+    settings: Object.fromEntries(projectSettingIds.map((id) => [id, ""])),
+    currentPage: 0,
+    fit: true,
+  })
+  const validDiag = await diagnoseProjectBlob(validComic)
+  assert.equal(validDiag.valid, true)
+  assert.equal(validDiag.issues.length, 0)
+  // Truncate page 2 bytes -> buildSafeRepairedCopy salvages page 1 + its panel artwork cleanly without throwing
+  const truncated = validComic.slice(0, validComic.size - 20)
+  const repaired = await buildSafeRepairedCopy(truncated)
+  assert.equal(repaired.ok, true)
+  assert.equal(repaired.keptPages, 1)
+  assert.equal(repaired.droppedPages, 1)
+  const salvagedRead = await readProject(repaired.file)
+  assert.equal(salvagedRead.pages.length, 1)
+  assert.equal(salvagedRead.pages[0].comicLayout.panels[0].artwork.size, 48)
+
+  // 4. E01: empty box.font is a blocker, partial OCR is UNKNOWN, and open QA warnings block canExportWithoutOverride
+  const pReady = makePage("pr", "01.png", {
+    file: pngA,
+    boxes: [
+      { id: "rb1", text: "日本語が残っている", x: 0.1, y: 0.1, w: 0.3, h: 0.1, size: 22, font: "", ocrConfidence: 95 },
+      { id: "rb2", text: "Xin chào", x: 0.1, y: 0.3, w: 0.3, h: 0.1, size: 22, font: "Arial" },
+    ],
+  })
+  const rReport = evaluateChapterReadiness([pReady], {
+    settings: { source: "Japanese", target: "Vietnamese" },
+    overflowFn: () => false,
+  })
+  assert.equal(rReport.pages[0].steps.fonts, "blocker")
+  assert.equal(rReport.pages[0].steps.ocr, "unknown")
+  assert.equal(rReport.canExportWithoutOverride, false)
+  // Even with valid fonts and measured OCR, untranslated source QA warning blocks canExportWithoutOverride
+  pReady.boxes[0].font = "Arial"
+  pReady.boxes[1].ocrConfidence = 95
+  const qaBlockReport = evaluateChapterReadiness([pReady], {
+    settings: { source: "Japanese", target: "Vietnamese" },
+    overflowFn: () => false,
+    fontAudit: { entries: [], fallback: [], loading: [] },
+  })
+  assert.equal(qaBlockReport.counts.blockers, 0)
+  assert.equal(qaBlockReport.canExportWithoutOverride, false)
+})

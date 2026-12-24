@@ -341,4 +341,10 @@ test("E16: support-bundle redacts nested secrets, URL query keys, and personal p
   const zip1 = await buildSupportBundleZip(built)
   const zip2 = await buildSupportBundleZip(built)
   assert.deepEqual(zip1.bytes, zip2.bytes)
+
+  // Quoted JSON & shell inline credentials must also be redacted
+  const quoted = redactSensitiveString('{"api_key":"my_secret_value_12345"} api_key="another_secret_99" password=\'pass_777\'')
+  assert.equal(quoted.includes("my_secret_value_12345"), false)
+  assert.equal(quoted.includes("another_secret_99"), false)
+  assert.equal(quoted.includes("pass_777"), false)
 })

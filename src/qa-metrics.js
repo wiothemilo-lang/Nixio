@@ -13,8 +13,7 @@ const DARK_INK_THRESHOLD = 90
 const LIGHT_PAPER_THRESHOLD = 210
 
 function clampInt(value, min, max, fallback = min) {
-  const n = Number(value)
-  const v = Number.isFinite(n) ? Math.trunc(n) : fallback
+  const v = typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : fallback
   return Math.max(min, Math.min(max, v))
 }
 
@@ -40,11 +39,11 @@ export function validateQaDimensions(width, height, byteLength) {
 export function normalizeQaRoi(roi, width, height, index = 0) {
   const id = typeof roi?.id === "string" && roi.id.trim() ? roi.id.trim().slice(0, 120) : `roi-${index}`
   const space = roi?.space === "pixels" ? "pixels" : "normalized"
-  const rx = Number(roi?.x)
-  const ry = Number(roi?.y)
-  const rw = Number(roi?.w)
-  const rh = Number(roi?.h)
-  if (![rx, ry, rw, rh].every(Number.isFinite) || rw <= 0 || rh <= 0) {
+  const rx = roi?.x
+  const ry = roi?.y
+  const rw = roi?.w
+  const rh = roi?.h
+  if (![rx, ry, rw, rh].every((v) => typeof v === "number" && Number.isFinite(v)) || rw <= 0 || rh <= 0) {
     return { id, x: 0, y: 0, w: 0, h: 0, valid: false }
   }
   const rawX = space === "pixels" ? Math.floor(rx) : Math.floor(rx * width)

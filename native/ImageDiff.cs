@@ -148,58 +148,73 @@ internal static class ImageDiff
                 }
                 else
                 {
-                    // Partition by heatmap row groups so each worker writes exclusively to disjoint tile and heatmap slices.
-                    var perTileHmSum = new double[]?[tilesY];
-                    var perTileHmCount = new int[]?[tilesY];
-                    var perTileHmMax = new byte[]?[tilesY];
-                    var perTileHmStart = new int[tilesY];
-                    var perTileHmRows = new int[tilesY];
+                    // Partition tile rows into at most maxDop (<= 4) contiguous strips so simultaneous
+                    // ArrayPool rentals stay bounded (<= 12 buffers) even on extreme tall webtoons.
+                    var strips = Math.Min(maxDop, tilesY);
+                    var perStripHmSum = new double[]?[strips];
+                    var perStripHmCount = new int[]?[strips];
+                    var perStripHmMax = new byte[]?[strips];
+                    var perStripHmStart = new int[strips];
+                    var perStripHmRows = new int[strips];
+                    var stripStartTy = new int[strips];
+                    var stripEndTy = new int[strips];
                     try
                     {
-                        for (var ty = 0; ty < tilesY; ty++)
+                        for (var s = 0; s < strips; s++)
                         {
-                            var y0 = ty * tileSize;
-                            var y1 = Math.Min(height, y0 + tileSize) - 1;
+                            var ty0 = (int)((long)s * tilesY / strips);
+                            var ty1 = (int)((long)(s + 1) * tilesY / strips);
+                            stripStartTy[s] = ty0;
+                            stripEndTy[s] = ty1;
+                            var y0 = ty0 * tileSize;
+                            var y1 = Math.Min(height, ty1 * tileSize) - 1;
                             var h0 = Math.Min(hmHeight - 1, (int)((long)y0 * hmHeight / height));
                             var h1 = Math.Min(hmHeight - 1, (int)((long)y1 * hmHeight / height));
-                            perTileHmStart[ty] = h0;
-                            perTileHmRows[ty] = h1 - h0 + 1;
-                            var sliceLen = perTileHmRows[ty] * hmWidth;
-                            perTileHmSum[ty] = ArrayPool<double>.Shared.Rent(sliceLen);
-                            perTileHmCount[ty] = ArrayPool<int>.Shared.Rent(sliceLen);
-                            perTileHmMax[ty] = ArrayPool<byte>.Shared.Rent(sliceLen);
-                            Array.Clear(perTileHmSum[ty]!, 0, sliceLen);
-                            Array.Clear(perTileHmCount[ty]!, 0, sliceLen);
-                            Array.Clear(perTileHmMax[ty]!, 0, sliceLen);
+                            perStripHmStart[s] = h0;
+                            perStripHmRows[s] = h1 - h0 + 1;
+                            var sliceLen = checked(perStripHmRows[s] * hmWidth);
+                            perStripHmSum[s] = ArrayPool<double>.Shared.Rent(sliceLen);
+                            perStripHmCount[s] = ArrayPool<int>.Shared.Rent(sliceLen);
+                            perStripHmMax[s] = ArrayPool<byte>.Shared.Rent(sliceLen);
+                            Array.Clear(perStripHmSum[s]!, 0, sliceLen);
+                            Array.Clear(perStripHmCount[s]!, 0, sliceLen);
+                            Array.Clear(perStripHmMax[s]!, 0, sliceLen);
                         }
-                        Parallel.For(0, tilesY, parallelOptions, ty =>
+                        Parallel.For(0, strips, parallelOptions, s =>
                         {
-                            rowTotals[ty] = ProcessTileRow(data, singleBytes, width, height, ty, tileSize, tilesX, threshold,
-                                tileChanged, tileDiffSum, tileMaxDiff, tilePixels, true, hmWidth, hmHeight,
-                                perTileHmSum[ty], perTileHmCount[ty], perTileHmMax[ty], hmXLut, perTileHmStart[ty]);
+                            var sSum = perStripHmSum[s];
+                            var sCount = perStripHmCount[s];
+                            var sMax = perStripHmMax[s];
+                            var hBase = perStripHmStart[s];
+                            for (var ty = stripStartTy[s]; ty < stripEndTy[s]; ty++)
+                            {
+                                rowTotals[ty] = ProcessTileRow(data, singleBytes, width, height, ty, tileSize, tilesX, threshold,
+                                    tileChanged, tileDiffSum, tileMaxDiff, tilePixels, true, hmWidth, hmHeight,
+                                    sSum, sCount, sMax, hmXLut, hBase);
+                            }
                         });
-                        for (var ty = 0; ty < tilesY; ty++)
+                        for (var s = 0; s < strips; s++)
                         {
-                            var baseIdx = perTileHmStart[ty] * hmWidth;
-                            var sliceLen = perTileHmRows[ty] * hmWidth;
-                            var s = perTileHmSum[ty]!;
-                            var c = perTileHmCount[ty]!;
-                            var m = perTileHmMax[ty]!;
+                            var baseIdx = perStripHmStart[s] * hmWidth;
+                            var sliceLen = perStripHmRows[s] * hmWidth;
+                            var sumArr = perStripHmSum[s]!;
+                            var countArr = perStripHmCount[s]!;
+                            var maxArr = perStripHmMax[s]!;
                             for (var k = 0; k < sliceLen; k++)
                             {
-                                hmSum![baseIdx + k] += s[k];
-                                hmCount![baseIdx + k] += c[k];
-                                if (m[k] > hmMax![baseIdx + k]) hmMax[baseIdx + k] = m[k];
+                                hmSum![baseIdx + k] += sumArr[k];
+                                hmCount![baseIdx + k] += countArr[k];
+                                if (maxArr[k] > hmMax![baseIdx + k]) hmMax[baseIdx + k] = maxArr[k];
                             }
                         }
                     }
                     finally
                     {
-                        for (var ty = 0; ty < tilesY; ty++)
+                        for (var s = 0; s < strips; s++)
                         {
-                            if (perTileHmSum[ty] is not null) ArrayPool<double>.Shared.Return(perTileHmSum[ty]!);
-                            if (perTileHmCount[ty] is not null) ArrayPool<int>.Shared.Return(perTileHmCount[ty]!);
-                            if (perTileHmMax[ty] is not null) ArrayPool<byte>.Shared.Return(perTileHmMax[ty]!);
+                            if (perStripHmSum[s] is not null) ArrayPool<double>.Shared.Return(perStripHmSum[s]!);
+                            if (perStripHmCount[s] is not null) ArrayPool<int>.Shared.Return(perStripHmCount[s]!);
+                            if (perStripHmMax[s] is not null) ArrayPool<byte>.Shared.Return(perStripHmMax[s]!);
                         }
                     }
                 }

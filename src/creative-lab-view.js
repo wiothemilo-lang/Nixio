@@ -5,6 +5,7 @@
 import { buildAltTextSidecar, evaluateAccessibilityProof } from "./accessibility-proof.js"
 import { applyBalloonTailProposal, proposeBalloonTail } from "./balloon-assistant.js"
 import { hasBalloonTail } from "./balloon.js"
+import { analyzeImageRegionsAsync } from "./image-processing.js"
 import { createLayoutSandbox } from "./layout-sandbox.js"
 import { applyLetteringVariant, generateLetteringVariants } from "./lettering-lab.js"
 import { layerLocked, layerVisible, pageLayers } from "./layers.js"
@@ -12,8 +13,29 @@ import { buildReaderProofSequence } from "./reader-proof.js"
 import { dryRunRecipeTimeline, exportSafeRecipeTimeline } from "./recipe-replay.js"
 import { analyzeVisualRhythm } from "./rhythm-map.js"
 import { applySfxTreatment, generateSfxTreatments } from "./sfx-composer.js"
-import { applyBlueprintPlan, extractStyleBlueprint, planBlueprintApplication } from "./style-blueprint.js"
+import { applyBlueprintPlan, extractStyleBlueprint, planBlueprintApplication, serializeStyleBlueprint } from "./style-blueprint.js"
 import { lintDialogueVoice } from "./voice-studio.js"
+
+function samplePageRgba(page, maxDim = 640) {
+  if (!page?.image?.naturalWidth || !page?.image?.naturalHeight) return null
+  if (typeof document === "undefined") return null
+  try {
+    const natW = page.image.naturalWidth
+    const natH = page.image.naturalHeight
+    const scale = Math.min(1, maxDim / Math.max(natW, natH))
+    const width = Math.max(1, Math.round(natW * scale))
+    const height = Math.max(1, Math.round(natH * scale))
+    const canvas = document.createElement("canvas")
+    canvas.width = width
+    canvas.height = height
+    const ctx = canvas.getContext("2d")
+    if (!ctx) return null
+    ctx.drawImage(page.image, 0, 0, width, height)
+    return { data: ctx.getImageData(0, 0, width, height).data, width, height }
+  } catch {
+    return null
+  }
+}
 
 function isTextLayerLocked(page) {
   const layers = pageLayers(page).filter((l) => l.kind === "text")
@@ -41,6 +63,7 @@ export function creativeLabView(ui) {
     getVoiceCards = () => [],
     getRecipeTimeline = null,
     getAvailableCapabilities = () => [],
+    pixelCache = null,
     toggleCleanlinessOverlay = null,
     textOverflows = null,
   } = ui
@@ -132,14 +155,16 @@ export function creativeLabView(ui) {
   // N08 Style Blueprint & N10 Layout Sandbox
   const blueprintSection = group("section")
   const blueprintOut = group("section")
+  const blueprintInfo = el("p")
   let extractedBlueprint = null
+  let pendingBlueprintPlan = null
   let activeSandbox = null
-  const prevCleanup = session?.cleanup
+  let rhythmToken = 0
   if (session) {
-    session.cleanup = () => {
+    session.viewCleanup = () => {
+      rhythmToken++
       activeSandbox?.dispose?.()
       activeSandbox = null
-      prevCleanup?.()
     }
   }
 
@@ -209,12 +234,46 @@ export function creativeLabView(ui) {
       return
     }
     extractedBlueprint = res.blueprint
+    pendingBlueprintPlan = null
     const refPx = Math.round(extractedBlueprint.stats.sizeToWidthRatio * extractedBlueprint.referenceWidth)
     say(t("lab.status.blueprintReady", {
       page: pageIndex,
       font: extractedBlueprint.stats.font,
       size: refPx,
     }))
+    runPreviewBlueprint()
+  }
+
+  const runPreviewBlueprint = () => {
+    if (!sameProjectAndPage()) { say(tr("stale")); return }
+    if (!extractedBlueprint) {
+      const res = extractStyleBlueprint(page, null, { name: t("lab.blueprintName", { page: pageIndex }) })
+      if (!res.ok) { say(res.error || res.code); return }
+      extractedBlueprint = res.blueprint
+    }
+    const targets = (state.pages ?? []).filter((p) => p.id !== page.id)
+    const plan = planBlueprintApplication(extractedBlueprint, targets, {
+      projectId: state.projectId ?? null,
+      revision: getProjectRevision(),
+    })
+    pendingBlueprintPlan = plan
+    const warnSuffix = plan.fontWarning
+      ? t("lab.blueprintFontWarning", { font: extractedBlueprint.stats.font })
+      : ""
+    blueprintInfo.textContent = t("lab.blueprintPreview", {
+      count: plan.affectedBoxes ?? 0,
+      locked: plan.lockedSkipped ?? 0,
+      warning: warnSuffix,
+    })
+  }
+
+  const runExportBlueprint = () => {
+    if (!sameProjectAndPage()) { say(tr("stale")); return }
+    if (!extractedBlueprint) runExtractBlueprint()
+    if (!extractedBlueprint) return
+    const json = serializeStyleBlueprint(extractedBlueprint)
+    save("nixio-style-blueprint.json", new Blob([json], { type: "application/json" }))
+    say(t("lab.status.blueprintExported"))
   }
 
   const runApplyBlueprint = () => {
@@ -222,10 +281,12 @@ export function creativeLabView(ui) {
     if (!extractedBlueprint) runExtractBlueprint()
     if (!extractedBlueprint) return
     const targets = (state.pages ?? []).filter((p) => p.id !== page.id)
-    const plan = planBlueprintApplication(extractedBlueprint, targets, {
-      projectId: state.projectId ?? null,
-      revision: getProjectRevision(),
-    })
+    const plan = pendingBlueprintPlan && pendingBlueprintPlan.revision === getProjectRevision()
+      ? pendingBlueprintPlan
+      : planBlueprintApplication(extractedBlueprint, targets, {
+          projectId: state.projectId ?? null,
+          revision: getProjectRevision(),
+        })
     if (!plan.ok || !plan.affectedBoxes) {
       say(t("lab.status.noChanges"))
       return
@@ -239,6 +300,7 @@ export function creativeLabView(ui) {
       say(applied.code === "STALE_REVISION" ? tr("stale") : applied.code)
       return
     }
+    pendingBlueprintPlan = null
     render()
     say(t("lab.status.applied", { label: extractedBlueprint.name, count: applied.applied }))
   }
@@ -249,16 +311,38 @@ export function creativeLabView(ui) {
       "row",
       button(t("lab.action.runSandbox"), runSandbox),
       button(t("lab.action.extractBlueprint"), runExtractBlueprint),
+      button(t("lab.action.previewBlueprint"), runPreviewBlueprint),
       button(t("lab.action.applyBlueprint"), runApplyBlueprint),
+      button(t("lab.action.exportBlueprint"), runExportBlueprint),
     ),
+    blueprintInfo,
     blueprintOut,
   )
 
   // N02 Rhythm Map
   const rhythmSection = group("section")
   const rhythmOut = el("p")
-  const runRhythm = () => {
-    const map = analyzeVisualRhythm(state.pages ?? [], { profileId: "webtoon-canvas" })
+  const runRhythm = async () => {
+    const token = ++rhythmToken
+    const pages = state.pages ?? []
+    const regionAnalysisByPageId = new Map()
+    for (const p of pages.slice(0, 8)) {
+      if (!p?.image?.naturalWidth || !p?.image?.naturalHeight) continue
+      const key = `${p.id}:region:${p.image.naturalWidth}x${p.image.naturalHeight}`
+      let region = pixelCache?.get?.(key) ?? null
+      if (!region) {
+        const sampled = samplePageRgba(p, 512)
+        if (sampled) {
+          try {
+            region = await analyzeImageRegionsAsync(sampled.data, sampled.width, sampled.height, { stride: 2 })
+            pixelCache?.set?.(key, region, { projectId: state.projectId ?? null, byteSize: 4096 })
+          } catch { region = null }
+        }
+      }
+      if (region) regionAnalysisByPageId.set(p.id, region)
+    }
+    if (token !== rhythmToken || !ui.live()) return
+    const map = analyzeVisualRhythm(pages, { profileId: "webtoon-canvas", regionAnalysisByPageId })
     const boundaryHits = map.pages.reduce(
       (sum, p) => sum + (p.sliceCuts ?? []).filter((cut) => cut.crossesBox).length,
       0,
@@ -295,20 +379,29 @@ export function creativeLabView(ui) {
 
   const voiceActions = group("row")
   if (sfxPreview.ok && sfxPreview.treatments.length) {
+    const sfxSelect = el("select")
+    sfxSelect.setAttribute("aria-label", t("lab.sfxTreatmentSelect"))
+    for (const item of sfxPreview.treatments) {
+      sfxSelect.add(new Option(item.label, item.id))
+    }
     voiceActions.append(
+      sfxSelect,
       button(t("lab.action.applySfx"), () => {
         if (!sameProjectAndPage()) { say(tr("stale")); return }
         if (isTextLayerLocked(page)) { say(t("lab.status.locked")); return }
-        const impact = sfxPreview.treatments.find((item) => item.emphasis === "impact") ?? sfxPreview.treatments[0]
-        const res = applySfxTreatment(page, activeBox.id, impact, {
-          checkpoint: () => checkpoint?.(null, { kind: "sfx-composer", label: impact.label }),
+        const chosen = sfxPreview.treatments.find((item) => item.id === sfxSelect.value) ?? sfxPreview.treatments[0]
+        const res = applySfxTreatment(page, activeBox.id, chosen, {
+          checkpoint: () => checkpoint?.(null, { kind: "sfx-composer", label: chosen.label }),
         })
         if (res.ok) {
           render()
-          say(t("lab.status.applied", { label: impact.label, count: 1 }))
+          say(t("lab.status.applied", { label: chosen.label, count: 1 }))
         }
       }),
     )
+    if (sfxPreview.fontWarning) {
+      voiceSection.append(el("p", t("lab.sfxFontWarning", { warning: sfxPreview.fontWarning })))
+    }
   }
   const tailOut = el("p")
   let pendingTailProposal = null
@@ -328,6 +421,13 @@ export function creativeLabView(ui) {
     anchorYInput.step = "0.05"
     anchorYInput.value = String(Math.round(Math.min(0.95, activeBox.y + activeBox.h + 0.12) * 100) / 100)
     anchorYInput.setAttribute("aria-label", t("lab.tailAnchorY"))
+    const clearPendingTail = () => { pendingTailProposal = null }
+    anchorXInput.oninput = clearPendingTail
+    anchorYInput.oninput = clearPendingTail
+    const readAnchor = () => ({
+      x: anchorXInput.value.trim(),
+      y: anchorYInput.value.trim(),
+    })
     voiceActions.append(
       anchorXInput,
       anchorYInput,
@@ -336,7 +436,7 @@ export function creativeLabView(ui) {
         const proposal = proposeBalloonTail(
           page,
           activeBox,
-          { x: Number(anchorXInput.value), y: Number(anchorYInput.value) },
+          readAnchor(),
           { revision: getProjectRevision() },
         )
         if (!proposal.ok) {
@@ -354,18 +454,16 @@ export function creativeLabView(ui) {
       button(t("lab.action.applyTail"), () => {
         if (!sameProjectAndPage()) { say(tr("stale")); return }
         if (isTextLayerLocked(page)) { say(t("lab.status.locked")); return }
-        const proposal = pendingTailProposal ?? proposeBalloonTail(
-          page,
-          activeBox,
-          { x: Number(anchorXInput.value), y: Number(anchorYInput.value) },
-          { revision: getProjectRevision() },
-        )
+        const currentRev = getProjectRevision()
+        const proposal = pendingTailProposal && pendingTailProposal.revision === currentRev
+          ? pendingTailProposal
+          : proposeBalloonTail(page, activeBox, readAnchor(), { revision: currentRev })
         if (!proposal.ok) {
           say(proposal.error || proposal.code)
           return
         }
         const applied = applyBalloonTailProposal(page, proposal, {
-          currentRevision: getProjectRevision(),
+          currentRevision: currentRev,
           checkpoint: () => checkpoint?.(null, { kind: "balloon-tail", label: proposal.direction }),
         })
         if (!applied.ok) {
@@ -374,7 +472,7 @@ export function creativeLabView(ui) {
         }
         pendingTailProposal = null
         render()
-        say(t("lab.status.applied", { label: `Tail (${proposal.direction})`, count: 1 }))
+        say(t("lab.status.applied", { label: t("lab.tailLabel", { direction: proposal.direction }), count: 1 }))
       }),
     )
   }
@@ -387,7 +485,9 @@ export function creativeLabView(ui) {
   for (const w of [360, 390, 412, 768]) widthSelect.add(new Option(`${w}px`, String(w)))
   const modeSelect = el("select")
   modeSelect.setAttribute("aria-label", t("lab.action.checkAccess"))
-  for (const m of ["normal", "grayscale", "high-contrast", "reduced-zoom"]) modeSelect.add(new Option(m, m))
+  for (const m of ["normal", "grayscale", "high-contrast", "reduced-zoom"]) {
+    modeSelect.add(new Option(t(`lab.mode.${m}`), m))
+  }
   const accessOut = el("p")
   const readerOut = el("p")
 
@@ -400,10 +500,15 @@ export function creativeLabView(ui) {
     const displayWidth = Number(widthSelect.value) || 390
     const textLayer = pageLayers(page).find((l) => l.kind === "text")
     const effectiveOpacity = textLayer && !layerVisible(textLayer) ? 0 : (textLayer?.opacity ?? 1)
+    const needsBgSample = (page.boxes ?? []).some((b) => !b.fill)
+    const sampled = needsBgSample ? samplePageRgba(page, 640) : null
     const res = evaluateAccessibilityProof(page, {
       displayWidth,
       mode: modeSelect.value,
       textLayerOpacity: effectiveOpacity,
+      pageRgba: sampled?.data ?? null,
+      pageRgbaWidth: sampled?.width ?? null,
+      pageRgbaHeight: sampled?.height ?? null,
       ...(typeof textOverflows === "function" ? { overflowFn: textOverflows } : {}),
     })
     if (!res.ok) {
@@ -412,7 +517,7 @@ export function creativeLabView(ui) {
       accessOut.textContent = t("lab.accessSummary", {
         measured: t("lab.badge.measured"),
         width: res.displayWidth,
-        mode: res.mode,
+        mode: t(`lab.mode.${res.mode}`),
         smallText: res.summary.smallTextCount,
         lowContrast: res.summary.lowContrastCount,
         unknown: t("lab.badge.unknown"),

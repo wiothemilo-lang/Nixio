@@ -92,8 +92,20 @@ export function proposeBalloonTail(page, box, speakerAnchor = null, { revision =
       error: "A user-specified speaker anchor {x, y} in [0..1] is required; never auto-assign speaker.",
     }
   }
-  const ax = Number(speakerAnchor.x)
-  const ay = Number(speakerAnchor.y)
+  const rawX = speakerAnchor.x
+  const rawY = speakerAnchor.y
+  const validNum = (v) =>
+    (typeof v === "number" && Number.isFinite(v)) ||
+    (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v)))
+  if (!validNum(rawX) || !validNum(rawY)) {
+    return {
+      ok: false,
+      code: "NEEDS_ANCHOR",
+      error: "Speaker anchor {x, y} must contain finite numeric coordinates in [0, 1].",
+    }
+  }
+  const ax = Number(rawX)
+  const ay = Number(rawY)
   if (!Number.isFinite(ax) || !Number.isFinite(ay) || ax < 0 || ax > 1 || ay < 0 || ay > 1) {
     return {
       ok: false,

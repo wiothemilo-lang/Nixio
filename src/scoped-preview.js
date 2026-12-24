@@ -3,6 +3,7 @@
 // selected or all pages, respects locked layers and Keep/manual decisions, supports row-level
 // exclusions, checks conflicts against live state, and applies in one Undo checkpoint.
 
+import { BALLOON_SHAPES, BALLOON_TAIL_LIMIT } from "./balloon.js"
 import { normalizeFontName } from "./fonts.js"
 import { layerLocked, pageLayers } from "./layers.js"
 import { PRESET_RESET_DEFAULTS } from "./presets.js"
@@ -16,9 +17,9 @@ const SUPPORTED_FIELDS = Object.freeze([
 
 const HEX_COLOR_RE = /^#[\da-f]{6}$/i
 const VALID_ALIGN = new Set(["left", "center", "right"])
-const VALID_FILL_SHAPE = new Set(["oval", "rect", "cloud", "burst"])
-const VALID_CLEANUP_MODE = new Set(["fill", "patch", "inpaint"])
-const VALID_WARP = new Set(["none", "arc", "wave", "slant"])
+const VALID_FILL_SHAPE = new Set(["rect", "ellipse", "rounded", ...BALLOON_SHAPES])
+const VALID_CLEANUP_MODE = new Set(["auto", "content-aware"])
+const VALID_WARP = new Set(["none", "arc", "arcDown", "wave"])
 const BOOLEAN_FIELDS = new Set(["bold", "italic", "uppercase", "vertical", "bubbleFit", "fill", "cleanup"])
 
 function sanitizeFieldValue(field, value) {
@@ -38,7 +39,7 @@ function sanitizeFieldValue(field, value) {
   if (field === "cleanupMode") return VALID_CLEANUP_MODE.has(value) ? { ok: true, value } : { ok: false }
   if (field === "warp") return VALID_WARP.has(value) ? { ok: true, value } : { ok: false }
   if (field === "warpAmount") {
-    return Number.isFinite(value) ? { ok: true, value: Math.max(-100, Math.min(100, value)) } : { ok: false }
+    return Number.isFinite(value) ? { ok: true, value: Math.max(-50, Math.min(50, value)) } : { ok: false }
   }
   if (field === "rotation") {
     return Number.isFinite(value) ? { ok: true, value: Math.max(-180, Math.min(180, value)) } : { ok: false }
@@ -50,11 +51,12 @@ function sanitizeFieldValue(field, value) {
     return Number.isFinite(value) ? { ok: true, value: Math.max(0, Math.min(24, value)) } : { ok: false }
   }
   if (field === "shadowBlur") {
-    return Number.isFinite(value) ? { ok: true, value: Math.max(0, Math.min(40, value)) } : { ok: false }
+    return Number.isFinite(value) ? { ok: true, value: Math.max(0, Math.min(24, value)) } : { ok: false }
   }
   if (field === "tailX" || field === "tailY") {
-    if (value === null) return { ok: true, value: null }
-    return Number.isFinite(value) ? { ok: true, value: Math.max(-3, Math.min(4, value)) } : { ok: false }
+    return typeof value === "number" && Number.isFinite(value)
+      ? { ok: true, value: Math.max(-BALLOON_TAIL_LIMIT, Math.min(BALLOON_TAIL_LIMIT, value)) }
+      : { ok: false }
   }
   return { ok: false }
 }

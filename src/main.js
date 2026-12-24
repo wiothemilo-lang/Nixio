@@ -99,6 +99,7 @@ import { setupSettings } from "./controllers/settings.js"
 import { setupLocalAgentSettings } from "./controllers/local-agent-settings.js"
 import { buildNixioCommands, nixioCommandContext } from "./nixio-commands.js"
 import { findNextUnresolvedPage } from "./chapter-navigator.js"
+import { buildCleanlinessSpectrum } from "./cleanliness-overlay.js"
 import { createContinuityBoard } from "./continuity-board.js"
 import { nativeCapabilities } from "./native.js"
 import { createPixelAnalysisCache } from "./pixel-cache.js"
@@ -106,8 +107,11 @@ import { createQueueMonitor } from "./queue-monitor.js"
 import { evaluateChapterReadiness } from "./readiness.js"
 import { buildRecipeTimeline } from "./recipe-replay.js"
 import { createResourceBudgetManager } from "./resource-budget.js"
+import { linkedSeries } from "./series.js"
 import { buildSupportPayload, createDiagnosticLog } from "./support-bundle.js"
 import { inspectPageSourceIntegrity } from "./project-health.js"
+import { APP_VERSION } from "./updater.js"
+import { proofImage } from "./visual-proof.js"
 
 const history = new EditHistory()
 const ownedUrls = new Map()
@@ -117,6 +121,7 @@ const queueMonitor = createQueueMonitor()
 const continuityBoard = createContinuityBoard()
 let cachedNativeCaps = null
 let cleanlinessOverlayOn = false
+let cleanlinessOverlayToken = 0
 const recipeSteps = []
 let productionWorkspace = null
 // One translation memory per editing session: opening or creating a project replaces it, and the
@@ -3030,7 +3035,34 @@ shortcuts = setupShortcuts({
     owns: (target) => Boolean(target?.closest?.("#pages")),
   },
 })
-setupTasks(byId, { t, onActivity: (active) => workbench?.onTasks(active) })
+setupTasks(byId, {
+  t,
+  onActivity: (active) => workbench?.onTasks(active),
+  onTaskUpdate: (task) => {
+    if (!task?.id) return
+    if (!queueMonitor.get(task.id)) {
+      queueMonitor.register({
+        id: task.id,
+        kind: task.operation || "task",
+        stage: task.stage || "",
+        projectId: state.projectId ?? null,
+        snapshotRevision: projects?.revision ?? 0,
+        totalSteps: 100,
+      })
+    }
+    if (task.state === "running") {
+      queueMonitor.start(task.id, task.stage || "")
+      queueMonitor.recordStep(task.id, { progress: task.progress, stage: task.stage || "", status: "running" })
+    } else if (task.state === "done") {
+      queueMonitor.complete(task.id, task.stage || "")
+    } else if (task.state === "error") {
+      queueMonitor.fail(task.id, "TASK_FAILED", task.stage || "")
+      diagnosticLog.record("task_failed", { operation: task.operation || "task" }, "error")
+    } else if (task.state === "cancelled") {
+      queueMonitor.cancel(task.id)
+    }
+  },
+})
 const ocr = setupOcr(shared)
 const layers = setupLayers({
   ...shared, editorSnapshot,
@@ -3060,8 +3092,33 @@ cancelPendingExports = exportUi.cancelPending
 const resourceBudget = createResourceBudgetManager({
   pixelCache,
   getCapabilities: () => (nativeReady ? cachedNativeCaps : null),
+  getActiveJobs: () => queueMonitor.snapshot().activeCount,
   getDecodedPageCount: () => state.pages.length,
 })
+
+function syncContinuityBoard() {
+  const settings = translation?.settings?.() ?? {}
+  const activeSeries = linkedSeries(state.projectId, settings)
+  if (!activeSeries) {
+    continuityBoard.detachSeries()
+    return continuityBoard
+  }
+  if (continuityBoard.seriesId() !== activeSeries.id) {
+    continuityBoard.attachSeries(activeSeries.id)
+    continuityBoard.addChapterSnapshot({
+      chapterId: state.projectId || "active-chapter",
+      title: projects?.projectInfo?.()?.name || activeSeries.title,
+      locale: activeSeries.target,
+      glossary: settings.glossary || activeSeries.glossary || "",
+      tags: (activeSeries.characters ?? []).slice(0, 60).map((c) => ({
+        kind: "character",
+        name: c.canonical,
+        value: c.preferred || c.pronoun || c.honorific || "",
+      })),
+    })
+  }
+  return continuityBoard
+}
 
 function getProjectHealthSnapshot() {
   const info = projects?.projectInfo?.() ?? { name: "", saved: true }
@@ -3104,11 +3161,45 @@ function jumpToNextUnresolved() {
   const page = state.pages[next.pageIndex - 1]
   if (page) {
     selectPage(page)
-    status(t("readiness.status.jumped", { page: next.pageIndex, reason: next.status }))
+    const reasonKey = next.status === "qa"
+      ? "readiness.navStatus.qa"
+      : next.status === "draft"
+        ? "readiness.navStatus.draft"
+        : "readiness.navStatus.done"
+    status(t("readiness.status.jumped", { page: next.pageIndex, reason: t(reasonKey) }))
     byId("stage")?.focus?.({ preventScroll: true })
     return true
   }
   return false
+}
+
+function paintCleanlinessMarkers(outlines, regions) {
+  for (const existing of outlines.querySelectorAll(".prod-cleanliness-badge")) existing.remove()
+  const labelFor = (kind) => {
+    if (kind === "clean") return t("lab.overlay.clean")
+    if (kind === "seam") return t("lab.overlay.seam")
+    if (kind === "residue") return t("lab.overlay.residue")
+    if (kind === "seam-and-residue") return t("lab.overlay.seamResidue")
+    if (kind === "possible-false-positive") return t("lab.overlay.screentoneRisk")
+    return t("lab.overlay.unknown")
+  }
+  for (const region of regions ?? []) {
+    const marker = document.createElement("span")
+    marker.className = "prod-overlay prod-cleanliness-badge"
+    marker.dataset.cleanliness = region.label || "unknown"
+    marker.setAttribute("aria-hidden", "true")
+    Object.assign(marker.style, {
+      left: region.rect.x * 100 + "%",
+      top: region.rect.y * 100 + "%",
+      width: region.rect.w * 100 + "%",
+      height: region.rect.h * 100 + "%",
+      borderStyle: "dashed",
+    })
+    const tag = document.createElement("b")
+    tag.textContent = labelFor(region.label)
+    marker.append(tag)
+    outlines.append(marker)
+  }
 }
 
 function renderCleanlinessOverlay() {
@@ -3117,24 +3208,48 @@ function renderCleanlinessOverlay() {
   for (const existing of outlines.querySelectorAll(".prod-cleanliness-badge")) existing.remove()
   if (!cleanlinessOverlayOn) return
   const page = selectedPage()
-  for (const box of page?.boxes ?? []) {
-    if (!box.cleanup) continue
-    const marker = document.createElement("span")
-    marker.className = "prod-overlay prod-cleanliness-badge"
-    marker.setAttribute("aria-hidden", "true")
-    const rect = cleanupRectangle(box)
-    Object.assign(marker.style, {
-      left: rect.x * 100 + "%",
-      top: rect.y * 100 + "%",
-      width: rect.w * 100 + "%",
-      height: rect.h * 100 + "%",
-      borderStyle: "dashed",
-    })
-    const tag = document.createElement("b")
-    tag.textContent = box.cleanupRect ? t("lab.overlay.clean") : t("lab.overlay.auto")
-    marker.append(tag)
-    outlines.append(marker)
+  if (!page) return
+  const cleanupBoxes = (page.boxes ?? []).filter((b) => b.cleanup)
+  if (!cleanupBoxes.length) return
+  const rev = projects?.revision ?? 0
+  const cacheKey = `${page.id}:cleanliness:${rev}:${cleanupBoxes.length}`
+  const cached = pixelCache.get(cacheKey)
+  if (cached?.regions) {
+    paintCleanlinessMarkers(outlines, cached.regions)
+    return
   }
+  // Show explicit unmeasured badges immediately, then upgrade with real P02/P03 spectrum metrics.
+  paintCleanlinessMarkers(outlines, cleanupBoxes.map((b) => ({
+    boxId: b.id,
+    rect: cleanupRectangle(b),
+    label: "unknown",
+  })))
+  if (!page.image?.naturalWidth || !page.image?.naturalHeight) return
+  const token = ++cleanlinessOverlayToken
+  const sampleCanvas = document.createElement("canvas")
+  proofImage(sampleCanvas, page).then(async (cleanedCanvas) => {
+    if (token !== cleanlinessOverlayToken || !cleanlinessOverlayOn || selectedPage()?.id !== page.id) return
+    let cleanedRgba = null
+    let width = 0
+    let height = 0
+    if (cleanedCanvas?.width && cleanedCanvas?.height) {
+      width = cleanedCanvas.width
+      height = cleanedCanvas.height
+      cleanedRgba = cleanedCanvas.getContext("2d").getImageData(0, 0, width, height).data
+    }
+    const spectrum = await buildCleanlinessSpectrum({
+      page,
+      cleanedRgba,
+      width,
+      height,
+      sourceRevision: rev,
+    })
+    if (token !== cleanlinessOverlayToken || !cleanlinessOverlayOn || selectedPage()?.id !== page.id) return
+    if (spectrum?.ok) {
+      pixelCache.set(cacheKey, spectrum, { projectId: state.projectId ?? null, byteSize: Math.max(256, spectrum.regions.length * 192) })
+      paintCleanlinessMarkers(outlines, spectrum.regions)
+    }
+  }).catch(() => { /* Keep explicit unknown overlay on measurement failure. */ })
 }
 
 function toggleCleanlinessOverlay() {
@@ -3149,8 +3264,10 @@ function toggleCleanlinessOverlay() {
 
 function exportRedactedSupportBundle() {
   const built = buildSupportPayload({
+    appVersion: APP_VERSION,
     locale: i18n.locale,
     processingEngine: nativeReady ? "native-csharp" : "web-worker",
+    nativeCapabilities: nativeReady ? cachedNativeCaps : null,
     resourceSummary: resourceBudget.snapshot(),
     events: diagnosticLog.entries(),
   })
@@ -3181,10 +3298,11 @@ chat = setupChat({
   qaReview,
   getProjectRevision: () => projects.revision,
   getQueueSnapshot: (filter) => queueMonitor.snapshot(filter),
-  getContinuityBoard: () => continuityBoard,
+  getContinuityBoard: syncContinuityBoard,
   getProjectHealth: getProjectHealthSnapshot,
   getResourceBudget: () => resourceBudget.snapshot(),
   getRecipeTimeline: getCurrentRecipeTimeline,
+  pixelCache,
   getAvailableCapabilities: () => [
     "autofit",
     "cleanup",
@@ -3343,8 +3461,11 @@ productionWorkspace = setupProduction({
   getProjectHealth: getProjectHealthSnapshot,
   getProjectRevision: () => projects.revision,
   getQueueSnapshot: (filter) => queueMonitor.snapshot(filter),
-  getContinuityBoard: () => continuityBoard,
+  getContinuityBoard: syncContinuityBoard,
   getRecipeTimeline: getCurrentRecipeTimeline,
+  getNativeCapabilities: () => (nativeReady ? cachedNativeCaps : null),
+  appVersion: APP_VERSION,
+  pixelCache,
   getAvailableCapabilities: () => [
     "autofit",
     "cleanup",

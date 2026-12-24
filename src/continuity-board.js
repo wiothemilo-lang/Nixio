@@ -21,8 +21,28 @@ export function createContinuityBoard({ seriesId = null, sourceLanguage = "", ta
     isLinked() {
       return Boolean(linkedSeriesId)
     },
+    seriesId() {
+      return linkedSeriesId
+    },
+    attachSeries(nextSeriesId) {
+      const clean = nextSeriesId ? String(nextSeriesId).trim() : ""
+      if (!clean) {
+        linkedSeriesId = null
+        return false
+      }
+      if (linkedSeriesId !== clean) {
+        snapshots.length = 0
+        annotations.length = 0
+        deletedUndoStack.length = 0
+        linkedSeriesId = clean
+      }
+      return true
+    },
     detachSeries() {
       linkedSeriesId = null
+      snapshots.length = 0
+      annotations.length = 0
+      deletedUndoStack.length = 0
     },
     addChapterSnapshot({ chapterId, title = "", locale = "", tags = [], glossary = "", pageThumbs = [] }) {
       if (!linkedSeriesId) return { ok: false, code: "SERIES_NOT_LINKED" }

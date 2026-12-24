@@ -200,7 +200,7 @@ function startApplication() {
   handle("khung-thoai:redraw-texture", (input) => imageWorker.available ? imageWorker.redraw(input) : undefined)
   handle("khung-thoai:native", (operation, options, data, taskId) => {
     if (!["rank_filter", "scan_geometry", "spatial_filter", "bubbles", "tone", "wand", "mask_adjust", "capabilities", "mask", "inpaint", "content_aware_cleanup", "seamless_clone", "clean_raw", "preprocess", "ocr", "png", "webtoon", "qa_pixel_metrics", "image_diff", "region_analysis"].includes(operation)) throw new Error("Unknown renderer operation.")
-    if (["ocr", "preprocess", "png"].includes(operation) && taskId) return tasks.submit(taskId, operation, options, data)
+    if (["ocr", "preprocess", "png", "qa_pixel_metrics", "image_diff", "region_analysis"].includes(operation) && taskId) return tasks.submit(taskId, operation, options, data)
     return imageWorker.call(operation, options, data)
   })
   handle("khung-thoai:task-cancel", (id) => tasks.cancel(id))

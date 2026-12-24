@@ -157,9 +157,10 @@ export function evaluateChapterReadiness(pages = [], {
       steps.source = READINESS_LEVELS.READY
     }
 
-    // 2. OCR quality
+    // 2. OCR quality (unmeasured boxes must never silently report READY)
     const ocrBoxes = boxes.filter((b) => typeof b.ocrConfidence === "number" && Number.isFinite(b.ocrConfidence))
     const lowOcrBoxes = ocrBoxes.filter((b) => b.ocrConfidence < ocrLowThreshold)
+    const unmeasuredOcrCount = boxes.length - ocrBoxes.length
     if (lowOcrBoxes.length) {
       steps.ocr = READINESS_LEVELS.WARNING
       for (const box of lowOcrBoxes) {
@@ -173,16 +174,17 @@ export function evaluateChapterReadiness(pages = [], {
           actionHint: "review-ocr",
         })
       }
-    } else if (boxes.length > 0 && ocrBoxes.length === 0) {
-      steps.ocr = READINESS_LEVELS.UNKNOWN
+    }
+    if (unmeasuredOcrCount > 0) {
+      if (!lowOcrBoxes.length) steps.ocr = READINESS_LEVELS.UNKNOWN
       record({
         step: "ocr",
         level: READINESS_LEVELS.UNKNOWN,
         code: "ocr-confidence-unmeasured",
-        detail: String(boxes.length),
+        detail: String(unmeasuredOcrCount),
         actionHint: "review-ocr",
       })
-    } else {
+    } else if (!lowOcrBoxes.length) {
       steps.ocr = READINESS_LEVELS.READY
     }
 
@@ -200,11 +202,29 @@ export function evaluateChapterReadiness(pages = [], {
       steps.unplaced = READINESS_LEVELS.READY
     }
 
-    // 4. Fonts & glyphs
-    const pageFallbackBoxes = boxes.filter((b) => fallbackFamilies.has(normalizeFontName(b.font)))
-    const pageLoadingBoxes = boxes.filter((b) => loadingFamilies.has(normalizeFontName(b.font)))
-    if (pageFallbackBoxes.length) {
+    // 4. Fonts & glyphs (empty/unspecified font families are blockers, matching font-rehearsal)
+    const pageMissingFontBoxes = boxes.filter((b) => !normalizeFontName(b?.font))
+    const pageFallbackBoxes = boxes.filter((b) => {
+      const fam = normalizeFontName(b?.font)
+      return fam && fallbackFamilies.has(fam)
+    })
+    const pageLoadingBoxes = boxes.filter((b) => {
+      const fam = normalizeFontName(b?.font)
+      return fam && loadingFamilies.has(fam)
+    })
+    if (pageMissingFontBoxes.length || pageFallbackBoxes.length) {
       steps.fonts = READINESS_LEVELS.BLOCKER
+      for (const box of pageMissingFontBoxes) {
+        record({
+          step: "fonts",
+          boxId: box.id,
+          boxIndex: boxes.indexOf(box),
+          level: READINESS_LEVELS.BLOCKER,
+          code: "font-missing",
+          detail: "",
+          actionHint: "rehearse-font",
+        })
+      }
       for (const box of pageFallbackBoxes) {
         const normFont = normalizeFontName(box.font)
         const entry = (audit.fallback ?? []).find((e) => normalizeFontName(e.family) === normFont)
@@ -386,6 +406,11 @@ export function evaluateChapterReadiness(pages = [], {
   const blockerCount = findings.filter((f) => f.level === READINESS_LEVELS.BLOCKER).length
   const warningCount = findings.filter((f) => f.level === READINESS_LEVELS.WARNING).length
   const unknownCount = findings.filter((f) => f.level === READINESS_LEVELS.UNKNOWN).length
+  // Match export preflight (`qaBlockingFindings`): open QA warnings/errors and truncated QA require
+  // an explicit export override.
+  const openQaBlockingCount = reviewedIssues.filter(
+    (issue) => (!issue.state || issue.state === "open") && (issue.severity === "error" || issue.severity === "warning"),
+  ).length
   const chapterLevels = [
     ...pageSummaries.map((p) => p.overall),
     ...findings.filter((f) => !f.pageId).map((f) => f.level),
@@ -395,7 +420,7 @@ export function evaluateChapterReadiness(pages = [], {
     pageCount: list.length,
     exportProfileId: exportProfile?.id ?? null,
     overall: list.length === 0 ? READINESS_LEVELS.UNKNOWN : worstLevel(chapterLevels),
-    canExportWithoutOverride: blockerCount === 0 && list.length > 0,
+    canExportWithoutOverride: blockerCount === 0 && openQaBlockingCount === 0 && !qaTruncated && list.length > 0,
     counts: {
       blockers: blockerCount,
       warnings: warningCount,

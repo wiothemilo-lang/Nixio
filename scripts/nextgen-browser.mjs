@@ -114,6 +114,7 @@ try {
     const parsedBundle = JSON.parse(bundleContent)
     assert.equal(parsedBundle.schema, "nixio.support-bundle", "support bundle must not be double-wrapped")
     assert.equal(parsedBundle.privacyMode, "anonymous-redacted-local-only")
+    assert.notEqual(parsedBundle.appVersion, "unknown", "support bundle must carry real appVersion")
 
     // Exercise Creative Lab A/B variants (apply twice to verify no post-apply freeze) & layout sandbox
     await modal.locator("[data-view=lab]").click()

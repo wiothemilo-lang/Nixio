@@ -4,7 +4,7 @@ import { cleanupRectangle } from "./cleanup.js"
 import { attachQaReviewState, qaReviewStates } from "./qa-review.js"
 import { waitForStartupFonts } from "./fonts.js"
 import { isCurrent, requireData } from "./production-data.js"
-import { inspectLayout, targetFor, proofImage, pruneProof } from "./visual-proof.js"
+import { inspectCleanupMetricsBatch, inspectLayout, targetFor, proofImage, pruneProof } from "./visual-proof.js"
 
 export async function proofView(ui) {
   const { state, projects, el, button, field, body, group, say, tr, qaReview } = ui
@@ -159,15 +159,29 @@ export async function proofView(ui) {
     sheet.append(tile)
     const lint = ui.exportUi.lintPages([page])
     let cleaned = null
+    let batchMetricsById = null
     if (page.boxes.some(b => b.cleanup)) {
       try {
         cleaned = await proofImage(sample, page)
+        if (cleaned) {
+          const batch = await inspectCleanupMetricsBatch(cleaned, page, {
+            pixelCache: ui.pixelCache ?? null,
+            projectId: ui.state?.projectId ?? null,
+            revision: ui.getProjectRevision?.() ?? 0,
+          })
+          if (batch.metrics.length) {
+            batchMetricsById = new Map(batch.metrics.map((m) => [m.id, m]))
+          }
+          if (batch.incomplete) {
+            raw.push({ id: "proof:" + page.id + ":incomplete", type: "incompleteCleanup", pageIndex: i+1, severity: "warning" })
+          }
+        }
       } catch (error) {
         if (error.message !== "incompleteCleanup") throw error
         raw.push({ id: "proof:" + page.id + ":incomplete", type: "incompleteCleanup", pageIndex: i+1, severity: "warning" })
       }
     }
-    raw.push(...lint.issues, ...inspectLayout(page, i+1, { sample: cleaned }))
+    raw.push(...lint.issues, ...inspectLayout(page, i+1, { sample: cleaned, batchMetricsById }))
     if (lint.total > lint.issues.length) raw.push({ id: "proof:" + page.id + ":limit", type: "truncated", pageIndex: i+1, severity: "warning" })
     scanned++
     await new Promise(resolve => requestAnimationFrame(resolve))

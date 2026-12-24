@@ -44,18 +44,50 @@ export async function processImagePixels(operation, options, bytes, {
   return transformPixels(operation, options, bytes)
 }
 
+function throwIfAborted(signal) {
+  if (!signal?.aborted) return
+  const err = new Error("Operation aborted.")
+  err.name = "AbortError"
+  throw err
+}
+
+function makeNativeTaskId(prefix) {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+async function callNativeWithSignal(native, operation, options, bytes, { signal = null, cancelTask = globalThis.khungThoaiDesktop?.cancelTask } = {}) {
+  throwIfAborted(signal)
+  if (!signal) return native(operation, options, bytes)
+  const taskId = makeNativeTaskId(operation.replace(/[^a-zA-Z0-9]/g, ""))
+  const onAbort = () => {
+    try { cancelTask?.(taskId) } catch { /* Best-effort isolated task cancellation. */ }
+  }
+  signal.addEventListener("abort", onAbort, { once: true })
+  try {
+    const response = await native(operation, options, bytes, taskId)
+    throwIfAborted(signal)
+    return response
+  } finally {
+    signal.removeEventListener("abort", onAbort)
+  }
+}
+
 export async function computeQaPixelMetricsAsync(rgba, width, height, rois, options = {}, {
   native = globalThis.khungThoaiDesktop?.native,
+  cancelTask = globalThis.khungThoaiDesktop?.cancelTask,
   capabilities = null,
   worker = runImageWorker,
   preferences = loadPersonalPreferences(),
+  signal = null,
 } = {}) {
+  throwIfAborted(signal)
   const hasNativeOp = await resolveNativeOpSupport(native, capabilities, "qa_pixel_metrics")
+  throwIfAborted(signal)
   const useNative = preferences.processingEngine !== "worker" && Boolean(native) && hasNativeOp &&
     (options.forceNative === true || shouldUseNativeQaMetrics(width, height, Array.isArray(rois) ? rois.length : 0, options))
   if (useNative) {
     try {
-      const response = await native("qa_pixel_metrics", { ...options, width, height, rois }, rgba)
+      const response = await callNativeWithSignal(native, "qa_pixel_metrics", { ...options, width, height, rois }, rgba, { signal, cancelTask })
       if (response?.result?.metrics && response?.result?.aggregate) {
         return {
           width: response.result.width,
@@ -65,23 +97,35 @@ export async function computeQaPixelMetricsAsync(rgba, width, height, rois, opti
           backend: "native",
         }
       }
-    } catch { /* Fall back to Web Worker or pure JS when worker is older/missing. */ }
+    } catch (error) {
+      if (error?.name === "AbortError" || signal?.aborted) throw error
+      /* Fall back to Web Worker or pure JS when worker is older/missing. */
+    }
   }
+  throwIfAborted(signal)
   if (worker) {
     try {
       const response = await worker("qa_pixel_metrics", { ...options, width, height, rois }, rgba)
+      throwIfAborted(signal)
       if (response?.ok && response.report?.metrics) return { ...response.report, backend: "worker" }
-    } catch { /* Fall back to pure JS. */ }
+    } catch (error) {
+      if (error?.name === "AbortError" || signal?.aborted) throw error
+      /* Fall back to pure JS. */
+    }
   }
+  throwIfAborted(signal)
   return { ...computeQaPixelMetricsJs(rgba, width, height, rois, options), backend: "js" }
 }
 
 export async function computeImageDiffAsync(beforeRgba, afterRgba, width, height, options = {}, {
   native = globalThis.khungThoaiDesktop?.native,
+  cancelTask = globalThis.khungThoaiDesktop?.cancelTask,
   capabilities = null,
   worker = runImageWorker,
   preferences = loadPersonalPreferences(),
+  signal = null,
 } = {}) {
+  throwIfAborted(signal)
   if (!(beforeRgba instanceof Uint8Array || beforeRgba instanceof Uint8ClampedArray) ||
       !(afterRgba instanceof Uint8Array || afterRgba instanceof Uint8ClampedArray)) {
     throw new TypeError("Image diff inputs must be typed RGBA byte arrays.")
@@ -105,6 +149,7 @@ export async function computeImageDiffAsync(beforeRgba, afterRgba, width, height
   }
   const wantsHeatmap = options.includeHeatmap === true
   const hasNativeOp = await resolveNativeOpSupport(native, capabilities, "image_diff")
+  throwIfAborted(signal)
   const useNative = preferences.processingEngine !== "worker" && Boolean(native) && hasNativeOp &&
     (options.forceNative === true || shouldUseNativeImageDiff(width, height))
   let packed = null
@@ -118,7 +163,7 @@ export async function computeImageDiffAsync(beforeRgba, afterRgba, width, height
   }
   if (useNative) {
     try {
-      const response = await native("image_diff", { ...options, width, height, afterWidth, afterHeight }, getPacked())
+      const response = await callNativeWithSignal(native, "image_diff", { ...options, width, height, afterWidth, afterHeight }, getPacked(), { signal, cancelTask })
       if (response?.result) {
         if (response.result.mismatch || response.result.ok === false) {
           return {
@@ -158,11 +203,16 @@ export async function computeImageDiffAsync(beforeRgba, afterRgba, width, height
           }
         }
       }
-    } catch { /* Fall back to Worker/JS. */ }
+    } catch (error) {
+      if (error?.name === "AbortError" || signal?.aborted) throw error
+      /* Fall back to Worker/JS. */
+    }
   }
+  throwIfAborted(signal)
   if (worker) {
     try {
       const response = await worker("image_diff", { ...options, width, height, afterWidth, afterHeight }, getPacked())
+      throwIfAborted(signal)
       if (response?.ok && response.report) {
         const hm = response.report.heatmap
         const hmValid = !wantsHeatmap || (hm && hm.width > 0 && hm.height > 0 && response.data?.byteLength === hm.width * hm.height * 4)
@@ -173,23 +223,31 @@ export async function computeImageDiffAsync(beforeRgba, afterRgba, width, height
           return { ...response.report, heatmap, backend: "worker" }
         }
       }
-    } catch { /* Fall back to pure JS. */ }
+    } catch (error) {
+      if (error?.name === "AbortError" || signal?.aborted) throw error
+      /* Fall back to pure JS. */
+    }
   }
+  throwIfAborted(signal)
   return { ...computeImageDiffJs(beforeRgba, afterRgba, width, height, options), backend: "js" }
 }
 
 export async function analyzeImageRegionsAsync(rgba, width, height, options = {}, {
   native = globalThis.khungThoaiDesktop?.native,
+  cancelTask = globalThis.khungThoaiDesktop?.cancelTask,
   capabilities = null,
   worker = runImageWorker,
   preferences = loadPersonalPreferences(),
+  signal = null,
 } = {}) {
+  throwIfAborted(signal)
   const hasNativeOp = await resolveNativeOpSupport(native, capabilities, "region_analysis")
+  throwIfAborted(signal)
   const useNative = preferences.processingEngine !== "worker" && Boolean(native) && hasNativeOp &&
     (options.forceNative === true || shouldUseNativeRegionAnalysis(width, height))
   if (useNative) {
     try {
-      const response = await native("region_analysis", { ...options, width, height }, rgba)
+      const response = await callNativeWithSignal(native, "region_analysis", { ...options, width, height }, rgba, { signal, cancelTask })
       if (response?.result?.ocrQuality && response?.result?.bands) {
         return {
           width: response.result.width,
@@ -204,14 +262,23 @@ export async function analyzeImageRegionsAsync(rgba, width, height, options = {}
           backend: "native",
         }
       }
-    } catch { /* Fall back to Worker/JS. */ }
+    } catch (error) {
+      if (error?.name === "AbortError" || signal?.aborted) throw error
+      /* Fall back to Worker/JS. */
+    }
   }
+  throwIfAborted(signal)
   if (worker) {
     try {
       const response = await worker("region_analysis", { ...options, width, height }, rgba)
+      throwIfAborted(signal)
       if (response?.ok && response.report?.ocrQuality) return { ...response.report, backend: "worker" }
-    } catch { /* Fall back to pure JS. */ }
+    } catch (error) {
+      if (error?.name === "AbortError" || signal?.aborted) throw error
+      /* Fall back to pure JS. */
+    }
   }
+  throwIfAborted(signal)
   return { ...analyzeImageRegionsJs(rgba, width, height, options), backend: "js" }
 }
 

@@ -229,6 +229,7 @@ export function createAgentTools({
   getVoiceCards = () => [],
   getRecipeTimeline = null,
   getAvailableCapabilities = () => [],
+  pixelCache = null,
   // Extra descriptors (a project catalogue, a future desktop-bridged tool) join the built-in ones
   // before registration, so they are validated and dispatched on the same terms.
   extraTools = [],
@@ -1990,6 +1991,7 @@ export function createAgentTools({
       textOverflows: textOverflowsFn,
       qaReview,
       translationMemory,
+      pixelCache,
       getReviewState: () => ({
         active: Boolean(reviewSession),
         changes: reviewSession?.changes ?? [],
@@ -2171,7 +2173,10 @@ export function createAgentTools({
     context.proposals = proposed
     context.working = working
     if (outcome?.data?.idempotenceKey && outcome?.data?.proposalId) {
-      stagedProposals.set(outcome.data.proposalId, outcome.data.idempotenceKey)
+      stagedProposals.set(outcome.data.proposalId, {
+        key: outcome.data.idempotenceKey,
+        restore: Array.isArray(outcome._stagedRestore) ? outcome._stagedRestore : [],
+      })
     }
 
     if (!changes.length) {

@@ -8,8 +8,7 @@ export const REGION_ANALYSIS_MAX_PIXELS = 28_000_000
 export const REGION_ANALYSIS_NATIVE_PIXEL_THRESHOLD = 262_144
 
 function clampInt(value, min, max, fallback = min) {
-  const n = Number(value)
-  const v = Number.isFinite(n) ? Math.trunc(n) : fallback
+  const v = typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : fallback
   return Math.max(min, Math.min(max, v))
 }
 

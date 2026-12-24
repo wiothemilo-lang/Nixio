@@ -257,6 +257,22 @@ test("creativeLabView generates A/B variants, layout scenarios, style blueprint,
     // Toggle cleanliness overlay
     findBtn("Lớp phủ phổ xóa chữ").click()
     assert.equal(overlayToggled, 1)
+
+    // Editing balloon anchor inputs invalidates stale pendingTailProposal before apply
+    const anchorInputs = h.body.findAll((n) => n.tagName === "INPUT" && n.type === "number")
+    assert.equal(anchorInputs.length, 2)
+    anchorInputs[0].value = "0.1"
+    anchorInputs[1].value = "0.9"
+    findBtn("Xem trước đuôi v6").click()
+    anchorInputs[0].value = "0.9"
+    anchorInputs[0].oninput?.()
+    findBtn("Áp dụng đuôi v6 (1 Hoàn tác)").click()
+    assert.ok(state.pages[0].boxes[0].tailX > 0, "edited anchor X=0.9 must be applied instead of stale preview X=0.1")
+
+    // Blueprint preview & export recipe JSON work
+    findBtn("Xem trước dự toán bản mẫu").click()
+    findBtn("Xuất bản mẫu JSON").click()
+    assert.ok(h.savedFiles.some((f) => f.name === "nixio-style-blueprint.json"))
   } finally {
     h.restore()
   }
