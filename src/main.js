@@ -98,9 +98,32 @@ import { setupSettingsModels } from "./controllers/settings-models.js"
 import { setupSettings } from "./controllers/settings.js"
 import { setupLocalAgentSettings } from "./controllers/local-agent-settings.js"
 import { buildNixioCommands, nixioCommandContext } from "./nixio-commands.js"
+import { findNextUnresolvedPage } from "./chapter-navigator.js"
+import { buildCleanlinessSpectrum } from "./cleanliness-overlay.js"
+import { createContinuityBoard } from "./continuity-board.js"
+import { nativeCapabilities } from "./native.js"
+import { createPixelAnalysisCache } from "./pixel-cache.js"
+import { createQueueMonitor } from "./queue-monitor.js"
+import { evaluateChapterReadiness } from "./readiness.js"
+import { buildRecipeTimeline } from "./recipe-replay.js"
+import { createResourceBudgetManager } from "./resource-budget.js"
+import { linkedSeries } from "./series.js"
+import { buildSupportPayload, createDiagnosticLog } from "./support-bundle.js"
+import { inspectPageSourceIntegrity } from "./project-health.js"
+import { APP_VERSION } from "./updater.js"
+import { proofImage } from "./visual-proof.js"
 
 const history = new EditHistory()
 const ownedUrls = new Map()
+const pixelCache = createPixelAnalysisCache()
+const diagnosticLog = createDiagnosticLog()
+const queueMonitor = createQueueMonitor()
+const continuityBoard = createContinuityBoard()
+let cachedNativeCaps = null
+let cleanlinessOverlayOn = false
+let cleanlinessOverlayToken = 0
+const recipeSteps = []
+let productionWorkspace = null
 // One translation memory per editing session: opening or creating a project replaces it, and the
 // project manifest is where its pairs are saved.
 const translationMemory = createTranslationMemoryStore()
@@ -304,6 +327,15 @@ function checkpoint(snapshot, meta) {
     snapshot = editorSnapshot()
   }
   projects.changed()
+  if (meta?.kind) {
+    recipeSteps.push({
+      kind: String(meta.kind),
+      toolOrRecipeId: String(meta.kind),
+      inputRevision: projects.revision,
+      changedAssetsSummary: String(meta.label || state.pageId || "chapter"),
+    })
+    if (recipeSteps.length > 100) recipeSteps.shift()
+  }
   const token = history.record(snapshot, meta)
   if (onboarding?.isActive() && ["gesture", "nudge", "resize"].includes(meta?.kind)) {
     const box = selectedBox()
@@ -1396,6 +1428,7 @@ function renderCanvas() {
     return outline
   }))
   renderCleanupOverlay()
+  renderCleanlinessOverlay()
   gestures.renderCloneMarker()
   restoreFocus()
   syncSplitCompare(page)
@@ -2943,7 +2976,15 @@ const projects = setupProjects({
   ...shared, projectSettings, defaultProjectSettings, history, openImage,
   selectPage, selectedIndex, updateFitLabel, releaseUnusedImages,
   hasGesture: () => gestures.hasGesture(),
-  onCapabilities: (ready, languages) => { nativeReady = ready; nativeLanguages = languages },
+  onCapabilities: (ready, languages) => {
+    nativeReady = ready
+    nativeLanguages = languages
+    if (!ready) {
+      cachedNativeCaps = null
+    } else {
+      nativeCapabilities().then((caps) => { cachedNativeCaps = caps }).catch(() => { cachedNativeCaps = null })
+    }
+  },
   commitLiveForm: commitLiveFormCheckpoint,
   registerFontName,
   renderFontOptions,
@@ -2951,6 +2992,10 @@ const projects = setupProjects({
   qaReview,
   onProjectSaved: () => onboarding?.record("project-saved"),
   onProjectSwitch: ({ reason } = {}) => {
+    recipeSteps.length = 0
+    pixelCache.clear()
+    cleanlinessOverlayOn = false
+    continuityBoard.detachSeries()
     onboarding?.projectSwitched(reason)
     cancelPendingExports()
     chat?.syncProjectSession()
@@ -2990,7 +3035,34 @@ shortcuts = setupShortcuts({
     owns: (target) => Boolean(target?.closest?.("#pages")),
   },
 })
-setupTasks(byId, { t, onActivity: (active) => workbench?.onTasks(active) })
+setupTasks(byId, {
+  t,
+  onActivity: (active) => workbench?.onTasks(active),
+  onTaskUpdate: (task) => {
+    if (!task?.id) return
+    if (!queueMonitor.get(task.id)) {
+      queueMonitor.register({
+        id: task.id,
+        kind: task.operation || "task",
+        stage: task.stage || "",
+        projectId: state.projectId ?? null,
+        snapshotRevision: projects?.revision ?? 0,
+        totalSteps: 100,
+      })
+    }
+    if (task.state === "running") {
+      queueMonitor.start(task.id, task.stage || "")
+      queueMonitor.recordStep(task.id, { progress: task.progress, stage: task.stage || "", status: "running" })
+    } else if (task.state === "done") {
+      queueMonitor.complete(task.id, task.stage || "")
+    } else if (task.state === "error") {
+      queueMonitor.fail(task.id, "TASK_FAILED", task.stage || "")
+      diagnosticLog.record("task_failed", { operation: task.operation || "task" }, "error")
+    } else if (task.state === "cancelled") {
+      queueMonitor.cancel(task.id)
+    }
+  },
+})
 const ocr = setupOcr(shared)
 const layers = setupLayers({
   ...shared, editorSnapshot,
@@ -3017,6 +3089,193 @@ const exportUi = setupExports({
 })
 syncExportProfileSummary = exportUi.syncProfileSummary
 cancelPendingExports = exportUi.cancelPending
+const resourceBudget = createResourceBudgetManager({
+  pixelCache,
+  getCapabilities: () => (nativeReady ? cachedNativeCaps : null),
+  getActiveJobs: () => queueMonitor.snapshot().activeCount,
+  getDecodedPageCount: () => state.pages.length,
+})
+
+function syncContinuityBoard() {
+  const settings = translation?.settings?.() ?? {}
+  const activeSeries = linkedSeries(state.projectId, settings)
+  if (!activeSeries) {
+    continuityBoard.detachSeries()
+    return continuityBoard
+  }
+  if (continuityBoard.seriesId() !== activeSeries.id) {
+    continuityBoard.attachSeries(activeSeries.id)
+    continuityBoard.addChapterSnapshot({
+      chapterId: state.projectId || "active-chapter",
+      title: projects?.projectInfo?.()?.name || activeSeries.title,
+      locale: activeSeries.target,
+      glossary: settings.glossary || activeSeries.glossary || "",
+      tags: (activeSeries.characters ?? []).slice(0, 60).map((c) => ({
+        kind: "character",
+        name: c.canonical,
+        value: c.preferred || c.pronoun || c.honorific || "",
+      })),
+    })
+  }
+  return continuityBoard
+}
+
+function getProjectHealthSnapshot() {
+  const info = projects?.projectInfo?.() ?? { name: "", saved: true }
+  return {
+    saveHealth: {
+      state: info.saved ? "saved" : "pending",
+      dirty: !info.saved,
+      chatPersistenceSeparate: true,
+    },
+    sourceIntegrity: inspectPageSourceIntegrity(state.pages),
+  }
+}
+
+function getCurrentRecipeTimeline() {
+  if (!recipeSteps.length) return null
+  return buildRecipeTimeline({
+    projectId: state.projectId ?? null,
+    projectRevision: projects.revision,
+    steps: recipeSteps,
+  })
+}
+
+function jumpToNextUnresolved() {
+  const settings = translation?.settings?.() ?? {}
+  const report = evaluateChapterReadiness(state.pages, {
+    queue: state.queue ?? [],
+    settings,
+    qaReviewState: qaReview?.review?.() ?? null,
+    overflowFn: textOverflows,
+  })
+  const statusByPageId = new Map(report.pages.map((p) => [p.pageId, {
+    hasBlockers: (p.blockerCount ?? 0) > 0,
+    hasQaIssues: (p.warningCount ?? 0) > 0,
+  }]))
+  const next = findNextUnresolvedPage(state.pages, state.pageId, statusByPageId)
+  if (!next) {
+    status(t("readiness.status.noUnresolved"))
+    return false
+  }
+  const page = state.pages[next.pageIndex - 1]
+  if (page) {
+    selectPage(page)
+    const reasonKey = next.status === "qa"
+      ? "readiness.navStatus.qa"
+      : next.status === "draft"
+        ? "readiness.navStatus.draft"
+        : "readiness.navStatus.done"
+    status(t("readiness.status.jumped", { page: next.pageIndex, reason: t(reasonKey) }))
+    byId("stage")?.focus?.({ preventScroll: true })
+    return true
+  }
+  return false
+}
+
+function paintCleanlinessMarkers(outlines, regions) {
+  for (const existing of outlines.querySelectorAll(".prod-cleanliness-badge")) existing.remove()
+  const labelFor = (kind) => {
+    if (kind === "clean") return t("lab.overlay.clean")
+    if (kind === "seam") return t("lab.overlay.seam")
+    if (kind === "residue") return t("lab.overlay.residue")
+    if (kind === "seam-and-residue") return t("lab.overlay.seamResidue")
+    if (kind === "possible-false-positive") return t("lab.overlay.screentoneRisk")
+    return t("lab.overlay.unknown")
+  }
+  for (const region of regions ?? []) {
+    const marker = document.createElement("span")
+    marker.className = "prod-overlay prod-cleanliness-badge"
+    marker.dataset.cleanliness = region.label || "unknown"
+    marker.setAttribute("aria-hidden", "true")
+    Object.assign(marker.style, {
+      left: region.rect.x * 100 + "%",
+      top: region.rect.y * 100 + "%",
+      width: region.rect.w * 100 + "%",
+      height: region.rect.h * 100 + "%",
+      borderStyle: "dashed",
+    })
+    const tag = document.createElement("b")
+    tag.textContent = labelFor(region.label)
+    marker.append(tag)
+    outlines.append(marker)
+  }
+}
+
+function renderCleanlinessOverlay() {
+  const outlines = byId("overlays")
+  if (!outlines) return
+  for (const existing of outlines.querySelectorAll(".prod-cleanliness-badge")) existing.remove()
+  if (!cleanlinessOverlayOn) return
+  const page = selectedPage()
+  if (!page) return
+  const cleanupBoxes = (page.boxes ?? []).filter((b) => b.cleanup)
+  if (!cleanupBoxes.length) return
+  const rev = projects?.revision ?? 0
+  const cacheKey = `${page.id}:cleanliness:${rev}:${cleanupBoxes.length}`
+  const cached = pixelCache.get(cacheKey)
+  if (cached?.regions) {
+    paintCleanlinessMarkers(outlines, cached.regions)
+    return
+  }
+  // Show explicit unmeasured badges immediately, then upgrade with real P02/P03 spectrum metrics.
+  paintCleanlinessMarkers(outlines, cleanupBoxes.map((b) => ({
+    boxId: b.id,
+    rect: cleanupRectangle(b),
+    label: "unknown",
+  })))
+  if (!page.image?.naturalWidth || !page.image?.naturalHeight) return
+  const token = ++cleanlinessOverlayToken
+  const sampleCanvas = document.createElement("canvas")
+  proofImage(sampleCanvas, page).then(async (cleanedCanvas) => {
+    if (token !== cleanlinessOverlayToken || !cleanlinessOverlayOn || selectedPage()?.id !== page.id) return
+    let cleanedRgba = null
+    let width = 0
+    let height = 0
+    if (cleanedCanvas?.width && cleanedCanvas?.height) {
+      width = cleanedCanvas.width
+      height = cleanedCanvas.height
+      cleanedRgba = cleanedCanvas.getContext("2d").getImageData(0, 0, width, height).data
+    }
+    const spectrum = await buildCleanlinessSpectrum({
+      page,
+      cleanedRgba,
+      width,
+      height,
+      sourceRevision: rev,
+    })
+    if (token !== cleanlinessOverlayToken || !cleanlinessOverlayOn || selectedPage()?.id !== page.id) return
+    if (spectrum?.ok) {
+      pixelCache.set(cacheKey, spectrum, { projectId: state.projectId ?? null, byteSize: Math.max(256, spectrum.regions.length * 192) })
+      paintCleanlinessMarkers(outlines, spectrum.regions)
+    }
+  }).catch(() => { /* Keep explicit unknown overlay on measurement failure. */ })
+}
+
+function toggleCleanlinessOverlay() {
+  cleanlinessOverlayOn = !cleanlinessOverlayOn
+  renderCleanlinessOverlay()
+  status(t("lab.status.overlayState", {
+    label: t("lab.action.cleanOverlay"),
+    state: cleanlinessOverlayOn ? t("lab.state.on") : t("lab.state.off"),
+  }))
+  return cleanlinessOverlayOn
+}
+
+function exportRedactedSupportBundle() {
+  const built = buildSupportPayload({
+    appVersion: APP_VERSION,
+    locale: i18n.locale,
+    processingEngine: nativeReady ? "native-csharp" : "web-worker",
+    nativeCapabilities: nativeReady ? cachedNativeCaps : null,
+    resourceSummary: resourceBudget.snapshot(),
+    events: diagnosticLog.entries(),
+  })
+  saveFile(new Blob([built.json], { type: "application/json" }), "nixio-support-bundle.json")
+  status(t("readiness.status.supportReady", { bytes: built.byteLength }))
+  return built.payload
+}
+
 const agentPreview = setupAgentPreview({ byId, t, drawPage, projectBusy, currentProjectId: () => state.projectId })
 chat = setupChat({
   ...shared,
@@ -3037,6 +3296,19 @@ chat = setupChat({
   replay,
   translationMemory,
   qaReview,
+  getProjectRevision: () => projects.revision,
+  getQueueSnapshot: (filter) => queueMonitor.snapshot(filter),
+  getContinuityBoard: syncContinuityBoard,
+  getProjectHealth: getProjectHealthSnapshot,
+  getResourceBudget: () => resourceBudget.snapshot(),
+  getRecipeTimeline: getCurrentRecipeTimeline,
+  pixelCache,
+  getAvailableCapabilities: () => [
+    "autofit",
+    "cleanup",
+    ...(nativeReady ? ["native-worker"] : []),
+    ...(nativeReady && nativeLanguages.length > 0 ? ["ocr"] : []),
+  ],
   revealBox: ({ pageId, boxId }) => {
     const page = state.pages.find((item) => item.id === pageId)
     if (!page) return
@@ -3156,6 +3428,10 @@ const commands = buildNixioCommands({
   setLocale: (code) => i18n.setLocale(code),
   openZipExport: (pages) => exportUi.openZipExport(pages),
   selectedPage,
+  openProduction: (viewKey) => productionWorkspace?.open(viewKey),
+  jumpToNextUnresolved,
+  toggleCleanlinessOverlay,
+  exportSupportBundle: exportRedactedSupportBundle,
 })
 setupCommandPalette({ document, t, getContext: commandContext, commands })
 onboarding = setupOnboarding({
@@ -3170,9 +3446,33 @@ onboarding = setupOnboarding({
   },
 })
 
-setupProduction({
+productionWorkspace = setupProduction({
   ...shared, projects, translation, translationMemory, usageLedger, exportUi, ocr, qaReview,
   importPages, openImage, replaceScan, releasePageImage, selectPage, selectBox, textLayerLocked,
   commitLiveForm: commitLiveFormCheckpoint, pageThumbnailSrc, hasOcr: () => nativeReady && nativeLanguages.length > 0,
+  resourceBudget,
+  clearCaches: () => {
+    const res = resourceBudget.clearGeneratedCaches({ confirm: true })
+    const count = (res.thumbnailsCleared ?? 0) + (res.analysisCleared ?? 0)
+    diagnosticLog.record("cache_cleared", { count })
+    return count
+  },
+  getDiagnosticEvents: () => diagnosticLog.entries(),
+  getProjectHealth: getProjectHealthSnapshot,
+  getProjectRevision: () => projects.revision,
+  getQueueSnapshot: (filter) => queueMonitor.snapshot(filter),
+  getContinuityBoard: syncContinuityBoard,
+  getRecipeTimeline: getCurrentRecipeTimeline,
+  getNativeCapabilities: () => (nativeReady ? cachedNativeCaps : null),
+  appVersion: APP_VERSION,
+  pixelCache,
+  getAvailableCapabilities: () => [
+    "autofit",
+    "cleanup",
+    ...(nativeReady ? ["native-worker"] : []),
+    ...(nativeReady && nativeLanguages.length > 0 ? ["ocr"] : []),
+  ],
+  toggleCleanlinessOverlay,
+  textOverflows,
 })
 updates.start()

@@ -5,6 +5,8 @@ import { boxTextStamp, qaFindingBox } from "./qa-review.js"
 import { measureMaskBorderContrast } from "./agent-manga-tools.js"
 import { compositedLayers } from "./layers.js"
 import { completeRedraw } from "./redraw.js"
+import { firstPriorCollisions } from "./spatial-index.js"
+import { computeQaPixelMetricsAsync } from "./image-processing.js"
 
 export function targetFor(pages, finding) {
   const page = pages[finding.pageIndex - 1]
@@ -13,7 +15,7 @@ export function targetFor(pages, finding) {
   return { page, box }
 }
 
-export function inspectLayout(page, pageIndex, { overflow = textOverflows, font = fontStatus, sample } = {}) {
+export function inspectLayout(page, pageIndex, { overflow = textOverflows, font = fontStatus, sample, batchMetricsById = null } = {}) {
   const issues = []
   const boxes = page.boxes.slice(0, 300)
   const sizes = boxes.map(b => b.size).sort((a,b) => a-b)
@@ -32,6 +34,7 @@ export function inspectLayout(page, pageIndex, { overflow = textOverflows, font 
   }
   if (page.unplaced.length) add("unplaced", -1, "warning", String(page.unplaced.length))
   if (boxes.length < page.boxes.length) add("truncated", -1)
+  const priorCollisions = firstPriorCollisions(boxes, 0.08)
   for (const [i, b] of boxes.entries()) {
     if (issues.length >= 300) { add("truncated", -1); break }
     if (overflow(page, b)) add("overflow", i)
@@ -45,25 +48,60 @@ export function inspectLayout(page, pageIndex, { overflow = textOverflows, font 
     if (b.size > median * 1.8 || b.size < median * .55 || b.lineHeight < 1 || b.lineHeight > 1.8 ||
         b.strokeWidth > b.size * .16 || b.shadowBlur > b.size * .5 || /\n\s*\n/.test(b.text) ||
         (b.bubbleFit && b.align !== "center")) add("typeCheck", i, "info")
-    for (let j = 0; j < i; j++) {
+    if (priorCollisions.has(i)) {
+      const j = priorCollisions.get(i)
       const a = boxes[j]
-      const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)
-      const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y)
-      if (w > 0 && h > 0 && w*h > Math.min(a.w*a.h, b.w*b.h) * .08) {
-        add("collision", i, "warning", "#" + (j + 1), [a.id, a.x, a.y, a.w, a.h, a.rotation])
-        break
-      }
+      add("collision", i, "warning", "#" + (j + 1), [a.id, a.x, a.y, a.w, a.h, a.rotation])
     }
-    if (b.cleanup && sample) {
-      const rect = cleanupRectangle(b)
-      const metric = measureMaskBorderContrast(sample, rect)
-      if (metric && metric.interiorStdDev >= 18 && darkStrokes(sample, rect)) add("residue", i, "info")
-      if (metric && (metric.borderDelta >= 28 || metric.interiorStdDev >= 55)) {
-        add("seam", i, "info", "Δ " + metric.borderDelta + " · σ " + metric.interiorStdDev)
+    if (b.cleanup && (batchMetricsById || sample)) {
+      const batch = batchMetricsById?.get?.(b.id) ?? null
+      if (batch) {
+        if (!batch.incomplete && batch.residueFlag) add("residue", i, "info")
+        if (!batch.incomplete && batch.seamFlag) {
+          add("seam", i, "info", "Δ " + batch.borderDelta + " · σ " + batch.interiorStdDev)
+        }
+      } else if (sample) {
+        const rect = cleanupRectangle(b)
+        const metric = measureMaskBorderContrast(sample, rect)
+        if (metric && metric.interiorStdDev >= 18 && darkStrokes(sample, rect)) add("residue", i, "info")
+        if (metric && (metric.borderDelta >= 28 || metric.interiorStdDev >= 55)) {
+          add("seam", i, "info", "Δ " + metric.borderDelta + " · σ " + metric.interiorStdDev)
+        }
       }
     }
   }
   return issues
+}
+
+// Batched single-read QA cleanup pixel metrics (P02): extracts the proof canvas pixels once and
+// routes all cleanup ROIs to native C# `qa_pixel_metrics` / Worker / JS with identical thresholds.
+export async function inspectCleanupMetricsBatch(sampleCanvas, page, options = {}) {
+  if (!sampleCanvas?.width || !sampleCanvas?.height) {
+    return { metrics: [], aggregate: { totalRois: 0, measuredRois: 0, incompleteRois: 0, maxBorderDelta: 0, maxInteriorStdDev: 0, flaggedRoiIds: [] }, backend: "none", incomplete: true }
+  }
+  const allCleanup = (page?.boxes ?? []).filter((b) => b.cleanup)
+  const truncated = allCleanup.length > 256
+  const boxes = allCleanup.slice(0, 256)
+  if (!boxes.length) {
+    return { metrics: [], aggregate: { totalRois: 0, measuredRois: 0, incompleteRois: 0, maxBorderDelta: 0, maxInteriorStdDev: 0, flaggedRoiIds: [] }, backend: "none", incomplete: false }
+  }
+  const rois = boxes.map((box, index) => {
+    const rect = cleanupRectangle(box)
+    return { id: box.id || `box-${index}`, x: rect.x, y: rect.y, w: rect.w, h: rect.h, space: "normalized" }
+  })
+  const { pixelCache = null, projectId = null, revision = 0, ...metricOptions } = options
+  const cacheKey = pixelCache
+    ? `${page.id}:proof:${revision}:${sampleCanvas.width}x${sampleCanvas.height}:${rois.map((r) => `${r.id}:${r.x.toFixed(3)},${r.y.toFixed(3)},${r.w.toFixed(3)},${r.h.toFixed(3)}`).join("|")}`
+    : null
+  const cached = cacheKey ? pixelCache.get(cacheKey) : null
+  if (cached) return cached
+  const imageData = sampleCanvas.getContext("2d").getImageData(0, 0, sampleCanvas.width, sampleCanvas.height)
+  const report = await computeQaPixelMetricsAsync(imageData.data, sampleCanvas.width, sampleCanvas.height, rois, metricOptions)
+  const result = { ...report, incomplete: truncated || report.aggregate.incompleteRois > 0 }
+  if (cacheKey) {
+    pixelCache.set(cacheKey, result, { projectId, byteSize: rois.length * 192 })
+  }
+  return result
 }
 
 // Sample at most 48 x 48 points. Sparse dark runs on a bright background

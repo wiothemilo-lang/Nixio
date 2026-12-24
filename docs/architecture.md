@@ -28,8 +28,8 @@ flowchart LR
     end
 
     UI --> Bridge --> Trusted --> Allow
-    Allow -->|"pixel ops: capabilities, mask, inpaint,<br/>content_aware_cleanup, seamless_clone,<br/>clean_raw, tone, wand, mask_adjust, preprocess, ocr, png, webtoon"| IW
-    Allow -->|"ocr / preprocess / png + taskId"| TQ --> TW
+    Allow -->|"pixel ops: capabilities, mask, inpaint,<br/>content_aware_cleanup, seamless_clone,<br/>clean_raw, tone, wand, mask_adjust, preprocess, ocr, png, webtoon,<br/>qa_pixel_metrics, image_diff, region_analysis"| IW
+    Allow -->|"ocr / preprocess / png / qa_pixel_metrics / image_diff / region_analysis + taskId"| TQ --> TW
     Trusted -->|"project-* channels"| PF --> FW
     Trusted -->|"web-search / fetch-url / check-update / open-external"| WS
 ```
@@ -164,7 +164,7 @@ Quy tắc đã kiểm chứng trong mã:
 
 ### 4.1 Tác vụ nền (TaskQueue)
 
-Chỉ `ocr`, `preprocess`, `png` đi qua hàng đợi khi renderer truyền `taskId` ([desktop/main.cjs:101-104](../desktop/main.cjs)); mỗi job chạy trên một worker isolated riêng, bị kill cả cây tiến trình khi hủy ([desktop/task-queue.cjs:52-63](../desktop/task-queue.cjs), [desktop/native-worker.cjs:125-141](../desktop/native-worker.cjs)).
+Chỉ `ocr`, `preprocess`, `png`, `qa_pixel_metrics`, `image_diff`, `region_analysis` đi qua hàng đợi khi renderer truyền `taskId` ([desktop/main.cjs:203](../desktop/main.cjs)); mỗi job chạy trên một worker isolated riêng, bị kill cả cây tiến trình khi hủy ([desktop/task-queue.cjs:52-63](../desktop/task-queue.cjs), [desktop/native-worker.cjs:125-141](../desktop/native-worker.cjs)).
 
 ```mermaid
 stateDiagram-v2
@@ -256,7 +256,7 @@ Mô tả theo hướng phòng thủ: mỗi hàng là một điểm mà dữ li�
 | Preload → main (IPC) | Mọi handler `ipcMain.handle` đều bọc bởi `trusted()`: `event.sender === mainWindow.webContents`, `senderFrame` không có parent, và `senderFrame.url` (bỏ fragment) đúng bằng `app://khung-thoai/index.html`. Frame lạ nhận `{error: "Untrusted desktop frame."}` ([desktop/main.cjs:93-99](../desktop/main.cjs)). |
 | Điều hướng & cửa sổ | `setWindowOpenHandler` deny, `will-navigate` prevent, `will-attach-webview` prevent; `did-start-navigation` chỉ dọn dẹp khi là main frame, **không** in-place và URL khác entry — chuyển giữa `#editor`/`#library` giữ nguyên TaskQueue và phiên file, còn điều hướng thật đóng queue, hủy phiên file và `cancelAll()` các lượt provider ([desktop/main.cjs](../desktop/main.cjs)). CSP chặt qua header trên scheme `app` ([desktop/main.cjs:13-21](../desktop/main.cjs)). |
 | Static assets | `localFile()` chỉ phục vụ file nằm dưới `dist/` sau `path.resolve` + kiểm `path.relative` — chặn path traversal ([desktop/main.cjs:43-50](../desktop/main.cjs)). Quyền permission (camera, notification…) bị deny toàn bộ. |
-| Renderer → native op | Allowlist cứng trong `khung-thoai:native`: `capabilities, mask, inpaint, content_aware_cleanup, seamless_clone, clean_raw, tone, wand, mask_adjust, preprocess, ocr, png, webtoon` — `redraw` đi kênh riêng `redraw-texture`, file ops không bao giờ lộ ra renderer ([desktop/main.cjs:100-105](../desktop/main.cjs)). |
+| Renderer → native op | Allowlist cứng trong `khung-thoai:native`: `capabilities, mask, inpaint, content_aware_cleanup, seamless_clone, clean_raw, tone, wand, mask_adjust, preprocess, ocr, png, webtoon, qa_pixel_metrics, image_diff, region_analysis` — `redraw` đi kênh riêng `redraw-texture`, file ops không bao giờ lộ ra renderer ([desktop/main.cjs:100-105](../desktop/main.cjs)). |
 | Renderer → kho khóa của OS | Chỉ ba kênh `credential-status`, `credential-save`, `credential-remove`; không có kênh đọc, liệt kê hay xuất. Scope được main suy ra từ cặp `provider`/`endpoint` do chính main canonical hóa (HTTPS, hoặc HTTP với loopback literal; từ chối userinfo/query/fragment), renderer chỉ nhận handle băm 31 ký tự. Mọi lỗi được thay bằng chuỗi cố định nên cause native, stack hay path không tới renderer ([desktop/credential-ipc.cjs](../desktop/credential-ipc.cjs)). Ciphertext nằm ở `userData/credentials/<handle>` (file 0600, thư mục 0700) và chỉ được coi là đã bảo vệ khi tag của safeStorage chứng minh provider của OS — `v10` DPAPI/Keychain, `v11` Secret Service, `v12` portal; tag lạ bị từ chối thay vì tin ([desktop/credential-store.cjs](../desktop/credential-store.cjs)). |
 | Renderer → danh mục model | Hai kênh `config-read`/`config-write` sau `trusted()`; main đọc/ghi đúng một tệp cố định `userData/model-config.json` (tên tệp không do renderer chọn, ≤ 256 KiB, tệp tạm + `rename`, mode 0600). Renderer chỉ thấy chuỗi JSON và mã lỗi cố định (`MODEL_CONFIG_WRITE_FAILED`, `MODEL_CONFIG_TOO_LARGE`); tệp không chứa khóa API ([desktop/model-config.cjs](../desktop/model-config.cjs), [src/model-config.js](../src/model-config.js)). |
 | Renderer → provider | `provider-request`, `provider-stream`, `provider-activate`, `provider-cancel` chỉ nhận `provider`, `operation`, `model`, `payload`, `endpoint` (chỉ với OpenAI-compatible) và `timeoutMs` đã kiểm biên. Main tự dựng URL từ scope canonical, đọc khóa từ kho, ghim đúng IP đã phân giải, áp hạn chót cho cả lượt, và redact mọi dạng phản chiếu của khóa (literal, base64, base64url, URL-encode) trước khi body tới renderer ([desktop/provider-transport.cjs](../desktop/provider-transport.cjs), [src/provider-bridge.js](../src/provider-bridge.js)). |
@@ -298,6 +298,8 @@ Operation `scan_geometry` đã được nối vào capability và allowlist IPC 
 Capability `zipProfileEntry` nhận diện nhóm thao tác file `zipProfileBegin` / `zipProfileEntry`. Dispatch nằm ở `ProjectStorage`, sau `project-*` tin cậy và allowlist `profile-zip` trong main, giữ nguyên KTR1. Kiểm thử đối chiếu bytes ZIP sau giải nén, thứ tự, ngày cố định và việc bảo toàn tệp đích khi manifest sai hoặc ghi lỗi.
 
 Operation `webtoon` (`native/WebtoonImaging.cs`) thuần xử lý ảnh/PNG trong bộ nhớ, không đụng filesystem, nằm trong `NativeRpc.Operations` và allowlist `khung-thoai:native` sau `trusted()`, giữ nguyên KTR1. `test/native-webtoon.test.js` và `test/webtoon.test.js` kiểm tra đối chiếu pixel/PNG không vết nối giữa stream theo dải và một lượt, đối chiếu `find_cuts`, giới hạn phiên, phục hồi lỗi stream và fallback về Canvas; `scripts/desktop-smoke.mjs` xác nhận cả ghép dọc lẫn cắt thông minh trên Electron đều gọi worker C#.
+
+Ba operation phân tích ảnh thế hệ mới — `qa_pixel_metrics` (`native/QaMetrics.cs`), `image_diff` (`native/ImageDiff.cs`), và `region_analysis` (`native/RegionAnalysis.cs`) — đều tuân thủ checklist §7: thuần tính toán RGBA trong bộ nhớ (không chạm filesystem), đăng ký trong `NativeRpc.Operations`/dispatch và allowlist `khung-thoai:native` sau `trusted()`, giữ nguyên framing KTR1 v1. `test/native-nextgen.test.js` kiểm chứng đối chiếu từng bit với cài đặt JS (`src/qa-metrics.js`, `src/image-diff.js`, `src/region-analysis.js`), phục hồi lỗi stream và biên kích thước; `scripts/nextgen-perf.mjs` đo thời gian đầu-cuối để hiệu chuẩn ngưỡng định tuyến (giữ batch ROI nhỏ ở JS/Worker, đưa `region_analysis` và `image_diff` qua C#).
 
 ## 8. Walkthrough (docs-only): operation giả định `inkBounds`
 

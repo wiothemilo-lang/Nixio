@@ -55,6 +55,7 @@ const LABEL_VARIANTS = Object.freeze(["agent", "badge"])
 // Gemini returns no call ids, so the client mints them. Position + clock alone repeats when two
 // steps finish in the same millisecond, and review rows are keyed by call id.
 let geminiCallSeq = 0
+let synthCallSeq = 0
 
 function registryError(message) {
   return new Error("Provider registry: " + message)
@@ -286,7 +287,7 @@ export function parseTextToolCalls(text) {
       const parsed = JSON.parse(match[1])
       if (parsed && typeof parsed.name === "string") {
         calls.push({
-          id: "tc_" + (calls.length + 1),
+          id: "tc_" + (++synthCallSeq),
           name: parsed.name,
           ...readToolArgs(parsed.arguments),
         })
@@ -571,8 +572,8 @@ async function callOpenAiStep({ settings, thread, toolDefs, signal, stream = fal
     const cutOff = finishReason === "length"
     let toolCalls = [...toolMap.values()]
       .sort((a, b) => a.order - b.order)
-      .map((item, index) => {
-        return { id: item.id || "call_" + (index + 1), name: item.name, ...readToolArgs(item.argumentsText, { cutOff }) }
+      .map((item) => {
+        return { id: item.id || "call_" + (++synthCallSeq), name: item.name, ...readToolArgs(item.argumentsText, { cutOff }) }
       })
       .filter((tc) => tc.name)
     if (!toolCalls.length && rawText.includes("<tool_call>")) {
@@ -606,9 +607,9 @@ async function callOpenAiStep({ settings, thread, toolDefs, signal, stream = fal
 
   let toolCalls = []
   if (Array.isArray(message.tool_calls) && message.tool_calls.length) {
-    toolCalls = message.tool_calls.map((tc, index) => {
+    toolCalls = message.tool_calls.map((tc) => {
       return {
-        id: tc.id || "call_" + (index + 1),
+        id: tc.id || "call_" + (++synthCallSeq),
         name: tc.function?.name || "",
         ...readToolArgs(tc.function?.arguments, { cutOff: choice?.finish_reason === "length" }),
       }

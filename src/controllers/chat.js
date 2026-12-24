@@ -183,6 +183,17 @@ export function setupChat({
   // endpoint and `applyModel(model)` writes the sidebar field, so the picker covers local servers too.
   readModelChoices = null,
   applyModel = null,
+  getProjectRevision = () => 0,
+  getQueueSnapshot = null,
+  getProjectHealth = null,
+  inspectImportSession = null,
+  inspectHandoffSession = null,
+  getResourceBudget = null,
+  getContinuityBoard = null,
+  getVoiceCards = () => [],
+  getRecipeTimeline = null,
+  getAvailableCapabilities = () => [],
+  pixelCache = null,
 }) {
   const panel = byId("chat-panel")
   const toggleBtn = byId("open-chat")
@@ -2204,6 +2215,17 @@ export function setupChat({
     onAskUser: promptInteractiveQuestion,
     onApproveTool: promptToolApproval,
     searchConfig: readSearchConfig,
+    getProjectRevision,
+    getQueueSnapshot,
+    getProjectHealth,
+    inspectImportSession,
+    inspectHandoffSession,
+    getResourceBudget,
+    getContinuityBoard,
+    getVoiceCards,
+    getRecipeTimeline,
+    getAvailableCapabilities,
+    pixelCache,
   })
 
   const toolManager = setupToolManager({
@@ -2757,7 +2779,11 @@ export function setupChat({
     // A retry replays the original split: its implicit page chip must not turn into an explicit
     // mention, or an Edit retry would widen from the selection to the whole page.
     const implicit = attach ? options.implicitKinds ?? (options.kinds ? [] : implicitPageKinds(snapshot)) : []
-    const scope = harnessOptions.scoped ? resolveMentionScope(explicit, snapshot, { implicit }) : null
+    const scope = options.scopeOverride && !options.scopeOverride.empty
+      ? options.scopeOverride
+      : harnessOptions.scoped
+        ? resolveMentionScope(explicit, snapshot, { implicit })
+        : null
     // Edit mode never runs without a target: the scope is what keeps it narrower than Agent.
     if (scope?.empty) {
       setStatus(t("agent.scope.required"))
@@ -2905,8 +2931,10 @@ export function setupChat({
         allowEdits,
         allowWebSearch: Boolean(allowWebInput?.checked),
         planMode,
+        mode: turnMode,
         confirmBulkEdits,
-        skillPrompt: readSkillPrompt(),
+        skillPrompt: getSkill(skillSelect?.value || "default").prompt,
+        customUserSkillText: skillCustomInput?.value || "",
         projectMemory: loadAgentMemory(turnProjectId),
         budgetPreset: toolManager.readBudgetPreset(),
         disabledTools: toolManager.readDisabledTools(),
@@ -2982,12 +3010,13 @@ export function setupChat({
         contBtn.type = "button"
         contBtn.title = t("agent.continue.title")
         contBtn.onclick = () => {
-          contBtn.disabled = true
-          sendPrompt(t("agent.continue.prompt"), {
+          const started = sendPrompt(t("agent.continue.prompt"), {
             modeOverride: turnMode,
             attach: false,
             continuation: result.continuation,
+            ...(scope ? { scopeOverride: scope } : {}),
           })
+          if (started) contBtn.disabled = true
         }
         contBar.append(contBtn)
         turnEl.append(contBar)

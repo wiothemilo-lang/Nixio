@@ -10,7 +10,7 @@ const ANNOUNCED = ["running", "done", "error", "cancelled"]
 
 // onActivity receives the number of running or queued tasks after every update, so the IDE shell
 // can count them in the status bar and reveal the Tasks panel when work starts.
-export function setupTasks(byId, { onActivity, t = (key) => translate("vi", key) } = {}) {
+export function setupTasks(byId, { onActivity, onTaskUpdate = null, t = (key) => translate("vi", key) } = {}) {
   if (!desktop?.onTask) return
   const terminal = new Set()
   const tasks = new Map()
@@ -87,7 +87,9 @@ export function setupTasks(byId, { onActivity, t = (key) => translate("vi", key)
       tasks.delete(update.id)
     }
     const value = Number.isFinite(update.progress) ? update.progress : 0
-    tasks.set(update.id, { ...known, ...update, progress: Math.min(100, Math.max(known?.progress || 0, value)) })
+    const merged = { ...known, ...update, progress: Math.min(100, Math.max(known?.progress || 0, value)) }
+    tasks.set(update.id, merged)
+    onTaskUpdate?.(merged)
     // The queue names its own stages ("Đang xử lý", "Hoàn tất", "Đã hủy"), so the announcement is
     // the operation plus that stage.
     if (announcedStates.get(update.id) !== update.state) {

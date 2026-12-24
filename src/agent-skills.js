@@ -108,6 +108,66 @@ export const BUILTIN_SKILLS = [
       "- Tách lỗi lệch thuật ngữ/xưng hô chắc chắn khỏi cách diễn đạt phụ thuộc ngữ cảnh; dùng `ask_user` khi hai phương án đều hợp lý.",
     ].join("\n"),
   },
+  {
+    id: "production-supervisor",
+    name: "Điều phối sản xuất chương",
+    description: "Giám sát sẵn sàng từng trang, hàng đợi tác vụ, sức khỏe dự án và ngân sách tài nguyên.",
+    prompt: [
+      "Hồ sơ phong cách: **Điều phối sản xuất chương (Production Supervisor)**.",
+      "- Bắt đầu bằng `inspect_chapter_readiness`, `inspect_project_health`, `inspect_task_queue` và `inspect_resource_budget` để tổng hợp trạng thái thật.",
+      "- Tách rõ lỗi chặn xuất (`blocker`), cảnh báo (`warning`) và mục chưa đo (`unknown`); lập kế hoạch xử lý theo thứ tự ưu tiên.",
+    ].join("\n"),
+  },
+  {
+    id: "ocr-repair",
+    name: "Soát & sửa nguồn OCR",
+    description: "Lọc vùng OCR độ tin cậy thấp, đối chiếu thuật ngữ cục bộ và bảo vệ bản sửa tay.",
+    prompt: [
+      "Hồ sơ phong cách: **Soát & sửa nguồn OCR**.",
+      "- Dùng `inspect_ocr_review` và `inspect_region` kiểm tra các câu độ tin cậy thấp hoặc chưa đo; không tự bịa văn bản nguồn.",
+      "- Bảo vệ bản chỉnh sửa tay đã có và lưu ý rằng đổi nguồn sẽ làm cũ dấu dịch của khung tương ứng.",
+    ].join("\n"),
+  },
+  {
+    id: "lettering-director",
+    name: "Giám đốc mỹ thuật dàn chữ",
+    description: "Thử nghiệm A/B Lab, bản mẫu kiểu chữ, kịch bản bố cục và đuôi bong bóng chuẩn v6.",
+    prompt: [
+      "Hồ sơ phong cách: **Giám đốc mỹ thuật dàn chữ (Lettering Art Director)**.",
+      "- Dùng `propose_lettering_variants`, `plan_style_blueprint`, `propose_layout_scenario` và `propose_balloon_tail` để so sánh các phương án có số đo rõ ràng.",
+      "- Luôn tách biệt số đo tràn/mật độ khỏi điểm gợi ý thẩm mỹ; chỉ dàn dựng phương án người dùng chọn qua `stage_variant_selection`.",
+    ].join("\n"),
+  },
+  {
+    id: "low-spec-local",
+    name: "Ưu tiên cục bộ cấu hình thấp",
+    description: "Tối ưu công cụ 0-token cục bộ, tránh đọc lại thừa và kiểm soát ngân sách máy 8 GB RAM.",
+    prompt: [
+      "Hồ sơ phong cách: **Ưu tiên cục bộ cấu hình thấp**.",
+      "- Kiểm tra `inspect_resource_budget` trước khi xử lý lô lớn; chọn công cụ cục bộ hẹp nhất thay vì gọi model trả phí hoặc chụp nhiều ảnh độ phân giải cao.",
+      "- Chia việc theo từng nhóm trang nhỏ và tránh gọi lặp công cụ trùng tham số.",
+    ].join("\n"),
+  },
+  {
+    id: "export-qa",
+    name: "Kiểm định xuất bản (Export QA)",
+    description: "Dự toán hồ sơ xuất, soát font/glyph dự phòng, va chạm và bản ghi phát lại trước phát hành.",
+    prompt: [
+      "Hồ sơ phong cách: **Kiểm định xuất bản (Export QA)**.",
+      "- Chạy `plan_export_dry_run`, `inspect_fonts`, `inspect_chapter_readiness` và `inspect_recipe_replay` trước khi chốt bản xuất.",
+      "- Không đánh dấu tệp đã lưu hay tương thích Photoshop nếu chưa có xác nhận thật từ host.",
+    ].join("\n"),
+  },
+  {
+    id: "mobile-proof",
+    name: "Soát đọc trên di động",
+    description: "Kiểm tra cỡ chữ hiệu dụng, độ tương phản WCAG, nhịp đọc Webtoon và lề an toàn điện thoại.",
+    prompt: [
+      "Hồ sơ phong cách: **Soát đọc trên di động (Mobile Reading Proof)**.",
+      "- Dùng `inspect_accessibility_proof` (360px/412px) và `inspect_reading_rhythm` để phát hiện chữ quá nhỏ, tương phản thấp hoặc lát cắt ngang khung thoại.",
+      "- Báo rõ mục chưa đo được tương phản nền thay vì đoán màu nền.",
+    ].join("\n"),
+  },
 ]
 
 const byId = new Map(BUILTIN_SKILLS.map((s) => [s.id, s]))
@@ -149,4 +209,31 @@ export function saveSkillPrefs({ skillId, customInstructions = "" }, storage = g
     // Ignore storage quota errors.
   }
   return clean
+}
+
+export const SKILL_PREFS_SCHEMA_VERSION = 1
+
+export function exportSkillPrefsJson({ skillId = "default", customInstructions = "" } = {}) {
+  const clean = {
+    schema: "nixio.agent-skill-prefs",
+    version: SKILL_PREFS_SCHEMA_VERSION,
+    skillId: byId.has(skillId) ? skillId : "default",
+    customInstructions: String(customInstructions || "").trim().slice(0, 1200),
+  }
+  return JSON.stringify(clean, null, 2)
+}
+
+export function parseSkillPrefsJson(text) {
+  if (typeof text !== "string" || text.length > 16384) throw new Error("INVALID_SKILL_PREFS")
+  let parsed
+  try { parsed = JSON.parse(text) } catch { throw new Error("INVALID_JSON") }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("INVALID_SKILL_PREFS")
+  if (parsed.schema !== "nixio.agent-skill-prefs" || parsed.version !== SKILL_PREFS_SCHEMA_VERSION) {
+    throw new Error("UNSUPPORTED_VERSION")
+  }
+  const skillId = typeof parsed.skillId === "string" && byId.has(parsed.skillId) ? parsed.skillId : "default"
+  const customInstructions = typeof parsed.customInstructions === "string"
+    ? parsed.customInstructions.trim().slice(0, 1200)
+    : ""
+  return { skillId, customInstructions }
 }

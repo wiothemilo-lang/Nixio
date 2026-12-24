@@ -100,35 +100,44 @@ export function setupExports({
   async function writeProfileEntries(pages, profile, writeEntry) {
     // The sequence pad is a batch-wide property: padding each page by its own last order made a
     // 100-slice chapter mix two- and three-digit names that no string sort can order (09, 097,
-    // 098, 099, 10, 100, 11). The first pass therefore only measures each page and counts its
-    // slices, keeping no pixels; the render pass re-composes each page when its turn comes
-    // instead of retaining every page's PNG, so memory stays at one page image at a time at the
-    // cost of composing every page twice.
+    // 098, 099, 10, 100, 11). Pass 1 measures each page's known natural dimensions (falling back
+    // to a throwaway compose only when natural dimensions are missing) so Pass 2 composes and
+    // encodes every page exactly once while keeping at most one decoded page image in memory.
     const measured = []
     let order = 1
     for (const [index, page] of pages.entries()) {
-      status(t("status.export.pageProfile", { index: index + 1, pages: pages.length, profile: profile.name }))
-      const bitmap = await decodePageImage(await exportPage(page, "png"))
-      try {
-        const plan = planExportSlices(profile, {
-          width: bitmap.width,
-          height: bitmap.height,
-          order,
-          pageName: page.name,
-        })
-        measured.push({ page, width: bitmap.width, height: bitmap.height, order })
-        order += plan.slices.length
-      } finally {
-        bitmap.close?.()
+      let width = Number.isInteger(page.image?.naturalWidth) && page.image.naturalWidth > 0 ? page.image.naturalWidth : 0
+      let height = Number.isInteger(page.image?.naturalHeight) && page.image.naturalHeight > 0 ? page.image.naturalHeight : 0
+      if (!width || !height) {
+        status(t("status.export.pageProfile", { index: index + 1, pages: pages.length, profile: profile.name }))
+        const bitmap = await decodePageImage(await exportPage(page, "png"))
+        try {
+          width = bitmap.width
+          height = bitmap.height
+        } finally {
+          bitmap.close?.()
+        }
       }
+      const plan = planExportSlices(profile, {
+        width,
+        height,
+        order,
+        pageName: page.name,
+      })
+      measured.push({ page, width, height, order })
+      order += plan.slices.length
     }
     // One common width for the whole batch. At 99 slices or fewer this equals the pad every page
     // already used, so existing archives keep their exact names.
     const pad = Math.max(2, String(order - 1).length)
     const plans = []
     for (const [index, entry] of measured.entries()) {
+      status(t("status.export.pageProfile", { index: index + 1, pages: pages.length, profile: profile.name }))
       const bitmap = await decodePageImage(await exportPage(entry.page, "png"))
       try {
+        if (bitmap.width !== entry.width || bitmap.height !== entry.height) {
+          throw new Error(t("export.profileWriteFailed"))
+        }
         const plan = planExportSlices(profile, {
           width: entry.width,
           height: entry.height,

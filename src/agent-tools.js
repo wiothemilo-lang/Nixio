@@ -1,6 +1,7 @@
 import { seriesContext } from "./series.js"
 import { canvasAndLayoutTools } from "./agent-canvas-tools.js"
 import { specializedMangaTools } from "./agent-manga-tools.js"
+import { nextGenAgentTools } from "./agent-nextgen-tools.js"
 import { detectImageBubbles } from "./bubble-processing.js"
 import { TOOL_APPROVAL_REJECTED, TOOL_APPROVAL_UNAVAILABLE } from "./agent-pipeline.js"
 import { autoFitBox as defaultAutoFitBox, clamp, makeBox as defaultMakeBox, textOverflows as defaultTextOverflows } from "./canvas.js"
@@ -218,12 +219,25 @@ export function createAgentTools({
   textOverflowsFn = defaultTextOverflows,
   capturePageImageFn = defaultCapturePageImage,
   detectBubblesFn = detectImageBubbles,
+  getProjectRevision = () => 0,
+  getQueueSnapshot = null,
+  getProjectHealth = null,
+  inspectImportSession = null,
+  inspectHandoffSession = null,
+  getResourceBudget = null,
+  getContinuityBoard = null,
+  getVoiceCards = () => [],
+  getRecipeTimeline = null,
+  getAvailableCapabilities = () => [],
+  pixelCache = null,
   // Extra descriptors (a project catalogue, a future desktop-bridged tool) join the built-in ones
   // before registration, so they are validated and dispatched on the same terms.
   extraTools = [],
 }) {
   // Spilled tool output lives with this tools object, so one chat session never reads another's.
   const spillStore = createSpillStore()
+  const proposalStore = new Map()
+  const stagedProposals = new Map()
   // Spilled tool output belongs to the project it was read from: the ids are sequential, so
   // without this a later project could recall the previous project's dialogue by guessing one.
   const liveActivity = state
@@ -1977,6 +1991,7 @@ export function createAgentTools({
       textOverflows: textOverflowsFn,
       qaReview,
       translationMemory,
+      pixelCache,
       getReviewState: () => ({
         active: Boolean(reviewSession),
         changes: reviewSession?.changes ?? [],
@@ -1984,6 +1999,27 @@ export function createAgentTools({
         workingPages: reviewContext?.working?.state?.pages ?? null,
       }),
       draft,
+    }),
+    ...nextGenAgentTools({
+      state,
+      selectedPage,
+      resolvePage: (index) => resolvePage(state, selectedPage, index),
+      readTranslationSettings,
+      qaReview,
+      textOverflows: textOverflowsFn,
+      draft,
+      getProjectRevision,
+      getQueueSnapshot,
+      getProjectHealth,
+      inspectImportSession,
+      inspectHandoffSession,
+      getResourceBudget,
+      getContinuityBoard,
+      getVoiceCards,
+      getRecipeTimeline,
+      getAvailableCapabilities,
+      proposalStore,
+      stagedProposals,
     }),
   ]
 
@@ -2136,6 +2172,12 @@ export function createAgentTools({
     context.session.add(changes)
     context.proposals = proposed
     context.working = working
+    if (outcome?.data?.idempotenceKey && outcome?.data?.proposalId) {
+      stagedProposals.set(outcome.data.proposalId, {
+        key: outcome.data.idempotenceKey,
+        restore: Array.isArray(outcome._stagedRestore) ? outcome._stagedRestore : [],
+      })
+    }
 
     if (!changes.length) {
       return {
@@ -2222,6 +2264,7 @@ export function createAgentTools({
     resetTurnState() {
       currentTodos = []
       currentPlan = null
+      stagedProposals.clear()
     },
     // Opens the review window for one turn. Until endReview() every write tool stages its effect
     // instead of applying it; `rejections` is the project's memory of refused changes. `scope`
@@ -2233,6 +2276,7 @@ export function createAgentTools({
       reviewContext = null
       reviewRejections = Array.isArray(rejections) ? rejections : []
       reviewScope = reviewSession && scope && typeof scope === "object" ? scope : null
+      stagedProposals.clear()
       return Boolean(reviewSession)
     },
     endReview() {
@@ -2241,6 +2285,7 @@ export function createAgentTools({
       reviewContext = null
       reviewRejections = []
       reviewScope = null
+      stagedProposals.clear()
     },
     isReviewing() {
       return Boolean(reviewSession)
@@ -2250,6 +2295,8 @@ export function createAgentTools({
       const projectId = state.projectId ?? null
       if (spillProjectId !== projectId) {
         spillStore.clear()
+        proposalStore.clear()
+        stagedProposals.clear()
         spillProjectId = projectId
       }
       const activeReview = reviewSession

@@ -385,7 +385,12 @@ export function createToolRegistry(entries = [], { host = {} } = {}) {
         const result = await (run ? run(tool, args ?? {}, { signal }) : tool.run(args ?? {}, { signal }))
         return { ok: true, category: tool.category, ...result }
       } catch (error) {
-        return { ok: false, category: tool.category, error: error?.message || String(error) }
+        return {
+          ok: false,
+          category: tool.category,
+          ...(error?.code ? { code: String(error.code) } : {}),
+          error: error?.message || String(error),
+        }
       }
     },
   }

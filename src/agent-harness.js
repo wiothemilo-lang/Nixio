@@ -2,6 +2,7 @@ import { formatAgentMemory } from "./agent-memory.js"
 import {
   TOOL_APPROVAL_REJECTED,
   TOOL_APPROVAL_UNAVAILABLE,
+  TOOL_DUPLICATE_CALL_ID,
   TOOL_SKIPPED_BUDGET,
   executeToolBatch,
 } from "./agent-pipeline.js"
@@ -10,8 +11,10 @@ import {
   SUMMARY_OPEN_TAG,
   buildLayeredSystemPrompt,
   buildRuntimeContextReminder,
+  buildStructuredSystemPrompt,
   compactChatHistory,
   computeContextBudget,
+  escapeSystemReminderBody,
   pruneOldToolResults,
   retainHeadTailText,
 } from "./agent-context.js"
@@ -48,17 +51,17 @@ export function resolveExecutionBudget({ preset = "balanced", maxSteps, maxToolC
 
 function formatContinuationReminder(continuation) {
   if (!continuation || typeof continuation !== "object") return ""
-  const lines = ["<system-reminder>", "Tiếp tục tác vụ từ lượt chạy trước đã chạm giới hạn bước/công cụ:"]
+  const bodyLines = ["Tiếp tục tác vụ từ lượt chạy trước đã chạm giới hạn bước/công cụ:"]
   if (Array.isArray(continuation.completedMutations) && continuation.completedMutations.length) {
-    lines.push("- Các chỉnh sửa ĐÃ dàn dựng/thực hiện ở lượt trước (KHÔNG lặp lại các thao tác này):")
-    for (const item of continuation.completedMutations.slice(0, 20)) lines.push(`  • ${item}`)
+    bodyLines.push("- Các chỉnh sửa ĐÃ dàn dựng/thực hiện ở lượt trước (KHÔNG lặp lại các thao tác này):")
+    for (const item of continuation.completedMutations.slice(0, 20)) bodyLines.push(`  • ${item}`)
   }
   if (Array.isArray(continuation.deniedCalls) && continuation.deniedCalls.length) {
-    lines.push("- Các hành động đã bị người dùng TỪ CHỐI ở lượt trước (KHÔNG tự động thử lại):")
-    for (const item of continuation.deniedCalls.slice(0, 12)) lines.push(`  • ${item}`)
+    bodyLines.push("- Các hành động đã bị người dùng TỪ CHỐI ở lượt trước (KHÔNG tự động thử lại):")
+    for (const item of continuation.deniedCalls.slice(0, 12)) bodyLines.push(`  • ${item}`)
   }
-  lines.push("Chỉ xử lý phần công việc còn dang dở, giữ nguyên dự án và phiên duyệt hiện tại.", "</system-reminder>")
-  return lines.join("\n")
+  bodyLines.push("Chỉ xử lý phần công việc còn dang dở, giữ nguyên dự án và phiên duyệt hiện tại.")
+  return `<system-reminder>\n${escapeSystemReminderBody(bodyLines.join("\n"))}\n</system-reminder>`
 }
 
 function staleRunError() {
@@ -81,19 +84,23 @@ export function buildSystemPrompt({
   allowEdits = true,
   allowWebSearch = true,
   planMode = false,
+  mode = null,
   sourceLanguage = "Japanese",
   targetLanguage = "Vietnamese",
   direction = "rtl",
   skillPrompt = "",
+  customUserSkillText = "",
 } = {}) {
   return buildLayeredSystemPrompt({
     allowEdits,
     allowWebSearch,
     planMode,
+    mode,
     sourceLanguage,
     targetLanguage,
     direction,
     skillPrompt,
+    customUserSkillText,
   })
 }
 
@@ -202,8 +209,10 @@ export async function runAgentTurn({
   allowEdits = true,
   allowWebSearch = true,
   planMode = false,
+  mode = null,
   confirmBulkEdits = true,
   skillPrompt = "",
+  customUserSkillText = "",
   projectMemory = [],
   budgetPreset = "balanced",
   maxSteps,
@@ -255,15 +264,18 @@ export async function runAgentTurn({
     })
   }
 
-  const systemPrompt = buildSystemPrompt({
+  const structuredPrompt = buildStructuredSystemPrompt({
     allowEdits: effectiveAllowEdits,
     allowWebSearch,
     planMode,
+    mode,
     sourceLanguage: settings.source,
     targetLanguage: settings.target,
     direction: settings.direction,
     skillPrompt,
+    customUserSkillText,
   })
+  const systemPrompt = structuredPrompt.text
   const provider = providers.resolve(settings)
   const providerLabel = provider.labels.agent(settings)
   const runtimeReminder = buildRuntimeContextReminder({
@@ -280,13 +292,18 @@ export async function runAgentTurn({
   const toolTrace = []
   const thoughts = []
   const repeatGuard = new RepeatToolGuard()
+  const seenCallIds = new Set()
+  const toolSchemaChars = toolDefs.length ? JSON.stringify(toolDefs).length : 0
+  const coreChars = structuredPrompt.layers.filter((l) => l.layer === "A" || l.layer === "B").reduce((s, l) => s + l.chars, 0)
+  const skillChars = structuredPrompt.layers.filter((l) => l.layer === "C").reduce((s, l) => s + l.chars, 0)
+  let toolResultChars = 0
   let totalPrunedChars = compacted.charsSaved
   let editsMade = 0
   let retriesUsed = 0
   let toolCallsUsed = 0
-  // Set once this turn has pulled untrusted web content into the model context. From then on
-  // every write is gated behind an explicit human approval, whatever confirmBulkEdits says.
-  let webContentSeen = false
+  // Set once this turn (or a resumed continuation) has pulled untrusted web content into the model
+  // context. From then on every write is gated behind an explicit human approval, whatever confirmBulkEdits says.
+  let webContentSeen = Boolean(continuation?.webContentSeen)
 
   // The provider owns the message shape; the harness only knows clean chat history
   // ({ role: "user"|"assistant", text }) and the text of this turn.
@@ -332,11 +349,19 @@ export async function runAgentTurn({
 
   function recordUsage(reply) {
     if (reply.usage) latestUsage = reply.usage
+    const fallbackChars = thread.fallbackChars()
     contextBudget = computeContextBudget({
       promptTokens: latestUsage?.promptTokens || 0,
-      fallbackChars: thread.fallbackChars(),
+      fallbackChars,
       provider: provider.id,
       model: provider.models.resolve(settings)[0],
+      sections: {
+        coreChars,
+        skillChars,
+        turnChars: Math.max(0, fallbackChars - coreChars - skillChars - toolResultChars),
+        toolSchemaChars,
+        toolResultChars,
+      },
     })
     const call = accounting?.record?.({
       provider: provider.id,
@@ -383,6 +408,7 @@ export async function runAgentTurn({
       })
       if (pruned.charsSaved > 0) {
         totalPrunedChars += pruned.charsSaved
+        toolResultChars = Math.max(0, toolResultChars - pruned.charsSaved)
         emit({ type: "pruned", prunedCount: pruned.prunedCount, charsSaved: pruned.charsSaved })
       }
     }
@@ -430,6 +456,7 @@ export async function runAgentTurn({
           if (shrunk.prunedCount > 0) {
             overflowRetries++
             totalPrunedChars += shrunk.charsSaved
+            toolResultChars = Math.max(0, toolResultChars - shrunk.charsSaved)
             emit({
               type: "compacted",
               reason: "overflow",
@@ -485,6 +512,7 @@ export async function runAgentTurn({
       disabledTools,
       remainingToolCalls,
       isStale,
+      seenCallIds,
       maxParallel: 4,
       signal,
       onEvent: emit,
@@ -497,13 +525,14 @@ export async function runAgentTurn({
     for (const entry of settled) {
       toolTrace.push(entry)
       if (entry.code === TOOL_SKIPPED_BUDGET) toolBudgetExhausted = true
-      else toolCallsUsed++
+      else if (entry.code !== TOOL_DUPLICATE_CALL_ID) toolCallsUsed++
       // The outcome, its approval decision and its row in the file are recorded before the model is
       // even told about it, so a transcript cannot show a call it never actually made.
       recorder?.tool({ step, entry })
       if (entry.ok && entry.category === "web") webContentSeen = true
       if (entry.ok && entry.category === "write") editsMade++
-      const guardHit = entry.code === TOOL_SKIPPED_BUDGET ? null : repeatGuard.observe(entry.name, entry.args, entry.ok)
+      const skipRepeat = entry.code === TOOL_SKIPPED_BUDGET || entry.code === TOOL_DUPLICATE_CALL_ID
+      const guardHit = skipRepeat ? null : repeatGuard.observe(entry.name, entry.args, entry.ok)
       if (guardHit) {
         if (guardHit.level === "stop") stalledStop = true
         else guardReminders.push(guardHit.reminder)
@@ -516,6 +545,7 @@ export async function runAgentTurn({
       // A successful recall already has a bounded size. Its next offset assumes the model receives
       // every character in this page, including any that a generic head/tail cut would omit.
       if (entry.ok && entry.name === recallOutputToolName) {
+        toolResultChars += rawModelPayload.length
         resolved.push({ ...entry, retained: { text: rawModelPayload, truncated: false, omittedChars: 0 } })
         continue
       }
@@ -532,6 +562,7 @@ export async function runAgentTurn({
           tailChars,
         })
       if (retained.truncated) totalPrunedChars += retained.omittedChars
+      toolResultChars += retained.text.length
       resolved.push({ ...entry, retained })
     }
     thread.appendToolResults({ entries: resolved, reminders: guardReminders })
@@ -576,6 +607,7 @@ export async function runAgentTurn({
       reviewSessionId: runIdentity?.reviewSessionId ?? null,
       priorSteps: (continuation?.priorSteps ?? 0) + stepsUsed,
       priorToolCalls: (continuation?.priorToolCalls ?? 0) + toolCallsUsed,
+      webContentSeen,
       completedMutations: [
         ...(continuation?.completedMutations ?? []),
         ...toolTrace
@@ -610,6 +642,8 @@ export async function runAgentTurn({
     runIdentity: runIdentity ? { ...runIdentity } : null,
     continuation: continuationState,
     contextBudget,
+    promptVersion: structuredPrompt.version,
+    promptHash: structuredPrompt.hash,
     todos: tools.getTodos?.() ?? [],
     plan: tools.getPlan?.() ?? null,
     turnRecord: recorder?.snapshot() ?? null,

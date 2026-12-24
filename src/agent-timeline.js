@@ -10,6 +10,7 @@ import {
   TOOL_SKIPPED_BUDGET,
   TOOL_TIMED_OUT,
 } from "./agent-pipeline.js"
+import { redactSensitiveString } from "./support-bundle.js"
 
 export const timelineStatuses = Object.freeze(["running", "completed", "stalled", "capped", "budget", "cancelled", "failed"])
 export const toolRowStatuses = Object.freeze(["pending", "running", "ok", "error", "denied", "cancelled", "timed_out", "skipped", "interrupted"])
@@ -131,13 +132,24 @@ export function toolWarnings(event) {
 }
 
 function updateTool(tools, id, patch) {
-  let found = false
-  const next = tools.map((tool) => {
-    if (tool.id !== id || found) return tool
-    found = true
-    return { ...tool, ...patch }
-  })
-  return { tools: next, found }
+  let targetIndex = -1
+  for (let i = tools.length - 1; i >= 0; i--) {
+    if (tools[i].id === id && tools[i].status === "running") {
+      targetIndex = i
+      break
+    }
+  }
+  if (targetIndex < 0) {
+    for (let i = tools.length - 1; i >= 0; i--) {
+      if (tools[i].id === id) {
+        targetIndex = i
+        break
+      }
+    }
+  }
+  if (targetIndex < 0) return { tools, found: false }
+  const next = tools.map((tool, index) => (index === targetIndex ? { ...tool, ...patch } : tool))
+  return { tools: next, found: true }
 }
 
 /** Folds one harness event into the timeline. Unknown events leave it unchanged. */
@@ -250,4 +262,56 @@ export function summarizeTimeline(timeline) {
 /** Catalogue key of a tool's human label; the caller falls back to the raw name when missing. */
 export function toolLabelKey(name) {
   return `agent.tool.${name}`
+}
+
+function formatWarningText(warning) {
+  if (typeof warning === "string") return redactSensitiveString(warning)
+  if (warning && typeof warning === "object") {
+    const code = typeof warning.code === "string" && warning.code ? warning.code : "warning"
+    const suffix = Number.isFinite(warning.count) ? `(${warning.count})` : ""
+    return redactSensitiveString(`${code}${suffix}`)
+  }
+  return redactSensitiveString(String(warning ?? ""))
+}
+
+/**
+ * H08: Builds a copyable, credential/path-redacted explainability report separating read evidence
+ * from staged/executed actions without exposing private chain-of-thought.
+ */
+export function buildRedactedTurnReport(timeline, { mode = "agent", promptHash = "", actualCostUsd = null, estimatedCostUsd = null } = {}) {
+  const summary = summarizeTimeline(timeline)
+  const reads = []
+  const writes = []
+  for (const tool of timeline?.tools ?? []) {
+    const entry = {
+      id: String(tool.id ?? ""),
+      name: String(tool.name ?? ""),
+      status: tool.status,
+      durationMs: tool.durationMs,
+      summary: redactSensitiveString(tool.summary || tool.error || ""),
+      warnings: (tool.warnings ?? []).map(formatWarningText),
+    }
+    if (tool.category === "write") writes.push(entry)
+    else reads.push(entry)
+  }
+  const actualLabel = Number.isFinite(actualCostUsd) ? `$${actualCostUsd.toFixed(6)}` : "n/a"
+  const estimatedLabel = Number.isFinite(estimatedCostUsd) ? `$${estimatedCostUsd.toFixed(6)}` : "n/a"
+  const lines = [
+    `Nixio Agent Turn Report (${mode}${promptHash ? ` · ${promptHash}` : ""})`,
+    `Status: ${timeline?.status ?? "unknown"} · Tools: ${summary.ok}/${summary.tools} ok · Warnings: ${summary.warnings}`,
+    `Cost: actual=${actualLabel}, estimated=${estimatedLabel}`,
+    `Read evidence (${reads.length}):`,
+    ...reads.map((r) => `  - [${r.status}] ${r.name}: ${r.summary}`),
+    `Staged/executed writes (${writes.length}):`,
+    ...writes.map((w) => `  - [${w.status}] ${w.name}: ${w.summary}`),
+  ]
+  return {
+    mode,
+    promptHash,
+    status: timeline?.status ?? "unknown",
+    summary,
+    reads,
+    writes,
+    text: lines.join("\n"),
+  }
 }

@@ -21,7 +21,7 @@ Màn hình trống gợi ý rà khung tràn chữ, kiểm tra tên nhân vật, 
 
 ## 2. Agent làm được gì?
 
-Agent dùng **57 công cụ** có schema cố định (kiểm tra ràng buộc kiểu, miền giá trị, độ dài chuỗi và số phần tử mảng trước khi chạy). Công cụ ghi (sửa dự án) tạo **đề xuất** để bạn duyệt (xem mục 4). Danh sách theo mục đích (dấu `*` = cần bạn xác nhận riêng khi bật "Hỏi duyệt thao tác hàng loạt", dấu `†` = luôn chờ duyệt thủ công kể cả khi tắt "Duyệt từng thay đổi"):
+Agent dùng **75 công cụ** có schema cố định (kiểm tra ràng buộc kiểu, miền giá trị, độ dài chuỗi và số phần tử mảng trước khi chạy). Công cụ ghi (sửa dự án) tạo **đề xuất** để bạn duyệt (xem mục 4). Danh sách theo mục đích (dấu `*` = cần bạn xác nhận riêng khi bật "Hỏi duyệt thao tác hàng loạt", dấu `†` = luôn chờ duyệt thủ công kể cả khi tắt "Duyệt từng thay đổi"):
 
 ### Đọc ngữ cảnh (chỉ đọc)
 
@@ -61,6 +61,29 @@ Agent dùng **57 công cụ** có schema cố định (kiểm tra ràng buộc k
 | `detect_layout_collisions` | Phát hiện khung chồng lấn, tràn biên trang, cỡ chữ quá nhỏ và chênh lệch bất thường kèm tọa độ trang/khung ổn định |
 | `inspect_cleanup_quality` | Kiểm tra vùng xóa chữ (`cleanup`) và nét retouch: khung chưa cố định `cleanupRect`, chồng khung khác, chênh sáng biên và biến thiên nội vùng |
 | `check_export_preflight` | Rà trước khi xuất: khung tràn, câu chưa đặt, lỗi dịch, trang cũ so với cấu hình dịch |
+
+### Sản xuất chương, tài nguyên & sáng tạo cục bộ (18 công cụ thế hệ mới)
+
+| Công cụ | Việc làm |
+|---|---|
+| `inspect_chapter_readiness` | Đánh giá sẵn sàng từng trang và từng bước, tách rõ `blocker`, `warning` và `unknown` (chưa đo != đạt) |
+| `inspect_task_queue` | Đọc trạng thái hàng đợi tác vụ nền theo mã mờ (không lộ đường dẫn/bí mật, không tự hủy tác vụ) |
+| `inspect_project_health` | Kiểm tra revision dự án, trạng thái lưu/tự lưu và tính toàn vẹn ảnh nguồn từng trang |
+| `inspect_source_import_plan` | Chỉ đọc khay nhập ảnh chờ duyệt của người dùng qua `sessionId` mờ (không duyệt tệp hệ thống) |
+| `inspect_translation_delta` | Phân loại câu thoại theo mới / cũ / đã duyệt / lệch nguồn / đổi thuật ngữ / giữ chỉnh sửa tay |
+| `inspect_ocr_review` | Liệt kê vùng OCR độ tin cậy thấp hoặc chưa đo (`unknown`) kèm gợi ý thuật ngữ cục bộ |
+| `plan_export_dry_run` | Dự toán mảnh cắt, độ rộng đánh số 99/100/101+, cảnh báo và dung lượng ước tính mà không ghi tệp |
+| `inspect_resource_budget` | Xem bộ nhớ đệm, tác vụ đang chạy và trạng thái worker C# (tách rõ đã đo / ước tính / chưa rõ) |
+| `propose_lettering_variants` | Tạo tối đa 4 phương án kiểu chữ A/B kèm chỉ số đo tràn và điểm gợi ý thẩm mỹ (chỉ đọc) |
+| `inspect_reading_rhythm` | Phân tích mật độ thoại, khoảng trống và điểm lát cắt hồ sơ xuất Webtoon theo chiều đọc |
+| `propose_balloon_tail` | Tính góc và tọa độ tương đối v6 (`tailX`, `tailY`) từ điểm neo người nói do người dùng cung cấp |
+| `plan_style_blueprint` | Trích xuất thống kê kiểu chữ bền vững từ trang mẫu và dự toán áp dụng theo tỷ lệ khổ trang đích |
+| `inspect_continuity_board` | Kiểm tra bảng nhất quán bộ truyện và thẻ giọng thoại nhân vật (giữ `unknown` khi chưa gắn người nói) |
+| `inspect_recipe_replay` | Kiểm tra chạy thử dòng thời gian quy trình (tương thích, bước trả phí cần duyệt, ẩn bí mật) |
+| `propose_layout_scenario` | Chạy thử 3 kịch bản bố cục trên bản sao nhẹ không trùng ảnh và trả chênh lệch chỉ số trước/sau |
+| `stage_variant_selection` † | Dàn dựng phương án đã chọn (từ A/B Lab, Blueprint hoặc Sandbox) vào phiên duyệt chung, kiểm revision/lớp khóa/idempotence |
+| `inspect_handoff_contents` | Chỉ đọc phiên kiểm tra gói bàn giao ZIP đã chọn qua `sessionId` mờ |
+| `inspect_accessibility_proof` | Đo cỡ chữ hiệu dụng, tương phản WCAG và cảnh báo cắt chữ ở độ rộng màn hình 200–3840 px |
 
 ### Sửa khung chữ, hàng chờ và thuật ngữ (ghi, qua duyệt)
 
@@ -138,7 +161,7 @@ Ba công tắc, bộ giới hạn lượt chạy và **Quản lý công cụ Age
 - **Giới hạn bước mỗi lượt**: chọn hồ sơ **Gọn** (6 bước · 20 lượt gọi), **Cân bằng** (10 bước · 40 lượt gọi, mặc định) hoặc **Kỹ lưỡng** (18 bước · 80 lượt gọi). Trần cứng tối đa của hệ thống là **24 bước / 100 lượt gọi** mỗi lượt chạy.
 - **Quản lý công cụ Agent**: lọc công cụ theo từ khóa hoặc 8 nhóm chức năng, xem trạng thái khả dụng (Web/Desktop) và chính sách duyệt. Công cụ bị tắt không bao giờ được gửi sang model; các chốt điều khiển/bảo mật bắt buộc (`todo_write`, `submit_plan`, `ask_user`, `recall_output`, `undo_last_ai_apply`) bị khóa và không thể tắt.
 
-**10 Hồ sơ biên tập** (cùng nhóm cài đặt, hoặc `/skill <id>`): `default`, `shounen`, `wuxia`, `romance`, `qc`, `lettering`, `sfx`, `webtoon`, `cleanup`, `continuity`; kèm ô "Chỉ dẫn riêng cho bộ truyện".
+**16 Hồ sơ biên tập** (cùng nhóm cài đặt, hoặc `/skill <id>`): `default`, `shounen`, `wuxia`, `romance`, `qc`, `lettering`, `sfx`, `webtoon`, `cleanup`, `continuity`, `production-supervisor`, `ocr-repair`, `lettering-director`, `low-spec-local`, `export-qa`, `mobile-proof`; kèm ô "Chỉ dẫn riêng cho bộ truyện" (được cô lập như dữ liệu không đáng tin, có xuất/nhập JSON phiên bản hóa).
 
 ## 4. Duyệt thay đổi, xem trước và hoàn tác
 
@@ -174,6 +197,11 @@ Gõ `/` ở đầu ô nhập để mở danh sách gợi ý tự động (hoặc
 | `/help` (hoặc `/?`) | Hiện danh sách lệnh |
 | `/plan [yêu cầu \| off]` | Bật/tắt Chế độ Kế hoạch; kèm yêu cầu thì bật và chạy ngay |
 | `/preflight [trang]` | Rà soát tổng thể trước khi xuất: font dự phòng, QA, va chạm bố cục, tràn chữ và câu chưa đặt |
+| `/readiness [trang]` | Đánh giá sẵn sàng sản xuất từng trang (tách rõ blocker, cảnh báo và mục chưa đo) |
+| `/lab [trang]` | Đề xuất phương án dàn chữ A/B và thử nghiệm kịch bản bố cục không phá hủy |
+| `/rhythm [hồ sơ]` | Phân tích nhịp đọc Webtoon, mật độ thoại và điểm cắt lát |
+| `/rehearse [hồ sơ]` | Dự toán kế hoạch xuất bản (99/100/101+) và kiểm tra khả năng đọc di động |
+| `/engine` | Xem ngân sách tài nguyên cục bộ, hàng đợi tác vụ và sức khỏe dự án |
 | `/qc [trọng tâm]` | Rà soát cả chương trước khi xuất |
 | `/layout [trang]` | Kiểm tra va chạm khung, tràn biên, cỡ chữ và thứ tự đọc |
 | `/fonts [trang]` | Kiểm tra font đã nạp, font thiếu/lỗi đang dùng font dự phòng và font chưa xác minh |
@@ -182,7 +210,7 @@ Gõ `/` ở đầu ô nhập để mở danh sách gợi ý tự động (hoặc
 | `/autofit` | Khớp cỡ chữ cho trang đang mở |
 | `/letter [yêu cầu]` | Dàn lời thoại trong mục Chưa đặt của trang đang mở hoặc trang được chỉ định |
 | `/compact [ai]` | Nén lịch sử chat; thêm `ai` để chính LLM viết bản tóm tắt |
-| `/skill <id>` | Đổi hồ sơ biên tập (`default`, `shounen`, `wuxia`, `romance`, `qc`, `lettering`, `sfx`, `webtoon`, `cleanup`, `continuity`) |
+| `/skill <id>` | Đổi hồ sơ biên tập (`default`, `shounen`, `wuxia`, `romance`, `qc`, `lettering`, `sfx`, `webtoon`, `cleanup`, `continuity`, `production-supervisor`, `ocr-repair`, `lettering-director`, `low-spec-local`, `export-qa`, `mobile-proof`) |
 | `/remember <ghi chú>` | Lưu quyết định về bộ truyện |
 | `/memory` | Xem ghi chú và số thứ tự |
 | `/forget <số>` hoặc `/forget all` | Xóa một ghi chú hoặc toàn bộ ghi chú của dự án |

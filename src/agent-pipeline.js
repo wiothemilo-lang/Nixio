@@ -11,6 +11,7 @@ export const TOOL_APPROVAL_UNAVAILABLE = "TOOL_APPROVAL_UNAVAILABLE"
 export const TOOL_BAD_ARGS = "BAD_ARGS"
 export const TOOL_TIMED_OUT = "TOOL_TIMED_OUT"
 export const TOOL_SKIPPED_BUDGET = "TOOL_SKIPPED_BUDGET"
+export const TOOL_DUPLICATE_CALL_ID = "TOOL_DUPLICATE_CALL_ID"
 
 export function deepFreezeSnapshot(value) {
   let cloned
@@ -173,12 +174,26 @@ async function runSingleCall(call, { tools, allowEdits, allowWebSearch, planMode
  * - Settled results are ALWAYS returned in exact model call order.
  * - Abort skips unstarted calls with synthetic TOOL_ABORTED_BEFORE_DISPATCH results so history stays valid.
  */
+function duplicateCallIdOutcome(call) {
+  return {
+    id: call.id,
+    name: call.name,
+    args: call.args ?? {},
+    ok: false,
+    code: TOOL_DUPLICATE_CALL_ID,
+    summary: "Bỏ qua mã gọi công cụ bị trùng lặp.",
+    error: `Duplicate tool call id "${call.id}" rejected for idempotence.`,
+    durationMs: 0,
+  }
+}
+
 export async function executeToolBatch(
   calls,
-  { tools, allowEdits = true, allowWebSearch = true, planMode = false, confirmBulkEdits = false, forceWriteApproval = false, disabledTools = null, remainingToolCalls = Infinity, isStale = null, maxParallel = 4, signal, onEvent } = {},
+  { tools, allowEdits = true, allowWebSearch = true, planMode = false, confirmBulkEdits = false, forceWriteApproval = false, disabledTools = null, remainingToolCalls = Infinity, isStale = null, seenCallIds = null, maxParallel = 4, signal, onEvent } = {},
 ) {
   const limit = Math.max(1, Math.min(8, Math.floor(Number(maxParallel) || 4)))
   const budgetCap = Number.isFinite(remainingToolCalls) ? Math.max(0, Math.floor(remainingToolCalls)) : Infinity
+  const seen = seenCallIds instanceof Set ? seenCallIds : new Set()
   const results = new Array(calls.length)
   let dispatched = 0
   let index = 0
@@ -189,6 +204,15 @@ export async function executeToolBatch(
         results[i] = abortedBeforeDispatchOutcome(calls[i])
       }
       break
+    }
+    const callId = typeof calls[index]?.id === "string" && calls[index].id ? calls[index].id : ""
+    if (callId && seen.has(callId)) {
+      const dup = duplicateCallIdOutcome(calls[index])
+      onEvent?.({ type: "tool_start", id: calls[index].id, name: calls[index].name, args: calls[index].args ?? {} })
+      onEvent?.({ type: "tool_end", ...dup })
+      results[index] = dup
+      index++
+      continue
     }
     if (dispatched >= budgetCap) {
       for (let i = index; i < calls.length; i++) {
@@ -202,6 +226,7 @@ export async function executeToolBatch(
 
     const safe = tools.isConcurrencySafe?.(calls[index].name) === true
     if (!safe) {
+      if (callId) seen.add(callId)
       dispatched++
       results[index] = await runSingleCall(calls[index], {
         tools,
@@ -220,7 +245,11 @@ export async function executeToolBatch(
 
     // Collect contiguous run of parallel-safe calls up to the next exclusive barrier or remaining tool budget.
     const groupIndices = []
+    const batchIds = new Set()
     while (index < calls.length && dispatched < budgetCap && tools.isConcurrencySafe?.(calls[index].name) === true) {
+      const gid = typeof calls[index]?.id === "string" && calls[index].id ? calls[index].id : ""
+      if (gid && (seen.has(gid) || batchIds.has(gid))) break
+      if (gid) batchIds.add(gid)
       groupIndices.push(index)
       dispatched++
       index++
@@ -236,6 +265,8 @@ export async function executeToolBatch(
           results[slot] = abortedBeforeDispatchOutcome(calls[slot])
           continue
         }
+        const gid = typeof calls[slot]?.id === "string" && calls[slot].id ? calls[slot].id : ""
+        if (gid) seen.add(gid)
         results[slot] = await runSingleCall(calls[slot], {
           tools,
           allowEdits,

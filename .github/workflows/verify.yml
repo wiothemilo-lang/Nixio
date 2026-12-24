@@ -71,6 +71,9 @@ jobs:
       - name: Exercise chapter production in the built preview
         if: runner.os == 'Linux'
         run: node scripts/chapter-browser.mjs
+      - name: Exercise next-gen readiness and creative lab in the built preview
+        if: runner.os == 'Linux'
+        run: node scripts/nextgen-browser.mjs
       - name: Exercise browser autosave storage across tabs
         if: runner.os == 'Linux'
         run: npm run test:autosave
