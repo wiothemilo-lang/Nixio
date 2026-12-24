@@ -472,6 +472,7 @@ export function buildTarArgs({ archivePath, stageDir, folderName, epochSeconds }
 const MANIFEST_INPUT_GLOBS = [
   "package.json",
   "package-lock.json",
+  "global.json",
   "vite.config.js",
   "index.html",
   "desktop/assets/icon.png",

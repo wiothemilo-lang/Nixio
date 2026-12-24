@@ -318,3 +318,27 @@ test("the native compositor is used only for a stack it paints the same way as t
   addLayer(twoCleanups, "cleanup")
   assert.equal(layersNativeFriendly(twoCleanups), false)
 })
+
+test("a locked layer keeps its position when a neighbor swaps through it", () => {
+  const page = { retouchStrokes: [] }
+  const [cleanup, retouch, text] = pageLayers(page)
+  assert.equal(setLayerLocked(retouch, true), true)
+
+  // Both directions past the locked neighbor are refused and the order does not move: a swap
+  // moves both ends, and the README promises a locked layer keeps its order.
+  assert.equal(moveLayer(page, text.id, -1), false, "the text layer cannot swap down through the locked retouch layer")
+  assert.equal(moveLayer(page, cleanup.id, 1), false, "the cleanup layer cannot swap up through the locked retouch layer")
+  assert.deepEqual(pageLayers(page).map(({ id }) => id), [cleanup.id, retouch.id, text.id])
+
+  // The refused move leaves nothing to save or reopen differently.
+  const reopened = validateLayers(serializeLayers(pageLayers(page)))
+  assert.deepEqual(reopened.map(({ id }) => id), [cleanup.id, retouch.id, text.id])
+  assert.equal(layerLocked(reopened[1]), true)
+
+  // Unlocked neighbors still swap, and unlocking restores the move.
+  assert.equal(setLayerLocked(retouch, false), true)
+  assert.equal(moveLayer(page, text.id, -1), true)
+  assert.deepEqual(pageLayers(page).map(({ id }) => id), [cleanup.id, text.id, retouch.id])
+  assert.equal(moveLayer(page, cleanup.id, 1), true)
+  assert.deepEqual(pageLayers(page).map(({ id }) => id), [text.id, cleanup.id, retouch.id])
+})

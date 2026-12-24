@@ -99,6 +99,25 @@ test("a non-streamed Anthropic answer decodes the same way, and broken tool JSON
   const decoded = decodeAnthropicMessage({ content: [{ type: "text", text: "ok" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 2 } })
   assert.equal(decoded.text, "ok")
   assert.equal(decoded.usage.totalTokens, 3)
+  // Untrusted counters are reported as unmeasured, never as NaN or a free measured zero: an invalid
+  // output count leaves the field out so the ledger estimates it from the response text.
+  const broken = decodeAnthropicMessage({ content: [], usage: { input_tokens: 100, output_tokens: "oops" } })
+  assert.deepEqual(broken.usage, { promptTokens: 100, cachedTokens: 0 })
+  // A genuine measured zero is still a measurement.
+  assert.deepEqual(
+    decodeAnthropicMessage({ content: [], usage: { input_tokens: 100, output_tokens: 0 } }).usage,
+    { promptTokens: 100, outputTokens: 0, cachedTokens: 0, totalTokens: 100 },
+  )
+  // A missing output counter is unmeasured too, and an invalid input does not let the cache count
+  // pass as a complete prompt total.
+  assert.deepEqual(
+    decodeAnthropicMessage({ content: [], usage: { input_tokens: 100 } }).usage,
+    { promptTokens: 100, cachedTokens: 0 },
+  )
+  assert.deepEqual(
+    decodeAnthropicMessage({ content: [], usage: { input_tokens: "x", cache_read_input_tokens: 5, output_tokens: 2 } }).usage,
+    { outputTokens: 2, cachedTokens: 5 },
+  )
   const decoder = createAnthropicStreamDecoder()
   decoder.push({ type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "t", name: "x" } })
   decoder.push({ type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: "{oops" } })

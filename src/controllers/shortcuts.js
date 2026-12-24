@@ -38,6 +38,14 @@ export function setupShortcuts({
 }) {
   let pending = null
 
+  // The Library shares this document with the editor, so keys that edit the open project only
+  // act while the editor view is on screen: a Delete pressed on a Library button must not remove
+  // the frame selected back in the editor. Global shortcuts (find, history, help, Escape) and
+  // text fields keep working everywhere through the guards below.
+  function editorViewActive() {
+    return globalThis.location?.hash !== "#library"
+  }
+
   function commitNudge() {
     if (!pending) return false
     const { kind, before, timer } = pending
@@ -132,6 +140,7 @@ export function setupShortcuts({
         return
       }
       if (editingText) return
+      if (!editorViewActive()) return
       if (key === "z" || key === "y") {
         event.preventDefault()
         restoreHistory(key === "y" || event.shiftKey ? "redo" : "undo")
@@ -148,12 +157,12 @@ export function setupShortcuts({
     // The history panel handles its own arrows and Enter, so nudging, Space-panning or deleting a
     // box from inside the timeline must not happen. Undo and redo shortcuts still work up above.
     if (event.target.closest("#history-panel")) return
-    if (event.key === "Escape" && cancelGesture()) {
+    if (event.key === "Escape" && editorViewActive() && cancelGesture()) {
       event.preventDefault()
       return
     }
     // The same key abandons a mouse or pen drag that is still in progress.
-    if (event.key === "Escape" && gestures.cancelGesture?.()) {
+    if (event.key === "Escape" && editorViewActive() && gestures.cancelGesture?.()) {
       event.preventDefault()
       return
     }
@@ -164,6 +173,14 @@ export function setupShortcuts({
       pageSelection.clear()
       return
     }
+    if (event.key === "?") {
+      event.preventDefault()
+      dialogs.openShortcuts()
+      return
+    }
+    // Everything below edits the open project — geometry, history, view toggles — so it waits for
+    // the editor view; the Library keeps its own keys and buttons untouched.
+    if (!editorViewActive()) return
     // The geometry fields sit behind a details group, so the shortcut opens it before taking focus.
     // The text guard above keeps a typed "g" a typed "g".
     if (key === "g" && !event.altKey && !event.shiftKey) {
@@ -173,7 +190,8 @@ export function setupShortcuts({
       return
     }
     if (event.key === " " && !event.repeat && selectedPage()
-      && !event.target.closest("button, [role='button'], a[href]")) {
+      && !event.target.closest("button, [role='button'], a[href]")
+      && !event.target.closest("summary")) {
       event.preventDefault()
       gestures.setSpaceHeld(true)
       return
@@ -184,11 +202,6 @@ export function setupShortcuts({
       // the first one replaced instead of dropping the user in the edit view.
       Object.assign(state, toggleCompare(state, event.shiftKey || event.key === "|" ? "split" : "original"))
       renderCanvas()
-      return
-    }
-    if (event.key === "?") {
-      event.preventDefault()
-      dialogs.openShortcuts()
       return
     }
     if ((event.key === "Delete" || event.key === "Backspace") && (state.boxId || state.selectedBoxIds.size)) {

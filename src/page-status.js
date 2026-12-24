@@ -45,7 +45,9 @@ export function derivePageStatus(page, { signature = null, openIssues = 0 } = {}
   if (stale || openIssues > 0 || page?.unplaced?.length) return "review"
   const translated = job?.state === "done"
   const cleaned = isCleaned(page)
-  if (translated && cleaned && boxes.length && boxes.every(hasText)) return "done"
+  // A page with no boxes has nothing left to translate, so a finished job and a cleanup make it
+  // done; requiring a box would leave an intentionally empty page stuck on "translated".
+  if (translated && cleaned && (!boxes.length || boxes.every(hasText))) return "done"
   if (cleaned) return "cleaned"
   if (translated) return "translated"
   if (boxes.some(hasText)) return "text"

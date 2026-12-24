@@ -21,6 +21,7 @@ import {
 import { createAgentTools } from "../src/agent-tools.js"
 import { runAgentTurn } from "../src/agent-harness.js"
 import { loadProjectRejections, saveProjectRejections } from "../src/chat-storage.js"
+import { defaultLayers } from "../src/layers.js"
 
 function makePage(text = "Cũ") {
   return {
@@ -531,4 +532,35 @@ test("applying a proposed layerAdded change preserves locked state", () => {
   const added = page.layers.find((layer) => layer.id === "layer-retouch-locked1")
   assert.equal(added?.locked, true)
   assert.equal(added?.opacity, .8)
+})
+
+test("applying a proposed layer move never shifts a locked neighbor", () => {
+  const swapTextBelowRetouch = (page) => {
+    const draft = clonePagesForDraft([page])
+    draft[0].layers = [draft[0].layers[0], draft[0].layers[2], draft[0].layers[1]]
+    return draft
+  }
+  const order = (page) => page.layers.map((layer) => layer.id)
+
+  // The proposal moves the text layer down through the locked retouch layer.
+  const live = makePage()
+  live.layers = defaultLayers()
+  live.layers[1].locked = true
+  const session = createReviewSession()
+  session.add(diffPages([live], swapTextBelowRetouch(live)))
+  const moves = session.changes.filter((change) => change.kind === "layer" && change.field === "position")
+  assert.equal(moves.length, 2)
+
+  const result = applyAcceptedChanges({ pages: [live], session })
+  assert.deepEqual(order(live), ["layer-cleanup", "layer-retouch", "layer-text"])
+  assert.equal(result.applied.filter((change) => change.field === "position").length, 0)
+
+  // With the neighbor unlocked the same proposal applies cleanly.
+  const open = makePage()
+  open.layers = defaultLayers()
+  const openSession = createReviewSession()
+  openSession.add(diffPages([open], swapTextBelowRetouch(open)))
+  const openResult = applyAcceptedChanges({ pages: [open], session: openSession })
+  assert.deepEqual(order(open), ["layer-cleanup", "layer-text", "layer-retouch"])
+  assert.equal(openResult.applied.filter((change) => change.field === "position").length, 2)
 })

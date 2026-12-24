@@ -27,24 +27,27 @@ export function setupDialogs({
     const label = document.createElement("label")
     label.className = "field"
     const title = document.createElement("span")
-    title.textContent = field.label
+    title.textContent = t("dialogs.styleGuide.field." + field.id)
     label.append(title)
     let control
     if (field.kind === "select") {
       control = document.createElement("select")
       control.id = "sg-" + field.id
       control.append(new Option(t("dialogs.styleGuide.defaultOption"), ""))
-      for (const option of field.options) control.append(new Option(option.label, option.value))
+      for (const option of field.options) {
+        // Only the display label is translated; the stored enum value stays stable in every locale.
+        control.append(new Option(t("dialogs.styleGuide.option." + field.id + "." + option.value), option.value))
+      }
     } else if (field.rows) {
       control = document.createElement("textarea")
       control.id = "sg-" + field.id
       control.rows = field.rows
-      control.placeholder = field.placeholder ?? ""
+      control.placeholder = t("dialogs.styleGuide.placeholder." + field.id)
     } else {
       control = document.createElement("input")
       control.id = "sg-" + field.id
       control.type = "text"
-      control.placeholder = field.placeholder ?? ""
+      control.placeholder = t("dialogs.styleGuide.placeholder." + field.id)
     }
     if (field.maxLength) control.maxLength = field.maxLength
     label.append(control)
@@ -53,6 +56,22 @@ export function setupDialogs({
 
   if (styleGuideHost) {
     styleGuideHost.replaceChildren(...styleGuideFields.map(styleGuideControl))
+  }
+
+  // Re-renders the controls in the active locale. A locale switch must not discard a draft: current
+  // values carry over to the new controls, and focus returns to the same field when the dialog
+  // happens to be open. Stored enum values and the prompt wording never change language.
+  function refreshStyleGuide() {
+    if (!styleGuideHost) return
+    const focused = document.activeElement
+    const drafts = new Map(styleGuideFields.map((field) => [field.id, byId("sg-" + field.id)?.value]))
+    styleGuideHost.replaceChildren(...styleGuideFields.map(styleGuideControl))
+    for (const field of styleGuideFields) {
+      const control = byId("sg-" + field.id)
+      const draft = drafts.get(field.id)
+      if (control && draft !== undefined) control.value = draft
+    }
+    if (typeof focused?.id === "string" && focused.id.startsWith("sg-")) byId(focused.id)?.focus?.()
   }
 
   function readStyleGuideForm() {
@@ -206,5 +225,5 @@ export function setupDialogs({
   byId("open-shortcuts").onclick = openShortcuts
   byId("close-shortcuts").onclick = () => shortcutsDialog.close()
 
-  return { openFind, openShortcuts, openStyleGuide, renderFindResults }
+  return { openFind, openShortcuts, openStyleGuide, renderFindResults, refreshStyleGuide }
 }

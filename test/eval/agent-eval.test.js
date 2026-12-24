@@ -175,12 +175,13 @@ test("the CLI exits non-zero for a broken corpus and writes an actionable report
   t.after(() => rm(outlet, { recursive: true, force: true }))
   const passingCorpus = await tempCorpus(t)
   const passingReport = path.join(outlet, "passing.json")
+  const total = (await loadCorpus()).cases.length
   const passing = spawnSync(process.execPath, [cli, "--fixtures", passingCorpus, "--output", passingReport], {
     cwd: root,
     encoding: "utf8",
   })
   assert.equal(passing.status, 0, passing.stderr)
-  assert.match(passing.stdout, /5\/5 cases passed/)
+  assert.match(passing.stdout, new RegExp(`${total}/${total} cases passed`))
   assert.equal(JSON.parse(await readFile(passingReport, "utf8")).gates.passed, true)
 
   const broken = await tempCorpus(t, (manifest) => {
@@ -195,7 +196,7 @@ test("the CLI exits non-zero for a broken corpus and writes an actionable report
   assert.equal(failing.status, 1)
   assert.match(failing.stderr, /FAIL case "gemini-agent-audit-parallel": tool precision 0\.500 is below the required 1\.000/)
   assert.match(failing.stderr, /unexpected tool call lint_chapter_qa\(\{\}\)/)
-  assert.match(failing.stdout, /4\/5 cases passed, 1 failed/)
+  assert.match(failing.stdout, new RegExp(`${total - 1}/${total} cases passed, 1 failed`))
   const report = JSON.parse(await readFile(failingReport, "utf8"))
   assert.equal(report.gates.passed, false)
   assert.equal(report.totals.failed, 1)

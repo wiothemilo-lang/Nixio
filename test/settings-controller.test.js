@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { readFile } from "node:fs/promises"
 
 import { SETTINGS_TAB_STORAGE_KEY, SETTINGS_TABS, setupSettings } from "../src/controllers/settings.js"
 
@@ -187,6 +188,101 @@ function memoryStorage(initial = {}) {
 const page = (doc, name) => doc.querySelector(`[data-settings-page="${name}"]`)
 const tab = (doc, name) => doc.querySelector(`[data-settings-tab="${name}"]`)
 
+// --- Real-markup harness -------------------------------------------------------------------------
+// The provider groups below are parsed out of the shipped index.html instead of being hand-copied,
+// so these tests fail when the real markup loses a search marker and pass when it carries one.
+// The parser only supports what that fragment uses: nested elements, quoted and boolean attributes,
+// void inputs and text nodes; attribute values never contain a raw ">" there.
+const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"])
+
+function decodeEntities(value) {
+  return value.replaceAll("&amp;", "&").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"').replaceAll("&#39;", "'")
+}
+
+function parseFragment(markup, ids) {
+  const holder = element("div")
+  const stack = [holder]
+  const tokens = /<\/([a-zA-Z][\w-]*)>|<([a-zA-Z][\w-]*)((?:\s+[\w-]+(?:="[^"]*")?)*)\s*\/?>|([^<]+)/g
+  for (const match of markup.matchAll(tokens)) {
+    const [, close, tag, rawAttrs, value] = match
+    if (close) {
+      const node = stack.pop()
+      assert.equal(node.tagName, close.toUpperCase(), `unbalanced fragment near </${close}>`)
+      continue
+    }
+    if (tag) {
+      const node = element(tag)
+      for (const attr of rawAttrs.matchAll(/([\w-]+)(?:="([^"]*)")?/g)) node.setAttribute(attr[1], attr[2] ?? "")
+      if (node.attributes.id) ids.set(node.attributes.id, node)
+      stack.at(-1).append(node)
+      if (!VOID_TAGS.has(tag.toLowerCase()) && !match[0].endsWith("/>")) stack.push(node)
+      continue
+    }
+    stack.at(-1).append(text(decodeEntities(value)))
+  }
+  assert.equal(stack.length, 1, "the parsed fragment must be balanced")
+  return holder
+}
+
+// Builds the settings shell by hand but takes the AI provider group from the real index.html.
+async function buildRealProviderSettings() {
+  const markup = await readFile(new URL("../index.html", import.meta.url), "utf8")
+  const pageStart = markup.indexOf('id="settings-page-ai"')
+  const groupStart = markup.indexOf('<div class="settings-group">', pageStart)
+  const groupEnd = markup.indexOf('<section id="local-agent-settings"')
+  assert.ok(pageStart > 0 && groupStart > pageStart && groupEnd > groupStart, "the AI provider group exists in index.html")
+  const ids = new Map()
+  const providerGroup = parseFragment(markup.slice(groupStart, groupEnd), ids).childNodes.find((node) => node.nodeType === 1)
+
+  const el = (tag, options = {}) => {
+    const node = element(tag, options)
+    if (node.attributes.id) ids.set(node.attributes.id, node)
+    return node
+  }
+  const languageItem = el("div", {
+    attrs: { "data-settings-item": "", class: "settings-item" },
+    kids: [element("span", { kids: [text("Interface language")] })],
+  })
+  const generalGroup = el("div", { attrs: { class: "settings-group" }, kids: [languageItem] })
+  const generalPage = el("section", { attrs: { "data-settings-page": "general" }, kids: [generalGroup] })
+  const aiPage = el("section", { attrs: { "data-settings-page": "ai" }, hidden: true, kids: [providerGroup] })
+  const tabs = SETTINGS_TABS.map((name) => el("button", {
+    attrs: { "data-settings-tab": name, id: "settings-tab-" + name },
+    kids: [element("span", { kids: [text(name)] })],
+  }))
+  const tablist = el("div", { attrs: { class: "settings-tabs" }, kids: tabs })
+  const emptyNote = el("p", { attrs: { id: "settings-search-empty" }, hidden: true })
+  const search = el("input", { attrs: { id: "settings-search", type: "search" } })
+  const pages = el("div", {
+    attrs: { class: "settings-pages" },
+    kids: [generalPage, aiPage, ...["editor", "processing", "about"].map((name) => el("section", { attrs: { "data-settings-page": name }, hidden: true }))],
+  })
+  const root = el("section", { attrs: { "data-sidebar-view": "settings" }, kids: [search, tablist, emptyNote, pages] })
+  const doc = {
+    querySelector: (selector) => (selector === '[data-sidebar-view="settings"]' ? root : root.querySelector(selector)),
+    querySelectorAll: (selector) => descendants(root).filter((node) => matches(node, selector)),
+  }
+  const byId = (id) => ids.get(id) ?? null
+  return { doc, byId, root, search }
+}
+
+// Mirrors syncProviderFields() in src/controllers/translation.js: the provider switch owns the
+// subgroup visibility, and the search filter must never override it.
+const providerFieldIds = { gemini: "gemini-fields", openai: "openai-fields", anthropic: "anthropic-fields", chatgpt: "chatgpt-fields" }
+
+function selectProvider(byId, provider) {
+  byId("translation-provider").value = provider
+  for (const [id, fields] of Object.entries(providerFieldIds)) byId(fields).hidden = id !== provider
+}
+
+// Effective visibility: neither the node nor any ancestor up to the settings root may be hidden.
+function isVisible(node, root) {
+  for (let current = node; current && current !== root; current = current.parentElement) {
+    if (current.hidden) return false
+  }
+  return true
+}
+
 test("the first tab is selected by default and the other pages stay hidden", () => {
   const { doc, byId } = buildSettings()
   const settings = setupSettings({ byId, doc, storage: memoryStorage() })
@@ -339,4 +435,54 @@ test("the settings window opens modally, focuses search and restores its trigger
   close.dispatch("click")
   assert.equal(root.open, false)
   assert.equal(trigger.focused, true)
+})
+
+test("settings search finds the Anthropic API key by its full Vietnamese label in the real markup", async () => {
+  const { doc, byId, root, search } = await buildRealProviderSettings()
+  const settings = setupSettings({ byId, doc, storage: memoryStorage({ [SETTINGS_TAB_STORAGE_KEY]: "ai" }) })
+  selectProvider(byId, "anthropic")
+  const keyInput = byId("anthropic-key")
+  assert.equal(isVisible(keyInput, root), true, "the Anthropic key field is visible before searching")
+
+  search.value = "Khóa API Anthropic"
+  search.dispatch("input")
+  assert.equal(isVisible(keyInput, root), true, "the matching field stays visible while searching")
+  assert.equal(byId("settings-search-empty").hidden, true, "the search reports a result")
+  assert.equal(page(doc, "ai").hidden, false)
+
+  // Other providers stay hidden: their subgroups belong to the provider switch.
+  assert.equal(isVisible(byId("gemini-key"), root), false)
+  assert.equal(isVisible(byId("llm-base-url"), root), false)
+  assert.equal(isVisible(byId("chatgpt-sign-in"), root), false)
+
+  // Clearing the keyword returns to the previous tab with the provider layout intact.
+  search.value = ""
+  search.dispatch("input")
+  assert.equal(settings.activeTab, "ai")
+  assert.equal(page(doc, "ai").hidden, false)
+  assert.equal(page(doc, "general").hidden, true)
+  assert.equal(doc.querySelector(".settings-tabs").hidden, false)
+  assert.equal(isVisible(keyInput, root), true)
+  assert.equal(isVisible(byId("gemini-key"), root), false)
+})
+
+test("settings search finds the ChatGPT login label only while ChatGPT is the active provider", async () => {
+  const { doc, byId, root, search } = await buildRealProviderSettings()
+  setupSettings({ byId, doc, storage: memoryStorage({ [SETTINGS_TAB_STORAGE_KEY]: "ai" }) })
+  selectProvider(byId, "chatgpt")
+  const signIn = byId("chatgpt-sign-in")
+  assert.equal(isVisible(signIn, root), true, "the login button is visible before searching")
+
+  search.value = "Tiếp tục với ChatGPT"
+  search.dispatch("input")
+  assert.equal(isVisible(signIn, root), true, "the login button stays visible while searching")
+  assert.equal(byId("settings-search-empty").hidden, true, "the search reports a result")
+  assert.equal(isVisible(byId("anthropic-key"), root), false, "other providers stay hidden")
+  assert.equal(isVisible(byId("gemini-key"), root), false)
+
+  // The same words must not expose an inactive provider's fields.
+  selectProvider(byId, "gemini")
+  search.dispatch("input")
+  assert.equal(isVisible(signIn, root), false, "an inactive provider's fields stay hidden")
+  assert.equal(byId("settings-search-empty").hidden, false, "no visible result is reported")
 })

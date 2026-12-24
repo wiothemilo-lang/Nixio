@@ -79,6 +79,7 @@ test("invalid adjustments fail before modifying any pixels", () => {
     ["curves", { curveMidtones: 256 }],
     ["posterize", { posterizeLevels: 1 }],
     ["posterize", { posterizeLevels: 3.5 }],
+    ["not-a-mode", {}],
   ]) {
     const pixels = Uint8ClampedArray.of(10, 50, 200, 255)
     assert.throws(() => applyPageTone(pixels, mode, options), RangeError)

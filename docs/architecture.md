@@ -28,8 +28,8 @@ flowchart LR
     end
 
     UI --> Bridge --> Trusted --> Allow
-    Allow -->|"pixel ops: capabilities, mask, inpaint,<br/>content_aware_cleanup, seamless_clone,<br/>clean_raw, tone, wand, mask_adjust, preprocess, ocr, png, webtoon"| IW
-    Allow -->|"ocr / preprocess / png + taskId"| TQ --> TW
+    Allow -->|"pixel ops: capabilities, mask, inpaint,<br/>content_aware_cleanup, seamless_clone,<br/>clean_raw, tone, wand, mask_adjust, preprocess, ocr, png, webtoon,<br/>qa_pixel_metrics, image_diff, region_analysis"| IW
+    Allow -->|"ocr / preprocess / png / qa_pixel_metrics / image_diff / region_analysis + taskId"| TQ --> TW
     Trusted -->|"project-* channels"| PF --> FW
     Trusted -->|"web-search / fetch-url / check-update / open-external"| WS
 ```
@@ -45,7 +45,7 @@ Nixio dùng một ứng dụng và một trạng thái dự án, không ghép ba
 | Trách nhiệm | Triển khai hiện có | Giới hạn |
 |---|---|---|
 | Trình bày và tương tác theo hướng IDE | `src/main.js`, các controller workspace/chat, explorer, tab trang, canvas, bảng lệnh và QA | Trang truyện/khung thoại/thuật ngữ là đối tượng làm việc; không đổi thành mô hình source code của Cursor. |
-| Điều phối AI | [src/agent.js](../src/agent.js), [src/agent-tools.js](../src/agent-tools.js), [src/agent-context.js](../src/agent-context.js) và controller chat — Harness v3 phát triển từ ý tưởng DeepSeek Harness | Catalogue, validation, scope, ngân sách, review và replay hiện có vẫn là đường chạy Agent; UI không tạo thêm engine Agent hay state dự án song song. |
+| Điều phối AI | [src/agent-harness.js](../src/agent-harness.js), [src/agent-tools.js](../src/agent-tools.js), [src/agent-context.js](../src/agent-context.js) và controller chat — Harness v3 phát triển từ ý tưởng DeepSeek Harness | Catalogue, validation, scope, ngân sách, review và replay hiện có vẫn là đường chạy Agent; UI không tạo thêm engine Agent hay state dự án song song. |
 | Render và xử lý ảnh | [src/canvas.js](../src/canvas.js), [src/redraw.js](../src/redraw.js), [src/retouch.js](../src/retouch.js), [src/mask-ops.js](../src/mask-ops.js), cùng worker JS/C# | Các triển khai clean-room PatchMatch và Poisson trong [native/PatchMatchInpaint.cs](../native/PatchMatchInpaint.cs), [native/PoissonBlend.cs](../native/PoissonBlend.cs) ghi rõ cảm hứng PhotoCraft và tài liệu thuật toán; không phải dependency PhotoCraft SDK hay toàn bộ editor PhotoCraft. Web có fallback riêng, không suy ra tương đương native. |
 
 Các thuật toán liên quan PhotoCraft đã có còn nằm trong `src/wand.js`, `src/rank-filter.js`, `src/page-tone.js`, `src/color-to-alpha.js` và hình học chữ của renderer. Chúng tiếp tục phục vụ workflow manga (mask xóa chữ, phục hồi nền, retouch và dàn thoại); không thay thế bằng một engine ảnh mới cho Agent.
@@ -99,6 +99,14 @@ Yêu cầu → phân giải bối cảnh/scope → kế hoạch khi cần → to
 Apply tạo checkpoint trên cùng `EditHistory` với chỉnh sửa tay, kèm token `{id, session, revision}` của batch. Nút hoàn tác AI và thông báo gọi `undoCleanupAction(token)`, dùng `checkUndoToken` để chỉ undo đúng checkpoint mới nhất: từ chối nếu có hành động sau, timeline đã di chuyển, token đã undo/hết hạn/khác phiên, form/nudge chưa chốt, gesture hoặc project bận. Không fallback về undo mù hành động mới nhất; từ chối phải giữ nguyên chỉnh sửa tay đến sau. Undo thành công đưa các dòng tương ứng về trạng thái chờ để có thể review lại.
 
 **Raw gốc chỉ sống trong phiên:** xử lý raw giữ `originalFile`, `originalImage`, `originalUrl` dùng chung tham chiếu cho so sánh nguồn và lịch sử trong bộ nhớ. Writer `.khungthoai` chỉ ghi `page.file` hiện tại, không serialize bộ raw gốc riêng; autosave/recovery dùng cùng định dạng và cũng không lưu toàn bộ timeline. Vì vậy không hứa phục hồi scan trước xử lý sau khi đóng/mở lại dự án. Người dùng vẫn cần giữ file scan nguồn; draft/preview dùng chung asset không làm giới hạn này biến mất.
+
+### 1.4 Hướng dẫn trong workspace
+
+Onboarding là mô-đun của renderer dùng chung cho Web và Desktop, không thêm RPC hay định dạng dự án. [`src/controllers/onboarding.js`](../src/controllers/onboarding.js) nối màn hình chào, Trung tâm học tập, bộ điều khiển hướng dẫn, lệnh của ứng dụng và các sự kiện kết quả. [`src/learning-content.js`](../src/learning-content.js) giữ định nghĩa bài/bước/đích và tải catalogue học tập theo ngôn ngữ khi mở. [`src/controllers/walkthrough.js`](../src/controllers/walkthrough.js) chỉ trình bày một hướng dẫn tại một thời điểm; nó lấy trạng thái qua callback, không sửa nội dung dự án. Việc cập nhật vị trí/focus theo vòng đời hướng dẫn, không có polling thường trực. Xem [hợp đồng thêm hướng dẫn và sự kiện](onboarding.md#thêm-hướng-dẫn-và-bước).
+
+[`src/onboarding-progress.js`](../src/onboarding-progress.js) chỉ lưu ID và tùy chọn học tập trong `localStorage`; không lưu ảnh, lời thoại, lời nhắc hay khóa API, và không ghi vào `.khungthoai`. Thiếu storage hoặc dữ liệu lỗi thì phiên hiện tại vẫn dùng được. Định nghĩa có thể phát lại bằng cách mở bài trong danh mục; tiến độ là vị trí học tập, không phải bản lưu hay lịch sử chỉnh sửa của dự án.
+
+Mô-đun [trang mẫu](../src/practice-fixture.js) chỉ được tải khi cần; SVG nội bộ được raster hóa thành các tệp PNG rồi mở qua luồng ảnh thường. [Bộ điều khiển dự án](../src/controllers/project.js) giữ ranh giới phiên thực hành: chỉ bắt đầu ở workspace trống, chặn tự lưu/phục hồi và không đăng ký bản sao là dự án đang mở. Xuất ảnh và lưu bản sao là thao tác do người dùng yêu cầu. Reset hoặc thoát không chuyển dữ liệu thực hành sang phiên thật; việc lưu, phục hồi và quyền bên ngoài phiên vẫn theo các luồng có sẵn.
 
 ## 2. Khung RPC KTR1
 
@@ -156,7 +164,7 @@ Quy tắc đã kiểm chứng trong mã:
 
 ### 4.1 Tác vụ nền (TaskQueue)
 
-Chỉ `ocr`, `preprocess`, `png` đi qua hàng đợi khi renderer truyền `taskId` ([desktop/main.cjs:101-104](../desktop/main.cjs)); mỗi job chạy trên một worker isolated riêng, bị kill cả cây tiến trình khi hủy ([desktop/task-queue.cjs:52-63](../desktop/task-queue.cjs), [desktop/native-worker.cjs:125-141](../desktop/native-worker.cjs)).
+Chỉ `ocr`, `preprocess`, `png`, `qa_pixel_metrics`, `image_diff`, `region_analysis` đi qua hàng đợi khi renderer truyền `taskId` ([desktop/main.cjs:203](../desktop/main.cjs)); mỗi job chạy trên một worker isolated riêng, bị kill cả cây tiến trình khi hủy ([desktop/task-queue.cjs:52-63](../desktop/task-queue.cjs), [desktop/native-worker.cjs:125-141](../desktop/native-worker.cjs)).
 
 ```mermaid
 stateDiagram-v2
@@ -248,7 +256,7 @@ Mô tả theo hướng phòng thủ: mỗi hàng là một điểm mà dữ li�
 | Preload → main (IPC) | Mọi handler `ipcMain.handle` đều bọc bởi `trusted()`: `event.sender === mainWindow.webContents`, `senderFrame` không có parent, và `senderFrame.url` (bỏ fragment) đúng bằng `app://khung-thoai/index.html`. Frame lạ nhận `{error: "Untrusted desktop frame."}` ([desktop/main.cjs:93-99](../desktop/main.cjs)). |
 | Điều hướng & cửa sổ | `setWindowOpenHandler` deny, `will-navigate` prevent, `will-attach-webview` prevent; `did-start-navigation` chỉ dọn dẹp khi là main frame, **không** in-place và URL khác entry — chuyển giữa `#editor`/`#library` giữ nguyên TaskQueue và phiên file, còn điều hướng thật đóng queue, hủy phiên file và `cancelAll()` các lượt provider ([desktop/main.cjs](../desktop/main.cjs)). CSP chặt qua header trên scheme `app` ([desktop/main.cjs:13-21](../desktop/main.cjs)). |
 | Static assets | `localFile()` chỉ phục vụ file nằm dưới `dist/` sau `path.resolve` + kiểm `path.relative` — chặn path traversal ([desktop/main.cjs:43-50](../desktop/main.cjs)). Quyền permission (camera, notification…) bị deny toàn bộ. |
-| Renderer → native op | Allowlist cứng trong `khung-thoai:native`: `capabilities, mask, inpaint, content_aware_cleanup, seamless_clone, clean_raw, tone, wand, mask_adjust, preprocess, ocr, png, webtoon` — `redraw` đi kênh riêng `redraw-texture`, file ops không bao giờ lộ ra renderer ([desktop/main.cjs:100-105](../desktop/main.cjs)). |
+| Renderer → native op | Allowlist cứng trong `khung-thoai:native`: `capabilities, mask, inpaint, content_aware_cleanup, seamless_clone, clean_raw, tone, wand, mask_adjust, preprocess, ocr, png, webtoon, qa_pixel_metrics, image_diff, region_analysis` — `redraw` đi kênh riêng `redraw-texture`, file ops không bao giờ lộ ra renderer ([desktop/main.cjs:100-105](../desktop/main.cjs)). |
 | Renderer → kho khóa của OS | Chỉ ba kênh `credential-status`, `credential-save`, `credential-remove`; không có kênh đọc, liệt kê hay xuất. Scope được main suy ra từ cặp `provider`/`endpoint` do chính main canonical hóa (HTTPS, hoặc HTTP với loopback literal; từ chối userinfo/query/fragment), renderer chỉ nhận handle băm 31 ký tự. Mọi lỗi được thay bằng chuỗi cố định nên cause native, stack hay path không tới renderer ([desktop/credential-ipc.cjs](../desktop/credential-ipc.cjs)). Ciphertext nằm ở `userData/credentials/<handle>` (file 0600, thư mục 0700) và chỉ được coi là đã bảo vệ khi tag của safeStorage chứng minh provider của OS — `v10` DPAPI/Keychain, `v11` Secret Service, `v12` portal; tag lạ bị từ chối thay vì tin ([desktop/credential-store.cjs](../desktop/credential-store.cjs)). |
 | Renderer → danh mục model | Hai kênh `config-read`/`config-write` sau `trusted()`; main đọc/ghi đúng một tệp cố định `userData/model-config.json` (tên tệp không do renderer chọn, ≤ 256 KiB, tệp tạm + `rename`, mode 0600). Renderer chỉ thấy chuỗi JSON và mã lỗi cố định (`MODEL_CONFIG_WRITE_FAILED`, `MODEL_CONFIG_TOO_LARGE`); tệp không chứa khóa API ([desktop/model-config.cjs](../desktop/model-config.cjs), [src/model-config.js](../src/model-config.js)). |
 | Renderer → provider | `provider-request`, `provider-stream`, `provider-activate`, `provider-cancel` chỉ nhận `provider`, `operation`, `model`, `payload`, `endpoint` (chỉ với OpenAI-compatible) và `timeoutMs` đã kiểm biên. Main tự dựng URL từ scope canonical, đọc khóa từ kho, ghim đúng IP đã phân giải, áp hạn chót cho cả lượt, và redact mọi dạng phản chiếu của khóa (literal, base64, base64url, URL-encode) trước khi body tới renderer ([desktop/provider-transport.cjs](../desktop/provider-transport.cjs), [src/provider-bridge.js](../src/provider-bridge.js)). |
@@ -290,6 +298,8 @@ Operation `scan_geometry` đã được nối vào capability và allowlist IPC 
 Capability `zipProfileEntry` nhận diện nhóm thao tác file `zipProfileBegin` / `zipProfileEntry`. Dispatch nằm ở `ProjectStorage`, sau `project-*` tin cậy và allowlist `profile-zip` trong main, giữ nguyên KTR1. Kiểm thử đối chiếu bytes ZIP sau giải nén, thứ tự, ngày cố định và việc bảo toàn tệp đích khi manifest sai hoặc ghi lỗi.
 
 Operation `webtoon` (`native/WebtoonImaging.cs`) thuần xử lý ảnh/PNG trong bộ nhớ, không đụng filesystem, nằm trong `NativeRpc.Operations` và allowlist `khung-thoai:native` sau `trusted()`, giữ nguyên KTR1. `test/native-webtoon.test.js` và `test/webtoon.test.js` kiểm tra đối chiếu pixel/PNG không vết nối giữa stream theo dải và một lượt, đối chiếu `find_cuts`, giới hạn phiên, phục hồi lỗi stream và fallback về Canvas; `scripts/desktop-smoke.mjs` xác nhận cả ghép dọc lẫn cắt thông minh trên Electron đều gọi worker C#.
+
+Ba operation phân tích ảnh thế hệ mới — `qa_pixel_metrics` (`native/QaMetrics.cs`), `image_diff` (`native/ImageDiff.cs`), và `region_analysis` (`native/RegionAnalysis.cs`) — đều tuân thủ checklist §7: thuần tính toán RGBA trong bộ nhớ (không chạm filesystem), đăng ký trong `NativeRpc.Operations`/dispatch và allowlist `khung-thoai:native` sau `trusted()`, giữ nguyên framing KTR1 v1. `test/native-nextgen.test.js` kiểm chứng đối chiếu từng bit với cài đặt JS (`src/qa-metrics.js`, `src/image-diff.js`, `src/region-analysis.js`), phục hồi lỗi stream và biên kích thước; `scripts/nextgen-perf.mjs` đo thời gian đầu-cuối để hiệu chuẩn ngưỡng định tuyến (giữ batch ROI nhỏ ở JS/Worker, đưa `region_analysis` và `image_diff` qua C#).
 
 ## 8. Walkthrough (docs-only): operation giả định `inkBounds`
 

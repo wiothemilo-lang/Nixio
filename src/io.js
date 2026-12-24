@@ -104,13 +104,16 @@ function scriptFromRows(rows) {
 // RFC 4180: quoted fields keep commas, quotes (written as "") and line breaks; a record ends at a
 // line break outside quotes. The delimiter is read from the header row, because spreadsheet
 // locales whose decimal separator is a comma export semicolon-separated files instead.
-export function parseCsv(source, { delimiter } = {}) {
+export function parseCsv(source, { delimiter, strict = false, maxRows = Infinity, maxColumns = Infinity, maxLength = Infinity } = {}) {
   const text = String(source ?? "").replace(/^\uFEFF/, "")
   const rows = []
   let row = []
   let field = ""
   let quoted = false
   let closedQuote = false
+  // Whitespace typed between a closing quote and the delimiter is spreadsheet noise, not content:
+  // it is held back until the next character decides whether it was part of the cell.
+  let afterQuote = ""
   let separator = delimiter
   if (separator === undefined) {
     let commas = 0
@@ -127,6 +130,7 @@ export function parseCsv(source, { delimiter } = {}) {
   }
   for (let index = 0; index < text.length; index++) {
     const char = text[index]
+    if (field.length > maxLength || afterQuote.length > maxLength) throw Error("invalid")
     if (quoted) {
       if (char === '"') {
         // A doubled quote is a literal quote inside the field; a single one closes the field.
@@ -142,29 +146,56 @@ export function parseCsv(source, { delimiter } = {}) {
       }
       continue
     }
-    if (char === '"' && !field && !closedQuote) {
+    if (char === '"' && !field && !closedQuote && !afterQuote) {
       quoted = true
       continue
     }
+    if (strict && char === '"') throw Error("invalid")
+    // Text after a closing quote is not a field terminator: a hand-edited or spreadsheet-exported
+    // cell such as `"x"y` must keep its tail instead of silently losing it. Whitespace is held in
+    // `afterQuote` until the next character proves whether it was cell content or just padding
+    // before the delimiter, which spreadsheets add and the header lookup trims.
+    if (closedQuote) {
+      // Only spaces and tabs can pad a cell; a line break is structure and must end the record.
+      if (char === " " || char === "\t") {
+        afterQuote += char
+        continue
+      }
+      // The padding was only separation before the delimiter, so the closing quote stays syntax.
+      const delimiterNext = char === separator || char === "\n" || char === "\r"
+      if (strict && !delimiterNext) throw Error("invalid")
+      if (!delimiterNext) {
+        // The tail starts a real word: the quote and the padding are both cell content.
+        field += '"' + afterQuote
+      }
+      afterQuote = ""
+      closedQuote = false
+    }
     if (char === separator) {
+      if (row.length + 1 >= maxColumns) throw Error("invalid")
       row.push(field)
       field = ""
       closedQuote = false
+      afterQuote = ""
       continue
     }
     if (char === "\n" || char === "\r") {
       if (char === "\r" && text[index + 1] === "\n") index++
       row.push(field)
+      if (rows.length >= maxRows) throw Error("invalid")
       rows.push(row)
       row = []
       field = ""
       closedQuote = false
+      afterQuote = ""
       continue
     }
     field += char
   }
   // A trailing line break already closed the last record; anything left is an unterminated one.
+  if ((strict && quoted) || field.length > maxLength) throw Error("invalid")
   if (field || row.length || closedQuote) {
+    if (rows.length >= maxRows) throw Error("invalid")
     row.push(field)
     rows.push(row)
   }

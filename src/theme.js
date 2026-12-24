@@ -51,10 +51,12 @@ export function saveThemePreference(preference, storage = globalThis.localStorag
   return normalized
 }
 
+// `theme` may be a preference ("system") or an already resolved value. Storing the resolved theme
+// pinned the interface to today's OS setting and stopped `watchSystemTheme` from following it, so
+// the preference is what is persisted and the resolved theme is what is returned for the DOM.
 export function saveTheme(theme, storage = globalThis.localStorage) {
-  const normalized = normalizeTheme(theme)
-  saveThemePreference(normalized, storage)
-  return normalized
+  saveThemePreference(theme, storage)
+  return resolveTheme(theme)
 }
 
 // Dark → light → system → dark: the title bar button walks every preference in one loop.

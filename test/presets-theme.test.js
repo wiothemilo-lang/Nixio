@@ -90,6 +90,14 @@ test("global presets seed starter defaults, persist updates, and merge cleanly",
   assert.equal(validatePreset({ name: "Bad", style: { size: 9999 } }), null)
 })
 
+test("corrupt or non-list preset storage recovers the starter presets instead of an empty picker", () => {
+  const storage = memoryStorage()
+  storage.setItem(GLOBAL_PRESETS_KEY, "{broken")
+  assert.equal(loadGlobalPresets(storage).length, DEFAULT_STARTER_PRESETS.length)
+  storage.setItem(GLOBAL_PRESETS_KEY, JSON.stringify({ presets: DEFAULT_STARTER_PRESETS }))
+  assert.equal(loadGlobalPresets(storage).length, DEFAULT_STARTER_PRESETS.length)
+})
+
 test("saving past the preset cap returns the truncated list callers must adopt", () => {
   const storage = memoryStorage()
   const style = { size: 22, font: "Georgia", color: "#111111", align: "left", rotation: 0, fill: true, fillColor: "#f7f4e9" }
@@ -129,6 +137,12 @@ test("theme helpers normalize, persist, and apply dark/light mode to DOM", () =>
   saveTheme("dark", storage)
   assert.equal(storage.getItem(THEME_STORAGE_KEY), "dark")
   assert.equal(loadTheme(storage), "dark")
+  // A resolved theme is a rendering result, never a stored preference: "system" must stay "system"
+  // so the interface keeps following the OS.
+  saveTheme("system", storage)
+  assert.equal(storage.getItem(THEME_STORAGE_KEY), "system")
+  assert.equal(loadThemePreference(storage), "system")
+  saveTheme("dark", storage)
 
   let metaContent = ""
   const fakeDoc = {

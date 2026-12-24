@@ -12,6 +12,9 @@ export function validScanQuad(quad) {
 }
 
 export function scanGeometry(quad, width, height, turns = 0, angle = 0) {
+  // The quarter-turn count arrives from a counter that can be tampered with by a saved session;
+  // a fractional or negative value would swap the output axes without rotating the sample quad.
+  if (!Number.isInteger(turns) || turns < 0 || turns > 3) throw new Error("Invalid scan geometry.")
   if (!validScanQuad(quad) || !Number.isFinite(angle) || Math.abs(angle) > 45) throw new Error("Invalid scan geometry.")
   const orientedWidth = turns % 2 ? height : width
   const orientedHeight = turns % 2 ? width : height

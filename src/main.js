@@ -1,3 +1,4 @@
+import { setupProduction } from "./production-workspace.js"
 import { setupPersonalization } from "./controllers/personalization.js"
 import { setupComicPage } from "./controllers/comic-page.js"
 import { setupScanGeometry } from "./controllers/scan-geometry.js"
@@ -8,7 +9,7 @@ import { filenameStem, groupDialogue, isImageFile, readDialogueFile, saveFile } 
 import { readPsdPageAsync } from "./image-processing.js"
 import { isPsdFile, psdHeader } from "./psd-import.js"
 import { setupLibrary } from "./library.js"
-import { importedScriptSlots, localLetteringLimit, matchDialogue, openBubbleSlots, reusableScriptBoxes, toCoordinates, toRectangle } from "./placement.js"
+import { assignDialogue, importedScriptSlots, localLetteringLimit, matchDialogue, openBubbleSlots, queuePlacements, reusableScriptBoxes, toCoordinates, toRectangle } from "./placement.js"
 import { releaseRedraw } from "./redraw.js"
 import { releaseRetouchLayers } from "./retouch.js"
 import { cleanupFeatherLimit, projectPageLimit as pageLimit, projectSettingIds, projectStyle } from "./project.js"
@@ -60,6 +61,7 @@ import {
   auditPagesFonts,
   ensureBundledFonts,
   loadCustomFont,
+  fontPersistence,
   onFontStateChange,
   registerFontName,
   restoreCustomFonts,
@@ -72,6 +74,8 @@ import { setupUpdates } from "./controllers/updates.js"
 
 import { defaultLayers, layerLocked, pageLayers } from "./layers.js"
 import { setupTasks } from "./controllers/tasks.js"
+import { setupOnboarding } from "./controllers/onboarding.js"
+import { tutorialEditEvent } from "./onboarding-progress.js"
 import { setupProjects } from "./controllers/project.js"
 import { setupTranslation } from "./controllers/translation.js"
 import { setupOcr } from "./controllers/ocr.js"
@@ -95,9 +99,32 @@ import { setupSettingsModels } from "./controllers/settings-models.js"
 import { setupSettings } from "./controllers/settings.js"
 import { setupLocalAgentSettings } from "./controllers/local-agent-settings.js"
 import { buildNixioCommands, nixioCommandContext } from "./nixio-commands.js"
+import { findNextUnresolvedPage } from "./chapter-navigator.js"
+import { buildCleanlinessSpectrum } from "./cleanliness-overlay.js"
+import { createContinuityBoard } from "./continuity-board.js"
+import { nativeCapabilities } from "./native.js"
+import { createPixelAnalysisCache } from "./pixel-cache.js"
+import { createQueueMonitor } from "./queue-monitor.js"
+import { evaluateChapterReadiness } from "./readiness.js"
+import { buildRecipeTimeline } from "./recipe-replay.js"
+import { createResourceBudgetManager } from "./resource-budget.js"
+import { linkedSeries } from "./series.js"
+import { buildSupportPayload, createDiagnosticLog } from "./support-bundle.js"
+import { inspectPageSourceIntegrity } from "./project-health.js"
+import { APP_VERSION } from "./updater.js"
+import { proofImage } from "./visual-proof.js"
 
 const history = new EditHistory()
 const ownedUrls = new Map()
+const pixelCache = createPixelAnalysisCache()
+const diagnosticLog = createDiagnosticLog()
+const queueMonitor = createQueueMonitor()
+const continuityBoard = createContinuityBoard()
+let cachedNativeCaps = null
+let cleanlinessOverlayOn = false
+let cleanlinessOverlayToken = 0
+const recipeSteps = []
+let productionWorkspace = null
 // One translation memory per editing session: opening or creating a project replaces it, and the
 // project manifest is where its pairs are saved.
 const translationMemory = createTranslationMemoryStore()
@@ -171,6 +198,7 @@ let cancelPendingExports = () => {}
 // #79: the interface locale is applied before any text is rendered. `t` is the only way a message
 // reaches the screen, and a switch re-renders the status line and the theme label in place.
 let refreshLocaleViews = () => {}
+let onboarding
 const i18n = setupLocale({
   byId,
   onChange: () => {
@@ -292,7 +320,23 @@ function checkpoint(snapshot, meta) {
     snapshot = editorSnapshot()
   }
   projects.changed()
+  if (meta?.kind) {
+    recipeSteps.push({
+      kind: String(meta.kind),
+      toolOrRecipeId: String(meta.kind),
+      inputRevision: projects.revision,
+      changedAssetsSummary: String(meta.label || state.pageId || "chapter"),
+    })
+    if (recipeSteps.length > 100) recipeSteps.shift()
+  }
   const token = history.record(snapshot, meta)
+  if (onboarding?.isActive() && ["gesture", "nudge", "resize"].includes(meta?.kind)) {
+    const box = selectedBox()
+    const before = snapshot.pages.find(({ id }) => id === state.pageId)?.boxes.find(({ id }) => id === box?.id)
+    if (before && (before.x !== box.x || before.y !== box.y || before.w !== box.w || before.h !== box.h)) {
+      onboarding.record("layout-changed")
+    }
+  }
   syncProjectActions()
   return token
 }
@@ -627,11 +671,13 @@ byId("font-file").onchange = async (event) => {
   event.target.value = ""
   if (!file || projectBusy()) return
   try {
+    const target = selectedBox()
+    const generation = projects.generation
     const family = await loadCustomFont(file)
     resetMeasureContext()
     renderFontOptions()
     const box = selectedBox()
-    if (box) {
+    if (box && target === box && projects.generation === generation && !projectBusy() && !textLayerLocked(selectedPage())) {
       commitLiveFormCheckpoint()
       checkpoint(undefined, { label: "Đổi phông chữ khung", kind: "form" })
       box.font = family
@@ -640,7 +686,8 @@ byId("font-file").onchange = async (event) => {
     render()
     workbench?.refreshProblems?.()
     exportUi?.refreshOpenPreflight?.()
-    status(msg("status.font.loaded", { family: family }))
+    if (fontPersistence(family) === "session") status(msg("prod.sessionFont", { family }), true)
+    else status(msg("status.font.loaded", { family: family }))
   } catch (error) {
     workbench?.refreshProblems?.()
     exportUi?.refreshOpenPreflight?.()
@@ -670,7 +717,8 @@ if (fontReloadFile) {
       workbench?.refreshProblems?.()
       exportUi?.refreshOpenPreflight?.()
       const overflowCount = countOverflowingBoxesForFont(loadedFamily)
-      if (overflowCount > 0) {
+      if (fontPersistence(family) === "session") status(msg("prod.sessionFont", { family }), true)
+      else if (overflowCount > 0) {
         status(msg("status.font.reloadedOverflow", { family: loadedFamily, count: overflowCount }), true)
         notifyOverflowIfAny(selectedPage(), loadedFamily)
       } else {
@@ -701,7 +749,7 @@ for (const field of projectSettings) {
       checkpoint(before, { label: `Đổi cài đặt ${settingLabels.get(field.id) ?? field.id}`, kind: "settings" })
     }
     before = editorSnapshot()
-    if (field === exportProfileField) rememberExportProfileId(field.value, defaultProjectSettings, exportProfileIndex)
+    if (field === exportProfileField && !state.practiceMode) rememberExportProfileId(field.value, defaultProjectSettings, exportProfileIndex)
     syncTranslationActions()
   })
 }
@@ -729,10 +777,20 @@ function listButton(text, onClick, label = text) {
   return button
 }
 
+let pendingFontWarning = false
+
+function reportFontRestoreFailure() {
+  // Font recovery belongs to lettering. Do not replace the status of a
+  // library session that has not opened the editor yet.
+  pendingFontWarning = location.hash === "#library"
+  if (!pendingFontWarning) status(msg("prod.restoreFont"), true)
+}
+
 function setView() {
   const library = location.hash === "#library"
   byId("editor").hidden = library
   byId("library").hidden = !library
+  if (!library && pendingFontWarning) reportFontRestoreFailure()
   document.querySelectorAll("nav a[data-view]").forEach((link) => {
     if ((link.dataset.view === "library") === library) link.setAttribute("aria-current", "page")
     else link.removeAttribute("aria-current")
@@ -944,6 +1002,9 @@ function syncProjectActions() {
   byId("redo").disabled = projectBusy() || !history.future.length
   byId("open-project").disabled = projectBusy()
   byId("save-project").disabled = projectBusy()
+  for (const id of ["practice-save-copy", "practice-reset", "practice-exit"]) {
+    byId(id).disabled = projectBusy()
+  }
   byId("new-project").disabled = projectBusy()
   byId("open-comic-page").disabled = projectBusy() || state.pages.length >= pageLimit
   byId("empty-create-comic").disabled = byId("open-comic-page").disabled
@@ -1367,6 +1428,7 @@ function renderCanvas() {
     return outline
   }))
   renderCleanupOverlay()
+  renderCleanlinessOverlay()
   gestures.renderCloneMarker()
   restoreFocus()
   syncSplitCompare(page)
@@ -1434,7 +1496,7 @@ byId("save-preset").onclick = () => {
   const index = state.presets.findIndex((item) => item.name.toLowerCase() === name.toLowerCase())
   if (index < 0) state.presets.push(preset)
   else state.presets[index] = preset
-  state.presets = saveGlobalPresets(state.presets)
+  if (!state.practiceMode) state.presets = saveGlobalPresets(state.presets)
   renderPresets()
   const savedIndex = state.presets.findIndex((item) => item.name.toLowerCase() === name.toLowerCase())
   byId("style-preset").value = String(savedIndex >= 0 ? savedIndex : 0)
@@ -1471,7 +1533,7 @@ byId("delete-preset").onclick = () => {
   commitLiveFormCheckpoint()
   checkpoint(undefined, { label: `Xóa mẫu dàn chữ "${state.presets[index]?.name ?? ""}"`, kind: "preset" })
   state.presets.splice(index, 1)
-  saveGlobalPresets(state.presets)
+  if (!state.practiceMode) saveGlobalPresets(state.presets)
   renderPresets()
 }
 
@@ -1494,7 +1556,8 @@ byId("presets-file")?.addEventListener("change", async (event) => {
     const imported = parsePresetsJson(await file.text())
     commitLiveFormCheckpoint()
     checkpoint(undefined, { label: `Nhập ${imported.length} mẫu dàn chữ`, kind: "preset" })
-    state.presets = saveGlobalPresets(mergePresets(state.presets, imported))
+    state.presets = mergePresets(state.presets, imported)
+    if (!state.practiceMode) saveGlobalPresets(state.presets)
     for (const preset of imported) registerFontName(preset.style.font)
     renderFontOptions()
     renderPresets()
@@ -1878,19 +1941,15 @@ byId("detect-bubbles")?.addEventListener("click", async () => {
     commitLiveFormCheckpoint()
     checkpoint(undefined, { label: `Quét bong bóng trang ${page.name} (${chosen.length} khung)`, kind: "ocr" })
     const regions = chosen.map(rectangle => ({ box: toCoordinates(rectangle), rectangle }))
-    const anchored = matchDialogue(page.unplaced, regions).placed
-    const byRectangle = new Map(anchored.map(({ line, region }) => [region.rectangle, line]))
-    const loose = page.unplaced.filter(line => !line.box)
-    const consumed = new Set()
-    for (const rectangle of chosen) {
-      const line = byRectangle.get(rectangle) ?? loose.shift()
+    const { assigned, unplaced } = queuePlacements(page.unplaced, regions)
+    for (const region of regions) {
+      const line = assigned.get(region)
       const text = line?.text ?? state.queue.shift() ?? `Thoại ${page.boxes.length + 1}`
-      const box = makeLetteredBox(page, rectangle, text, true)
-      if (line?.box) box.originalBox = toRectangle(line.box)
-      if (line) consumed.add(line)
+      const box = makeLetteredBox(page, region.rectangle, text, true)
+      if (line) assignDialogue(box, line)
       page.boxes.push(box)
     }
-    page.unplaced = page.unplaced.filter(line => !consumed.has(line))
+    page.unplaced = unplaced
     state.boxId = page.boxes.at(-1).id
     state.selectedBoxIds.clear()
     state.selectedBoxIds.add(state.boxId)
@@ -1975,6 +2034,7 @@ function syncGeometryFields() {
 let inspectedFrame = null
 
 function renderInspector() {
+  onboarding?.sync()
   const restoreFocus = holdFocus(byId("boxes"), byId("queue"), byId("layers-panel"))
   const page = selectedPage()
   const box = selectedBox()
@@ -2101,7 +2161,7 @@ function renderInspector() {
       commitLiveFormCheckpoint()
       checkpoint(undefined, { label: "Đặt lời thoại từ hàng chờ", kind: "box" })
       line.remove()
-      addBox({ x: .32, y: .4, w: .36, h: .16 }, line.text, false)
+      addBox({ x: .32, y: .4, w: .36, h: .16 }, line.text, false, line)
       renderPages()
       stage.focus({ preventScroll: true })
     })
@@ -2200,6 +2260,7 @@ async function importPages(files, { signal, requireAll = false, comicLayout } = 
     } else if (loaded.length) {
       status(msg("status.images.added", { count: loaded.length }))
     }
+    if (loaded.length) onboarding?.record("page-loaded")
     return loaded
   } finally {
     state.importing = false
@@ -2424,12 +2485,13 @@ byId("apply-script").onclick = async () => {
   }
 }
 
-function addBox(rectangle, line, record = true) {
+function addBox(rectangle, line, record = true, queued = null) {
   const page = selectedPage()
   if (!page || projectBusy()) return
   commitLiveFormCheckpoint()
   if (record) checkpoint(undefined, { label: "Thêm khung thoại", kind: "box" })
   const box = makeBox(page, rectangle, line, state.defaultFont)
+  if (queued) assignDialogue(box, queued)
   page.boxes.push(box)
   state.boxId = box.id
   state.selectedBoxIds.clear()
@@ -2438,6 +2500,7 @@ function addBox(rectangle, line, record = true) {
   renderCanvas()
   renderInspector()
   status(msg("status.box.added"))
+  onboarding?.record("box-created")
 }
 
 byId("add-box").onclick = () => {
@@ -2445,6 +2508,7 @@ byId("add-box").onclick = () => {
   syncToolControls()
   state.placing = !state.placing
   renderCanvas()
+  onboarding?.sync()
   if (state.placing) {
     stage.focus()
     status(msg("status.box.placing"))
@@ -2537,12 +2601,19 @@ function liveUpdateForm() {
   const page = selectedPage()
   if (!box || !page || projectBusy()) return
   if (!formEditSnapshot) formEditSnapshot = editorSnapshot()
+  const before = onboarding?.isActive() ? tutorialBoxState(box) : null
   applyFormToBox(box)
   projects.changed()
   syncBalloonControls(box.fillShape)
   const outline = overlays.querySelector('[aria-current="true"]')
   if (outline) rectStyle(outline, box)
   paintPreview(page)
+  const action = before && tutorialEditEvent(before, tutorialBoxState(box))
+  if (action) onboarding.record(action)
+}
+
+function tutorialBoxState(box) {
+  return { id: box.id, text: box.text, size: box.size, font: box.font, align: box.align, geometry: [box.x, box.y, box.w, box.h].join() }
 }
 
 // Direction presets move the tail tip to a named compass point; a thought trail reaches further
@@ -2630,12 +2701,14 @@ byId("autofit-box").onclick = () => {
   if (!page || !box || projectBusy()) return
   commitLiveFormCheckpoint()
   checkpoint(undefined, { label: "Tự khớp cỡ chữ khung", kind: "text" })
+  const previous = box.size
   const next = autoFitBox(page, box)
   box.size = next
   byId("box-size").value = next
   renderCanvas()
   renderInspector()
   status(msg("status.fit.auto", { size: next }))
+  if (next !== previous) onboarding?.record("typography-changed")
 }
 
 byId("autofit-page").onclick = () => {
@@ -2741,7 +2814,7 @@ function applyTranslation(page, lines, onPlaced) {
     }
     onPlaced?.(box, line)
   }
-  page.unplaced = [...kept, ...unplaced]
+  page.unplaced = [...kept, ...unplaced.map(line => ({ ...line, exchangeId: crypto.randomUUID() }))]
   return placed.length
 }
 
@@ -2771,10 +2844,12 @@ refreshLocaleViews = () => {
   notifications.render()
   updates.refreshLocale()
   dialogs?.renderFindResults()
+  dialogs?.refreshStyleGuide?.()
   chat?.refreshWelcome?.()
   settingsModels?.render()
   localAgentSettings?.render()
   settingsView?.applyFilter()
+  onboarding?.renderLocale()
 }
 const notify = (options) => notifications.notify(options)
 
@@ -2872,6 +2947,8 @@ const gestures = setupGestures({
 })
 const translation = setupTranslation({
   ...shared,
+  textLayerLocked,
+  projectVersion: () => ({ generation: projects.generation, revision: projects.revision }),
   pageForScript,
   applyTranslation,
   translationMemory,
@@ -2897,13 +2974,27 @@ const projects = setupProjects({
   ...shared, projectSettings, defaultProjectSettings, history, openImage,
   selectPage, selectedIndex, updateFitLabel, releaseUnusedImages,
   hasGesture: () => gestures.hasGesture(),
-  onCapabilities: (ready, languages) => { nativeReady = ready; nativeLanguages = languages },
+  onCapabilities: (ready, languages) => {
+    nativeReady = ready
+    nativeLanguages = languages
+    if (!ready) {
+      cachedNativeCaps = null
+    } else {
+      nativeCapabilities().then((caps) => { cachedNativeCaps = caps }).catch(() => { cachedNativeCaps = null })
+    }
+  },
   commitLiveForm: commitLiveFormCheckpoint,
   registerFontName,
   renderFontOptions,
   translationMemory,
   qaReview,
+  onProjectSaved: () => onboarding?.record("project-saved"),
   onProjectSwitch: ({ reason } = {}) => {
+    recipeSteps.length = 0
+    pixelCache.clear()
+    cleanlinessOverlayOn = false
+    continuityBoard.detachSeries()
+    onboarding?.projectSwitched(reason)
     cancelPendingExports()
     chat?.syncProjectSession()
     translation.refreshGlossaryStatus()
@@ -2942,7 +3033,34 @@ shortcuts = setupShortcuts({
     owns: (target) => Boolean(target?.closest?.("#pages")),
   },
 })
-setupTasks(byId, { onActivity: (active) => workbench?.onTasks(active) })
+setupTasks(byId, {
+  t,
+  onActivity: (active) => workbench?.onTasks(active),
+  onTaskUpdate: (task) => {
+    if (!task?.id) return
+    if (!queueMonitor.get(task.id)) {
+      queueMonitor.register({
+        id: task.id,
+        kind: task.operation || "task",
+        stage: task.stage || "",
+        projectId: state.projectId ?? null,
+        snapshotRevision: projects?.revision ?? 0,
+        totalSteps: 100,
+      })
+    }
+    if (task.state === "running") {
+      queueMonitor.start(task.id, task.stage || "")
+      queueMonitor.recordStep(task.id, { progress: task.progress, stage: task.stage || "", status: "running" })
+    } else if (task.state === "done") {
+      queueMonitor.complete(task.id, task.stage || "")
+    } else if (task.state === "error") {
+      queueMonitor.fail(task.id, "TASK_FAILED", task.stage || "")
+      diagnosticLog.record("task_failed", { operation: task.operation || "task" }, "error")
+    } else if (task.state === "cancelled") {
+      queueMonitor.cancel(task.id)
+    }
+  },
+})
 const ocr = setupOcr(shared)
 const layers = setupLayers({
   ...shared, editorSnapshot,
@@ -2960,6 +3078,8 @@ const exportUi = setupExports({
   changed: () => projects.changed(),
   revision: () => projects.revision,
   reloadFont: reloadFontForFamily,
+  onQaComplete: () => onboarding?.record("qa-complete"),
+  onPngExported: () => onboarding?.record("png-exported"),
   onFixFonts: () => {
     workbench?.revealBottom("problems")
     workbench?.refreshProblems?.()
@@ -2968,6 +3088,193 @@ const exportUi = setupExports({
 syncExportProfileSummary = exportUi.syncProfileSummary
 cancelPendingExports = exportUi.cancelPending
 modelBar = setupModelBar({ byId, t, onSettingsChange: refreshModelUi })
+const resourceBudget = createResourceBudgetManager({
+  pixelCache,
+  getCapabilities: () => (nativeReady ? cachedNativeCaps : null),
+  getActiveJobs: () => queueMonitor.snapshot().activeCount,
+  getDecodedPageCount: () => state.pages.length,
+})
+
+function syncContinuityBoard() {
+  const settings = translation?.settings?.() ?? {}
+  const activeSeries = linkedSeries(state.projectId, settings)
+  if (!activeSeries) {
+    continuityBoard.detachSeries()
+    return continuityBoard
+  }
+  if (continuityBoard.seriesId() !== activeSeries.id) {
+    continuityBoard.attachSeries(activeSeries.id)
+    continuityBoard.addChapterSnapshot({
+      chapterId: state.projectId || "active-chapter",
+      title: projects?.projectInfo?.()?.name || activeSeries.title,
+      locale: activeSeries.target,
+      glossary: settings.glossary || activeSeries.glossary || "",
+      tags: (activeSeries.characters ?? []).slice(0, 60).map((c) => ({
+        kind: "character",
+        name: c.canonical,
+        value: c.preferred || c.pronoun || c.honorific || "",
+      })),
+    })
+  }
+  return continuityBoard
+}
+
+function getProjectHealthSnapshot() {
+  const info = projects?.projectInfo?.() ?? { name: "", saved: true }
+  return {
+    saveHealth: {
+      state: info.saved ? "saved" : "pending",
+      dirty: !info.saved,
+      chatPersistenceSeparate: true,
+    },
+    sourceIntegrity: inspectPageSourceIntegrity(state.pages),
+  }
+}
+
+function getCurrentRecipeTimeline() {
+  if (!recipeSteps.length) return null
+  return buildRecipeTimeline({
+    projectId: state.projectId ?? null,
+    projectRevision: projects.revision,
+    steps: recipeSteps,
+  })
+}
+
+function jumpToNextUnresolved() {
+  const settings = translation?.settings?.() ?? {}
+  const report = evaluateChapterReadiness(state.pages, {
+    queue: state.queue ?? [],
+    settings,
+    qaReviewState: qaReview?.review?.() ?? null,
+    overflowFn: textOverflows,
+  })
+  const statusByPageId = new Map(report.pages.map((p) => [p.pageId, {
+    hasBlockers: (p.blockerCount ?? 0) > 0,
+    hasQaIssues: (p.warningCount ?? 0) > 0,
+  }]))
+  const next = findNextUnresolvedPage(state.pages, state.pageId, statusByPageId)
+  if (!next) {
+    status(t("readiness.status.noUnresolved"))
+    return false
+  }
+  const page = state.pages[next.pageIndex - 1]
+  if (page) {
+    selectPage(page)
+    const reasonKey = next.status === "qa"
+      ? "readiness.navStatus.qa"
+      : next.status === "draft"
+        ? "readiness.navStatus.draft"
+        : "readiness.navStatus.done"
+    status(t("readiness.status.jumped", { page: next.pageIndex, reason: t(reasonKey) }))
+    byId("stage")?.focus?.({ preventScroll: true })
+    return true
+  }
+  return false
+}
+
+function paintCleanlinessMarkers(outlines, regions) {
+  for (const existing of outlines.querySelectorAll(".prod-cleanliness-badge")) existing.remove()
+  const labelFor = (kind) => {
+    if (kind === "clean") return t("lab.overlay.clean")
+    if (kind === "seam") return t("lab.overlay.seam")
+    if (kind === "residue") return t("lab.overlay.residue")
+    if (kind === "seam-and-residue") return t("lab.overlay.seamResidue")
+    if (kind === "possible-false-positive") return t("lab.overlay.screentoneRisk")
+    return t("lab.overlay.unknown")
+  }
+  for (const region of regions ?? []) {
+    const marker = document.createElement("span")
+    marker.className = "prod-overlay prod-cleanliness-badge"
+    marker.dataset.cleanliness = region.label || "unknown"
+    marker.setAttribute("aria-hidden", "true")
+    Object.assign(marker.style, {
+      left: region.rect.x * 100 + "%",
+      top: region.rect.y * 100 + "%",
+      width: region.rect.w * 100 + "%",
+      height: region.rect.h * 100 + "%",
+      borderStyle: "dashed",
+    })
+    const tag = document.createElement("b")
+    tag.textContent = labelFor(region.label)
+    marker.append(tag)
+    outlines.append(marker)
+  }
+}
+
+function renderCleanlinessOverlay() {
+  const outlines = byId("overlays")
+  if (!outlines) return
+  for (const existing of outlines.querySelectorAll(".prod-cleanliness-badge")) existing.remove()
+  if (!cleanlinessOverlayOn) return
+  const page = selectedPage()
+  if (!page) return
+  const cleanupBoxes = (page.boxes ?? []).filter((b) => b.cleanup)
+  if (!cleanupBoxes.length) return
+  const rev = projects?.revision ?? 0
+  const cacheKey = `${page.id}:cleanliness:${rev}:${cleanupBoxes.length}`
+  const cached = pixelCache.get(cacheKey)
+  if (cached?.regions) {
+    paintCleanlinessMarkers(outlines, cached.regions)
+    return
+  }
+  // Show explicit unmeasured badges immediately, then upgrade with real P02/P03 spectrum metrics.
+  paintCleanlinessMarkers(outlines, cleanupBoxes.map((b) => ({
+    boxId: b.id,
+    rect: cleanupRectangle(b),
+    label: "unknown",
+  })))
+  if (!page.image?.naturalWidth || !page.image?.naturalHeight) return
+  const token = ++cleanlinessOverlayToken
+  const sampleCanvas = document.createElement("canvas")
+  proofImage(sampleCanvas, page).then(async (cleanedCanvas) => {
+    if (token !== cleanlinessOverlayToken || !cleanlinessOverlayOn || selectedPage()?.id !== page.id) return
+    let cleanedRgba = null
+    let width = 0
+    let height = 0
+    if (cleanedCanvas?.width && cleanedCanvas?.height) {
+      width = cleanedCanvas.width
+      height = cleanedCanvas.height
+      cleanedRgba = cleanedCanvas.getContext("2d").getImageData(0, 0, width, height).data
+    }
+    const spectrum = await buildCleanlinessSpectrum({
+      page,
+      cleanedRgba,
+      width,
+      height,
+      sourceRevision: rev,
+    })
+    if (token !== cleanlinessOverlayToken || !cleanlinessOverlayOn || selectedPage()?.id !== page.id) return
+    if (spectrum?.ok) {
+      pixelCache.set(cacheKey, spectrum, { projectId: state.projectId ?? null, byteSize: Math.max(256, spectrum.regions.length * 192) })
+      paintCleanlinessMarkers(outlines, spectrum.regions)
+    }
+  }).catch(() => { /* Keep explicit unknown overlay on measurement failure. */ })
+}
+
+function toggleCleanlinessOverlay() {
+  cleanlinessOverlayOn = !cleanlinessOverlayOn
+  renderCleanlinessOverlay()
+  status(t("lab.status.overlayState", {
+    label: t("lab.action.cleanOverlay"),
+    state: cleanlinessOverlayOn ? t("lab.state.on") : t("lab.state.off"),
+  }))
+  return cleanlinessOverlayOn
+}
+
+function exportRedactedSupportBundle() {
+  const built = buildSupportPayload({
+    appVersion: APP_VERSION,
+    locale: i18n.locale,
+    processingEngine: nativeReady ? "native-csharp" : "web-worker",
+    nativeCapabilities: nativeReady ? cachedNativeCaps : null,
+    resourceSummary: resourceBudget.snapshot(),
+    events: diagnosticLog.entries(),
+  })
+  saveFile(new Blob([built.json], { type: "application/json" }), "nixio-support-bundle.json")
+  status(t("readiness.status.supportReady", { bytes: built.byteLength }))
+  return built.payload
+}
+
 const agentPreview = setupAgentPreview({ byId, t, drawPage, projectBusy, currentProjectId: () => state.projectId })
 chat = setupChat({
   ...shared,
@@ -2987,6 +3294,20 @@ chat = setupChat({
   usageLedger,
   replay,
   translationMemory,
+  qaReview,
+  getProjectRevision: () => projects.revision,
+  getQueueSnapshot: (filter) => queueMonitor.snapshot(filter),
+  getContinuityBoard: syncContinuityBoard,
+  getProjectHealth: getProjectHealthSnapshot,
+  getResourceBudget: () => resourceBudget.snapshot(),
+  getRecipeTimeline: getCurrentRecipeTimeline,
+  pixelCache,
+  getAvailableCapabilities: () => [
+    "autofit",
+    "cleanup",
+    ...(nativeReady ? ["native-worker"] : []),
+    ...(nativeReady && nativeLanguages.length > 0 ? ["ocr"] : []),
+  ],
   revealBox: ({ pageId, boxId }) => {
     const page = state.pages.find((item) => item.id === pageId)
     if (!page) return
@@ -3081,7 +3402,7 @@ onFontStateChange(() => {
   exportUi?.refreshOpenPreflight?.()
 })
 
-restoreCustomFonts().then((restored) => {
+restoreCustomFonts({ onFailure: reportFontRestoreFailure }).then((restored) => {
   if (!restored.length) return
   resetMeasureContext()
   renderFontOptions()
@@ -3100,16 +3421,57 @@ render()
 
 // Command palette (Ctrl/Cmd+Shift+P, F1): commands press the existing buttons or call the
 // controllers above, so it adds no new state or guards of its own.
-setupCommandPalette({
-  document,
-  t,
-  getContext: () => nixioCommandContext({ state, selectedPage, projectBusy, locale: () => i18n.locale }),
-  commands: buildNixioCommands({
-    byId,
-    setLocale: (code) => i18n.setLocale(code),
-    openZipExport: (pages) => exportUi.openZipExport(pages),
-    selectedPage,
-  }),
+const commandContext = () => nixioCommandContext({ state, selectedPage, projectBusy, locale: () => i18n.locale })
+const commands = buildNixioCommands({
+  byId,
+  setLocale: (code) => i18n.setLocale(code),
+  openZipExport: (pages) => exportUi.openZipExport(pages),
+  selectedPage,
+  openProduction: (viewKey) => productionWorkspace?.open(viewKey),
+  jumpToNextUnresolved,
+  toggleCleanlinessOverlay,
+  exportSupportBundle: exportRedactedSupportBundle,
+})
+setupCommandPalette({ document, t, getContext: commandContext, commands })
+onboarding = setupOnboarding({
+  byId, state, t, locale: () => i18n.locale, projects, selectedPage, selectedBox,
+  openImage, releaseImage: releasePageImage, status, textOverflows,
+  executeCommand: (id) => {
+    const command = commands.find((entry) => entry.id === id)
+    const context = commandContext()
+    if (command?.when(context)) return command.run(context) ?? true
+    status(t("learn.commandUnavailable"), true)
+    return false
+  },
 })
 
+productionWorkspace = setupProduction({
+  ...shared, projects, translation, translationMemory, usageLedger, exportUi, ocr, qaReview,
+  importPages, openImage, replaceScan, releasePageImage, selectPage, selectBox, textLayerLocked,
+  commitLiveForm: commitLiveFormCheckpoint, pageThumbnailSrc, hasOcr: () => nativeReady && nativeLanguages.length > 0,
+  resourceBudget,
+  clearCaches: () => {
+    const res = resourceBudget.clearGeneratedCaches({ confirm: true })
+    const count = (res.thumbnailsCleared ?? 0) + (res.analysisCleared ?? 0)
+    diagnosticLog.record("cache_cleared", { count })
+    return count
+  },
+  getDiagnosticEvents: () => diagnosticLog.entries(),
+  getProjectHealth: getProjectHealthSnapshot,
+  getProjectRevision: () => projects.revision,
+  getQueueSnapshot: (filter) => queueMonitor.snapshot(filter),
+  getContinuityBoard: syncContinuityBoard,
+  getRecipeTimeline: getCurrentRecipeTimeline,
+  getNativeCapabilities: () => (nativeReady ? cachedNativeCaps : null),
+  appVersion: APP_VERSION,
+  pixelCache,
+  getAvailableCapabilities: () => [
+    "autofit",
+    "cleanup",
+    ...(nativeReady ? ["native-worker"] : []),
+    ...(nativeReady && nativeLanguages.length > 0 ? ["ocr"] : []),
+  ],
+  toggleCleanlinessOverlay,
+  textOverflows,
+})
 updates.start()

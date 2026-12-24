@@ -4,6 +4,7 @@ import {
   retargetStroke, setLayerHidden, setLayerLocked, setLayerOpacity, setStrokeHidden, strokeLabel,
   strokeLayer, strokeLocked, strokeTarget,
 } from "../layers.js"
+import { defaultTranslate } from "../i18n.js"
 
 // The copy and close actions are drawn instead of written: no installed UI font has a glyph for
 // either, so Chromium picked a fallback per distribution and the same button rendered as a thin
@@ -52,7 +53,7 @@ function strokeToken(stroke) {
 export function setupLayers({
   onLayerTarget = () => {},
   state, byId, status, checkpoint, editorSnapshot, render, selectedPage, projectBusy, commitLiveForm, restoreOriginal,
-  t = (key) => key,
+  t = defaultTranslate,
 }) {
   const panel = byId("layers-panel")
   const layerList = byId("layer-list")
@@ -91,7 +92,7 @@ export function setupLayers({
     // gesture into it is refused; the status says which of the two applies.
     status(layerLocked(layer)
       ? t("layers.status.selectedLocked", { name: layer.name })
-      : `Lớp "${layer?.name ?? ""}" nhận nét cọ mới.`)
+      : t("layers.status.strokeTarget", { name: layer?.name ?? "" }))
   }
 
   function actionButton(content, label, key, onClick) {
@@ -128,11 +129,11 @@ export function setupLayers({
     eye.checked = layer.visible !== false
     eye.disabled = editable()
     eye.dataset.focusKey = "layer-visible:" + layer.id
-    eye.setAttribute("aria-label", `Hiện lớp ${layer.name}`)
+    eye.setAttribute("aria-label", t("layers.action.toggleVisibility", { name: layer.name }))
     eye.onchange = () => edit(
-      `${eye.checked ? "Hiện" : "Ẩn"} lớp "${layer.name}"`,
+      t(eye.checked ? "layers.history.show" : "layers.history.hide", { name: layer.name }),
       () => setLayerHidden(layer, !eye.checked),
-      `Đã ${eye.checked ? "hiện" : "ẩn"} lớp "${layer.name}".`,
+      t(eye.checked ? "layers.status.shown" : "layers.status.hidden", { name: layer.name }),
     )
 
     const name = document.createElement("input")
@@ -142,11 +143,11 @@ export function setupLayers({
     name.maxLength = layerNameLimit
     name.disabled = editable()
     name.dataset.focusKey = "layer-name:" + layer.id
-    name.setAttribute("aria-label", `Tên lớp ${layer.name}`)
+    name.setAttribute("aria-label", t("layers.action.layerName", { name: layer.name }))
     name.onchange = () => {
       const previous = layer.name
-      if (edit(`Đổi tên lớp "${previous}"`, () => renameLayer(layer, name.value))) {
-        status(`Đã đổi tên lớp thành "${layer.name}".`)
+      if (edit(t("layers.history.rename", { name: previous }), () => renameLayer(layer, name.value))) {
+        status(t("status.layer.renamed", { name: layer.name }))
       } else {
         name.value = previous
       }
@@ -161,31 +162,34 @@ export function setupLayers({
     opacity.value = String(Math.round((layer.opacity ?? 1) * 100))
     opacity.disabled = editable()
     opacity.dataset.focusKey = "layer-opacity:" + layer.id
-    opacity.setAttribute("aria-label", `Độ đục lớp ${layer.name} (%)`)
-    opacity.title = "Độ đục của lớp (%)"
+    opacity.setAttribute("aria-label", t("layers.action.opacity", { name: layer.name }))
+    opacity.title = t("layers.action.opacityTitle")
     opacity.onchange = () => edit(
-      `Đổi độ đục lớp "${layer.name}"`,
+      t("layers.history.opacity", { name: layer.name }),
       () => setLayerOpacity(layer, Number(opacity.value) / 100),
-      `Độ đục lớp "${layer.name}": ${opacity.value}%.`,
+      t("layers.status.opacityChanged", { name: layer.name, value: opacity.value }),
     )
 
-    const up = actionButton("↑", `Đưa lớp ${layer.name} lên`, "layer-up:" + layer.id,
-      () => edit(`Đưa lớp "${layer.name}" lên`, () => moveLayer(page, layer.id, 1), `Đã đưa lớp "${layer.name}" lên trên.`))
-    up.disabled = editable(index >= total - 1)
-    const down = actionButton("↓", `Đưa lớp ${layer.name} xuống`, "layer-down:" + layer.id,
-      () => edit(`Đưa lớp "${layer.name}" xuống`, () => moveLayer(page, layer.id, -1), `Đã đưa lớp "${layer.name}" xuống dưới.`))
-    down.disabled = editable(index <= 0)
+    const up = actionButton("↑", t("layers.action.raise", { name: layer.name }), "layer-up:" + layer.id,
+      () => edit(t("layers.history.raise", { name: layer.name }), () => moveLayer(page, layer.id, 1), t("layers.status.raised", { name: layer.name })))
+    // The button state mirrors what moveLayer accepts: a swap moves both ends, so a locked
+    // neighbor in that direction disables the button exactly like the stack edge does.
+    const stack = pageLayers(page)
+    up.disabled = editable(index >= total - 1 || layerLocked(stack[index + 1]))
+    const down = actionButton("↓", t("layers.action.lower", { name: layer.name }), "layer-down:" + layer.id,
+      () => edit(t("layers.history.lower", { name: layer.name }), () => moveLayer(page, layer.id, -1), t("layers.status.lowered", { name: layer.name })))
+    down.disabled = editable(index <= 0 || layerLocked(stack[index - 1]))
     // A cleanup or text layer owns nothing of its own (it paints every patch or every box), so a
     // second copy would paint that content twice; only a brush layer can be duplicated.
     const copy = layer.kind === "retouch"
-      ? actionButton(layerActionIcon("copy"), `Nhân bản lớp ${layer.name}`, "layer-copy:" + layer.id,
-        () => edit(`Nhân bản lớp "${layer.name}"`, () => Boolean(duplicateLayer(page, layer.id)), `Đã nhân bản lớp "${layer.name}".`))
+      ? actionButton(layerActionIcon("copy"), t("layers.action.duplicate", { name: layer.name }), "layer-copy:" + layer.id,
+        () => edit(t("layers.history.duplicate", { name: layer.name }), () => Boolean(duplicateLayer(page, layer.id)), t("layers.status.duplicated", { name: layer.name })))
       : actionButton(layerActionIcon("copy"), t("layers.action.copyUnsupported", { name: layer.name }), "layer-copy:" + layer.id, () =>
         status(t("layers.status.copyUnsupported", { name: layer.name }), true))
     copy.disabled = editable(layer.kind !== "retouch")
-    const remove = actionButton(layerActionIcon("remove"), `Xoá lớp ${layer.name}`, "layer-remove:" + layer.id, () => {
-      if (pageLayers(page).length <= 1) return status("Một trang luôn cần ít nhất một lớp.", true)
-      edit(`Xoá lớp "${layer.name}"`, () => removeLayer(page, layer.id), `Đã xoá lớp "${layer.name}".`)
+    const remove = actionButton(layerActionIcon("remove"), t("layers.action.remove", { name: layer.name }), "layer-remove:" + layer.id, () => {
+      if (pageLayers(page).length <= 1) return status(t("status.layer.lastLayer"), true)
+      edit(t("layers.history.remove", { name: layer.name }), () => removeLayer(page, layer.id), t("layers.status.removed", { name: layer.name }))
     })
     remove.disabled = editable()
 
@@ -202,7 +206,7 @@ export function setupLayers({
 
     li.append(eye, name, opacity, up, down, copy, remove, lock)
     if (layer.kind === "retouch") {
-      li.title = locked ? t("layers.status.selectedLocked", { name: layer.name }) : "Bấm vào lớp để nét cọ mới vẽ vào đây"
+      li.title = locked ? t("layers.status.selectedLocked", { name: layer.name }) : t("layers.status.strokeTargetHint")
       li.onclick = (event) => {
         if (event.target.closest("input, button")) return
         selectLayer(page, layer.id)
@@ -227,21 +231,21 @@ export function setupLayers({
     pick.type = "button"
     pick.className = "stroke-pick"
     pick.textContent = strokeLabel(stroke, index, (stroke.size ?? 0) * minDimension) + badge
-    pick.setAttribute("aria-label", `Chọn nét ${index + 1}`)
+    pick.setAttribute("aria-label", t("layers.action.pickStroke", { index: index + 1 }))
     pick.dataset.focusKey = "stroke-pick:" + strokeToken(stroke)
     pick.onclick = () => {
       state.stroke = selected ? null : stroke
       render()
     }
 
-    const eye = actionButton(stroke.hidden === true ? "Hiện" : "Ẩn", `${stroke.hidden === true ? "Hiện" : "Ẩn"} nét ${index + 1}`, "stroke-visible:" + strokeToken(stroke),
+    const eye = actionButton(t(stroke.hidden === true ? "layers.action.show" : "layers.action.hide"), t(stroke.hidden === true ? "layers.action.showStroke" : "layers.action.hideStroke", { index: index + 1 }), "stroke-visible:" + strokeToken(stroke),
       () => edit(
-        `${stroke.hidden === true ? "Hiện" : "Ẩn"} nét cọ #${index + 1}`,
+        t(stroke.hidden === true ? "layers.history.showStroke" : "layers.history.hideStroke", { index: index + 1 }),
         () => setStrokeHidden(page, stroke, stroke.hidden !== true),
-        `Đã ${stroke.hidden === true ? "hiện" : "ẩn"} nét cọ #${index + 1}.`,
+        t(stroke.hidden === true ? "layers.status.strokeShown" : "layers.status.strokeHidden", { index: index + 1 }),
       ))
-    const remove = actionButton("×", `Xoá nét ${index + 1}`, "stroke-remove:" + strokeToken(stroke),
-      () => edit(`Xoá nét cọ #${index + 1}`, () => removeStroke(page, stroke), `Đã xoá nét cọ #${index + 1}.`))
+    const remove = actionButton("×", t("layers.action.removeStroke", { index: index + 1 }), "stroke-remove:" + strokeToken(stroke),
+      () => edit(t("layers.history.removeStroke", { index: index + 1 }), () => removeStroke(page, stroke), t("layers.status.strokeRemoved", { index: index + 1 })))
     eye.disabled = projectBusy() || lockedStroke
     remove.disabled = projectBusy() || lockedStroke
     if (lockedStroke) {
@@ -254,7 +258,7 @@ export function setupLayers({
       select.className = "stroke-layer"
       select.disabled = projectBusy() || lockedStroke || retouchLayers(page).length < 2
       select.dataset.focusKey = "stroke-layer:" + strokeToken(stroke)
-      select.setAttribute("aria-label", `Lớp của nét ${index + 1}`)
+      select.setAttribute("aria-label", t("layers.action.strokeLayer", { index: index + 1 }))
       select.replaceChildren(...retouchLayers(page).map((layer) => {
         const option = document.createElement("option")
         option.value = layer.id
@@ -265,9 +269,9 @@ export function setupLayers({
       select.onchange = () => {
         const target = retouchLayers(page).find((layer) => layer.id === select.value)
         edit(
-          `Chuyển nét cọ #${index + 1} sang lớp "${target?.name ?? ""}"`,
+          t("layers.history.moveStroke", { index: index + 1, name: target?.name ?? "" }),
           () => retargetStroke(page, stroke, select.value),
-          `Đã chuyển nét cọ #${index + 1} sang lớp "${target?.name ?? ""}".`,
+          t("layers.status.strokeMoved", { index: index + 1, name: target?.name ?? "" }),
         )
       }
       li.append(select)
@@ -280,7 +284,7 @@ export function setupLayers({
     if (!strokes.length) {
       const li = document.createElement("li")
       li.className = "muted"
-      li.textContent = "Chưa có nét cọ nào trên trang."
+      li.textContent = t("layers.status.noStrokes")
       return [li]
     }
     const minDimension = Math.min(page.image?.naturalWidth ?? 0, page.image?.naturalHeight ?? 0)
@@ -331,14 +335,14 @@ export function setupLayers({
   function undoLastStroke(page) {
     const stroke = lastEditableStroke(page)
     if (!stroke) return false
-    return edit("Hoàn tác nét cọ gần nhất", () => removeStroke(page, stroke))
+    return edit(t("layers.history.undoStroke"), () => removeStroke(page, stroke))
   }
 
   function clearStrokes(page) {
     const strokes = page.retouchStrokes ?? []
     const kept = strokes.filter((stroke) => strokeLocked(page, stroke))
     if (kept.length === strokes.length) return false
-    return edit(`Xóa toàn bộ nét vẽ tay trang ${page.name}`, () => {
+    return edit(t("layers.history.clearStrokes", { page: page.name }), () => {
       page.retouchStrokes = kept
       return true
     })
@@ -347,14 +351,14 @@ export function setupLayers({
   addButton.onclick = () => {
     const page = selectedPage()
     if (!page) return
-    if (pageLayers(page).length >= layerLimit) return status(`Mỗi trang tối đa ${layerLimit} lớp.`, true)
+    if (pageLayers(page).length >= layerLimit) return status(t("status.layer.limit", { limit: layerLimit }), true)
     let created = null
-    const added = edit("Thêm lớp cọ", () => {
+    const added = edit(t("layers.history.addBrushLayer"), () => {
       created = addLayer(page, "retouch")
       if (created) state.layerId = created.id
       return Boolean(created)
     })
-    if (added) status(`Đã thêm lớp cọ "${created.name}". Nét cọ mới sẽ vẽ vào lớp này.`)
+    if (added) status(t("status.layer.brushAdded", { name: created.name }))
   }
   restoreButton.onclick = () => restoreOriginal?.()
 

@@ -1,4 +1,7 @@
+import { seriesContext } from "./series.js"
 import { canvasAndLayoutTools } from "./agent-canvas-tools.js"
+import { specializedMangaTools } from "./agent-manga-tools.js"
+import { nextGenAgentTools } from "./agent-nextgen-tools.js"
 import { detectImageBubbles } from "./bubble-processing.js"
 import { TOOL_APPROVAL_REJECTED, TOOL_APPROVAL_UNAVAILABLE } from "./agent-pipeline.js"
 import { autoFitBox as defaultAutoFitBox, clamp, makeBox as defaultMakeBox, textOverflows as defaultTextOverflows } from "./canvas.js"
@@ -7,7 +10,7 @@ import { lintChapter } from "./linter.js"
 import { cleanupRectangle } from "./cleanup.js"
 import {
   addLayer, addStroke, cleanLayerName, ensurePageLayers, layerLimit, layerLocked, layerNameLimit,
-  layerOpacity, layerVisible, pageLayers, removeLayer, setLayerLocked, strokeLayer, strokeTarget,
+  layerOpacity, layerVisible, moveLayer, pageLayers, removeLayer, setLayerLocked, strokeLayer, strokeTarget,
   strokeVisible,
 } from "./layers.js"
 import { applyPageTone } from "./page-tone.js"
@@ -201,6 +204,8 @@ export function createAgentTools({
   // Desktop OCR through the panel's native pipeline, and the review card's token-checked undo.
   runOcr = null,
   undoLastAiApply = null,
+  qaReview = null,
+  translationMemory = null,
   renderFontOptions: liveRenderFontOptions,
   onTodosChange,
   onPlanSubmit,
@@ -214,14 +219,28 @@ export function createAgentTools({
   textOverflowsFn = defaultTextOverflows,
   capturePageImageFn = defaultCapturePageImage,
   detectBubblesFn = detectImageBubbles,
+  getProjectRevision = () => 0,
+  getQueueSnapshot = null,
+  getProjectHealth = null,
+  inspectImportSession = null,
+  inspectHandoffSession = null,
+  getResourceBudget = null,
+  getContinuityBoard = null,
+  getVoiceCards = () => [],
+  getRecipeTimeline = null,
+  getAvailableCapabilities = () => [],
+  pixelCache = null,
   // Extra descriptors (a project catalogue, a future desktop-bridged tool) join the built-in ones
   // before registration, so they are validated and dispatched on the same terms.
   extraTools = [],
 }) {
   // Spilled tool output lives with this tools object, so one chat session never reads another's.
   const spillStore = createSpillStore()
+  const proposalStore = new Map()
+  const stagedProposals = new Map()
   // Spilled tool output belongs to the project it was read from: the ids are sequential, so
   // without this a later project could recall the previous project's dialogue by guessing one.
+  const liveActivity = state
   let spillProjectId = state.projectId ?? null
   let currentTodos = []
   let currentPlan = null
@@ -342,11 +361,19 @@ export function createAgentTools({
       isConcurrencySafe: true,
       timeoutMs: 8000,
       description: "Xem tổng quan dự án hiện tại: số trang, tên các trang, trang đang mở, ngôn ngữ dịch, ghi chú và bảng thuật ngữ.",
-      parameters: { type: "object", properties: {} },
-      async run() {
+      parameters: { type: "object", properties: {}, additionalProperties: false },
+      async run(args, { signal } = {}) {
+        signal?.throwIfAborted()
+        if (Object.keys(args).length) return { ok: false, code: "BAD_ARGS", error: "get_project_state takes no parameters" }
         const settings = readTranslationSettings?.() ?? {}
         const currentIdx = selectedIndex()
         const data = {
+          production: {
+            seriesReference: seriesContext(state.projectId, selectedPage?.(), settings),
+            reviewedFindings: qaReview?.size || 0,
+            activeTranslation: Boolean(liveActivity.translating),
+            exporting: Boolean(liveActivity.exporting),
+          },
           pageCount: state.pages.length,
           currentPageIndex: currentIdx >= 0 ? currentIdx + 1 : null,
           currentPageName: currentIdx >= 0 ? state.pages[currentIdx].name : null,
@@ -483,6 +510,19 @@ export function createAgentTools({
         const name = cleanLayerName(args?.name)
         if (typeof args?.name === "string" && !name) throw new Error("Tên lớp không được rỗng.")
         if (args?.opacity !== undefined && !Number.isFinite(args.opacity)) throw new Error("opacity phải là số từ 0 đến 1.")
+        // A swap moves both ends, so every layer on the move path must be unlocked — a locked
+        // layer keeps its position no matter which path moves its neighbor. Validate the whole
+        // path before writing anything so a refused move leaves the stack untouched.
+        const stack = pageLayers(page)
+        const from = stack.findIndex((item) => item.id === id)
+        const to = { up: from + 1, down: from - 1, top: stack.length - 1, bottom: 0 }[args.move] ?? from
+        const target = clamp(to, 0, stack.length - 1)
+        const step = Math.sign(target - from)
+        for (let i = from + step; step !== 0 && i !== target + step; i += step) {
+          if (layerLocked(stack[i])) {
+            throw new Error(`Lớp "${stack[i].name}" trên trang ${index + 1} đã khóa. Lớp đang khóa giữ nguyên vị trí nên không thể di chuyển qua nó.`)
+          }
+        }
         commitLiveForm?.()
         checkpoint()
         const layers = ensurePageLayers(page)
@@ -491,13 +531,7 @@ export function createAgentTools({
         if (typeof args.visible === "boolean") layer.visible = args.visible
         if (args.opacity !== undefined) layer.opacity = clamp(args.opacity, 0, 1)
         if (name) layer.name = name
-        const from = layers.indexOf(layer)
-        const to = { up: from + 1, down: from - 1, top: layers.length - 1, bottom: 0 }[args.move] ?? from
-        const target = clamp(to, 0, layers.length - 1)
-        if (target !== from) {
-          layers.splice(from, 1)
-          layers.splice(target, 0, layer)
-        }
+        for (let i = from; i !== target; i += step) moveLayer(page, id, step)
         render()
         return {
           summary: `Trang ${index + 1}: lớp "${layer.name}" ${layerVisible(layer) ? "hiện" : "ẩn"}, độ đục ${Math.round(layerOpacity(layer) * 100)}%, vị trí ${target + 1}/${layers.length}`,
@@ -539,6 +573,8 @@ export function createAgentTools({
     {
       name: "detect_bubbles",
       category: "read",
+      group: "layout",
+      isConcurrencySafe: true,
       sandbox: { dom: true },
       timeoutMs: 30000,
       description: "Detect speech balloon regions on a page without changing it. Uses the editor's C# detector on Desktop and its Web fallback. Returns normalized coordinates and overlapping box IDs in reading order. Inspect the image to confirm candidates, then propose create_box/update_box through review; detection does not recognize text.",
@@ -580,6 +616,8 @@ export function createAgentTools({
     {
       name: "inspect_text_layout",
       category: "read",
+      group: "layout",
+      isConcurrencySafe: true,
       sandbox: { dom: true },
       description: "Inspect dialogue layout without changing font sizes. Reports empty text, overflow and suggested fitting sizes for overflowing boxes using the same Canvas engine as preview/export. Use update_box or autofit_page to propose reviewed edits. Returns at most 60 boxes per call; offset continues the page.",
       parameters: {
@@ -1248,7 +1286,9 @@ export function createAgentTools({
     {
       name: "update_glossary",
       category: "write",
+      group: "translation",
       sandbox: { dom: true },
+      requiresApproval: (args) => args?.mode === "replace",
       description:
         "Thêm hoặc cập nhật thuật ngữ / tên nhân vật trong Bảng thuật ngữ của dự án. Mỗi mục là dòng 'nguồn = dịch', có thể kèm chỉ thị thuộc đồ thị: @alias, @variant, @pos, @keep, @prefer, @forbid, @broader, @narrower, @related, @conflict.",
       parameters: {
@@ -1934,6 +1974,53 @@ export function createAgentTools({
       textOverflows: textOverflowsFn,
       draft,
     }),
+    ...specializedMangaTools({
+      state,
+      selectedPage,
+      resolvePage: (index) => resolvePage(state, selectedPage, index),
+      resolveTargetPages: (index) => resolveTargetPages(state, selectedPage, index),
+      readTranslationSettings,
+      commitLiveForm,
+      checkpoint,
+      render,
+      normalizeFontName,
+      registerFontName,
+      renderFontOptions,
+      makeBox: (page, rect, text) => makeBoxFn(page, rect, text, state.defaultFont),
+      autoFitBox: autoFitBoxFn,
+      textOverflows: textOverflowsFn,
+      qaReview,
+      translationMemory,
+      pixelCache,
+      getReviewState: () => ({
+        active: Boolean(reviewSession),
+        changes: reviewSession?.changes ?? [],
+        baselinePages: reviewContext?.baselinePages ?? null,
+        workingPages: reviewContext?.working?.state?.pages ?? null,
+      }),
+      draft,
+    }),
+    ...nextGenAgentTools({
+      state,
+      selectedPage,
+      resolvePage: (index) => resolvePage(state, selectedPage, index),
+      readTranslationSettings,
+      qaReview,
+      textOverflows: textOverflowsFn,
+      draft,
+      getProjectRevision,
+      getQueueSnapshot,
+      getProjectHealth,
+      inspectImportSession,
+      inspectHandoffSession,
+      getResourceBudget,
+      getContinuityBoard,
+      getVoiceCards,
+      getRecipeTimeline,
+      getAvailableCapabilities,
+      proposalStore,
+      stagedProposals,
+    }),
   ]
 
   // The catalog above is the whole of what this module knows about a tool; permissions, timeouts and
@@ -2085,6 +2172,12 @@ export function createAgentTools({
     context.session.add(changes)
     context.proposals = proposed
     context.working = working
+    if (outcome?.data?.idempotenceKey && outcome?.data?.proposalId) {
+      stagedProposals.set(outcome.data.proposalId, {
+        key: outcome.data.idempotenceKey,
+        restore: Array.isArray(outcome._stagedRestore) ? outcome._stagedRestore : [],
+      })
+    }
 
     if (!changes.length) {
       return {
@@ -2116,6 +2209,9 @@ export function createAgentTools({
     definitions(flags = {}) {
       return registry.definitions(flags)
     },
+    inspect(flags = {}) {
+      return registry.inspect(flags)
+    },
     names() {
       return registry.names()
     },
@@ -2128,8 +2224,14 @@ export function createAgentTools({
     timeoutMs(name) {
       return registry.timeoutMs(name)
     },
+    outputBudgetOf(name) {
+      return registry.outputBudgetOf(name)
+    },
     requiresApproval(name, args) {
       return registry.requiresApproval(name, args)
+    },
+    forceManualReviewOf(name) {
+      return registry.forceManualReviewOf(name)
     },
     sandboxOf(name) {
       return registry.sandboxOf(name)
@@ -2140,6 +2242,9 @@ export function createAgentTools({
     needsApproval(name, args, { confirmBulkEdits = false, forceWriteApproval = false } = {}) {
       const tool = registry.get(name)
       if (!tool) return false
+      // Direct writes (undo_last_ai_apply) always require human approval so the pipeline disables
+      // its short timeout while waiting for the user and records approvalRequired accurately.
+      if (tool.direct) return true
       // Once the model has read untrusted web content in this turn, every mutation needs a
       // human decision (prompt-injection containment), not just the bulk/destructive ones.
       if (forceWriteApproval && tool.category === "write") return true
@@ -2159,6 +2264,7 @@ export function createAgentTools({
     resetTurnState() {
       currentTodos = []
       currentPlan = null
+      stagedProposals.clear()
     },
     // Opens the review window for one turn. Until endReview() every write tool stages its effect
     // instead of applying it; `rejections` is the project's memory of refused changes. `scope`
@@ -2170,6 +2276,7 @@ export function createAgentTools({
       reviewContext = null
       reviewRejections = Array.isArray(rejections) ? rejections : []
       reviewScope = reviewSession && scope && typeof scope === "object" ? scope : null
+      stagedProposals.clear()
       return Boolean(reviewSession)
     },
     endReview() {
@@ -2178,19 +2285,22 @@ export function createAgentTools({
       reviewContext = null
       reviewRejections = []
       reviewScope = null
+      stagedProposals.clear()
     },
     isReviewing() {
       return Boolean(reviewSession)
     },
-    async execute(name, args, { allowEdits = true, allowWebSearch = true, planMode = false, confirmBulkEdits = false, forceWriteApproval = false, signal, callId = "" } = {}) {
+    async execute(name, args, { allowEdits = true, allowWebSearch = true, planMode = false, disabledTools = null, confirmBulkEdits = false, forceWriteApproval = false, signal, callId = "" } = {}) {
       if (projectChanged()) return { ok: false, error: "AGENT_REVIEW_PROJECT_CHANGED" }
       const projectId = state.projectId ?? null
       if (spillProjectId !== projectId) {
         spillStore.clear()
+        proposalStore.clear()
+        stagedProposals.clear()
         spillProjectId = projectId
       }
       const activeReview = reviewSession
-      const flags = { allowEdits, allowWebSearch, planMode }
+      const flags = { allowEdits, allowWebSearch, planMode, disabledTools }
       const tool = registry.get(name)
       if (!tool) return { ok: false, error: `Công cụ không tồn tại: ${name}` }
       if (!registry.isAvailable(tool, flags)) return registry.denial(tool, flags)

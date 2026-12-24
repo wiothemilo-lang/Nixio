@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { readProject, writeProject } from "../src/project.js"
+import { setupDialogs } from "../src/controllers/dialogs.js"
+import { createTranslator } from "../src/i18n.js"
 import { lintStyleGuide, normalizeStyleGuide, styleGuideFieldIds, styleGuideFields, styleGuidePrompt } from "../src/style-guide.js"
 import { boxTextStamp } from "../src/qa-review.js"
 import { translationNotes, translationSignature } from "../src/translation.js"
@@ -189,5 +191,180 @@ test("style-guide findings carry the identity the triage board stores its decisi
   assert.equal(issue.id, "1:1:quote_style")
   assert.equal(issue.boxStamp, boxTextStamp('Cô ấy nói "đi ngay".'))
   assert.equal(issue.boxStamp.length, 8)
+})
+
+// --- Dialog rendering harness ---------------------------------------------------------------------
+// The style-guide dialog builds its controls through the global document and Option, so these tests
+// install a small fake DOM whose byId lookup returns the very controls the dialog created: assigning
+// an id registers the node, which is what lets a re-render be observed through byId.
+function installDialogDom() {
+  const registry = new Map()
+  const documentRef = {
+    activeElement: null,
+    createElement(tag) {
+      const node = {
+        tagName: tag.toUpperCase(),
+        children: [],
+        className: "",
+        textContent: "",
+        value: "",
+        placeholder: "",
+        rows: 0,
+        maxLength: 0,
+        type: "",
+        open: false,
+        onclick: null,
+        oninput: null,
+        onchange: null,
+        append(...nodes) { node.children.push(...nodes) },
+        replaceChildren(...nodes) { node.children = [...nodes] },
+        showModal() { node.open = true },
+        close() { node.open = false },
+        focus() { documentRef.activeElement = node },
+        select() {},
+        scrollIntoView() {},
+        setAttribute() {},
+        removeAttribute() {},
+      }
+      Object.defineProperty(node, "id", {
+        get() { return node._id ?? "" },
+        set(value) { node._id = value; registry.set(value, node) },
+      })
+      return node
+    },
+  }
+  class FakeOption {
+    constructor(text, value) {
+      this.text = text
+      this.value = value
+      this.textContent = text
+    }
+  }
+  globalThis.document = documentRef
+  globalThis.Option = FakeOption
+  const byId = (id) => {
+    if (!registry.has(id)) {
+      const node = documentRef.createElement("div")
+      node._id = id
+      registry.set(id, node)
+    }
+    return registry.get(id)
+  }
+  return { byId, documentRef }
+}
+
+// Mimics main.js: one live t closure over the active locale, so a switch changes what the same t
+// returns and the panels redraw through their refresh entry points.
+function liveTranslator(initial) {
+  let locale = initial
+  const translators = new Map()
+  return {
+    t: (key, params) => {
+      if (!translators.has(locale)) translators.set(locale, createTranslator(locale))
+      return translators.get(locale).t(key, params)
+    },
+    setLocale(next) { locale = next },
+  }
+}
+
+function dialogArgs(byId, state, overrides = {}) {
+  return {
+    state,
+    byId,
+    status() {},
+    checkpoint() {},
+    render() {},
+    selectPage() {},
+    selectBox() {},
+    listButton: (label, onClick) => ({ label, onClick }),
+    projectBusy: () => false,
+    commitLiveForm() {},
+    editorSnapshot: () => null,
+    ...overrides,
+  }
+}
+
+const fieldTitle = (byId, index) => byId("style-guide-fields").children[index].children[0].textContent
+const fieldControl = (byId, index) => byId("style-guide-fields").children[index].children[1]
+
+test("the style-guide dialog renders its field labels, options and placeholders in the active locale", () => {
+  for (const [locale, register, pronouns, natural, defaultOption, pronounsPlaceholder] of [
+    ["en", "Tone / style", "Pronouns & forms of address", "Natural, everyday", "Default", "E.g. the protagonist uses “I”, the villain uses “thou”…"],
+    ["ja", "口調・文体", "一人称・呼び方", "自然で日常的", "既定", "例: 主人公は「僕」、敵役は「貴様」…"],
+  ]) {
+    const { byId } = installDialogDom()
+    const translator = liveTranslator(locale)
+    setupDialogs({ ...dialogArgs(byId, { styleGuide: null, pages: [] }), t: translator.t })
+
+    assert.equal(fieldTitle(byId, 0), register, `${locale} register label`)
+    assert.equal(fieldTitle(byId, 1), pronouns, `${locale} pronouns label`)
+    const registerSelect = fieldControl(byId, 0)
+    assert.equal(registerSelect.children[0].text, defaultOption, `${locale} default option`)
+    assert.equal(registerSelect.children[1].text, natural, `${locale} first register option`)
+    assert.equal(registerSelect.children[1].value, "natural", "the stored enum value is never translated")
+    assert.equal(fieldControl(byId, 1).placeholder, pronounsPlaceholder, `${locale} pronouns placeholder`)
+  }
+})
+
+test("a locale switch re-renders the style-guide labels and keeps drafts, focus and prompt wording", () => {
+  const { byId, documentRef } = installDialogDom()
+  const translator = liveTranslator("vi")
+  const state = { styleGuide: null, pages: [] }
+  const api = setupDialogs({ ...dialogArgs(byId, state), t: translator.t })
+  assert.equal(fieldTitle(byId, 0), "Giọng điệu / văn phong")
+
+  // The user picks a register and types a draft before switching the interface language.
+  byId("sg-register").value = "formal"
+  byId("sg-pronouns").value = "Nhân vật chính xưng tớ"
+  byId("sg-pronouns").focus()
+  const promptBefore = styleGuidePrompt({ register: "formal", pronouns: "Nhân vật chính xưng tớ" })
+
+  translator.setLocale("en")
+  api.refreshStyleGuide()
+  assert.equal(fieldTitle(byId, 0), "Tone / style")
+  assert.equal(fieldControl(byId, 0).children[2].text, "Formal, respectful")
+  assert.equal(byId("sg-register").value, "formal", "the selection survives the re-render")
+  assert.equal(byId("sg-pronouns").value, "Nhân vật chính xưng tớ", "the typed draft survives")
+  assert.equal(documentRef.activeElement, byId("sg-pronouns"), "focus returns to the same field")
+
+  translator.setLocale("ja")
+  api.refreshStyleGuide()
+  assert.equal(fieldTitle(byId, 0), "口調・文体")
+  assert.equal(byId("sg-register").value, "formal")
+  assert.equal(byId("sg-pronouns").value, "Nhân vật chính xưng tớ")
+  assert.equal(documentRef.activeElement, byId("sg-pronouns"))
+
+  // Neither the stored enum values nor the prompt wording follow the interface language.
+  assert.deepEqual({ register: byId("sg-register").value }, { register: "formal" })
+  assert.equal(styleGuidePrompt({ register: "formal", pronouns: "Nhân vật chính xưng tớ" }), promptBefore)
+  assert.match(promptBefore, /Giọng điệu trang trọng/)
+})
+
+test("saving and reopening the style-guide dialog preserves the guide data", () => {
+  const { byId } = installDialogDom()
+  const translator = liveTranslator("en")
+  const state = { styleGuide: null, pages: [] }
+  const checkpoints = []
+  const api = setupDialogs({
+    ...dialogArgs(byId, state),
+    t: translator.t,
+    checkpoint: (snapshot, meta) => checkpoints.push(meta),
+    editorSnapshot: () => ({ before: true }),
+  })
+
+  api.openStyleGuide()
+  assert.equal(byId("style-guide-dialog").open, true)
+  byId("sg-register").value = "casual"
+  byId("sg-notes").value = "No modern slang"
+  byId("save-style-guide").onclick()
+
+  assert.deepEqual(state.styleGuide, { register: "casual", notes: "No modern slang" })
+  assert.equal(byId("style-guide-dialog").open, false)
+  assert.equal(checkpoints.length, 1)
+  assert.equal(checkpoints[0].kind, "settings")
+
+  api.openStyleGuide()
+  assert.equal(byId("sg-register").value, "casual", "the stored enum value fills the form untranslated")
+  assert.equal(byId("sg-notes").value, "No modern slang")
 })
 

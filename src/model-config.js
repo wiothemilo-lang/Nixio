@@ -230,3 +230,16 @@ export function allModelNames(config) {
   }
   return names
 }
+
+// Dataset flag on a picker option whose model the local catalogue does not list. A project saved on
+// another machine can still point at such a model: the option keeps the id as its value so a re-save
+// writes the same string back, and request senders refuse it until the user picks a listed model.
+// Pickers opt into keeping unlisted values with the data-keep-unlisted-value attribute.
+export const unavailableModelFlag = "unavailableModel"
+
+// The model id a picker would send right now when its selected option is marked unavailable, or
+// null when the selection is a listed model (or no option matches the current value).
+export function selectedUnavailableModel(select) {
+  const selected = [...(select?.options ?? [])].find((option) => option.value === select?.value)
+  return selected?.dataset?.[unavailableModelFlag] ? selected.value : null
+}

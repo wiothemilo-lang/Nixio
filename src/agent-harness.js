@@ -1,12 +1,20 @@
 import { formatAgentMemory } from "./agent-memory.js"
-import { executeToolBatch } from "./agent-pipeline.js"
+import {
+  TOOL_APPROVAL_REJECTED,
+  TOOL_APPROVAL_UNAVAILABLE,
+  TOOL_DUPLICATE_CALL_ID,
+  TOOL_SKIPPED_BUDGET,
+  executeToolBatch,
+} from "./agent-pipeline.js"
 import {
   SUMMARY_CLOSE_TAG,
   SUMMARY_OPEN_TAG,
   buildLayeredSystemPrompt,
   buildRuntimeContextReminder,
+  buildStructuredSystemPrompt,
   compactChatHistory,
   computeContextBudget,
+  escapeSystemReminderBody,
   pruneOldToolResults,
   retainHeadTailText,
 } from "./agent-context.js"
@@ -18,6 +26,50 @@ import { countCall, emptyTotals, estimatePromptChars, normalizeUsage } from "./t
 
 const toolOutputLimits = Object.freeze({ maxChars: 9000, headChars: 5400, tailChars: 2400 })
 const overflowRetryLimit = 2
+export const HARD_MAX_STEPS = 24
+export const HARD_MAX_TOOL_CALLS = 100
+export const EXECUTION_BUDGET_PRESETS = Object.freeze({
+  compact: Object.freeze({ id: "compact", maxSteps: 6, maxToolCalls: 20 }),
+  balanced: Object.freeze({ id: "balanced", maxSteps: 10, maxToolCalls: 40 }),
+  thorough: Object.freeze({ id: "thorough", maxSteps: 18, maxToolCalls: 80 }),
+})
+
+/**
+ * Resolves a bounded execution budget from a preset and optional caller overrides.
+ * Hard upper caps prevent runaway autonomous loops regardless of user or caller input.
+ */
+export function resolveExecutionBudget({ preset = "balanced", maxSteps, maxToolCalls } = {}) {
+  const base = EXECUTION_BUDGET_PRESETS[preset] ?? EXECUTION_BUDGET_PRESETS.balanced
+  const rawSteps = Number.isFinite(Number(maxSteps)) ? Number(maxSteps) : base.maxSteps
+  const rawCalls = Number.isFinite(Number(maxToolCalls)) ? Number(maxToolCalls) : base.maxToolCalls
+  return {
+    preset: base.id,
+    maxSteps: Math.max(1, Math.min(HARD_MAX_STEPS, Math.floor(rawSteps))),
+    maxToolCalls: Math.max(1, Math.min(HARD_MAX_TOOL_CALLS, Math.floor(rawCalls))),
+  }
+}
+
+function formatContinuationReminder(continuation) {
+  if (!continuation || typeof continuation !== "object") return ""
+  const bodyLines = ["Tiếp tục tác vụ từ lượt chạy trước đã chạm giới hạn bước/công cụ:"]
+  if (Array.isArray(continuation.completedMutations) && continuation.completedMutations.length) {
+    bodyLines.push("- Các chỉnh sửa ĐÃ dàn dựng/thực hiện ở lượt trước (KHÔNG lặp lại các thao tác này):")
+    for (const item of continuation.completedMutations.slice(0, 20)) bodyLines.push(`  • ${item}`)
+  }
+  if (Array.isArray(continuation.deniedCalls) && continuation.deniedCalls.length) {
+    bodyLines.push("- Các hành động đã bị người dùng TỪ CHỐI ở lượt trước (KHÔNG tự động thử lại):")
+    for (const item of continuation.deniedCalls.slice(0, 12)) bodyLines.push(`  • ${item}`)
+  }
+  bodyLines.push("Chỉ xử lý phần công việc còn dang dở, giữ nguyên dự án và phiên duyệt hiện tại.")
+  return `<system-reminder>\n${escapeSystemReminderBody(bodyLines.join("\n"))}\n</system-reminder>`
+}
+
+function staleRunError() {
+  const error = new Error("Lượt chạy đã bị hủy vì ngữ cảnh dự án hoặc phiên chat đã thay đổi.")
+  error.name = "AbortError"
+  error.code = "STALE_RUN"
+  return error
+}
 // The second attempt cuts harder than the first, because the first one is what proved insufficient.
 const overflowPruneTiers = Object.freeze([
   Object.freeze({ keepRecentToolMessages: 2, thresholdChars: 1200, headChars: 450, tailChars: 250 }),
@@ -32,19 +84,23 @@ export function buildSystemPrompt({
   allowEdits = true,
   allowWebSearch = true,
   planMode = false,
+  mode = null,
   sourceLanguage = "Japanese",
   targetLanguage = "Vietnamese",
   direction = "rtl",
   skillPrompt = "",
+  customUserSkillText = "",
 } = {}) {
   return buildLayeredSystemPrompt({
     allowEdits,
     allowWebSearch,
     planMode,
+    mode,
     sourceLanguage,
     targetLanguage,
     direction,
     skillPrompt,
+    customUserSkillText,
   })
 }
 
@@ -153,10 +209,18 @@ export async function runAgentTurn({
   allowEdits = true,
   allowWebSearch = true,
   planMode = false,
+  mode = null,
   confirmBulkEdits = true,
   skillPrompt = "",
+  customUserSkillText = "",
   projectMemory = [],
-  maxSteps = 10,
+  budgetPreset = "balanced",
+  maxSteps,
+  maxToolCalls,
+  disabledTools = null,
+  runIdentity = null,
+  isStale = null,
+  continuation = null,
   maxRetries = 2,
   stream = false,
   signal,
@@ -171,6 +235,14 @@ export async function runAgentTurn({
 }) {
   const promptText = String(userMessage || "").trim()
   if (!promptText) throw new Error("Hãy nhập câu hỏi hoặc yêu cầu cho Trợ lý AI.")
+  const budget = resolveExecutionBudget({ preset: budgetPreset, maxSteps, maxToolCalls })
+  const effectiveMaxSteps = budget.maxSteps
+  const effectiveMaxToolCalls = budget.maxToolCalls
+  const checkActive = () => {
+    signal?.throwIfAborted()
+    if (isStale?.()) throw staleRunError()
+  }
+  checkActive()
 
   const turnStart = performance.now()
   // Everything the UI sees also reaches the transcript, so a recorded turn and a live one never drift
@@ -192,15 +264,18 @@ export async function runAgentTurn({
     })
   }
 
-  const systemPrompt = buildSystemPrompt({
+  const structuredPrompt = buildStructuredSystemPrompt({
     allowEdits: effectiveAllowEdits,
     allowWebSearch,
     planMode,
+    mode,
     sourceLanguage: settings.source,
     targetLanguage: settings.target,
     direction: settings.direction,
     skillPrompt,
+    customUserSkillText,
   })
+  const systemPrompt = structuredPrompt.text
   const provider = providers.resolve(settings)
   const providerLabel = provider.labels.agent(settings)
   const runtimeReminder = buildRuntimeContextReminder({
@@ -211,18 +286,24 @@ export async function runAgentTurn({
     providerLabel,
   })
   const toolDefs = provider.capabilities.tools
-    ? tools.definitions({ allowEdits: effectiveAllowEdits, allowWebSearch, planMode })
+    ? tools.definitions({ allowEdits: effectiveAllowEdits, allowWebSearch, planMode, disabledTools })
     : []
   const streaming = stream && provider.capabilities.stream
   const toolTrace = []
   const thoughts = []
   const repeatGuard = new RepeatToolGuard()
+  const seenCallIds = new Set()
+  const toolSchemaChars = toolDefs.length ? JSON.stringify(toolDefs).length : 0
+  const coreChars = structuredPrompt.layers.filter((l) => l.layer === "A" || l.layer === "B").reduce((s, l) => s + l.chars, 0)
+  const skillChars = structuredPrompt.layers.filter((l) => l.layer === "C").reduce((s, l) => s + l.chars, 0)
+  let toolResultChars = 0
   let totalPrunedChars = compacted.charsSaved
   let editsMade = 0
   let retriesUsed = 0
-  // Set once this turn has pulled untrusted web content into the model context. From then on
-  // every write is gated behind an explicit human approval, whatever confirmBulkEdits says.
-  let webContentSeen = false
+  let toolCallsUsed = 0
+  // Set once this turn (or a resumed continuation) has pulled untrusted web content into the model
+  // context. From then on every write is gated behind an explicit human approval, whatever confirmBulkEdits says.
+  let webContentSeen = Boolean(continuation?.webContentSeen)
 
   // The provider owns the message shape; the harness only knows clean chat history
   // ({ role: "user"|"assistant", text }) and the text of this turn.
@@ -230,7 +311,9 @@ export async function runAgentTurn({
     settings,
     history: workingHistory,
     systemPrompt,
-    userText: [runtimeReminder, formatAgentMemory(projectMemory), promptText].filter(Boolean).join("\n\n"),
+    userText: [runtimeReminder, formatAgentMemory(projectMemory), formatContinuationReminder(continuation), promptText]
+      .filter(Boolean)
+      .join("\n\n"),
   })
 
   let finalAnswer = ""
@@ -253,16 +336,32 @@ export async function runAgentTurn({
     systemPrompt,
     runtimeReminder,
     userMessage: promptText,
-    flags: { allowEdits: effectiveAllowEdits, allowWebSearch, planMode, confirmBulkEdits, maxSteps },
+    flags: {
+      allowEdits: effectiveAllowEdits,
+      allowWebSearch,
+      planMode,
+      confirmBulkEdits,
+      maxSteps: effectiveMaxSteps,
+      maxToolCalls: effectiveMaxToolCalls,
+      budgetPreset: budget.preset,
+    },
   })
 
   function recordUsage(reply) {
     if (reply.usage) latestUsage = reply.usage
+    const fallbackChars = thread.fallbackChars()
     contextBudget = computeContextBudget({
       promptTokens: latestUsage?.promptTokens || 0,
-      fallbackChars: thread.fallbackChars(),
+      fallbackChars,
       provider: provider.id,
       model: provider.models.resolve(settings)[0],
+      sections: {
+        coreChars,
+        skillChars,
+        turnChars: Math.max(0, fallbackChars - coreChars - skillChars - toolResultChars),
+        toolSchemaChars,
+        toolResultChars,
+      },
     })
     const call = accounting?.record?.({
       provider: provider.id,
@@ -290,8 +389,8 @@ export async function runAgentTurn({
     emit({ type: "assistant", text: finalAnswer, thought: thoughts.join("\n\n") })
   }
 
-  for (let step = 1; step <= maxSteps; step++) {
-    signal?.throwIfAborted()
+  for (let step = 1; step <= effectiveMaxSteps; step++) {
+    checkActive()
 
     // The soft budget is a pre-flight gate, checked before every call: a turn that has already spent
     // the project limit stops cleanly instead of paying for one more step.
@@ -309,11 +408,12 @@ export async function runAgentTurn({
       })
       if (pruned.charsSaved > 0) {
         totalPrunedChars += pruned.charsSaved
+        toolResultChars = Math.max(0, toolResultChars - pruned.charsSaved)
         emit({ type: "pruned", prunedCount: pruned.prunedCount, charsSaved: pruned.charsSaved })
       }
     }
 
-    emit({ type: "step", step, maxSteps })
+    emit({ type: "step", step, maxSteps: effectiveMaxSteps })
 
     const onDelta = streaming
       ? (delta) => emit({ type: "delta", step, text: delta.text || "", thought: delta.thought || "" })
@@ -356,6 +456,7 @@ export async function runAgentTurn({
           if (shrunk.prunedCount > 0) {
             overflowRetries++
             totalPrunedChars += shrunk.charsSaved
+            toolResultChars = Math.max(0, toolResultChars - shrunk.charsSaved)
             emit({
               type: "compacted",
               reason: "overflow",
@@ -372,7 +473,7 @@ export async function runAgentTurn({
       }
     }
 
-    signal?.throwIfAborted()
+    checkActive()
     if (emptyResponseGate?.blocked) {
       stopForBudget(emptyResponseGate)
       break
@@ -400,6 +501,7 @@ export async function runAgentTurn({
 
     // A batch that itself reads the web must not be allowed to mutate in the same step.
     const batchReadsWeb = reply.toolCalls.some((call) => tools.categoryOf?.(call.name) === "web")
+    const remainingToolCalls = Math.max(0, effectiveMaxToolCalls - toolCallsUsed)
     const settled = await executeToolBatch(reply.toolCalls, {
       tools,
       allowEdits: effectiveAllowEdits,
@@ -407,21 +509,30 @@ export async function runAgentTurn({
       planMode,
       confirmBulkEdits,
       forceWriteApproval: webContentSeen || batchReadsWeb,
+      disabledTools,
+      remainingToolCalls,
+      isStale,
+      seenCallIds,
       maxParallel: 4,
       signal,
       onEvent: emit,
     })
+    checkActive()
 
     const guardReminders = []
     const resolved = []
+    let toolBudgetExhausted = false
     for (const entry of settled) {
       toolTrace.push(entry)
+      if (entry.code === TOOL_SKIPPED_BUDGET) toolBudgetExhausted = true
+      else if (entry.code !== TOOL_DUPLICATE_CALL_ID) toolCallsUsed++
       // The outcome, its approval decision and its row in the file are recorded before the model is
       // even told about it, so a transcript cannot show a call it never actually made.
       recorder?.tool({ step, entry })
       if (entry.ok && entry.category === "web") webContentSeen = true
       if (entry.ok && entry.category === "write") editsMade++
-      const guardHit = repeatGuard.observe(entry.name, entry.args, entry.ok)
+      const skipRepeat = entry.code === TOOL_SKIPPED_BUDGET || entry.code === TOOL_DUPLICATE_CALL_ID
+      const guardHit = skipRepeat ? null : repeatGuard.observe(entry.name, entry.args, entry.ok)
       if (guardHit) {
         if (guardHit.level === "stop") stalledStop = true
         else guardReminders.push(guardHit.reminder)
@@ -434,18 +545,24 @@ export async function runAgentTurn({
       // A successful recall already has a bounded size. Its next offset assumes the model receives
       // every character in this page, including any that a generic head/tail cut would omit.
       if (entry.ok && entry.name === recallOutputToolName) {
+        toolResultChars += rawModelPayload.length
         resolved.push({ ...entry, retained: { text: rawModelPayload, truncated: false, omittedChars: 0 } })
         continue
       }
-      const spilled = spillToolOutput(rawModelPayload, { ...toolOutputLimits, store: spillStore })
+      const perToolMax = tools.outputBudgetOf?.(entry.name) ?? toolOutputLimits.maxChars
+      const maxChars = Math.min(toolOutputLimits.maxChars, Math.max(1200, perToolMax))
+      const headChars = Math.min(toolOutputLimits.headChars, Math.round(maxChars * 0.6))
+      const tailChars = Math.min(toolOutputLimits.tailChars, Math.round(maxChars * 0.25))
+      const spilled = spillToolOutput(rawModelPayload, { maxChars, headChars, tailChars, store: spillStore })
       const retained = spilled?.spilled
         ? { text: spilled.text, truncated: true, omittedChars: 0 }
         : retainHeadTailText(rawModelPayload, {
-          thresholdChars: toolOutputLimits.maxChars,
-          headChars: toolOutputLimits.headChars,
-          tailChars: toolOutputLimits.tailChars,
+          thresholdChars: maxChars,
+          headChars,
+          tailChars,
         })
       if (retained.truncated) totalPrunedChars += retained.omittedChars
+      toolResultChars += retained.text.length
       resolved.push({ ...entry, retained })
     }
     thread.appendToolResults({ entries: resolved, reminders: guardReminders })
@@ -456,9 +573,16 @@ export async function runAgentTurn({
       break
     }
 
-    if (step === maxSteps) {
+    if (toolBudgetExhausted || toolCallsUsed >= effectiveMaxToolCalls) {
       stepLimitHit = true
-      finalAnswer = answer || `Đã thực hiện ${toolTrace.length} bước công cụ (đạt giới hạn ${maxSteps} bước). Bạn có thể nhắn tiếp để AI tiếp tục.`
+      finalAnswer = answer || `Đã thực hiện ${toolCallsUsed}/${effectiveMaxToolCalls} lượt gọi công cụ (chạm giới hạn lượt gọi). Bạn có thể bấm Tiếp tục để hoàn thành phần còn lại mà không lặp lại thay đổi đã tạo.`
+      emit({ type: "assistant", text: finalAnswer, thought: thoughts.join("\n\n") })
+      break
+    }
+
+    if (step === effectiveMaxSteps) {
+      stepLimitHit = true
+      finalAnswer = answer || `Đã thực hiện ${toolTrace.length} bước công cụ (đạt giới hạn ${effectiveMaxSteps} bước). Bạn có thể bấm Tiếp tục để AI xử lý phần còn lại.`
       emit({ type: "assistant", text: finalAnswer, thought: thoughts.join("\n\n") })
     }
   }
@@ -475,6 +599,30 @@ export async function runAgentTurn({
   recorder?.usage(turnUsage)
   recorder?.finish({ status, elapsedMs })
 
+  const continuationState = stepLimitHit
+    ? {
+      runId: runIdentity?.runId ?? null,
+      projectId: runIdentity?.projectId ?? null,
+      conversationId: runIdentity?.conversationId ?? null,
+      reviewSessionId: runIdentity?.reviewSessionId ?? null,
+      priorSteps: (continuation?.priorSteps ?? 0) + stepsUsed,
+      priorToolCalls: (continuation?.priorToolCalls ?? 0) + toolCallsUsed,
+      webContentSeen,
+      completedMutations: [
+        ...(continuation?.completedMutations ?? []),
+        ...toolTrace
+          .filter((entry) => entry.ok && entry.category === "write")
+          .map((entry) => `${entry.name}: ${entry.summary}`),
+      ].slice(-20),
+      deniedCalls: [
+        ...(continuation?.deniedCalls ?? []),
+        ...toolTrace
+          .filter((entry) => !entry.ok && (entry.code === TOOL_APPROVAL_REJECTED || entry.code === TOOL_APPROVAL_UNAVAILABLE))
+          .map((entry) => `${entry.name}: ${entry.summary}`),
+      ].slice(-12),
+    }
+    : null
+
   return {
     answer: finalAnswer,
     thought: thoughts.join("\n\n"),
@@ -490,7 +638,12 @@ export async function runAgentTurn({
     budgetBlocked: budgetStopped,
     stalled: stalledStop,
     status,
+    budget: { ...budget, toolCallsUsed },
+    runIdentity: runIdentity ? { ...runIdentity } : null,
+    continuation: continuationState,
     contextBudget,
+    promptVersion: structuredPrompt.version,
+    promptHash: structuredPrompt.hash,
     todos: tools.getTodos?.() ?? [],
     plan: tools.getPlan?.() ?? null,
     turnRecord: recorder?.snapshot() ?? null,

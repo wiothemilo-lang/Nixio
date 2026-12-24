@@ -8,6 +8,7 @@ export function translationNotes({ notes, skillPrompt, styleGuide }) {
 
 export function translationSignature(settings) {
   const base = [settings.source, settings.target, translationNotes(settings), settings.direction, settings.model, settings.glossary]
+  if (settings.seriesRevision) base.push("series", settings.seriesRevision)
   if (settings.provider === "anthropic") base.push("anthropic", settings.anthropicModel ?? "")
   else if (settings.provider === "chatgpt") base.push("chatgpt", settings.chatgptModel ?? "")
   else if (settings.provider && settings.provider !== "gemini") {

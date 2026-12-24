@@ -5607,3 +5607,87 @@ dialog .form-actions:last-child {
 @media (max-width: 640px) {
   .comic-editor { grid-template-columns: minmax(0, 1fr); }
 }
+
+.welcome-onboarding {
+  border-block-end: 1px solid var(--border);
+  padding-block: var(--space-4);
+  margin-block-end: var(--space-4);
+}
+
+.welcome-actions, .practice-bar, .learning-tools, .learning-article-actions, .learning-tip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.welcome-onboarding p, .learning-header p {
+  color: var(--muted);
+  margin: var(--space-2) 0 0;
+}
+
+.practice-bar {
+  flex: 0 0 auto;
+  padding: var(--space-1) var(--space-3);
+  color: var(--ink);
+  background: var(--surface-raised);
+  border-block-end: 1px solid var(--border);
+}
+
+.practice-bar strong { margin-inline-end: auto; }
+
+.learning-center {
+  width: min(800px, calc(100vw - 24px));
+  max-height: min(680px, calc(100dvh - 24px));
+  overflow: auto;
+}
+
+.learning-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  gap: var(--space-4);
+}
+
+.learning-header h2 { margin: 0; }
+.learning-tools { margin-block: var(--space-4); align-items: end; }
+.learning-tools .field { margin: 0; }
+.learning-tools .field:first-child { flex: 1 1 190px; }
+
+.learning-content {
+  display: grid;
+  grid-template-columns: minmax(135px, 1fr) minmax(0, 2fr);
+  min-height: 210px;
+  border-block: 1px solid var(--border);
+}
+
+#learning-list, #learning-article {
+  max-height: min(330px, 46vh);
+  overflow: auto;
+  padding: var(--space-3);
+}
+
+#learning-list { border-inline-end: 1px solid var(--border); }
+#learning-article h3 { margin-block-start: 0; }
+#learning-article p { line-height: 1.55; }
+
+.learning-link {
+  display: block;
+  width: 100%;
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-3);
+  text-align: start;
+  background: transparent;
+  color: inherit;
+}
+
+.learning-link:hover, .learning-link[aria-current] { background: var(--surface-hover); }
+.learning-link small { display: block; color: var(--muted); }
+.learning-preferences { margin-block-start: var(--space-4); }
+.learning-tip { margin-block: var(--space-2); }
+
+@media (max-width: 490px) {
+  .learning-content { grid-template-columns: 1fr; }
+  #learning-list { max-height: 140px; border-inline-end: 0; border-block-end: 1px solid var(--border); }
+}

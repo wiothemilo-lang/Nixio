@@ -3,7 +3,9 @@ import test from "node:test"
 import {
   affectedCount,
   createTimeline,
+  extractToolTarget,
   finishTimeline,
+  groupTimelineTools,
   normalizeTodos,
   reduceTimeline,
   resultStatus,
@@ -11,6 +13,12 @@ import {
   toolLabelKey,
   toolWarnings,
 } from "../src/agent-timeline.js"
+import {
+  TOOL_ABORTED_BEFORE_DISPATCH,
+  TOOL_APPROVAL_REJECTED,
+  TOOL_SKIPPED_BUDGET,
+  TOOL_TIMED_OUT,
+} from "../src/agent-pipeline.js"
 
 const fold = (events, start = createTimeline()) => events.reduce((timeline, event, index) => reduceTimeline(timeline, event, index * 10), start)
 
@@ -99,4 +107,33 @@ test("harness results map onto timeline statuses", () => {
   assert.equal(resultStatus(null, { failed: true }), "failed")
   assert.deepEqual(normalizeTodos(null), [])
   assert.equal(toolLabelKey("update_box"), "agent.tool.update_box")
+})
+
+test("timeline distinguishes denied, cancelled, timed_out and skipped statuses, extracts targets and groups read clusters", () => {
+  const timeline = fold([
+    { type: "tool_start", id: "r1", name: "list_boxes", category: "read", args: { pageIndex: 1 } },
+    { type: "tool_end", id: "r1", name: "list_boxes", category: "read", ok: true, summary: "ok", durationMs: 2, data: { pageIndex: 1 } },
+    { type: "tool_start", id: "r2", name: "inspect_fonts", category: "read", args: { pageIndex: 1 } },
+    { type: "tool_end", id: "r2", name: "inspect_fonts", category: "read", ok: true, summary: "ok", durationMs: 3, data: { pageIndex: 1 } },
+    { type: "tool_start", id: "r3", name: "detect_layout_collisions", category: "read", args: { pageIndex: 2 } },
+    { type: "tool_end", id: "r3", name: "detect_layout_collisions", category: "read", ok: true, summary: "ok", durationMs: 4, data: { pageIndex: 2 } },
+    { type: "tool_start", id: "w1", name: "delete_box", category: "write", args: { pageIndex: 2, boxId: "b5" } },
+    { type: "tool_end", id: "w1", name: "delete_box", category: "write", ok: false, code: TOOL_APPROVAL_REJECTED, error: "Từ chối", durationMs: 5 },
+    { type: "tool_start", id: "w2", name: "web_search", category: "web", args: { query: "x" } },
+    { type: "tool_end", id: "w2", name: "web_search", category: "web", ok: false, code: TOOL_TIMED_OUT, error: "Hết giờ", durationMs: 18000 },
+    { type: "tool_start", id: "w3", name: "list_boxes", category: "read", args: {} },
+    { type: "tool_end", id: "w3", name: "list_boxes", category: "read", ok: false, code: TOOL_SKIPPED_BUDGET, error: "Bỏ qua", durationMs: 0 },
+    { type: "tool_start", id: "w4", name: "list_boxes", category: "read", args: {} },
+    { type: "tool_end", id: "w4", name: "list_boxes", category: "read", ok: false, code: TOOL_ABORTED_BEFORE_DISPATCH, error: "Hủy", durationMs: 0 },
+  ])
+  assert.deepEqual(
+    timeline.tools.slice(3).map((t) => t.status),
+    ["denied", "timed_out", "skipped", "cancelled"],
+  )
+  assert.deepEqual(extractToolTarget(timeline.tools[3]), { pageIndex: 2, pageId: null, boxId: "b5" })
+  const grouped = groupTimelineTools(timeline.tools)
+  assert.equal(grouped[0].kind, "group")
+  assert.equal(grouped[0].tools.length, 3)
+  assert.equal(grouped[1].kind, "tool")
+  assert.equal(grouped[1].tool.status, "denied", "denied rows are never collapsed into a read group")
 })

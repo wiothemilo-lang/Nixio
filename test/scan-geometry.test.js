@@ -26,6 +26,10 @@ test("straightening shrinks the sampled region to stay inside the page and rejec
   assert.notEqual(outline[0][0], 0)
   assert.throws(() => scanGeometry([[0, 0], [1, 1], [1, 0], [0, 1]], 100, 100), /Invalid scan/)
   assert.throws(() => rectifyScan(pixels(1), { width: 1, height: 1, outputWidth: 6000, outputHeight: 6000, quad: fullQuad() }), /Invalid/)
+  // A quarter-turn count is one of four exact rotations; anything else must fail instead of
+  // swapping the output axes without turning the sample quad.
+  for (const turns of [1.5, -1, 4, NaN]) assert.throws(() => scanGeometry(fullQuad(), 100, 100, turns), /Invalid scan/)
+  assert.equal(scanGeometry(fullQuad(), 100, 60, 3).outputWidth, 60)
 })
 
 test("perspective sampling keeps uniform colours and does not mix colours from transparent pixels", () => {

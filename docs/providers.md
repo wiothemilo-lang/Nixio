@@ -77,7 +77,7 @@ Danh mục được lưu dạng văn bản thường (tệp `model-config.json` 
 | LM Studio | `http://localhost:1234/v1` | Không cần khóa |
 | vLLM / máy chủ riêng | `https://<máy-chủ>/v1` | Cần hỗ trợ `/chat/completions` |
 
-Agent cần model hỗ trợ **gọi công cụ (tool calling)**; model không hỗ trợ vẫn dịch được nhưng Agent sẽ trả lời mà không sửa được trang. Agent có đọc ảnh trang khi model hỗ trợ ảnh đầu vào.
+Agent cần model hỗ trợ **gọi công cụ (tool calling)**; model không hỗ trợ vẫn dịch được nhưng Agent sẽ trả lời mà không sửa được trang. Agent có đọc ảnh trang khi model hỗ trợ ảnh đầu vào. Trong khung nhập Agent, bộ chọn model có tìm kiếm, ghim yêu thích và huy hiệu khả năng (`Tools`, `Think`); ô **Mức suy luận** chỉ hiển thị khi nhà cung cấp và model đang chọn thực sự hỗ trợ (`src/reasoning-effort.js`).
 
 ## 3. Anthropic (Claude) bằng khóa API
 

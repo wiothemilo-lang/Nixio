@@ -18,6 +18,7 @@ import {
 import {
   applyAcceptedChanges,
   buildReviewPreview,
+  changeCategory,
   clearRejections,
   clonePagesForDraft,
   createReviewSession,
@@ -30,11 +31,13 @@ import {
   reviewNeedsConfirmation,
   textChangeOf,
 } from "../agent-review.js"
-import { createTimeline, finishTimeline, reduceTimeline, resultStatus, summarizeTimeline, toolLabelKey } from "../agent-timeline.js"
-import { parseSlashCommand } from "../agent-commands.js"
+import { createTimeline, finishTimeline, groupTimelineTools, reduceTimeline, resultStatus, summarizeTimeline, toolLabelKey } from "../agent-timeline.js"
+import { SLASH_COMMANDS, parseSlashCommand } from "../agent-commands.js"
+import { renderMarkdownInto } from "../agent-markdown.js"
 import { createTurnRecorder } from "../agent-replay.js"
 import { BUILTIN_SKILLS, getSkill, loadSkillPrefs, resolveSkillPrompt, saveSkillPrefs } from "../agent-skills.js"
 import { createAgentTools } from "../agent-tools.js"
+import { setupToolManager } from "./tool-manager.js"
 import {
   archiveProjectConversation,
   clearProjectChatSession,
@@ -46,8 +49,10 @@ import {
   takeProjectConversation,
 } from "../chat-storage.js"
 import { pageLayers } from "../layers.js"
+import { selectedUnavailableModel } from "../model-config.js"
 import { PROVIDER_BRIDGE_CODES, providerCredentialsInMain } from "../provider-bridge.js"
 import { providerLabel, resolveProvider } from "../provider-registry.js"
+import { supportsReasoningEffort } from "../reasoning-effort.js"
 import { parseTerminologyGraph } from "../terminology-graph.js"
 import { formatTokens, formatUsd } from "../token-accounting.js"
 import { translationMemoryScope } from "../translation-memory.js"
@@ -56,6 +61,10 @@ import { translate } from "../i18n.js"
 
 const searchStorageKey = "khung-thoai-search-config"
 const modeStorageKey = "khung-thoai-agent-mode"
+const recentModelsStorageKey = "khung-thoai-agent-recent-models"
+const favoriteModelsStorageKey = "khung-thoai-agent-favorite-models"
+const collapseResponseChars = 1400
+const collapseResponseLines = 24
 
 export const agentModes = Object.freeze(["ask", "edit", "agent", "plan"])
 
@@ -169,10 +178,22 @@ export function setupChat({
   // project store, which @TranslationMemory reads; without it that mention is never offered.
   revealBox = null,
   translationMemory = null,
+  qaReview = null,
   // The model catalogue hook from Settings: `readModelChoices(baseUrl)` lists models saved for that
   // endpoint and `applyModel(model)` writes the sidebar field, so the picker covers local servers too.
   readModelChoices = null,
   applyModel = null,
+  getProjectRevision = () => 0,
+  getQueueSnapshot = null,
+  getProjectHealth = null,
+  inspectImportSession = null,
+  inspectHandoffSession = null,
+  getResourceBudget = null,
+  getContinuityBoard = null,
+  getVoiceCards = () => [],
+  getRecipeTimeline = null,
+  getAvailableCapabilities = () => [],
+  pixelCache = null,
 }) {
   const panel = byId("chat-panel")
   const toggleBtn = byId("open-chat")
@@ -192,10 +213,24 @@ export function setupChat({
   const statsEl = byId("chat-stats")
   const attachmentsEl = byId("chat-attachments")
   const mentionMenu = byId("chat-mention-menu")
+  const slashMenu = byId("chat-slash-menu")
+  if (slashMenu) slashMenu.hidden = true
   const mentionBtn = byId("chat-mention")
   const modelSelect = byId("chat-model")
+  const modelPickerBtn = byId("chat-model-picker-btn")
+  const modelPopover = byId("chat-model-popover")
+  if (modelPopover) modelPopover.hidden = true
+  const modelSearchInput = byId("chat-model-search")
+  const modelListEl = byId("chat-model-list")
+  const composerEffort = byId("chat-composer-effort")
+  if (composerEffort) composerEffort.hidden = true
+  const settingsEffort = byId("chat-effort")
   const historyBtn = byId("chat-history")
   const historyMenu = byId("chat-history-menu")
+  const moreBtn = byId("chat-more")
+  const moreMenu = byId("chat-more-menu")
+  if (moreMenu) moreMenu.hidden = true
+  const openSettingsBtn = byId("chat-open-settings")
   const configDrawer = byId("chat-config-drawer")
   const modeButtons = new Map(agentModes.map((mode) => [mode, byId(`chat-mode-${mode}`)]))
   const allowWebInput = byId("chat-allow-web")
@@ -240,11 +275,19 @@ export function setupChat({
     if (clearBtn) clearBtn.disabled = busy
     if (compactBtn) compactBtn.disabled = busy
     if (historyBtn) historyBtn.disabled = busy
+    if (moreBtn) moreBtn.disabled = busy
+    if (modelPickerBtn) modelPickerBtn.disabled = busy
+    if (composerEffort) composerEffort.disabled = busy
     for (const chip of chipButtons) chip.disabled = busy
     stopBtn.disabled = false
     stopBtn.hidden = !busy
     stopBtn.setAttribute("aria-label", t(busy ? "agent.stop.running" : "agent.stop"))
-    if (busy) closeMentionMenu()
+    if (busy) {
+      closeMentionMenu()
+      closeSlashMenu()
+      closeModelPopover()
+      closeMoreMenu()
+    }
   }
 
   function reportBusy() {
@@ -332,7 +375,8 @@ export function setupChat({
   }
 
   function readAgentSettings() {
-    const base = { ...readTranslationSettings(), effort: readEffort() }
+    const effortValue = composerEffort && !composerEffort.hidden ? composerEffort.value : readEffort()
+    const base = { ...readTranslationSettings(), effort: effortValue }
     // The desktop keeps the keys in the OS vault and main attaches them, so the password fields are
     // never read into a request here. A browser has no vault and uses the value on screen, in memory
     // only, which is the same shape the harness already accepts.
@@ -369,6 +413,244 @@ export function setupChat({
     }
   }
 
+  // A project opened from another machine can keep a model this catalogue does not list; the id
+  // stays on the picker marked unavailable, and no paid call may leave with it until the user
+  // chooses a listed model. Returns the blocked model id after reporting it, or null.
+  function blockedUnavailableModel() {
+    const model = selectedUnavailableModel(providerModelField())
+    if (!model) return null
+    setStatus(t("settings.model.unavailableNotice", { model }))
+    return model
+  }
+
+  function loadModelListPref(key) {
+    try {
+      const parsed = JSON.parse(globalThis.localStorage?.getItem(key) || "[]")
+      return Array.isArray(parsed) ? parsed.filter((item) => typeof item === "string" && item.trim()) : []
+    } catch {
+      return []
+    }
+  }
+
+  function saveModelListPref(key, list) {
+    try {
+      globalThis.localStorage?.setItem(key, JSON.stringify(list.slice(0, 12)))
+    } catch {
+      // Ignore storage quota errors.
+    }
+  }
+
+  function recordRecentModel(value) {
+    if (!value) return
+    const next = [value, ...loadModelListPref(recentModelsStorageKey).filter((item) => item !== value)].slice(0, 6)
+    saveModelListPref(recentModelsStorageKey, next)
+  }
+
+  function toggleFavoriteModel(value) {
+    if (!value) return
+    const current = loadModelListPref(favoriteModelsStorageKey)
+    const next = current.includes(value) ? current.filter((item) => item !== value) : [value, ...current]
+    saveModelListPref(favoriteModelsStorageKey, next)
+  }
+
+  let cachedModelOptions = []
+  let modelPopoverActive = 0
+
+  function closeModelPopover() {
+    if (!modelPopover) return
+    modelPopover.hidden = true
+    modelPickerBtn?.setAttribute("aria-expanded", "false")
+  }
+
+  function applySelectedModel(value) {
+    if (!modelSelect) return
+    modelSelect.value = value
+    recordRecentModel(value)
+    const provider = readTranslationSettings()?.provider
+    if (provider === "openai") {
+      applyModel?.(value)
+      refreshModelBadge()
+      return
+    }
+    const source = providerModelField()
+    if (provider !== "gemini") {
+      if (source && source.value !== value) {
+        source.value = value
+        source.dispatchEvent(new Event("change", { bubbles: true }))
+      }
+      refreshModelBadge()
+      return
+    }
+    if (!source || source.value === value) {
+      refreshModelBadge()
+      return
+    }
+    // The field is a project setting: the focus/change pair is what records the history entry
+    // and marks the project dirty, exactly as a change made in Settings would.
+    source.dispatchEvent?.(new Event("focus"))
+    source.value = value
+    source.dispatchEvent?.(new Event("input", { bubbles: true }))
+    source.dispatchEvent?.(new Event("change", { bubbles: true }))
+    refreshModelBadge()
+  }
+
+  function syncComposerEffort() {
+    if (!composerEffort) return
+    const settings = readTranslationSettings() ?? {}
+    const providerId = settings.provider || "gemini"
+    const provider = resolveProvider(settings)
+    const rawModel = providerId === "openai"
+      ? (settings.llmModel || modelSelect?.value || "")
+      : (providerModelField()?.value || modelSelect?.value || "")
+    const resolvedModel = (!rawModel || rawModel === "auto")
+      ? (provider?.models?.resolve?.(settings)?.[0] ?? rawModel)
+      : rawModel
+    const supported = supportsReasoningEffort(providerId, resolvedModel)
+    composerEffort.hidden = !supported
+    if (supported) {
+      const current = settingsEffort ? settingsEffort.value : readEffort()
+      if (composerEffort.value !== current) composerEffort.value = current || ""
+    }
+  }
+
+  if (composerEffort) {
+    composerEffort.onchange = () => {
+      if (settingsEffort && settingsEffort.value !== composerEffort.value) {
+        settingsEffort.value = composerEffort.value
+        settingsEffort.dispatchEvent?.(new Event("change", { bubbles: true }))
+      }
+    }
+  }
+
+  function renderModelPopoverList() {
+    if (!modelListEl) return
+    const settings = readTranslationSettings() ?? {}
+    const provider = resolveProvider(settings)
+    const providerName = providerLabel(settings, "badge")
+    const query = String(modelSearchInput?.value ?? "").trim().toLowerCase()
+    const favorites = new Set(loadModelListPref(favoriteModelsStorageKey))
+    const recent = loadModelListPref(recentModelsStorageKey)
+    const currentVal = modelSelect?.value ?? ""
+
+    const matches = cachedModelOptions.filter((entry) => {
+      if (!query) return true
+      return `${entry.label} ${entry.value} ${providerName}`.toLowerCase().includes(query)
+    })
+
+    modelListEl.replaceChildren()
+    if (!matches.length) {
+      modelListEl.append(element("div", "agent-popover-empty", t("agent.model.noMatch")))
+      return
+    }
+
+    const ordered = []
+    const seen = new Set()
+    const pushSection = (heading, items) => {
+      const unique = items.filter((entry) => !seen.has(entry.value))
+      if (!unique.length) return
+      if (heading) modelListEl.append(element("div", "agent-model-group-label", heading))
+      for (const entry of unique) {
+        seen.add(entry.value)
+        const idx = ordered.length
+        ordered.push(entry)
+        const row = element("div", "agent-model-option")
+        row.setAttribute("role", "option")
+        row.setAttribute("aria-selected", entry.value === currentVal ? "true" : "false")
+        row.dataset.value = entry.value
+        if (entry.value === currentVal) row.dataset.current = "true"
+
+        const main = element("button", "agent-model-option-main")
+        main.type = "button"
+        main.append(element("span", "agent-model-option-name", entry.label))
+        const caps = element("span", "agent-model-caps")
+        if (provider.capabilities?.tools) caps.append(element("span", "agent-model-cap", "Tools"))
+        if (supportsReasoningEffort(settings.provider, entry.value)) caps.append(element("span", "agent-model-cap", "Think"))
+        if (caps.children?.length || caps.childElementCount) main.append(caps)
+        main.onclick = () => {
+          applySelectedModel(entry.value)
+          closeModelPopover()
+          input.focus()
+        }
+
+        const favBtn = element("button", "agent-model-fav", favorites.has(entry.value) ? "★" : "☆")
+        favBtn.type = "button"
+        favBtn.title = t("agent.model.favoriteToggle")
+        favBtn.setAttribute("aria-label", t("agent.model.favoriteToggle"))
+        favBtn.setAttribute("aria-pressed", favorites.has(entry.value) ? "true" : "false")
+        favBtn.onclick = (event) => {
+          event.stopPropagation()
+          toggleFavoriteModel(entry.value)
+          renderModelPopoverList()
+        }
+
+        row.append(main, favBtn)
+        row.dataset.index = String(idx)
+        modelListEl.append(row)
+      }
+    }
+
+    if (!query) {
+      pushSection(t("agent.model.favorites"), matches.filter((entry) => favorites.has(entry.value)))
+      pushSection(t("agent.model.recent"), recent.map((val) => matches.find((entry) => entry.value === val)).filter(Boolean))
+    }
+    pushSection(providerName, matches)
+    modelPopoverActive = Math.min(modelPopoverActive, Math.max(0, ordered.length - 1))
+    const optionRows = [...(modelListEl.querySelectorAll?.(".agent-model-option") ?? [])]
+    optionRows.forEach((row, i) => { row.dataset.active = i === modelPopoverActive ? "true" : "false" })
+  }
+
+  function openModelPopover() {
+    if (!modelPopover || !modelPickerBtn || activeController) return
+    closeMentionMenu()
+    closeSlashMenu()
+    closeHistoryMenu()
+    closeMoreMenu()
+    modelPopoverActive = 0
+    if (modelSearchInput) modelSearchInput.value = ""
+    renderModelPopoverList()
+    modelPopover.hidden = false
+    modelPickerBtn.setAttribute("aria-expanded", "true")
+    modelSearchInput?.focus()
+  }
+
+  if (modelPickerBtn) {
+    modelPickerBtn.onclick = () => {
+      if (modelPopover && !modelPopover.hidden) closeModelPopover()
+      else openModelPopover()
+    }
+  }
+  modelSearchInput?.addEventListener("input", () => {
+    modelPopoverActive = 0
+    renderModelPopoverList()
+  })
+  modelSearchInput?.addEventListener("keydown", (event) => {
+    if (event.isComposing || event.keyCode === 229) return
+    const optionRows = [...(modelListEl?.querySelectorAll?.(".agent-model-option") ?? [])]
+    if (event.key === "Escape") {
+      event.preventDefault()
+      closeModelPopover()
+      modelPickerBtn?.focus()
+      return
+    }
+    if (!optionRows.length) return
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault()
+      modelPopoverActive = (modelPopoverActive + (event.key === "ArrowDown" ? 1 : -1) + optionRows.length) % optionRows.length
+      optionRows.forEach((row, i) => { row.dataset.active = i === modelPopoverActive ? "true" : "false" })
+      optionRows[modelPopoverActive]?.scrollIntoView?.({ block: "nearest" })
+      return
+    }
+    if (event.key === "Enter") {
+      event.preventDefault()
+      const chosen = optionRows[modelPopoverActive]?.dataset?.value
+      if (chosen) {
+        applySelectedModel(chosen)
+        closeModelPopover()
+        input.focus()
+      }
+    }
+  })
+
   // The composer mirrors the live provider's settings, not the previous endpoint's catalogue.
   function syncModelSelect() {
     if (!modelSelect) return
@@ -381,36 +663,24 @@ export function setupChat({
     if (openAi && settings.llmModel && !options.some((entry) => entry.value === settings.llmModel)) {
       options.unshift({ value: settings.llmModel, label: settings.llmModel })
     }
+    cachedModelOptions = options
     modelSelect.replaceChildren(...options.map((entry) => new Option(entry.label, entry.value)))
-    modelSelect.value = openAi ? settings.llmModel ?? "" : source?.value ?? ""
-    modelSelect.hidden = options.length < 2
+    const activeValue = openAi ? settings.llmModel ?? "" : source?.value ?? ""
+    modelSelect.value = activeValue
+    if (modelPickerBtn) {
+      const selected = options.find((entry) => entry.value === activeValue) ?? options[0]
+      modelPickerBtn.textContent = selected ? compactText(selected.label, 24) : ""
+      modelPickerBtn.title = selected ? selected.label : t("agent.model.label")
+      modelPickerBtn.hidden = options.length < 2
+      modelSelect.hidden = true
+    } else {
+      modelSelect.hidden = options.length < 2
+    }
+    syncComposerEffort()
   }
 
   if (modelSelect) {
-    modelSelect.onchange = () => {
-      const provider = readTranslationSettings()?.provider
-      if (provider === "openai") {
-        applyModel?.(modelSelect.value)
-        refreshModelBadge()
-        return
-      }
-      const source = providerModelField()
-      if (provider !== "gemini") {
-        if (source && source.value !== modelSelect.value) {
-          source.value = modelSelect.value
-          source.dispatchEvent(new Event("change", { bubbles: true }))
-        }
-        return
-      }
-      if (!source || source.value === modelSelect.value) return
-      // The field is a project setting: the focus/change pair is what records the history entry
-      // and marks the project dirty, exactly as a change made in Settings would.
-      source.dispatchEvent?.(new Event("focus"))
-      source.value = modelSelect.value
-      source.dispatchEvent?.(new Event("input", { bubbles: true }))
-      source.dispatchEvent?.(new Event("change", { bubbles: true }))
-      refreshModelBadge()
-    }
+    modelSelect.onchange = () => applySelectedModel(modelSelect.value)
   }
 
   function refreshModelBadge() {
@@ -837,6 +1107,78 @@ export function setupChat({
     }
   }
 
+  // ---- Slash command autocomplete ------------------------------------------------------------
+
+  let slashState = null
+
+  function closeSlashMenu() {
+    if (!slashMenu) return
+    slashMenu.hidden = true
+    slashMenu.replaceChildren()
+    slashState = null
+    if (mentionMenu?.hidden !== false) input.removeAttribute?.("aria-activedescendant")
+  }
+
+  function highlightSlash(index) {
+    if (!slashState) return
+    const total = slashState.items.length
+    slashState.active = ((index % total) + total) % total
+    slashState.options.forEach((option, i) => {
+      const selected = i === slashState.active
+      option.setAttribute("aria-selected", selected ? "true" : "false")
+      option.dataset.active = selected ? "true" : "false"
+    })
+    const active = slashState.options[slashState.active]
+    if (active) {
+      input.setAttribute?.("aria-activedescendant", active.id)
+      active.scrollIntoView?.({ block: "nearest" })
+    }
+  }
+
+  function pickSlash(cmd) {
+    if (!cmd) return
+    input.value = `/${cmd.name} `
+    const pos = input.value.length
+    input.setSelectionRange?.(pos, pos)
+    autoGrow()
+    closeSlashMenu()
+    input.focus()
+  }
+
+  function syncSlashMenu() {
+    if (!slashMenu) return
+    const raw = input.value
+    const match = /^\/([a-z0-9_-]*)$/i.exec(raw)
+    if (!match) {
+      closeSlashMenu()
+      return
+    }
+    const query = match[1].toLowerCase()
+    const items = SLASH_COMMANDS.filter((cmd) => !query || cmd.name.startsWith(query) || cmd.name.includes(query))
+    if (!items.length) {
+      slashState = null
+      slashMenu.replaceChildren(element("div", "agent-popover-empty", t("agent.slash.noMatch")))
+      slashMenu.hidden = false
+      return
+    }
+    const options = items.map((cmd) => {
+      const option = element("div", "agent-slash-option")
+      option.id = `chat-slash-opt-${cmd.name}`
+      option.setAttribute("role", "option")
+      option.append(
+        element("span", "agent-slash-cmd", cmd.usage),
+        element("span", "agent-slash-desc", t(cmd.descKey)),
+      )
+      option.onmousedown = (event) => event.preventDefault()
+      option.onclick = () => pickSlash(cmd)
+      return option
+    })
+    slashState = { items, options, active: 0 }
+    slashMenu.replaceChildren(...options)
+    slashMenu.hidden = false
+    highlightSlash(0)
+  }
+
   // ---- Composer ------------------------------------------------------------------------------
 
   const maxComposerPx = 220
@@ -855,17 +1197,24 @@ export function setupChat({
   input.addEventListener("input", () => {
     autoGrow()
     syncMentionMenu()
+    if (!mentionMenu || mentionMenu.hidden) syncSlashMenu()
+    else closeSlashMenu()
   })
   input.addEventListener("focus", renderAttachments)
   input.addEventListener("blur", () => {
     // A click on an option fires before blur settles; the menu closes on the next tick otherwise.
     setTimeout(() => {
-      if (globalThis.document?.activeElement !== input) closeMentionMenu()
+      if (globalThis.document?.activeElement !== input) {
+        closeMentionMenu()
+        closeSlashMenu()
+      }
     }, 0)
   })
   panel.addEventListener?.("pointerenter", renderAttachments)
 
   input.addEventListener("keydown", (event) => {
+    // An IME (Japanese, Vietnamese Telex) confirms its candidate with Enter/Arrow; never intercept.
+    if (event.isComposing || event.keyCode === 229) return
     if (mentionMenu && !mentionMenu.hidden) {
       if (event.key === "Escape") {
         event.preventDefault()
@@ -885,9 +1234,28 @@ export function setupChat({
         }
       }
     }
-    // An IME (Japanese, Vietnamese Telex) confirms its candidate with Enter; that is not a send.
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    if (slashMenu && !slashMenu.hidden) {
+      if (event.key === "Escape") {
+        event.preventDefault()
+        closeSlashMenu()
+        return
+      }
+      if (slashState) {
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault()
+          highlightSlash(slashState.active + (event.key === "ArrowDown" ? 1 : -1))
+          return
+        }
+        if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey && input.value.trim() !== `/${slashState.items[slashState.active]?.name}`)) {
+          event.preventDefault()
+          pickSlash(slashState.items[slashState.active])
+          return
+        }
+      }
+    }
+    if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault()
+      closeSlashMenu()
       form.requestSubmit()
     }
   })
@@ -1306,7 +1674,11 @@ export function setupChat({
         const accessibleTarget = change.queuedDialogue ? [pageTitle, target, changeLabel] : [target, changeLabel]
         checkbox.setAttribute("aria-label", t("agent.review.pick", { change: accessibleTarget.filter(Boolean).join(" · ") }))
         const main = element("div", "agent-review-main")
-        if (target) main.append(element("small", "agent-review-target", target))
+        const metaRow = element("div", "agent-review-meta-row")
+        const cat = changeCategory(change)
+        metaRow.append(element("span", "agent-review-cat", t(`agent.review.cat.${cat}`)))
+        if (target) metaRow.append(element("small", "agent-review-target", target))
+        main.append(metaRow)
         main.append(element("span", "chat-review-label", changeLabel))
         const diff = change.queuedDialogue ? null : renderDiff(change)
         if (diff) main.append(diff)
@@ -1543,7 +1915,57 @@ export function setupChat({
     return t("agent.step.noChange")
   }
 
-  function createTimelineView(container, turnMode) {
+  function formatStructuredPairs(obj, limit = 8) {
+    if (!obj || typeof obj !== "object") return []
+    const entries = Object.entries(obj).filter(([, v]) => v !== undefined && v !== null && v !== "")
+    const rows = []
+    for (const [key, value] of entries.slice(0, limit)) {
+      let text
+      if (Array.isArray(value)) text = `[${value.length}]`
+      else if (typeof value === "object") text = `{${Object.keys(value).slice(0, 4).join(", ")}}`
+      else text = compactText(String(value), 96)
+      rows.push([key, text])
+    }
+    return rows
+  }
+
+  function renderKvList(pairs, headingText) {
+    if (!pairs.length) return null
+    const wrap = element("div", "agent-step-kv-wrap")
+    if (headingText) wrap.append(element("span", "agent-step-kv-title", headingText))
+    const dl = element("dl", "agent-step-kv")
+    for (const [k, v] of pairs) {
+      dl.append(element("dt", "", k), element("dd", "", v))
+    }
+    wrap.append(dl)
+    return wrap
+  }
+
+  function stepStatusText(tool) {
+    switch (tool.status) {
+      case "pending": return t("agent.step.pending")
+      case "running": return t("agent.step.running")
+      case "interrupted": return t("agent.step.interrupted")
+      case "denied": return tool.summary || t("agent.step.denied")
+      case "cancelled": return tool.summary || t("agent.step.cancelled")
+      case "timed_out": return tool.summary || t("agent.step.timedOut")
+      case "skipped": return tool.summary || t("agent.step.skipped")
+      case "ok": return tool.summary || t("agent.step.done")
+      default: return tool.summary || t("agent.step.failed")
+    }
+  }
+
+  function revealToolTarget(target) {
+    if (!target) return false
+    const pages = state.pages ?? []
+    const page = target.pageId
+      ? pages.find((p) => p.id === target.pageId)
+      : (Number.isInteger(target.pageIndex) ? pages[target.pageIndex - 1] : null)
+    if (!page) return false
+    return revealChange({ pageId: page.id, boxId: target.boxId ?? null })
+  }
+
+  function createTimelineView(container, turnMode, projectIdForTurn = null) {
     const root = element("div", "agent-timeline")
     root.hidden = true
     root.dataset.status = "running"
@@ -1565,8 +1987,9 @@ export function setupChat({
     const stepRows = new Map()
     let model = createTimeline({ mode: turnMode, startedAt: now() })
     let renderedNotices = 0
+    let lastGroupSignature = ""
 
-    function renderStep(tool) {
+    function ensureStepRow(tool) {
       let ref = stepRows.get(tool.id)
       if (!ref) {
         const item = element("li", "agent-step")
@@ -1581,23 +2004,51 @@ export function setupChat({
         const time = element("span", "agent-step-time")
         head.append(stepGlyph, label, summaryText, count, warn, time)
         const body = element("div", "agent-step-body")
+        const structuredWrap = element("div", "agent-step-structured")
+        const actionsRow = element("div", "agent-step-actions")
+        const jumpTargetBtn = element("button", "agent-step-action-btn", t("agent.step.jump"))
+        jumpTargetBtn.type = "button"
+        jumpTargetBtn.hidden = true
+        const rawToggleBtn = element("button", "agent-step-action-btn", t("agent.step.rawJson"))
+        rawToggleBtn.type = "button"
+        const rawWrap = element("div", "agent-step-raw")
+        rawWrap.hidden = true
         const argsPre = element("pre", "agent-step-args", `${t("agent.step.args")} ${JSON.stringify(tool.args ?? {}, null, 2)}`)
         const outPre = element("pre", "agent-step-output")
         outPre.hidden = true
-        body.append(argsPre, outPre)
+        rawWrap.append(argsPre, outPre)
+        rawToggleBtn.onclick = () => {
+          rawWrap.hidden = !rawWrap.hidden
+          rawToggleBtn.textContent = rawWrap.hidden ? t("agent.step.rawJson") : t("agent.step.hideJson")
+        }
+        actionsRow.append(jumpTargetBtn, rawToggleBtn)
+        const errorBox = element("p", "agent-step-error")
+        errorBox.hidden = true
+        body.append(structuredWrap, errorBox, actionsRow, rawWrap)
         details.append(head, body)
         item.append(details)
-        stepList.append(item)
-        ref = { item, details, stepGlyph, summaryText, count, warn, time, body, outPre, linked: false }
+        ref = {
+          item,
+          details,
+          stepGlyph,
+          summaryText,
+          count,
+          warn,
+          time,
+          body,
+          structuredWrap,
+          errorBox,
+          jumpTargetBtn,
+          outPre,
+          rawWrap,
+          linked: false,
+          renderedResult: false,
+        }
         stepRows.set(tool.id, ref)
       }
       ref.item.dataset.state = tool.status
       ref.stepGlyph.dataset.state = tool.status
-      ref.summaryText.textContent = tool.status === "running"
-        ? t("agent.step.running")
-        : tool.status === "interrupted"
-          ? t("agent.step.interrupted")
-          : tool.summary || (tool.status === "ok" ? t("agent.step.done") : t("agent.step.failed"))
+      ref.summaryText.textContent = stepStatusText(tool)
       ref.count.hidden = !Number.isFinite(tool.affected)
       ref.count.textContent = Number.isFinite(tool.affected) ? String(tool.affected) : ""
       ref.count.title = Number.isFinite(tool.affected) ? t("agent.step.affected", { count: tool.affected }) : ""
@@ -1606,13 +2057,36 @@ export function setupChat({
       ref.warn.textContent = warnings.length ? "!" : ""
       ref.warn.title = warnings.map(warningText).join(" · ")
       ref.time.textContent = formatDuration(tool.durationMs)
-      if (tool.status === "ok" || tool.status === "error") {
+
+      if (tool.target && (!projectIdForTurn || state.projectId === projectIdForTurn)) {
+        ref.jumpTargetBtn.hidden = false
+        ref.jumpTargetBtn.onclick = () => revealToolTarget(tool.target)
+      } else {
+        ref.jumpTargetBtn.hidden = true
+      }
+
+      const terminal = tool.status !== "running" && tool.status !== "pending"
+      if (terminal && !ref.renderedResult) {
+        ref.renderedResult = true
+        ref.structuredWrap.replaceChildren()
+        const argBlock = renderKvList(formatStructuredPairs(tool.args), t("agent.step.args"))
+        if (argBlock) ref.structuredWrap.append(argBlock)
+        if (tool.status === "ok" && tool.data && typeof tool.data === "object") {
+          const dataBlock = renderKvList(formatStructuredPairs(tool.data), t("agent.step.result"))
+          if (dataBlock) ref.structuredWrap.append(dataBlock)
+        }
         const preview = tool.status === "ok"
           ? JSON.stringify(tool.data ?? {}, null, 2)
           : String(tool.error || t("agent.step.unknownError"))
         ref.outPre.textContent = preview.length > 2400 ? `${preview.slice(0, 2400)}\n…` : preview
         ref.outPre.hidden = false
-        if (tool.status === "error") ref.details.open = true
+        if (tool.status !== "ok") {
+          ref.errorBox.textContent = String(tool.error || stepStatusText(tool))
+          ref.errorBox.hidden = false
+          if (tool.status === "error" || tool.status === "denied" || tool.status === "timed_out") {
+            ref.details.open = true
+          }
+        }
         if (tool.status === "ok" && !ref.linked && Array.isArray(tool.data?.results) && tool.data.results.length) {
           ref.linked = true
           const linksList = element("ul", "tool-links")
@@ -1629,6 +2103,7 @@ export function setupChat({
           if (linksList.children?.length || linksList.childElementCount) ref.body.append(linksList)
         }
       }
+      return ref
     }
 
     function update() {
@@ -1654,7 +2129,28 @@ export function setupChat({
         return li
       }))
       toolDetails.hidden = !counts.tools
-      for (const tool of model.tools) renderStep(tool)
+      const grouped = groupTimelineTools(model.tools)
+      const signature = grouped.map((item) => (item.kind === "group" ? `g:${item.tools.map((x) => x.id).join(",")}` : `t:${item.tool.id}`)).join("|")
+      for (const tool of model.tools) ensureStepRow(tool)
+      if (signature !== lastGroupSignature) {
+        lastGroupSignature = signature
+        const nodes = []
+        for (const entry of grouped) {
+          if (entry.kind === "tool") {
+            nodes.push(stepRows.get(entry.tool.id).item)
+          } else {
+            const li = element("li", "agent-step agent-step-cluster")
+            const cluster = element("details", "agent-step-group")
+            cluster.append(element("summary", "agent-step-group-head", t("agent.step.readGroup", { count: entry.tools.length })))
+            const inner = element("ol", "agent-steps")
+            for (const tool of entry.tools) inner.append(stepRows.get(tool.id).item)
+            cluster.append(inner)
+            li.append(cluster)
+            nodes.push(li)
+          }
+        }
+        stepList.replaceChildren(...nodes)
+      }
       while (renderedNotices < model.notices.length) {
         const notice = model.notices[renderedNotices++]
         const li = element("li", "agent-notice", noticeText(notice))
@@ -1707,6 +2203,8 @@ export function setupChat({
     renderFontOptions,
     readEditorHistory,
     runOcr,
+    qaReview,
+    translationMemory,
     undoLastAiApply: undoAction ? undoLatestAiApply : null,
     onTodosChange: (todos) => {
       if (activeTimeline) activeTimeline.apply({ type: "todos", todos })
@@ -1717,7 +2215,42 @@ export function setupChat({
     onAskUser: promptInteractiveQuestion,
     onApproveTool: promptToolApproval,
     searchConfig: readSearchConfig,
+    getProjectRevision,
+    getQueueSnapshot,
+    getProjectHealth,
+    inspectImportSession,
+    inspectHandoffSession,
+    getResourceBudget,
+    getContinuityBoard,
+    getVoiceCards,
+    getRecipeTimeline,
+    getAvailableCapabilities,
+    pixelCache,
   })
+
+  const toolManager = setupToolManager({
+    byId,
+    inspectTools: (disabled) => tools.inspect({
+      allowEdits: true,
+      allowWebSearch: Boolean(allowWebInput?.checked),
+      planMode: false,
+      disabledTools: disabled,
+    }),
+    t,
+  })
+  allowWebInput?.addEventListener?.("change", () => toolManager.refresh())
+
+  async function copyText(text) {
+    try {
+      if (globalThis.navigator?.clipboard?.writeText) {
+        await globalThis.navigator.clipboard.writeText(String(text ?? ""))
+        return true
+      }
+    } catch {
+      return false
+    }
+    return false
+  }
 
   function renderWelcome() {
     messagesEl.replaceChildren()
@@ -1737,27 +2270,136 @@ export function setupChat({
     container.append(row)
   }
 
-  function renderUserMessage(text, kinds = []) {
+  function editAndResendAt(historyIndex, initialText) {
+    if (activeController) {
+      reportBusy()
+      return
+    }
+    const trimmed = String(initialText ?? "").trim()
+    if (!trimmed) return
+    // Clear conversation semantics: editing turn N truncates history at N and sends the revised prompt.
+    chatHistory = chatHistory.slice(0, Math.max(0, historyIndex))
+    saveTurnSession({ history: chatHistory, todos: tools.getTodos?.() ?? [] })
+    renderPersistedSession()
+    sendPrompt(trimmed)
+  }
+
+  function renderUserMessage(text, kinds = [], historyIndex = -1) {
     const bubble = element("div", "chat-msg user")
-    appendSafeTextWithLinks(bubble, text)
+    const body = element("div", "agent-msg-body")
+    appendSafeTextWithLinks(body, text)
+    bubble.append(body)
     renderMentionRow(kinds, bubble)
+    if (historyIndex >= 0) {
+      const actions = element("div", "agent-msg-actions")
+      const editBtn = element("button", "agent-msg-action", t("agent.msg.edit"))
+      editBtn.type = "button"
+      editBtn.onclick = () => {
+        if (activeController) return reportBusy()
+        const editor = element("div", "agent-msg-editor")
+        const ta = element("textarea", "agent-msg-edit-input")
+        ta.rows = Math.min(6, Math.max(2, String(text).split("\n").length))
+        ta.value = text
+        const bar = element("div", "agent-msg-edit-actions")
+        const saveBtn = element("button", "button primary", t("agent.msg.editSave"))
+        saveBtn.type = "button"
+        const cancelBtn = element("button", "button", t("agent.msg.editCancel"))
+        cancelBtn.type = "button"
+        cancelBtn.onclick = () => {
+          editor.remove()
+          body.hidden = false
+          actions.hidden = false
+        }
+        saveBtn.onclick = () => {
+          const next = ta.value.trim()
+          if (!next) return
+          editAndResendAt(historyIndex, next)
+        }
+        ta.addEventListener("keydown", (event) => {
+          if (event.isComposing || event.keyCode === 229) return
+          if (event.key === "Escape") {
+            event.preventDefault()
+            cancelBtn.click()
+          } else if (event.key === "Enter" && !event.shiftKey) {
+            event.preventDefault()
+            saveBtn.click()
+          }
+        })
+        bar.append(cancelBtn, saveBtn)
+        editor.append(ta, bar)
+        body.hidden = true
+        actions.hidden = true
+        bubble.append(editor)
+        ta.focus()
+      }
+      actions.append(editBtn)
+      bubble.append(actions)
+    }
     appendMessage(bubble)
+    return bubble
+  }
+
+  function renderAssistantBubble(text, container, { retry = null } = {}) {
+    const bubble = element("div", "chat-msg assistant")
+    const body = element("div", "agent-msg-body agent-markdown")
+    renderMarkdownInto(body, text, { t, onCopyCode: copyText })
+    bubble.append(body)
+
+    const source = String(text ?? "")
+    const isLong = source.length > collapseResponseChars || source.split("\n").length > collapseResponseLines
+    if (isLong) {
+      body.classList?.add?.("is-collapsed")
+      const toggleBtn = element("button", "agent-msg-collapse-btn", t("agent.msg.expand"))
+      toggleBtn.type = "button"
+      let expanded = false
+      toggleBtn.onclick = () => {
+        expanded = !expanded
+        if (expanded) body.classList?.remove?.("is-collapsed")
+        else body.classList?.add?.("is-collapsed")
+        toggleBtn.textContent = expanded ? t("agent.msg.collapse") : t("agent.msg.expand")
+      }
+      bubble.append(toggleBtn)
+    }
+
+    const actions = element("div", "agent-msg-actions")
+    const copyBtn = element("button", "agent-msg-action", t("agent.msg.copy"))
+    copyBtn.type = "button"
+    copyBtn.onclick = async () => {
+      if (await copyText(source)) {
+        copyBtn.textContent = t("agent.msg.copied")
+        setTimeout(() => { copyBtn.textContent = t("agent.msg.copy") }, 1600)
+      }
+    }
+    actions.append(copyBtn)
+    if (retry) {
+      const retryBtn = element("button", "agent-msg-action", t("agent.msg.retry"))
+      retryBtn.type = "button"
+      retryBtn.onclick = () => retry()
+      actions.append(retryBtn)
+    }
+    bubble.append(actions)
+    if (container === messagesEl) appendMessage(bubble)
+    else container.append(bubble)
     return bubble
   }
 
   function renderPersistedSession() {
     renderWelcome()
     if (!chatHistory.length) return
-    for (const msg of chatHistory) {
+    chatHistory.forEach((msg, index) => {
       if (msg.role === "user" && !msg.compacted) {
         const { text, kinds } = stripContextBlock(msg.text)
-        renderUserMessage(text, kinds)
-        continue
+        renderUserMessage(text, kinds, index)
+        return
+      }
+      if (msg.role === "assistant" && !msg.compacted) {
+        renderAssistantBubble(msg.text, messagesEl)
+        return
       }
       const bubble = element("div", `chat-msg ${msg.compacted ? "system" : msg.role}`)
       appendSafeTextWithLinks(bubble, msg.text)
       appendMessage(bubble)
-    }
+    })
     scrollToBottom()
   }
 
@@ -1802,7 +2444,10 @@ export function setupChat({
       input.focus()
     } else {
       closeMentionMenu()
+      closeSlashMenu()
+      closeModelPopover()
       closeHistoryMenu()
+      closeMoreMenu()
       if (panelHasFocus()) toggleBtn.focus()
     }
   }
@@ -1814,6 +2459,16 @@ export function setupChat({
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || panel.hidden || event.defaultPrevented) return
     if (document.querySelector("dialog[open]")) return
+    if (modelPopover && !modelPopover.hidden) {
+      closeModelPopover()
+      modelPickerBtn?.focus()
+      return
+    }
+    if (moreMenu && !moreMenu.hidden) {
+      closeMoreMenu()
+      moreBtn?.focus()
+      return
+    }
     if (historyMenu && !historyMenu.hidden) {
       closeHistoryMenu()
       historyBtn?.focus()
@@ -1824,6 +2479,44 @@ export function setupChat({
       return
     }
     setOpen(false)
+  })
+
+  function closeMoreMenu() {
+    if (!moreMenu) return
+    moreMenu.hidden = true
+    moreBtn?.setAttribute("aria-expanded", "false")
+  }
+
+  if (moreBtn && moreMenu) {
+    moreBtn.onclick = () => {
+      if (activeController) {
+        reportBusy()
+        return
+      }
+      const nextOpen = moreMenu.hidden
+      closeHistoryMenu()
+      closeModelPopover()
+      moreMenu.hidden = !nextOpen
+      moreBtn.setAttribute("aria-expanded", String(nextOpen))
+      if (nextOpen) moreMenu.querySelector?.("button:not(:disabled)")?.focus()
+    }
+  }
+  if (openSettingsBtn) {
+    openSettingsBtn.addEventListener("click", () => {
+      closeMoreMenu()
+      byId("settings-tab-ai")?.click?.()
+      if (configDrawer) configDrawer.open = true
+      toolManager.refresh()
+    })
+  }
+  document.addEventListener?.("pointerdown", (event) => {
+    const target = event.target
+    if (moreMenu && !moreMenu.hidden && !moreMenu.contains?.(target) && target !== moreBtn && !moreBtn?.contains?.(target)) {
+      closeMoreMenu()
+    }
+    if (modelPopover && !modelPopover.hidden && !modelPopover.contains?.(target) && target !== modelPickerBtn && !modelPickerBtn?.contains?.(target)) {
+      closeModelPopover()
+    }
   })
 
   // ---- Conversations -------------------------------------------------------------------------
@@ -1953,6 +2646,7 @@ export function setupChat({
       }
       return
     }
+    if (blockedUnavailableModel()) return
     activeController = new AbortController()
     syncBusyControls()
     setStatus(t("agent.compact.aiRunning"))
@@ -1998,7 +2692,10 @@ export function setupChat({
   }
 
   if (compactBtn) {
-    compactBtn.onclick = () => runCompact({ useLlm: false })
+    compactBtn.onclick = () => {
+      closeMoreMenu()
+      runCompact({ useLlm: false })
+    }
   }
 
   // ---- Turns ---------------------------------------------------------------------------------
@@ -2072,6 +2769,8 @@ export function setupChat({
       return false
     }
 
+    if (blockedUnavailableModel()) return false
+
     const turnMode = options.modeOverride ?? mode
     const harnessOptions = agentModeOptions(turnMode)
     const attach = options.attach !== false
@@ -2080,7 +2779,11 @@ export function setupChat({
     // A retry replays the original split: its implicit page chip must not turn into an explicit
     // mention, or an Edit retry would widen from the selection to the whole page.
     const implicit = attach ? options.implicitKinds ?? (options.kinds ? [] : implicitPageKinds(snapshot)) : []
-    const scope = harnessOptions.scoped ? resolveMentionScope(explicit, snapshot, { implicit }) : null
+    const scope = options.scopeOverride && !options.scopeOverride.empty
+      ? options.scopeOverride
+      : harnessOptions.scoped
+        ? resolveMentionScope(explicit, snapshot, { implicit })
+        : null
     // Edit mode never runs without a target: the scope is what keeps it narrower than Agent.
     if (scope?.empty) {
       setStatus(t("agent.scope.required"))
@@ -2094,6 +2797,7 @@ export function setupChat({
       kinds,
       scope,
       turnMode,
+      continuation: options.continuation ?? null,
       ...harnessOptions,
       retry: () => sendPrompt(trimmed, { modeOverride: turnMode, kinds: explicit, implicitKinds: implicit, attach }),
       onTurnStart: options.onTurnStart,
@@ -2111,6 +2815,7 @@ export function setupChat({
     turnMode = mode,
     allowEdits = true,
     planMode = false,
+    continuation = null,
     retry = null,
     onTurnStart,
     onTurnEnd,
@@ -2118,8 +2823,9 @@ export function setupChat({
     let settled = { ok: false, cancelled: false }
     // The turn keeps writing to the project it starts in, whatever the user opens meanwhile.
     turnProjectId = state.projectId
+    const userHistoryIndex = chatHistory.length
 
-    renderUserMessage(promptText, kinds)
+    renderUserMessage(promptText, kinds, userHistoryIndex)
 
     const turnEl = element("div", "chat-turn")
     turnEl.dataset.mode = turnMode
@@ -2129,7 +2835,7 @@ export function setupChat({
     turnEl.append(turnTargetEl)
     appendMessage(turnEl)
     activeTurnEl = turnEl
-    const timeline = createTimelineView(turnEl, turnMode)
+    const timeline = createTimelineView(turnEl, turnMode, turnProjectId)
     activeTimeline = timeline
     scrollToBottom()
 
@@ -2138,6 +2844,7 @@ export function setupChat({
     let streamThoughtEl = null
     let streamThoughtPre = null
     let streamThought = ""
+    let streamRaf = 0
     // One transcript per turn. It lives outside the try so a stopped or failed turn still lands in
     // the replay panel with the steps that did run.
     const recorder = createTurnRecorder()
@@ -2147,7 +2854,49 @@ export function setupChat({
       return record
     }
 
+    const flushStreamPreview = () => {
+      streamRaf = 0
+      if (streamThought) {
+        if (!streamThoughtEl) {
+          streamThoughtEl = element("details", "chat-thought")
+          streamThoughtEl.append(element("summary", "", t("agent.thought.streaming")))
+          streamThoughtPre = element("pre")
+          streamThoughtEl.append(streamThoughtPre)
+          turnEl.append(streamThoughtEl)
+        }
+        streamThoughtPre.textContent = streamThought
+      }
+      if (streamText) {
+        const visible = streamText
+          .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, "")
+          .replace(/<tool_call>[\s\S]*?(?:<\/tool_call>|$)/gi, "")
+          .trim()
+        if (visible) {
+          if (!streamBubble) {
+            streamBubble = element("div", "chat-msg assistant streaming")
+            turnEl.append(streamBubble)
+          }
+          streamBubble.textContent = visible
+        }
+      }
+      followTail()
+    }
+
+    const scheduleStreamPreview = () => {
+      // Coalesce bursty SSE deltas to one DOM write per animation frame on real browsers;
+      // fall back to synchronous updates in headless Node tests where rAF is absent.
+      if (typeof globalThis.requestAnimationFrame === "function") {
+        if (!streamRaf) streamRaf = globalThis.requestAnimationFrame(flushStreamPreview)
+      } else {
+        flushStreamPreview()
+      }
+    }
+
     const clearStreamPreview = () => {
+      if (streamRaf && typeof globalThis.cancelAnimationFrame === "function") {
+        globalThis.cancelAnimationFrame(streamRaf)
+      }
+      streamRaf = 0
       streamBubble?.remove()
       streamBubble = null
       streamText = ""
@@ -2163,7 +2912,8 @@ export function setupChat({
     try {
       const confirmBulkEdits = Boolean(confirmBulkInput?.checked)
       const autoApply = !reviewEveryChange()
-      review = createReviewSession({ turnId: `turn_${Date.now()}`, projectId: turnProjectId, pages: state.pages })
+      const runId = `turn_${Date.now()}`
+      review = createReviewSession({ turnId: runId, projectId: turnProjectId, pages: state.pages })
       commitLiveForm?.()
       turnBeforeSnapshot = editorSnapshot?.() ?? null
       turnCheckpointRecorded = false
@@ -2181,10 +2931,20 @@ export function setupChat({
         allowEdits,
         allowWebSearch: Boolean(allowWebInput?.checked),
         planMode,
+        mode: turnMode,
         confirmBulkEdits,
-        skillPrompt: readSkillPrompt(),
+        skillPrompt: getSkill(skillSelect?.value || "default").prompt,
+        customUserSkillText: skillCustomInput?.value || "",
         projectMemory: loadAgentMemory(turnProjectId),
-        maxSteps: 10,
+        budgetPreset: toolManager.readBudgetPreset(),
+        disabledTools: toolManager.readDisabledTools(),
+        runIdentity: {
+          runId,
+          projectId: turnProjectId,
+          conversationId: `conv_${turnProjectId || "default"}`,
+          reviewSessionId: review.turnId,
+        },
+        continuation,
         stream: true,
         signal: activeController.signal,
         accounting,
@@ -2195,30 +2955,9 @@ export function setupChat({
             clearStreamPreview()
             setStatus(t("agent.status.step", { step: event.step, max: event.maxSteps }))
           } else if (event.type === "delta") {
-            if (event.thought) {
-              streamThought += event.thought
-              if (!streamThoughtEl) {
-                streamThoughtEl = element("details", "chat-thought")
-                streamThoughtEl.append(element("summary", "", t("agent.thought.streaming")))
-                streamThoughtPre = element("pre")
-                streamThoughtEl.append(streamThoughtPre)
-                turnEl.append(streamThoughtEl)
-              }
-              streamThoughtPre.textContent = streamThought
-              followTail()
-            }
-            if (event.text) {
-              streamText += event.text
-              const visible = streamText.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, "").replace(/<tool_call>[\s\S]*?(?:<\/tool_call>|$)/gi, "").trim()
-              if (visible) {
-                if (!streamBubble) {
-                  streamBubble = element("div", "chat-msg assistant streaming")
-                  turnEl.append(streamBubble)
-                }
-                streamBubble.textContent = visible
-                followTail()
-              }
-            }
+            if (event.thought) streamThought += event.thought
+            if (event.text) streamText += event.text
+            if (event.thought || event.text) scheduleStreamPreview()
           } else if (event.type === "usage") {
             updateContextMeter(event.budget)
           } else if (event.type === "budget") {
@@ -2263,9 +3002,25 @@ export function setupChat({
         thoughtDetails.append(element("summary", "", t("agent.thought.final")), element("pre", "", result.thought))
         turnEl.append(thoughtDetails)
       }
-      const assistantBubble = element("div", "chat-msg assistant")
-      appendSafeTextWithLinks(assistantBubble, result.answer)
-      turnEl.append(assistantBubble)
+      renderAssistantBubble(result.answer, turnEl, { retry })
+
+      if (result.status === "capped" && result.continuation) {
+        const contBar = element("div", "agent-continue-bar")
+        const contBtn = element("button", "button primary agent-continue-btn", t("agent.continue"))
+        contBtn.type = "button"
+        contBtn.title = t("agent.continue.title")
+        contBtn.onclick = () => {
+          const started = sendPrompt(t("agent.continue.prompt"), {
+            modeOverride: turnMode,
+            attach: false,
+            continuation: result.continuation,
+            ...(scope ? { scopeOverride: scope } : {}),
+          })
+          if (started) contBtn.disabled = true
+        }
+        contBar.append(contBtn)
+        turnEl.append(contBar)
+      }
 
       // Proposed edits land here, not in the project: the user decides change by change, and a
       // trusted mode applies them without a click while still keeping the list on record.
@@ -2274,8 +3029,8 @@ export function setupChat({
         const handle = renderReviewCard(review, turnEl, { onRetry: retry })
         const open = review.changes.filter((change) => !change.blocked).map((change) => change.id)
         // Trusted mode skips the click, never the confirmation a large or destructive batch needs.
-        const manualReview = review.changes.some(change => change.queuedDialogue)
-          || result.toolTrace.some(entry => entry.ok && entry.name === "canvas_drag_box")
+        const manualReview = review.changes.some(change => change.queuedDialogue || change.kind === "unplaced")
+          || result.toolTrace.some(entry => entry.ok && tools.forceManualReviewOf(entry.name))
         if (autoApply && !manualReview && !handle?.needsConfirmation(open).required) {
           handle?.settle(open)
         } else if (reviewCounts.pending) {
@@ -2415,6 +3170,10 @@ export function setupChat({
   return {
     readSearchConfig,
     async rankComics(query, candidates, signal) {
+      // Discovery ranking is a paid agent call too: no turn may leave with a model this catalog
+      // does not list. The library already treats "rankingUnavailable" as "fall back to local
+      // matches", so the guard reuses that code instead of inventing a new contract.
+      if (blockedUnavailableModel()) throw new Error("rankingUnavailable")
       // Isolate discovery from the editing chat and pass only bounded catalogue descriptions.
       const result = await runAgentTurn({
         userMessage: [
@@ -2448,6 +3207,8 @@ export function setupChat({
       renderSkillOptions(skillSelect?.value || "default")
       setMode(mode, { persist: false })
       syncBusyControls()
+      syncComposerEffort()
+      toolManager.refresh()
     },
     getActiveSkill: () => getSkill(skillSelect?.value || "default"),
   }

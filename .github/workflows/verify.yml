@@ -25,7 +25,7 @@ jobs:
           cache: npm
       - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 10.0.x
+          global-json-file: global.json
       - name: Install Linux OCR and desktop dependencies
         if: runner.os == 'Linux'
         run: |
@@ -68,6 +68,12 @@ jobs:
       - name: Compare visual baselines
         if: runner.os == 'Linux'
         run: npm run test:visual
+      - name: Exercise chapter production in the built preview
+        if: runner.os == 'Linux'
+        run: node scripts/chapter-browser.mjs
+      - name: Exercise next-gen readiness and creative lab in the built preview
+        if: runner.os == 'Linux'
+        run: node scripts/nextgen-browser.mjs
       - name: Exercise browser autosave storage across tabs
         if: runner.os == 'Linux'
         run: npm run test:autosave

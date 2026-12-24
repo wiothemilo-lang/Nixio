@@ -15,6 +15,8 @@ test("translation, cleanup and their combination map to distinct production stat
   assert.equal(derivePageStatus({ boxes: [box()], translationJob: job }, { signature: "sig" }), "translated")
   assert.equal(derivePageStatus({ boxes: [box({ cleanup: true })] }), "cleaned")
   assert.equal(derivePageStatus({ boxes: [], retouchStrokes: [{}] }), "cleaned")
+  assert.equal(derivePageStatus({ boxes: [], translationJob: job, retouchStrokes: [{}] }, { signature: "sig" }), "done",
+    "a page with no boxes left to fill is finished once translation and cleanup are done")
   assert.equal(derivePageStatus({ boxes: [box({ cleanup: true })], translationJob: job }, { signature: "sig" }), "done")
   assert.equal(
     derivePageStatus({ boxes: [box({ cleanup: true }), box({ text: "" })], translationJob: job }, { signature: "sig" }),

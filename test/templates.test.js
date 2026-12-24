@@ -170,10 +170,32 @@ test("template JSON export/import round-trips and rejects bad payloads", () => {
   assert.throws(() => parseProjectTemplatesJson(JSON.stringify({ templates: [{ name: "" }] })), /hợp lệ/)
 })
 
+test("a full template library survives JSON export and import without losing its last entries", () => {
+  const users = Array.from({ length: MAX_PROJECT_TEMPLATES }, (_, index) => draft(`Mẫu ${index + 1}`))
+  const library = [...BUILTIN_PROJECT_TEMPLATES, ...users]
+  const parsed = parseProjectTemplatesJson(serializeProjectTemplatesJson(library))
+  assert.equal(parsed.length, library.length, "the export is transport, not a new storage cap")
+  assert.ok(parsed.some((item) => item.name === `Mẫu ${MAX_PROJECT_TEMPLATES}`), "the last user template is kept")
+})
+
+test("every user template slot survives a reload instead of being spent on builtins", () => {
+  const storage = memoryStorage()
+  const many = Array.from({ length: MAX_PROJECT_TEMPLATES }, (_, index) => draft(`Mẫu ${index + 1}`))
+  const saved = saveProjectTemplates(many, storage)
+  // The catalog rides along but never consumes the user cap: all 40 user templates are stored.
+  assert.equal(saved.filter((item) => !item.builtin).length, MAX_PROJECT_TEMPLATES)
+  const reloaded = loadProjectTemplates(storage)
+  assert.equal(reloaded.filter((item) => !item.builtin).length, MAX_PROJECT_TEMPLATES)
+  assert.equal(reloaded.filter((item) => item.builtin).length, BUILTIN_PROJECT_TEMPLATES.length)
+  assert.ok(reloaded.some((item) => item.name === "Mẫu 40"))
+})
+
 test("mergeTemplates respects the cap and never lets user data shadow builtins", () => {
   const many = Array.from({ length: MAX_PROJECT_TEMPLATES + 5 }, (_, index) => draft(`Mẫu ${index + 1}`))
+  // A merge over the catalog still caps user templates at the documented limit, builtins included
+  // in the resulting list, so the total is the catalog plus the user budget.
   const merged = mergeTemplates(BUILTIN_PROJECT_TEMPLATES, many)
-  assert.equal(merged.length, MAX_PROJECT_TEMPLATES)
+  assert.equal(merged.length, MAX_PROJECT_TEMPLATES + BUILTIN_PROJECT_TEMPLATES.length)
   const clash = mergeTemplates(BUILTIN_PROJECT_TEMPLATES, [draft(BUILTIN_PROJECT_TEMPLATES[1].name, { fit: false })])
   assert.equal(clash.length, BUILTIN_PROJECT_TEMPLATES.length)
   assert.equal(clash[1].fit, BUILTIN_PROJECT_TEMPLATES[1].fit)

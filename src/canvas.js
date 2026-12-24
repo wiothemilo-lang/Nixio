@@ -372,13 +372,13 @@ export function scanSourceImage(page, { showCleanup = true } = {}) {
   return (!showCleanup || !hasVisibleLayer(page, "cleanup")) && page.originalImage ? page.originalImage : page.image
 }
 
-function paintCleanupLayer(canvas, patches, opacity) {
+export function paintCleanupLayer(canvas, patches, opacity) {
   if (!patches.length || opacity <= 0) return false
   if (opacity >= 1) {
     paintRedraw(canvas, patches)
     return true
   }
-  let left = canvas.width, top = canvas.height, right = 0, bottom = 0
+  let left = Infinity, top = Infinity, right = 0, bottom = 0
   for (const { patch, left: x, top: y } of patches) {
     left = Math.min(left, x)
     top = Math.min(top, y)
@@ -407,7 +407,7 @@ function paintTextLayer(canvas, page, opacity) {
 }
 
 // Render the lettering and working scan at preview size using the same font metrics as export.
-export function drawLetteringPreview(canvas, page, maxDim) {
+export function drawLetteringPreview(canvas, page, maxDim, { patches = [], before = false } = {}) {
   const { naturalWidth: width, naturalHeight: height } = page.image
   const scale = Math.min(1, maxDim / Math.max(width, height))
   canvas.width = Math.max(1, Math.round(width * scale))
@@ -415,11 +415,16 @@ export function drawLetteringPreview(canvas, page, maxDim) {
   const context = canvas.getContext("2d")
   context.save()
   context.scale(canvas.width / width, canvas.height / height)
-  context.drawImage(scanSourceImage(page), 0, 0, width, height)
-  const text = compositedLayers(page).find(({ layer }) => layer.kind === "text")
-  if (text?.opacity > 0) {
-    context.globalAlpha = text.opacity
-    for (const box of page.boxes) drawBox(canvas, box, { width, height })
+  context.drawImage(scanSourceImage(page, { showCleanup: !before }), 0, 0, width, height)
+  const layers = before ? [] : compositedLayers(page)
+  for (const { layer, opacity } of layers) {
+    if (layer.kind === "cleanup") paintCleanupLayer(canvas, patches, opacity)
+    if (layer.kind === "text" && opacity > 0) {
+      context.save()
+      context.globalAlpha = opacity
+      for (const box of page.boxes) drawBox(canvas, box, { width, height })
+      context.restore()
+    }
   }
   context.restore()
 }
@@ -628,17 +633,23 @@ export async function exportPage(page, format) {
     paintEffects(cleaned, page, redraw.patches)
     children.push({ name: "Nền đã xóa chữ", canvas: cleaned })
   }
+  // The composite paints every box at the text layer's opacity (paintTextLayer sets globalAlpha
+  // per draw), so each PSD text layer carries that opacity itself. Group-level opacity would
+  // composite overlapping boxes differently than the canvas does, and the effects layer already
+  // has its opacity baked into its pixels, so it must not get a second one here.
+  const text = compositedLayers(page).find(({ layer }) => layer.kind === "text")
+  const textOpacity = text?.opacity ?? 1
   const dialogue = []
-  for (const box of hasVisibleLayer(page, "text") ? page.boxes : []) {
+  for (const box of text ? page.boxes : []) {
     const title = box.text.split(/\r?\n/)[0].slice(0, 72)
     if (format === "raster") {
-      children.push({ name: title, ...croppedLayer(base, box) })
+      children.push({ name: title, opacity: textOpacity, ...croppedLayer(base, box) })
       continue
     }
     if (box.fill) {
-      dialogue.push({ name: "Nền / " + title, ...croppedLayer(base, box, { text: false }) })
+      dialogue.push({ name: "Nền / " + title, opacity: textOpacity, ...croppedLayer(base, box, { text: false }) })
     }
-    dialogue.push({ ...psdTextLayer(composite, box), ...croppedLayer(base, box, { background: false }) })
+    dialogue.push({ ...psdTextLayer(composite, box), opacity: textOpacity, ...croppedLayer(base, box, { background: false }) })
   }
   if (dialogue.length) children.push({ name: "Thoại", opened: true, children: dialogue })
   const psd = writePsd({ width: base.width, height: base.height, canvas: composite, children }, { invalidateTextLayers: format === "psd" })
@@ -653,11 +664,25 @@ function measureContext() {
 
 // Clears the cached 2D context after a custom or bundled FontFace loads so overflow checks and
 // auto-fit re-measure with the real glyph metrics instead of stale fallback widths.
+let overflowCache = new WeakMap()
 export function resetMeasureContext() {
+  overflowCache = new WeakMap()
   sharedMeasureContext = null
 }
 
 export function textOverflows(page, box, context = measureContext()) {
+  if (context !== sharedMeasureContext) return measureOverflow(page, box, context)
+  const key = JSON.stringify([page.image.naturalWidth, page.image.naturalHeight, box.w, box.h,
+    box.text, box.size, box.font, box.bold, box.italic, box.uppercase, box.lineHeight, box.vertical,
+    box.bubbleFit, box.fillShape, box.strokeWidth])
+  const cached = overflowCache.get(box)
+  if (cached?.key === key) return cached.value
+  const value = measureOverflow(page, box, context)
+  overflowCache.set(box, { key, value })
+  return value
+}
+
+function measureOverflow(page, box, context) {
   const g = geometry(context, box, page.image.naturalWidth, page.image.naturalHeight)
   if (g.vertical) {
     const maxColHeight = Math.max(...g.columns.map((column) => column.length)) * g.lineHeight

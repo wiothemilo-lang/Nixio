@@ -48,6 +48,10 @@ export function buildNixioCommands({
   setLocale,
   openZipExport,
   selectedPage,
+  openProduction = null,
+  jumpToNextUnresolved = null,
+  toggleCleanlinessOverlay = null,
+  exportSupportBundle = null,
 }) {
   const enabled = (id) => {
     const element = byId(id)
@@ -173,6 +177,54 @@ export function buildNixioCommands({
     }),
     button("export.all", "palette.cmd.export.all", "file", "export-all", { keywords: ["export chapter", "zip", "psd"] }),
     button("export.preflight", "palette.cmd.export.preflight", "file", "check-export", { keywords: ["preflight", "qa", "check"] }),
+    defineCommand({
+      id: "prod.readiness",
+      titleKey: "palette.cmd.prod.readiness",
+      category: "file",
+      keywords: ["readiness", "health", "diagnostics", "budget", "preflight"],
+      when: (context) => !context.busy && typeof openProduction === "function",
+      run: () => openProduction("readiness"),
+    }),
+    defineCommand({
+      id: "prod.lab",
+      titleKey: "palette.cmd.prod.lab",
+      category: "edit",
+      keywords: ["lab", "lettering", "variants", "rhythm", "blueprint", "sandbox", "accessibility"],
+      when: (context) => context.hasPage && !context.busy && typeof openProduction === "function",
+      run: () => openProduction("lab"),
+    }),
+    defineCommand({
+      id: "export.dryRun",
+      titleKey: "palette.cmd.export.dryRun",
+      category: "file",
+      keywords: ["export dry run", "rehearse", "slices", "padding"],
+      when: (context) => context.hasProject && !context.busy && typeof openProduction === "function",
+      run: () => openProduction("readiness"),
+    }),
+    defineCommand({
+      id: "nav.nextUnresolved",
+      titleKey: "palette.cmd.nav.nextUnresolved",
+      category: "view",
+      keywords: ["next unresolved", "jump", "navigate", "qa", "overflow"],
+      when: (context) => inEditor(context) && context.hasProject && !context.busy && typeof jumpToNextUnresolved === "function",
+      run: () => jumpToNextUnresolved(),
+    }),
+    defineCommand({
+      id: "overlay.cleanliness",
+      titleKey: "palette.cmd.overlay.cleanliness",
+      category: "view",
+      keywords: ["cleanliness", "cleanup overlay", "spectrum", "mask"],
+      when: (context) => inEditor(context) && context.hasPage && typeof toggleCleanlinessOverlay === "function",
+      run: () => toggleCleanlinessOverlay(),
+    }),
+    defineCommand({
+      id: "support.bundle",
+      titleKey: "palette.cmd.support.bundle",
+      category: "help",
+      keywords: ["support bundle", "diagnostics", "redacted", "bug report"],
+      when: () => typeof exportSupportBundle === "function",
+      run: () => exportSupportBundle(),
+    }),
     button("webtoon.open", "palette.cmd.webtoon", "file", "open-webtoon", { keywords: ["webtoon", "stitch", "slice", "merge", "split"] }),
 
     // Edit
@@ -244,6 +296,9 @@ export function buildNixioCommands({
     ...Object.values(LOCALES).map(language),
 
     // Help
+    button("help.learning", "learn.center", "help", "help-learning", { keywords: ["learn", "tutorial", "getting started"] }),
+    button("help.firstPage", "learn.start", "help", "help-first-page", { keywords: ["walkthrough", "first page"] }),
+    button("help.practice", "learn.practice", "help", "empty-practice", { when: (context) => !context.hasPage, keywords: ["demo", "sample", "offline"] }),
     button("help.shortcuts", "palette.cmd.shortcuts", "help", "open-shortcuts", { shortcut: "?", keywords: ["keyboard shortcuts"] }),
     button("help.notifications", "palette.cmd.notifications", "help", "open-notifications", { keywords: ["notifications"] }),
     button("help.checkUpdate", "palette.cmd.checkUpdate", "help", "check-update", { keywords: ["check for updates", "version"] }),

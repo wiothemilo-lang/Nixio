@@ -7,6 +7,9 @@ import { createTranslator } from "../src/i18n.js"
 // close flush must reuse it instead of the browser snapshot.
 const harness = createHarness({ capabilities: {} })
 const { setupProjects } = await import("../src/controllers/project.js")
+const { setupSettingsModels } = await import("../src/controllers/settings-models.js")
+const { writeProject, readProject } = await import("../src/project.js")
+const { modelConfigStorageKey } = await import("../src/model-config.js")
 const storage = await import("../src/web-storage.js")
 
 async function boot(overrides = {}) {
@@ -292,7 +295,7 @@ test("project library lets the user create a verified backup snapshot on demand"
   backupBtn.onclick()
   await waitFor(() => harness.calls.commits.includes("update-backup"))
   assert.equal(harness.lastStatus().isError, false)
-  assert.equal(harness.lastStatus().text, "projectLibrary.backupCreated")
+  assert.equal(harness.lastStatus().text, "Đã tạo và xác minh bản sao lưu dự án.")
 
   const section = harness.byId("recent-projects").children[0]
   const updateSnapshotBtn = section.children.find((child) => child.dataset?.snapshotId === "snap-update-1")
@@ -318,4 +321,209 @@ test("the recovery library translates saved-project and snapshot actions", async
   const section = harness.byId("recent-projects").children[0]
   assert.equal(section.children[1].textContent, "Open saved file")
   assert.match(section.children[2].textContent, /^Restore /)
+})
+
+test("opening a file with a linked UUID requires consent before reusing the local profile", async t => {
+  const api = await boot()
+  const { writeProject } = await import("../src/project.js")
+  const projectId = crypto.randomUUID()
+  const data = writeProject({
+    projectId, pages: harness.pages(1), queue: [], currentPage: 0, fit: true,
+    settings: Object.fromEntries(api.projectSettings.map(({ id, value }) => [id, value])),
+  })
+  t.mock.method(globalThis.localStorage, "getItem", key => key === "nixio.chapter.1." + projectId ? "linked" : null)
+  const open = () => harness.resolve(api.loadProject(new File([data], "copy.khungthoai")))
+  harness.confirm.value = false
+  assert.equal(await open(), true)
+  assert.notEqual(harness.state.projectId, projectId)
+  harness.confirm.value = true
+  assert.equal(await open(), true)
+  assert.equal(harness.state.projectId, projectId)
+})
+
+// --- A1: a project whose model the local catalogue does not list ---------------------------------
+//
+// Machine A saves a project that points at a custom Gemini model; machine B only has the default
+// catalog. The file must still open, keep the model id selectable (marked unavailable) and re-save
+// the same id, while settings with a fixed value set keep rejecting unknown values.
+
+function fakeOption(value, label) {
+  return {
+    value,
+    textContent: label,
+    dataset: {},
+    parentNode: null,
+    remove() {
+      const select = this.parentNode
+      if (!select) return
+      const index = select.options.indexOf(this)
+      if (index >= 0) select.options.splice(index, 1)
+      this.parentNode = null
+      // A real select loses the selection when the selected option is removed.
+      if (select.value === this.value) select.value = ""
+    },
+  }
+}
+
+// A select that behaves like the real element: the value only holds while an option carries it.
+function fakeSelect(id, values, { keepUnlisted = false } = {}) {
+  const select = {
+    id,
+    dataset: keepUnlisted ? { keepUnlistedValue: "" } : {},
+    options: [],
+    append(option) {
+      option.parentNode = select
+      select.options.push(option)
+    },
+  }
+  let current = ""
+  Object.defineProperty(select, "value", {
+    get: () => current,
+    set(next) {
+      current = select.options.some((option) => option.value === next) ? next : ""
+    },
+  })
+  for (const value of values) select.append(fakeOption(value, value))
+  if (values.length) select.value = values[0]
+  return select
+}
+
+// The settings form of a machine whose catalog only knows the shipped models.
+function machineBSettings() {
+  const geminiModel = fakeSelect("gemini-model", ["auto", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"], { keepUnlisted: true })
+  const direction = fakeSelect("direction", ["ltr", "rtl"])
+  const projectSettings = [
+    { id: "script-text", value: "" },
+    direction,
+    geminiModel,
+    { id: "source-language", value: "Japanese" },
+    { id: "target-language", value: "Vietnamese" },
+    { id: "translation-notes", value: "" },
+    { id: "translation-glossary", value: "" },
+  ]
+  return { projectSettings, geminiModel, direction, defaultProjectSettings: projectSettings.map((field) => field.value) }
+}
+
+function projectFileWith(settings) {
+  const blob = writeProject({
+    pages: [{
+      file: new File([Uint8Array.of(1, 2, 3)], "trang-1.png", { type: "image/png" }),
+      name: "trang-1.png",
+      boxes: [{
+        x: 0.1, y: 0.1, w: 0.5, h: 0.2, text: "Xin chào",
+        size: 24, font: "Arial", color: "#000000", align: "left", rotation: 0, fill: false,
+      }],
+      unplaced: [],
+    }],
+    queue: [],
+    settings: {
+      "script-text": "", direction: "ltr", "gemini-model": "auto",
+      "source-language": "Japanese", "target-language": "Vietnamese",
+      "translation-notes": "", "translation-glossary": "",
+      ...settings,
+    },
+    currentPage: 0,
+    fit: true,
+  })
+  return new File([blob], "chapter.khungthoai")
+}
+
+// The project controller creates option elements through the global document; the harness fake
+// cannot remove them again, so option creation gets a faithful fake for these tests.
+function fakeOptionCreation(t) {
+  const createElement = globalThis.document.createElement
+  globalThis.document.createElement = (tag) => (tag === "option" ? fakeOption("", "") : createElement(tag))
+  t.after(() => { globalThis.document.createElement = createElement })
+}
+
+test("a project saved with a catalog model opens on a machine whose catalog lacks it", async (t) => {
+  fakeOptionCreation(t)
+  const { projectSettings, geminiModel, defaultProjectSettings } = machineBSettings()
+  const api = await boot({ projectSettings, defaultProjectSettings })
+
+  const opened = await harness.resolve(api.loadProject(projectFileWith({ "gemini-model": "gemini-9-custom" })))
+  assert.equal(opened, true)
+  assert.equal(harness.state.pages.length, 1)
+  assert.equal(harness.state.pages[0].boxes[0].text, "Xin chào")
+
+  // The model id stays selectable, marked as unavailable instead of silently dropped.
+  assert.equal(geminiModel.value, "gemini-9-custom")
+  const preserved = geminiModel.options.find((option) => option.value === "gemini-9-custom")
+  assert.ok(preserved, "the model id keeps an option")
+  assert.equal(preserved.dataset.unavailableModel, "true")
+  assert.match(preserved.textContent, /gemini-9-custom/)
+  assert.match(preserved.textContent, /không có trong danh mục/)
+
+  // Edit, re-save and reopen: the model id and the dialogue survive the round trip unchanged.
+  harness.state.pages[0].boxes[0].text = "Chào bạn"
+  const resaved = api.projectBlob()
+  const reread = await readProject(new File([resaved], "again.khungthoai"))
+  assert.equal(reread.settings["gemini-model"], "gemini-9-custom")
+  assert.equal(reread.pages[0].boxes[0].text, "Chào bạn")
+
+  assert.equal(await harness.resolve(api.loadProject(new File([resaved], "again.khungthoai"))), true)
+  assert.equal(geminiModel.value, "gemini-9-custom")
+  assert.equal(geminiModel.options.filter((option) => option.value === "gemini-9-custom").length, 1)
+  assert.equal(harness.state.pages[0].boxes[0].text, "Chào bạn")
+})
+
+test("a project with a value outside a fixed setting set is still rejected", async (t) => {
+  fakeOptionCreation(t)
+  const { projectSettings, geminiModel, defaultProjectSettings } = machineBSettings()
+  const api = await boot({ projectSettings, defaultProjectSettings })
+
+  const opened = await harness.resolve(api.loadProject(projectFileWith({ direction: "sideways" })))
+  assert.equal(opened, false)
+  assert.match(harness.lastStatus().text, /chưa được hỗ trợ/)
+  assert.equal(harness.state.pages.length, 0)
+  assert.equal(geminiModel.options.some((option) => option.dataset.unavailableModel), false)
+})
+
+test("a preserved model survives catalog reloads and clears once the catalog lists it", async (t) => {
+  fakeOptionCreation(t)
+  const { projectSettings, geminiModel, defaultProjectSettings } = machineBSettings()
+  harness.elements.set("gemini-model", geminiModel)
+  const api = await boot({ projectSettings, defaultProjectSettings })
+  const model = "gemini-9-custom"
+  assert.equal(await harness.resolve(api.loadProject(projectFileWith({ "gemini-model": model }))), true)
+  assert.equal(geminiModel.value, model)
+
+  const memoryStorage = (initial) => {
+    const map = new Map(Object.entries(initial))
+    return {
+      getItem: (key) => (map.has(key) ? map.get(key) : null),
+      setItem: (key, value) => map.set(key, String(value)),
+    }
+  }
+  const catalogJson = (models) => JSON.stringify({
+    version: 1,
+    providers: [{ id: "gemini", label: "Gemini", type: "gemini", models }],
+  })
+  const storage = memoryStorage({ [modelConfigStorageKey]: catalogJson(["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]) })
+  setupSettingsModels({ byId: harness.byId, t: createTranslator("vi").t, storage, desktop: null })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  // A reload whose catalog still lacks the model keeps the marked option and the selection.
+  let preserved = geminiModel.options.find((option) => option.value === model)
+  assert.equal(preserved.dataset.unavailableModel, "true")
+  assert.equal(geminiModel.value, model)
+
+  // The catalog now lists the model: the option becomes a normal choice again.
+  storage.setItem(modelConfigStorageKey, catalogJson(["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", model]))
+  await harness.byId("model-config-reload").onclick()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  preserved = geminiModel.options.find((option) => option.value === model)
+  assert.equal(preserved.dataset.unavailableModel, undefined)
+  assert.equal(preserved.textContent, model)
+  assert.equal(geminiModel.value, model)
+
+  // The catalog drops the model again while the project still uses it: the id is kept as an
+  // unavailable choice instead of the field silently clearing.
+  storage.setItem(modelConfigStorageKey, catalogJson(["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]))
+  await harness.byId("model-config-reload").onclick()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  preserved = geminiModel.options.find((option) => option.value === model)
+  assert.ok(preserved, "the selected model is never removed out from under the project")
+  assert.equal(preserved.dataset.unavailableModel, "true")
+  assert.equal(geminiModel.value, model)
 })

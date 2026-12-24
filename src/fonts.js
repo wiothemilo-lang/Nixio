@@ -292,7 +292,12 @@ export function psdFontName(font) {
   return psdFontMap[font] ?? (font.replace(/[^a-zA-Z0-9_-]/g, "") || "ArialMT")
 }
 
-export async function loadCustomFont(file, { family: targetFamily } = {}) {
+const persisted = new Map()
+export function fontPersistence(family) {
+  return persisted.get(family)
+}
+
+export async function loadCustomFont(file, { family: targetFamily, persist = saveCustomFont } = {}) {
   if (!file || !fontExtensions.test(file.name)) throw new Error("Chọn tệp font TTF, OTF, WOFF hoặc WOFF2.")
   if (file.size > 15 * 1024 * 1024) throw new Error("Tệp font vượt quá 15 MB.")
   if (typeof FontFace === "undefined" || !document?.fonts) throw new Error("Trình duyệt không hỗ trợ nạp font cục bộ.")
@@ -312,7 +317,10 @@ export async function loadCustomFont(file, { family: targetFamily } = {}) {
     registerFontName(family)
     loadedFonts.add(family)
     failedFonts.delete(family)
-    await saveCustomFont(family, buffer).catch(() => {})
+    persisted.set(family, "session")
+    try {
+      if (await persist(family, buffer)) persisted.set(family, "stored")
+    } catch { /* Keep the loaded face usable, and report session-only status to the caller. */ }
     return family
   } catch (error) {
     if (!loadedFonts.has(family) && (explicitTarget || referencedFonts.has(family) || bundledFonts.includes(family))) {
@@ -328,14 +336,17 @@ export async function loadCustomFont(file, { family: targetFamily } = {}) {
   }
 }
 
-export async function restoreCustomFonts() {
+export async function restoreCustomFonts({ onFailure } = {}) {
   if (customStartup.promise) return customStartup.promise
   if (typeof FontFace === "undefined" || !document?.fonts) {
     customStartup = { status: "ready", promise: null }
     return []
   }
   const run = (async () => {
-    const saved = await listCustomFonts().catch(() => [])
+    const saved = await listCustomFonts(onFailure).catch(() => {
+      onFailure?.()
+      return []
+    })
     const restored = []
     for (const { family, buffer } of saved) {
       const clean = normalizeFontName(family)
@@ -344,11 +355,14 @@ export async function restoreCustomFonts() {
       try {
         const face = new FontFace(clean, buffer.slice(0))
         const loaded = await face.load()
+        if (persisted.has(clean)) continue
         document.fonts.add(loaded)
+        persisted.set(clean, "stored")
         loadedFonts.add(clean)
         failedFonts.delete(clean)
         restored.push(clean)
       } catch (error) {
+        onFailure?.()
         // Record the failure instead of falsely marking a corrupt stored font as available.
         if (!loadedFonts.has(clean)) failedFonts.set(clean, error?.message || "FontFace load failed")
       }
@@ -368,6 +382,7 @@ export async function restoreCustomFonts() {
 // Test-only state reset so unit tests can isolate font tracking without leaking across cases.
 export function resetFontTrackingForTests() {
   referencedFonts.clear()
+  persisted.clear()
   loadedFonts.clear()
   failedFonts.clear()
   loadingFonts.clear()

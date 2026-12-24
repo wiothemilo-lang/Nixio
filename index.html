@@ -30,6 +30,7 @@
           <button type="button" class="menu-item" role="menuitem" data-proxy="script-file"><span class="menu-label" data-i18n="ide.file.importScript">Nhập kịch bản…</span></button>
           <button type="button" class="menu-item" role="menuitem" id="edit-comic-panels" disabled><span class="menu-label" data-i18n="comic.editLayout">Sửa khung truyện…</span></button>
           <button type="button" class="menu-item" role="menuitem" id="open-comic-page"><span class="menu-label" data-i18n="comic.title">Tự làm truyện</span></button>
+          <button type="button" class="menu-item" role="menuitem" id="chapter-production"><span class="menu-label" data-i18n="prod.title">Sản xuất chương</span></button>
           <button type="button" class="menu-item" role="menuitem" id="open-templates"><span class="menu-label" data-i18n="ide.file.templates">Mẫu dự án…</span></button>
           <button type="button" class="menu-item" role="menuitem" data-proxy="recent-projects-button" data-proxy-requires="desktop-recovery"><span class="menu-label" data-i18n="ide.file.recent">Dự án gần đây và phục hồi…</span></button>
           <div class="menu-sep" role="separator"></div>
@@ -114,6 +115,8 @@
       <div class="menubar-menu" data-menu="help">
         <button type="button" class="menubar-item" role="menuitem" id="menu-help-trigger" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-help" data-menu-trigger><span data-i18n="ide.menu.help">Trợ giúp</span></button>
         <div class="menu-popup" role="menu" id="menu-help" aria-labelledby="menu-help-trigger" hidden>
+          <button type="button" class="menu-item" role="menuitem" id="help-learning" data-i18n="learn.center">Trung tâm học tập</button>
+          <button type="button" class="menu-item" role="menuitem" id="help-first-page" data-i18n="learn.start">Bắt đầu hướng dẫn</button>
           <button type="button" class="menu-item" role="menuitem" id="open-shortcuts"><span class="menu-label" data-i18n="header.shortcuts">Phím tắt</span><kbd class="menu-kbd">?</kbd></button>
           <button type="button" class="menu-item" role="menuitem" id="check-update"><span class="menu-label" data-i18n="header.update">Cập nhật</span></button>
           <button type="button" class="menu-item" role="menuitem" data-proxy="open-notifications"><span class="menu-label" data-i18n="notifications.title">Thông báo</span></button>
@@ -554,6 +557,10 @@
             <div class="form-actions box-batch-actions">
               <button type="button" id="autofit-page" class="button full" data-i18n="ide.edit.autofit">Khớp cỡ chữ cả trang</button>
             </div>
+            <div id="undo-learning-tip" class="learning-tip" hidden>
+              <button type="button" id="context-learning" class="button" data-i18n="learn.context">Cách dàn chữ trang đầu tiên</button>
+              <button type="button" id="dismiss-learning-tip" class="button" data-i18n="learn.dismissTip">Ẩn mẹo</button>
+            </div>
             <p id="inspector-empty" class="muted" data-i18n="ide.properties.empty">Chọn một khung trên ảnh để chỉnh thoại và kiểu chữ.</p>
           </section>
           <section class="side-section">
@@ -584,7 +591,7 @@
             <h2>Xuất trang</h2>
             <button type="button" class="button full" id="check-export">Rà trước khi xuất</button>
             <div class="export-format-grid">
-              <button type="button" class="button" data-export="png">PNG</button>
+              <button type="button" class="button" id="export-current-png" data-export="png">PNG</button>
               <button type="button" class="button" data-export="psd">PSD chữ</button>
               <button type="button" class="button" data-export="raster">PSD ảnh</button>
             </div>
@@ -663,6 +670,12 @@
           <button type="button" id="clean-raw-all"><span class="tb-label" data-i18n="ide.toolbar.cleanChapter">Làm sạch cả chương</span></button>
         </div>
       </div>
+      <div id="practice-bar" class="practice-bar" hidden>
+        <strong data-i18n="learn.practiceLabel">Thực hành · Không tự lưu</strong>
+        <button type="button" id="practice-save-copy" class="button" data-i18n="learn.saveCopy">Lưu bản sao</button>
+        <button type="button" id="practice-reset" class="button" data-i18n="learn.resetPractice">Làm lại</button>
+        <button type="button" id="practice-exit" class="button" data-i18n="learn.exitPractice">Thoát chế độ thực hành</button>
+      </div>
       <div class="workspace-body">
         <div class="tool-rail" id="tool-rail" role="toolbar" aria-label="Công cụ vẽ và chỉnh khung" aria-orientation="vertical">
           <button type="button" class="rail-btn" data-tool="text" aria-pressed="true" aria-label="Di chuyển &amp; chỉnh khung (Chọn, kéo, co giãn, xoay)" title="Di chuyển &amp; chỉnh khung (Chọn, kéo, co giãn, xoay)">
@@ -714,6 +727,14 @@
                   <p class="welcome-tagline" data-i18n="ide.welcome.tagline">Biên tập, dịch và dàn chữ truyện tranh</p>
                 </div>
               </div>
+              <div class="welcome-onboarding">
+                <div class="welcome-actions">
+                  <button type="button" id="empty-start-learning" class="button primary" data-i18n="learn.start">Bắt đầu hướng dẫn</button>
+                  <button type="button" id="empty-practice" class="button" data-i18n="learn.practice">Thử với truyện mẫu</button>
+                  <button type="button" id="empty-resume-learning" class="button" data-i18n="learn.resume" hidden>Tiếp tục hướng dẫn</button>
+                </div>
+                <p data-i18n="learn.welcomeHint">Dàn chữ và xuất một trang trong khoảng 5 phút. Không cần khóa API.</p>
+              </div>
               <div class="welcome-grid">
                 <section class="welcome-section" aria-labelledby="welcome-start-title">
                   <h3 id="welcome-start-title" data-i18n="ide.welcome.start">Bắt đầu</h3>
@@ -723,6 +744,7 @@
                     <li><button type="button" id="empty-open-project" class="welcome-link"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V7"/><path d="M2 12.5l1.6-4.8A1 1 0 0 1 4.5 7H14l-1.8 5.5H2z"/></svg><span data-i18n="ui.canvas.empty.openProject">Mở dự án</span><kbd>Ctrl+O</kbd></button></li>
                     <li><button type="button" class="welcome-link" data-proxy="new-project"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4z"/><path d="M8 7.5v4M6 9.5h4"/></svg><span data-i18n="ide.welcome.newProject">Tạo dự án mới</span></button></li>
                     <li><button type="button" class="welcome-link" data-proxy="recent-projects-button" data-proxy-requires="desktop-recovery"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2 1.3"/></svg><span data-i18n="ide.welcome.recent">Dự án gần đây</span></button></li>
+                    <li><button type="button" class="welcome-link" id="empty-learning" data-i18n="learn.center">Trung tâm học tập</button></li>
                     <li><button type="button" id="empty-open-library" class="welcome-link"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 2.5v11M5.8 2.5v11"/><path d="M8.6 3.3l2.6-.7 2.9 10.7-2.6.7z"/></svg><span data-i18n="ui.canvas.empty.openLibrary">Thư viện chương</span></button></li>
                   </ul>
                 </section>
@@ -1042,11 +1064,14 @@
       <div class="chat-header-actions">
         <button type="button" id="chat-clear" class="agent-icon-btn" title="Hội thoại mới" aria-label="Hội thoại mới" data-i18n-title="agent.new" data-i18n-aria-label="agent.new"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>
         <button type="button" id="chat-history" class="agent-icon-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="chat-history-menu" title="Hội thoại trước" aria-label="Hội thoại trước" data-i18n-title="agent.history" data-i18n-aria-label="agent.history"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/></svg></button>
-        <button type="button" id="chat-compact" class="agent-icon-btn" title="Nén lịch sử chat để tiết kiệm ngữ cảnh (hoặc gõ /compact ai)" aria-label="Nén lịch sử chat để tiết kiệm ngữ cảnh (hoặc gõ /compact ai)" data-i18n-title="agent.compact" data-i18n-aria-label="agent.compact"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l3.5 3.5M6.5 3.5v3h-3M13 3L9.5 6.5M9.5 3.5v3h3M3 13l3.5-3.5M6.5 12.5v-3h-3M13 13L9.5 9.5M9.5 12.5v-3h3"/></svg></button>
-        <button type="button" class="agent-icon-btn" data-workbench="view-settings" title="Cài đặt Agent" aria-label="Cài đặt Agent" data-i18n-title="agent.settings" data-i18n-aria-label="agent.settings"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6"/><circle cx="10" cy="4.5" r="1.5"/><circle cx="6" cy="11.5" r="1.5"/></svg></button>
+        <button type="button" id="chat-more" class="agent-icon-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="chat-more-menu" title="Tác vụ khác" aria-label="Tác vụ khác" data-i18n-title="agent.more" data-i18n-aria-label="agent.more"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg></button>
         <button type="button" id="chat-close" class="agent-icon-btn" title="Đóng bảng Agent (Esc)" aria-label="Đóng bảng Agent (Esc)" data-i18n-title="agent.close" data-i18n-aria-label="agent.close"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
       </div>
       <div id="chat-history-menu" class="agent-popover agent-history-menu" role="menu" aria-label="Hội thoại trước" data-i18n-aria-label="agent.history" hidden></div>
+      <div id="chat-more-menu" class="agent-popover agent-more-menu" role="menu" aria-label="Menu tác vụ Agent" data-i18n-aria-label="agent.more.label" hidden>
+        <button type="button" id="chat-compact" class="agent-menu-item" role="menuitem" title="Nén lịch sử chat để tiết kiệm ngữ cảnh (hoặc gõ /compact ai)" aria-label="Nén lịch sử chat để tiết kiệm ngữ cảnh (hoặc gõ /compact ai)" data-i18n-title="agent.compact" data-i18n-aria-label="agent.compact"><svg class="icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l3.5 3.5M6.5 3.5v3h-3M13 3L9.5 6.5M9.5 3.5v3h3M3 13l3.5-3.5M6.5 12.5v-3h-3M13 13L9.5 9.5M9.5 12.5v-3h3"/></svg><span data-i18n="agent.compact.shortLabel">Nén ngữ cảnh</span></button>
+        <button type="button" id="chat-open-settings" class="agent-menu-item" role="menuitem" data-workbench="view-settings" title="Cài đặt Agent" aria-label="Cài đặt Agent" data-i18n-title="agent.settings" data-i18n-aria-label="agent.settings"><svg class="icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6"/><circle cx="10" cy="4.5" r="1.5"/><circle cx="6" cy="11.5" r="1.5"/></svg><span data-i18n="agent.settings">Cài đặt Agent</span></button>
+      </div>
     </div>
       <div class="chat-controls chat-model-bar" role="group" aria-label="Nhà cung cấp và model" data-i18n-aria-label="model.bar.label">
         <div class="chat-model-row">
@@ -1092,9 +1117,13 @@
         <div class="agent-suggestions" role="group" aria-label="Gợi ý" data-i18n-aria-label="agent.suggest.label">
           <button type="button" class="agent-suggestion" data-chat-prompt="/qc"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5l1.2 1.2L6 3.4M8.5 4.5h5M2.5 10.5l1.2 1.2L6 9.4M8.5 10.5h5"/></svg><span data-i18n="agent.suggest.qc">Rà soát chương trước khi xuất</span></button>
           <button type="button" class="agent-suggestion" data-chat-prompt="Đọc lời thoại trang hiện tại cùng Bảng thuật ngữ, kiểm tra xem xưng hô và tên nhân vật có nhất quán không." data-chat-prompt-key="agent.suggest.glossaryPrompt"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3.5h3.5A2 2 0 0 1 8 5.5v7a1.5 1.5 0 0 0-1.5-1.5h-4zM13.5 3.5H10a2 2 0 0 0-2 2v7a1.5 1.5 0 0 1 1.5-1.5h4z"/></svg><span data-i18n="agent.suggest.glossary">Kiểm tra thuật ngữ &amp; xưng hô</span></button>
-          <button type="button" class="agent-suggestion" data-chat-prompt="/autofit"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6V2.5H6M13.5 6V2.5H10M2.5 10v3.5H6M13.5 10v3.5H10M6 8h4"/></svg><span data-i18n="agent.suggest.autofit">Khớp chữ tràn khung trên trang này</span></button>
+          <button type="button" class="agent-suggestion" data-chat-prompt="Kiểm tra các khung thoại bị tràn chữ." data-chat-prompt-key="learn.promptOverflow"><span data-i18n="learn.promptOverflow">Kiểm tra các khung thoại bị tràn chữ.</span></button>
+          <button type="button" class="agent-suggestion" data-chat-prompt="Rà soát tính nhất quán của tên nhân vật." data-chat-prompt-key="learn.promptNames"><span data-i18n="learn.promptNames">Rà soát tính nhất quán của tên nhân vật.</span></button>
+          <button type="button" class="agent-suggestion" data-chat-prompt="Tìm những câu thoại chưa được dịch." data-chat-prompt-key="learn.promptUntranslated"><span data-i18n="learn.promptUntranslated">Tìm những câu thoại chưa được dịch.</span></button>
+          <button type="button" class="agent-suggestion" data-chat-prompt="Đề xuất cách căn chữ cho trang hiện tại." data-chat-prompt-key="learn.promptAlignment"><span data-i18n="learn.promptAlignment">Đề xuất cách căn chữ cho trang hiện tại.</span></button>
           <button type="button" class="agent-suggestion" data-chat-prompt="/plan Khảo sát toàn bộ dự án, tra cứu nếu cần và lập kế hoạch biên tập chi tiết từng bước." data-chat-prompt-key="agent.suggest.planPrompt"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 4h8M5.5 8h8M5.5 12h5M2.5 4h.01M2.5 8h.01M2.5 12h.01"/></svg><span data-i18n="agent.suggest.plan">Lập kế hoạch biên tập chương</span></button>
         </div>
+        <button type="button" class="button" id="chat-learning" data-i18n="learn.agentSetup">Thiết lập và tìm hiểu Agent</button>
         <p class="agent-empty-hint" data-i18n="agent.empty.hint">Gõ @ để đính kèm ngữ cảnh, / để dùng lệnh nhanh.</p>
       </div>
       <div id="chat-messages" class="chat-messages" role="log" aria-live="polite" aria-relevant="additions"></div>
@@ -1111,6 +1140,11 @@
       <label class="sr-only" for="chat-input">Tin nhắn cho trợ lý AI</label>
       <textarea id="chat-input" rows="1" placeholder="Hỏi hoặc giao việc… (@ đính kèm, / lệnh)" data-i18n-placeholder="agent.input.placeholder" aria-autocomplete="list" aria-controls="chat-mention-menu"></textarea>
       <div id="chat-mention-menu" class="agent-popover agent-mention-menu" role="listbox" aria-label="Đính kèm ngữ cảnh" data-i18n-aria-label="agent.mention.label" hidden></div>
+      <div id="chat-slash-menu" class="agent-popover agent-slash-menu" role="listbox" aria-label="Lệnh nhanh" data-i18n-aria-label="agent.slash.label" hidden></div>
+      <div id="chat-model-popover" class="agent-popover agent-model-popover" role="dialog" aria-label="Model" data-i18n-aria-label="agent.model.label" hidden>
+        <input type="search" id="chat-model-search" class="agent-model-search" placeholder="Tìm model…" data-i18n-placeholder="agent.model.searchPlaceholder" autocomplete="off">
+        <div id="chat-model-list" class="agent-model-list" role="listbox"></div>
+      </div>
       <div class="agent-composer-bar">
         <div id="chat-mode" class="agent-modes" role="radiogroup" aria-label="Chế độ Agent" data-i18n-aria-label="agent.mode.label">
           <button type="button" id="chat-mode-ask" class="agent-mode" role="radio" aria-checked="false" data-agent-mode="ask" title="Hỏi: chỉ đọc, không bao giờ sửa dự án" data-i18n-title="agent.mode.ask.title" data-i18n="agent.mode.ask">Hỏi</button>
@@ -1119,7 +1153,14 @@
           <button type="button" id="chat-mode-plan" class="agent-mode" role="radio" aria-checked="false" data-agent-mode="plan" title="Kế hoạch: khảo sát chỉ đọc và đề xuất kế hoạch, chỉ thực thi khi bạn duyệt" data-i18n-title="agent.mode.plan.title" data-i18n="agent.mode.plan">Kế hoạch</button>
         </div>
         <button type="button" id="chat-mention" class="agent-icon-btn" title="Đính kèm ngữ cảnh (@)" aria-label="Đính kèm ngữ cảnh (@)" data-i18n-title="agent.mention.button" data-i18n-aria-label="agent.mention.button"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="2.5"/><path d="M10.5 8v1a2 2 0 0 0 4 0V8a6.5 6.5 0 1 0-2.6 5.2"/></svg></button>
+        <button type="button" id="chat-model-picker-btn" class="agent-model-trigger" aria-haspopup="listbox" aria-expanded="false" aria-controls="chat-model-popover" aria-label="Model" data-i18n-aria-label="agent.model.label" hidden></button>
         <select id="chat-model" class="agent-model" aria-label="Model" data-i18n-aria-label="agent.model.label" hidden></select>
+        <select id="chat-composer-effort" class="agent-effort-select" aria-label="Mức suy luận" data-i18n-aria-label="agent.effort.label" hidden>
+          <option value="" data-i18n="agent.effort.default">Suy luận: Mặc định</option>
+          <option value="low" data-i18n="agent.effort.low">Suy luận: Thấp</option>
+          <option value="medium" data-i18n="agent.effort.medium">Suy luận: Vừa</option>
+          <option value="high" data-i18n="agent.effort.high">Suy luận: Cao</option>
+        </select>
         <span class="agent-composer-spacer"></span>
         <button type="submit" id="chat-send" class="agent-send" title="Gửi (Enter)" aria-label="Gửi (Enter)" data-i18n-title="agent.send" data-i18n-aria-label="agent.send"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3M4 7l4-4 4 4"/></svg></button>
         <button type="button" id="chat-stop" class="agent-stop" title="Dừng tác vụ AI" aria-label="Dừng tác vụ AI" data-i18n-title="agent.stop" hidden><svg class="icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="4.5" y="4.5" width="7" height="7" rx="1.5" fill="currentColor"/></svg></button>
@@ -1480,7 +1521,7 @@
                 <p id="gemini-key-status" class="credential-status" role="status" aria-live="polite"></p>
               </div>
               <label class="field" for="gemini-model" data-settings-item>Model
-                <select id="gemini-model">
+                <select id="gemini-model" data-keep-unlisted-value>
                   <option value="auto">Tự động</option>
                   <option value="gemini-3.1-flash-lite">3.1 Flash-Lite</option>
                   <option value="gemini-3.5-flash-lite">3.5 Flash-Lite</option>
@@ -1516,16 +1557,18 @@
               </div>
             </div>
             <div id="anthropic-fields" class="settings-subgroup" hidden>
-              <p class="field-hint" data-i18n="providers.anthropic.hint">Dùng khóa API tạo ở Anthropic Console (tính phí theo API). Anthropic không cho ứng dụng bên thứ ba đăng nhập bằng tài khoản Claude Free/Pro/Max.</p>
-              <label class="field" for="anthropic-key"><span data-i18n="providers.anthropic.key">Khóa API Anthropic</span>
-                <input id="anthropic-key" type="password" autocomplete="off" spellcheck="false">
-              </label>
-              <div id="anthropic-key-actions" class="credential-actions" hidden>
-                <button type="button" id="anthropic-key-save" class="button" data-i18n="providers.key.save">Lưu khóa</button>
-                <button type="button" id="anthropic-key-remove" class="button" data-i18n="providers.key.remove">Xóa khóa</button>
+              <div class="settings-item" data-settings-item>
+                <p class="field-hint" data-i18n="providers.anthropic.hint">Dùng khóa API tạo ở Anthropic Console (tính phí theo API). Anthropic không cho ứng dụng bên thứ ba đăng nhập bằng tài khoản Claude Free/Pro/Max.</p>
+                <label class="field" for="anthropic-key"><span data-i18n="providers.anthropic.key">Khóa API Anthropic</span>
+                  <input id="anthropic-key" type="password" autocomplete="off" spellcheck="false">
+                </label>
+                <div id="anthropic-key-actions" class="credential-actions" hidden>
+                  <button type="button" id="anthropic-key-save" class="button" data-i18n="providers.key.save">Lưu khóa</button>
+                  <button type="button" id="anthropic-key-remove" class="button" data-i18n="providers.key.remove">Xóa khóa</button>
+                </div>
+                <p id="anthropic-key-status" class="credential-status" role="status" aria-live="polite"></p>
               </div>
-              <p id="anthropic-key-status" class="credential-status" role="status" aria-live="polite"></p>
-              <label class="field" for="anthropic-model"><span data-i18n="providers.model">Model</span>
+              <label class="field" for="anthropic-model" data-settings-item><span data-i18n="providers.model">Model</span>
                 <select id="anthropic-model">
                   <option value="claude-sonnet-5-5">Claude Sonnet 5.5</option>
                   <option value="claude-opus-5-5">Claude Opus 5.5</option>
@@ -1535,14 +1578,16 @@
               </label>
             </div>
             <div id="chatgpt-fields" class="settings-subgroup" hidden>
-              <p class="field-hint" data-i18n="providers.chatgpt.hint">Dùng gói ChatGPT của bạn cho các yêu cầu AI đủ điều kiện trong Nixio. Mức dùng tính vào gói ChatGPT; Nixio không thu phí riêng.</p>
-              <p id="chatgpt-account" class="credential-status" role="status" aria-live="polite"></p>
-              <div class="credential-actions">
-                <button type="button" id="chatgpt-sign-in" class="button" data-i18n="providers.chatgpt.signIn">Tiếp tục với ChatGPT</button>
-                <button type="button" id="chatgpt-cancel" class="button" data-i18n="providers.chatgpt.cancel" hidden>Hủy đăng nhập</button>
-                <button type="button" id="chatgpt-sign-out" class="button" data-i18n="providers.chatgpt.signOut" hidden>Đăng xuất ChatGPT</button>
+              <div class="settings-item" data-settings-item>
+                <p class="field-hint" data-i18n="providers.chatgpt.hint">Dùng gói ChatGPT của bạn cho các yêu cầu AI đủ điều kiện trong Nixio. Mức dùng tính vào gói ChatGPT; Nixio không thu phí riêng.</p>
+                <p id="chatgpt-account" class="credential-status" role="status" aria-live="polite"></p>
+                <div class="credential-actions">
+                  <button type="button" id="chatgpt-sign-in" class="button" data-i18n="providers.chatgpt.signIn">Tiếp tục với ChatGPT</button>
+                  <button type="button" id="chatgpt-cancel" class="button" data-i18n="providers.chatgpt.cancel" hidden>Hủy đăng nhập</button>
+                  <button type="button" id="chatgpt-sign-out" class="button" data-i18n="providers.chatgpt.signOut" hidden>Đăng xuất ChatGPT</button>
+                </div>
               </div>
-              <label class="field" for="chatgpt-model"><span data-i18n="providers.model">Model</span>
+              <label class="field" for="chatgpt-model" data-settings-item><span data-i18n="providers.model">Model</span>
                 <select id="chatgpt-model"></select>
               </label>
               <p id="chatgpt-usage" class="field-hint" hidden><span data-i18n="providers.chatgpt.usingPlan">Đang dùng gói ChatGPT</span> · <button type="button" id="chatgpt-manage-usage" class="link-button" data-i18n="providers.chatgpt.manageUsage">Quản lý mức dùng</button></p>
@@ -1621,6 +1666,36 @@
               <label class="choice"><input id="chat-confirm-bulk" type="checkbox" checked> <span data-i18n="agent.settings.confirmBulk">Hỏi duyệt thao tác hàng loạt</span></label>
               <label class="choice"><input id="chat-review-changes" type="checkbox" checked> <span data-i18n="agent.settings.review">Duyệt từng thay đổi của AI</span></label>
             </div>
+            <label class="field" for="chat-budget-preset"><span data-i18n="agent.settings.budget">Giới hạn bước mỗi lượt</span>
+              <select id="chat-budget-preset">
+                <option value="compact" data-i18n="agent.settings.budget.compact">Gọn (6 bước · 20 lượt gọi)</option>
+                <option value="balanced" selected data-i18n="agent.settings.budget.balanced">Cân bằng (10 bước · 40 lượt gọi)</option>
+                <option value="thorough" data-i18n="agent.settings.budget.thorough">Kỹ lưỡng (18 bước · 80 lượt gọi)</option>
+              </select>
+            </label>
+        <details class="chat-search-config" id="agent-tool-manager">
+          <summary data-i18n="agent.settings.tools">Quản lý công cụ Agent</summary>
+          <p class="muted" data-i18n="agent.tools.hint">Công cụ tắt sẽ không được gửi cho model. Các chốt an toàn và công cụ điều khiển bắt buộc không thể tắt.</p>
+          <div class="agent-tool-mgr-controls">
+            <input type="search" id="agent-tool-search" placeholder="Lọc công cụ theo tên hoặc mô tả…" data-i18n-placeholder="agent.tools.search" autocomplete="off">
+            <select id="agent-tool-group" aria-label="Quản lý công cụ Agent" data-i18n-aria-label="agent.settings.tools">
+              <option value="all" data-i18n="agent.tools.group.all">Tất cả nhóm</option>
+              <option value="inspect" data-i18n="agent.tools.group.inspect">Quan sát &amp; đọc</option>
+              <option value="layout" data-i18n="agent.tools.group.layout">Bố cục &amp; dàn chữ</option>
+              <option value="edit" data-i18n="agent.tools.group.edit">Chỉnh sửa khung</option>
+              <option value="cleanup" data-i18n="agent.tools.group.cleanup">Xóa chữ &amp; lớp</option>
+              <option value="qa" data-i18n="agent.tools.group.qa">QA &amp; font</option>
+              <option value="terminology" data-i18n="agent.tools.group.terminology">Thuật ngữ &amp; bộ nhớ</option>
+              <option value="web" data-i18n="agent.tools.group.web">Tra cứu web</option>
+              <option value="control" data-i18n="agent.tools.group.control">Điều khiển bắt buộc</option>
+            </select>
+          </div>
+          <div class="agent-tool-mgr-meta">
+            <span id="agent-tool-count" class="muted"></span>
+            <button type="button" id="agent-tool-reset" class="button" data-i18n="agent.tools.reset" disabled>Bật lại tất cả</button>
+          </div>
+          <div id="agent-tool-list" class="agent-tool-mgr-list"></div>
+        </details>
         <details class="chat-search-config">
           <summary data-i18n="agent.settings.profile">Hồ sơ kỹ năng &amp; nguồn tìm kiếm</summary>
           <p class="muted" data-i18n="agent.memory.hint">NHỚ THEO DỰ ÁN: /remember &lt;ghi chú&gt; để lưu, /memory để xem, /forget &lt;số|all&gt; để xóa.</p>
@@ -1836,5 +1911,49 @@
   </dialog>
 
   <script type="module" src="/src/main.js"></script>
+  <dialog id="learning-center" class="learning-center" aria-labelledby="learning-title">
+    <header class="learning-header">
+      <div>
+        <h2 id="learning-title" data-i18n="learn.center">Trung tâm học tập</h2>
+        <p data-i18n="learn.centerIntro">Hướng dẫn trong Nixio, kể cả khi ngoại tuyến.</p>
+      </div>
+      <button type="button" class="button" id="learning-close" data-i18n="learn.close">Đóng</button>
+    </header>
+    <div class="learning-tools">
+      <label class="field"><span data-i18n="learn.search">Tìm hướng dẫn</span><input type="search" id="learning-search"></label>
+      <label class="field"><span data-i18n="learn.category">Chủ đề</span><select id="learning-category"></select></label>
+      <button type="button" class="button" id="learning-resume" data-i18n="learn.resume" hidden>Tiếp tục hướng dẫn</button>
+    </div>
+    <div class="learning-content">
+      <nav id="learning-list" aria-label="Chủ đề" data-i18n-aria-label="learn.category"></nav>
+      <article id="learning-article" tabindex="-1"></article>
+    </div>
+    <details class="learning-preferences">
+      <summary data-i18n="learn.preferences">Tùy chọn học tập</summary>
+      <div class="learning-tools">
+        <label class="field"><span data-i18n="learn.goal">Bạn muốn sử dụng Nixio để làm gì?</span>
+          <select id="learning-goal">
+            <option value="" data-i18n="learn.optional">Không chọn</option>
+            <option value="translate" data-i18n="learn.goalTranslate">Dịch truyện tranh</option>
+            <option value="letter" data-i18n="learn.goalLetter">Chỉnh sửa và dàn chữ</option>
+            <option value="ocr" data-i18n="learn.goalOcr">OCR và dịch tự động</option>
+            <option value="comic" data-i18n="learn.goalComic">Làm truyện tranh</option>
+            <option value="agent" data-i18n="learn.goalAgent">Làm việc với AI Agent</option>
+            <option value="explore" data-i18n="learn.goalExplore">Khám phá toàn bộ tính năng</option>
+          </select>
+        </label>
+        <label class="field"><span data-i18n="learn.level">Kinh nghiệm</span>
+          <select id="learning-level">
+            <option value="" data-i18n="learn.optional">Không chọn</option>
+            <option value="beginner" data-i18n="learn.beginner">Người mới bắt đầu</option>
+            <option value="experienced" data-i18n="learn.experienced">Đã có kinh nghiệm</option>
+            <option value="skip" data-i18n="learn.skip">Bỏ qua hướng dẫn</option>
+          </select>
+        </label>
+        <label><input type="checkbox" id="learning-tips"> <span data-i18n="learn.tips">Hiện mẹo trong trình chỉnh sửa</span></label>
+        <button type="button" class="button" id="learning-reset" data-i18n="learn.resetProgress">Đặt lại tiến độ và mẹo</button>
+      </div>
+    </details>
+  </dialog>
 </body>
 </html>

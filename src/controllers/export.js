@@ -8,7 +8,7 @@ import {
   fontsStartupPending,
   waitForStartupFonts,
 } from "../fonts.js"
-import { createTranslator, DEFAULT_LOCALE } from "../i18n.js"
+import { defaultTranslate } from "../i18n.js"
 import { filenameStem, saveFile } from "../io.js"
 import { translationSignature } from "../translation.js"
 import { exportDialogueScript } from "../tools.js"
@@ -40,8 +40,6 @@ import {
 import { renderExportSlices } from "../webtoon.js"
 import { desktop, nativeCapabilities, saveDesktopProfileZip } from "../native.js"
 
-const defaultTranslate = createTranslator(DEFAULT_LOCALE).t
-
 export function setupExports({
   state,
   byId,
@@ -65,6 +63,8 @@ export function setupExports({
   qaReview,
   notify,
   reloadFont = null,
+  onQaComplete,
+  onPngExported,
   onFixFonts = null,
 }) {
   const exportButtons = [...document.querySelectorAll("[data-export]")]
@@ -92,32 +92,66 @@ export function setupExports({
   // message names the reason instead of failing on an undefined global.
   async function decodePageImage(blob) {
     if (typeof createImageBitmap !== "function") {
-      throw new Error("Trình duyệt này không giải mã được ảnh để chia mảnh theo hồ sơ.")
+      throw new Error(t("export.decodeUnsupported"))
     }
     return createImageBitmap(blob)
   }
 
   async function writeProfileEntries(pages, profile, writeEntry) {
-    const plans = []
+    // The sequence pad is a batch-wide property: padding each page by its own last order made a
+    // 100-slice chapter mix two- and three-digit names that no string sort can order (09, 097,
+    // 098, 099, 10, 100, 11). Pass 1 measures each page's known natural dimensions (falling back
+    // to a throwaway compose only when natural dimensions are missing) so Pass 2 composes and
+    // encodes every page exactly once while keeping at most one decoded page image in memory.
+    const measured = []
     let order = 1
     for (const [index, page] of pages.entries()) {
-      status(`Đang xuất trang ${index + 1}/${pages.length} theo hồ sơ ${profile.name}…`)
-      const bitmap = await decodePageImage(await exportPage(page, "png"))
+      let width = Number.isInteger(page.image?.naturalWidth) && page.image.naturalWidth > 0 ? page.image.naturalWidth : 0
+      let height = Number.isInteger(page.image?.naturalHeight) && page.image.naturalHeight > 0 ? page.image.naturalHeight : 0
+      if (!width || !height) {
+        status(t("status.export.pageProfile", { index: index + 1, pages: pages.length, profile: profile.name }))
+        const bitmap = await decodePageImage(await exportPage(page, "png"))
+        try {
+          width = bitmap.width
+          height = bitmap.height
+        } finally {
+          bitmap.close?.()
+        }
+      }
+      const plan = planExportSlices(profile, {
+        width,
+        height,
+        order,
+        pageName: page.name,
+      })
+      measured.push({ page, width, height, order })
+      order += plan.slices.length
+    }
+    // One common width for the whole batch. At 99 slices or fewer this equals the pad every page
+    // already used, so existing archives keep their exact names.
+    const pad = Math.max(2, String(order - 1).length)
+    const plans = []
+    for (const [index, entry] of measured.entries()) {
+      status(t("status.export.pageProfile", { index: index + 1, pages: pages.length, profile: profile.name }))
+      const bitmap = await decodePageImage(await exportPage(entry.page, "png"))
       try {
+        if (bitmap.width !== entry.width || bitmap.height !== entry.height) {
+          throw new Error(t("export.profileWriteFailed"))
+        }
         const plan = planExportSlices(profile, {
-          width: bitmap.width,
-          height: bitmap.height,
-          order,
-          pageName: page.name,
+          width: entry.width,
+          height: entry.height,
+          order: entry.order,
+          pad,
+          pageName: entry.page.name,
         })
         await renderExportSlices(bitmap, plan, {
           writeSlice: file => writeEntry(file.name, file),
           onSlice: ({ index: sliceIndex, total, fileName, width, height }) => {
-            status(`Trang ${index + 1}/${pages.length} · mảnh ${sliceIndex}/${total}: ${fileName} (${width}×${height} px).`)
+            status(t("status.export.sliceProgress", { index: index + 1, pages: pages.length, slice: sliceIndex, slices: total, file: fileName, width, height }))
           },
         })
-        plans.push({ pageName: page.name, plan })
-        order += plan.slices.length
+        plans.push({ pageName: entry.page.name, plan })
       } finally {
         bitmap.close?.()
       }
@@ -126,8 +160,10 @@ export function setupExports({
     return order - 1
   }
 
-  async function exportProfileZip(pages, profile) {
-    const name = `nixio-${profile.id}.zip`
+  async function exportProfileZip(pages, profile, zipName = "") {
+    // The manual dialog passes the normalized name the operator typed; automatic exports pass
+    // nothing and keep the historical per-profile default.
+    const name = zipName || `nixio-${profile.id}.zip`
     const capabilities = isNativeReady?.() ? await nativeCapabilities() : null
     const write = append => writeProfileEntries(pages, profile, append)
     if (capabilities?.operations?.includes("zipProfileEntry")) return saveDesktopProfileZip(name, write)
@@ -146,21 +182,21 @@ export function setupExports({
       const outcome = await action()
       if (outcome === false) return
       const label = typeof summaryLabel === "function" ? summaryLabel() : summaryLabel
-      status("Đã tạo tệp xuất.")
+      status(t("status.export.done"))
       if (label) {
         notify?.({
           kind: "success",
-          title: "Xuất tệp hoàn tất",
+          title: t("export.doneTitle"),
           message: label,
           key: "export-done",
         })
       }
     } catch (error) {
       const detail = error.message === "PROFILE_ZIP_FAILED" ? t("export.profileWriteFailed") : error.message
-      status("Xuất thất bại. " + detail, true)
+      status(t("status.export.failed", { error: detail }), true)
       notify?.({
         kind: "error",
-        title: "Xuất tệp thất bại",
+        title: t("export.failedTitle"),
         message: detail,
         key: "export-done",
       })
@@ -234,7 +270,6 @@ export function setupExports({
     const issues = collectFontIssues(audit)
     const settings = readTranslationSettings()
     const signature = translationSignature(settings)
-    const context = document.createElement("canvas").getContext("2d")
     if (state.queue.length)
       issues.push({ kind: "unplaced", text: t("ide.problems.chapterUnplaced", { count: state.queue.length }) })
     for (const page of pages) {
@@ -248,25 +283,25 @@ export function setupExports({
       if (page.translationJob?.state === "error")
         issues.push({
           page,
-          text: prefix + "Lỗi dịch. " + page.translationJob.error,
+          text: prefix + t("export.issue.translationError", { error: page.translationJob.error }),
         })
       if (page.translationJob?.state === "pending")
-        issues.push({ page, text: prefix + "Chưa xử lý xong lượt dịch." })
+        issues.push({ page, text: prefix + t("export.issue.translationPending") })
       if (
         page.translationJob?.state === "done" &&
         page.translationJob.signature !== signature
       ) {
         issues.push({
           page,
-          text: prefix + "Thiết lập dịch đã đổi sau lần xử lý gần nhất.",
+          text: prefix + t("export.issue.translationOutdated"),
         })
       }
       for (const box of page.boxes) {
-        if (textOverflows(page, box, context))
+        if (textOverflows(page, box))
           issues.push({
             page,
             box,
-            text: prefix + "Chữ tràn khung · " + box.text.slice(0, 70),
+            text: prefix + t("export.issue.textOverflow", { text: box.text.slice(0, 70) }),
           })
       }
     }
@@ -320,12 +355,12 @@ export function setupExports({
     return page && boardPages.includes(page) ? page : null
   }
 
-  function prepareBoard(pages, { format = null } = {}) {
+  function prepareBoard(pages, { format = null, reconcile = true } = {}) {
     commitLiveForm?.()
     const lint = lintPages(pages)
     // Re-running the linter is the only thing that expires a decision, and a capped run proves
     // nothing about the rows it did not list, so `reconcileQaReview` keeps them.
-    qaReview?.reconcile?.(lint)
+    if (reconcile) qaReview?.reconcile?.(lint)
     const onlyVisibleText = format !== null
     const fontAudit = auditPagesFonts(pages, { onlyVisibleText })
     const hasFontAlert = fontAudit.fallback.length > 0 || fontAudit.loading.length > 0
@@ -374,9 +409,9 @@ export function setupExports({
         ? t("preflight.fontWarningAndIssues", { fonts: fontCount, others: otherCount })
         : t("preflight.fontWarningSummary", { count: fontCount })
     }
-    if (pageIssues.length) return `Có ${pageIssues.length} mục cần kiểm tra ngoài QA.`
-    if (board.counts.total) return "Không có lỗi trang, câu chưa đặt hay chữ tràn khung."
-    return "Các trang đã sẵn sàng để xuất."
+    if (pageIssues.length) return t("preflight.otherIssues", { count: pageIssues.length })
+    if (board.counts.total) return t("preflight.noIssues")
+    return t("preflight.ready")
   }
 
   function paintBoard() {
@@ -397,7 +432,7 @@ export function setupExports({
     const continueButton = byId("continue-export")
     continueButton.hidden = !pendingExport
     continueButton.textContent = board.counts.blocking
-      ? "Duyệt cảnh báo & xuất"
+      ? t("preflight.acceptWarnings")
       : boardHasFontAlert
         ? t("preflight.continueExport")
         : t("preflight.continue")
@@ -405,10 +440,10 @@ export function setupExports({
 
   function renderFilters() {
     const selects = [
-      ["qa-filter-state", "state", "Mọi trạng thái", board.options.states],
-      ["qa-filter-severity", "severity", "Mọi mức độ", board.options.severities],
-      ["qa-filter-page", "page", "Mọi trang", board.options.pages],
-      ["qa-filter-type", "type", "Mọi loại", board.options.types],
+      ["qa-filter-state", "state", t("qa.filter.state"), board.options.states],
+      ["qa-filter-severity", "severity", t("qa.filter.severity"), board.options.severities],
+      ["qa-filter-page", "page", t("qa.filter.page"), board.options.pages],
+      ["qa-filter-type", "type", t("qa.filter.type"), board.options.types],
     ]
     for (const [id, key, allLabel, options] of selects) {
       const choices = [{ value: "all", label: allLabel }, ...options]
@@ -491,13 +526,17 @@ export function setupExports({
     const severity = qaReviewSeverityLabels[finding.severity] ?? finding.severity
     row.append(
       listButton(
-        `${finding.pageName ?? `Trang ${finding.pageIndex}`} · ${severity} — ${finding.message}`,
+        t("qa.rowLabel", {
+          page: finding.pageName ?? t("qa.pageName", { index: finding.pageIndex }),
+          severity,
+          message: finding.message,
+        }),
         () => revealFinding(finding),
       ),
     )
     const stateSelect = document.createElement("select")
     stateSelect.dataset.qaFinding = finding.id
-    stateSelect.setAttribute("aria-label", `Trạng thái rà soát: ${finding.message}`)
+    stateSelect.setAttribute("aria-label", t("qa.stateAria", { message: finding.message }))
     for (const state of qaReviewStates) {
       const option = document.createElement("option")
       option.value = state
@@ -508,9 +547,9 @@ export function setupExports({
     const noteInput = document.createElement("input")
     noteInput.type = "text"
     noteInput.value = finding.note
-    noteInput.placeholder = "Lý do hoặc ghi chú…"
+    noteInput.placeholder = t("qa.notePlaceholder")
     noteInput.dataset.qaFinding = finding.id
-    noteInput.setAttribute("aria-label", `Ghi chú rà soát: ${finding.message}`)
+    noteInput.setAttribute("aria-label", t("qa.noteAria", { message: finding.message }))
     const error = document.createElement("p")
     error.className = "qa-error"
     error.setAttribute("role", "alert")
@@ -545,7 +584,11 @@ export function setupExports({
     controls.append(stateSelect, noteInput)
     if (finding.suggestion) {
       controls.append(
-        listButton("Áp dụng & tiếp", () => applySuggestion(finding), `Áp dụng gợi ý: ${finding.message}`),
+        listButton(
+          t("qa.applyNext"),
+          () => applySuggestion(finding),
+          t("qa.applyHint", { message: finding.message }),
+        ),
       )
     }
     row.append(controls, error)
@@ -553,13 +596,13 @@ export function setupExports({
   }
 
   function applySuggestion(finding) {
-    if (projectBusy()) return status("Hãy chờ tác vụ hiện tại hoàn tất.", true)
+    if (projectBusy()) return status(t("status.busy"), true)
     if (!isSessionValid(boardSession)) return
     const page = findingPage(finding)
     const box = page ? qaFindingBox(state.pages, finding) : null
     if (!box || typeof finding.suggestion !== "string" || finding.suggestion === box.text) return
     commitLiveForm?.()
-    checkpoint(undefined, { label: "Áp gợi ý QA", kind: "qa" })
+    checkpoint(undefined, { label: t("qa.applyCheckpoint"), kind: "qa" })
     box.text = finding.suggestion
     qaReview?.set?.(finding.id, { state: "fixed", note: finding.note, boxStamp: finding.boxStamp })
     render()
@@ -569,7 +612,7 @@ export function setupExports({
     boardLint = lintPages(boardPages)
     qaReview?.reconcile?.(boardLint)
     paintBoard()
-    status("Đã sửa khung và đánh dấu mục QA là đã xử lý.")
+    status(t("status.qa.applied"))
   }
 
   function showBoard(session, prepared, action) {
@@ -632,6 +675,7 @@ export function setupExports({
     const open = () => {
       if (projectBusy() || !isSessionValid(session)) return
       showBoard(session, prepareBoard(session.pages), null)
+      onQaComplete?.()
     }
     if (fontsStartupPending()) return waitForStartupFonts().then(open)
     open()
@@ -648,15 +692,21 @@ export function setupExports({
       preflightDialog.close()
       return
     }
+    recordAcceptances(session.pages, board.findings)
+    preflightDialog.close()
+    action?.()
+  }
+
+  function recordAcceptances(pages, findings) {
     // An export that goes ahead with open warnings records the decision only for warnings inside
     // this review run's audited pages and active project, never for another project or outside pages.
     const scopedPageIndices = new Set(
-      session.pages
+      pages
         .map((page) => state.pages.indexOf(page) + 1)
         .filter((index) => index >= 1),
     )
     let recorded = false
-    for (const finding of qaBlockingFindings(board.findings)) {
+    for (const finding of qaBlockingFindings(findings)) {
       if (scopedPageIndices.size && !scopedPageIndices.has(finding.pageIndex)) continue
       const result = qaReview?.set?.(finding.id, { state: "accepted", note: qaExportOverrideNote, boxStamp: finding.boxStamp })
       if (result && !result.error) recorded = true
@@ -664,8 +714,21 @@ export function setupExports({
     // The override is project data: without this the file never turns dirty and the next autosave
     // skips the acceptances, so the next export blocks on warnings the user already approved.
     if (recorded) changed?.()
-    preflightDialog.close()
-    action?.()
+  }
+
+  // A resumed export may have different fonts. Review the pages again at the point of export.
+  // Keep the review read-only until every batch has been seen and the operator agrees.
+  function reviewWorkflow(pages, approve) {
+    const prepared = prepareBoard(pages, { format: "png", reconcile: false })
+    const warnings = [...prepared.issues.map(issue => issue.text),
+      ...prepared.board.blocking.map(finding =>
+        [finding.pageName || finding.pageIndex, finding.message || finding.type, finding.suggestion].filter(Boolean).join(" · "))]
+    for (let i = 0; i < warnings.length; i += 6) {
+      const batch = warnings.slice(i, i + 6)
+      approve(t("preflight.acceptWarnings") + " · " + (i + 1) + "–" + (i + batch.length) + "/" + warnings.length +
+        "\n" + batch.join("\n"))
+    }
+    return () => recordAcceptances(pages, prepared.board.findings)
   }
   preflightDialog.addEventListener("close", () => {
     pendingExport = null
@@ -682,12 +745,13 @@ export function setupExports({
         () =>
           performExport(
             async () => {
-              status("Đang xuất trang…")
+              status(t("status.export.page"))
               const snapshot = copyEditor({ pages: [page] }).pages[0]
               saveFile(
                 await exportPage(snapshot, format),
                 filenameStem(page.name) + "." + extensionFor(format),
               )
+              if (format === "png") onPngExported?.()
             },
             () => {
               if (format !== "psd") return null
@@ -717,8 +781,8 @@ export function setupExports({
     zipProjectId = state.projectId
     byId("zip-name").value = ""
     byId("zip-dialog-title").textContent = pages?.length
-      ? `Xuất ${pages.length} trang đã chọn`
-      : "Xuất toàn bộ trang"
+      ? t("export.zipTitleSelected", { count: pages.length })
+      : t("export.zipTitleAll")
     zipDialog.returnValue = ""
     syncProfileSummary()
     syncZipPsdHint()
@@ -739,20 +803,26 @@ export function setupExports({
     if (requestedProjectId !== state.projectId) return
     if (!pages.length || !pages.every((page) => state.pages.includes(page))) return
     const customName = byId("zip-name").value.trim()
-    const zipName = `${customName ? filenameStem(customName) : "nixio"}-${format}.zip`
+    const nameStem = customName ? filenameStem(customName) : "nixio"
     let profile
     try {
       profile = activeProfile()
     } catch (error) {
       return status(error.message, true)
     }
+    // The profile branch honours the typed name verbatim (normalized stem + ".zip"); an empty
+    // field keeps the historical `nixio-<profile>.zip` default. Other formats keep their
+    // `<stem>-<format>.zip` shape, and automatic exports never pass a name at all.
+    const zipName = format === "profile"
+      ? (customName ? `${nameStem}.zip` : `nixio-${profile.id}.zip`)
+      : `${nameStem}-${format}.zip`
     let sliceCount = 0
     const run = () =>
       performExport(
         async () => {
           const snapshot = copyEditor({ pages }).pages
           if (format === "profile") {
-            const result = await exportProfileZip(snapshot, profile)
+            const result = await exportProfileZip(snapshot, profile, zipName)
             if (result === false) return false
             sliceCount = result
             return
@@ -767,7 +837,7 @@ export function setupExports({
             if (!transfer) return false
             try {
               for (const [index, page] of snapshot.entries()) {
-                status(`Đang xuất PNG bằng C# ${index + 1}/${snapshot.length}…`)
+                status(t("status.export.pngProgress", { index: index + 1, total: snapshot.length }))
                 const { options, data } = await nativePageLayers(page)
                 const name =
                   String(index + 1).padStart(2, "0") +
@@ -793,7 +863,7 @@ export function setupExports({
           const { default: JSZip } = await import("jszip")
           const zip = new JSZip()
           for (const [index, page] of snapshot.entries()) {
-            status(`Đang xuất trang ${index + 1} / ${snapshot.length}…`)
+            status(t("status.export.pageProgress", { index: index + 1, total: snapshot.length }))
             const name =
               String(index + 1).padStart(2, "0") + "-" + filenameStem(page.name)
             writeArchiveEntry(zip, name + "." + extensionFor(format), await exportPage(page, format))
@@ -805,8 +875,8 @@ export function setupExports({
         },
         () => {
           const base = format === "profile"
-            ? `Đã xuất ${sliceCount} mảnh theo hồ sơ ${profile.name}.`
-            : `Đã xuất gói ZIP ${format.toUpperCase()} gồm ${pages.length} trang.`
+            ? t("export.summaryProfile", { slices: sliceCount, profile: profile.name })
+            : t("export.summaryZip", { format: format.toUpperCase(), count: pages.length })
           if (format !== "psd") return base
           const note = formatPsdFontNote(auditPagesFonts(pages, { onlyVisibleText: true }))
           return note ? `${base} ${note}` : base
@@ -824,7 +894,7 @@ export function setupExports({
       commitLiveForm?.()
       const format = byId("export-script-format").value
       const content = exportDialogueScript(state.pages, format)
-      if (!content) return status("Chưa có lời thoại nào để xuất.", true)
+      if (!content) return status(t("status.export.noDialogue"), true)
       const mime =
         format === "json"
           ? "application/json;charset=utf-8"
@@ -833,7 +903,7 @@ export function setupExports({
             : "text/plain;charset=utf-8"
       const stem = filenameStem(state.pages[0]?.name ?? "kich-ban")
       saveFile(new Blob([content], { type: mime }), `${stem}-kich-ban.${format}`)
-      status(`Đã xuất kịch bản (${format.toUpperCase()}).`)
+      status(t("status.export.scriptDone", { format: format.toUpperCase() }))
     }
   }
 
@@ -888,6 +958,34 @@ export function setupExports({
   return {
     openZipExport,
     syncProfileSummary,
+    lintPages,
+    prepareBoard,
+    async preflightWorkflow(approve, valid) {
+      await waitForStartupFonts()
+      if (!valid() || projectBusy()) throw Error("stale")
+      const accept = reviewWorkflow(state.pages, approve)
+      if (!valid()) throw Error("stale")
+      accept()
+    },
+    async exportWorkflow(approve, valid) {
+      await waitForStartupFonts()
+      if (!valid() || projectBusy()) throw Error("stale")
+      const pages = [...state.pages]
+      const accept = reviewWorkflow(pages, approve)
+      if (!valid() || projectBusy()) throw Error("stale")
+      state.exporting = true
+      try {
+        const result = await exportProfileZip(copyEditor({ pages }).pages, activeProfile())
+        if (result === false) return "declined"
+        if (!result) throw Error("failed")
+        if (!valid()) throw Error("stale")
+        accept()
+        return "done"
+      } finally {
+        state.exporting = false
+        renderPages()
+      }
+    },
     collectProblems,
     revealProblem,
     refreshOpenPreflight,

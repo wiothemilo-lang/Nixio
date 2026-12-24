@@ -92,7 +92,7 @@ test("the copy and remove actions are drawn, not written, so no font fallback de
   const rows = layerRows(harness)
   const row = rows[1]
   assert.equal(rows[2].children[5].disabled, true, "a text layer cannot be duplicated")
-  assert.equal(rows[2].children[5]["aria-label"], "layers.action.copyUnsupported")
+  assert.equal(rows[2].children[5]["aria-label"], "Chỉ lớp cọ vẽ tay nhân bản được; lớp Lớp chữ vẽ chung cả trang")
   assert.equal(rows[1].children[5].disabled, false)
   // A text glyph here is resolved by whatever symbol font the host has installed: a Debian
   // baseline drew a thin box for "⧉" and an Ubuntu runner drew a filled double square, which the
@@ -117,8 +117,8 @@ test("a lock makes the row inert and the brush shortcuts leave its strokes alone
 
   row().children[7].click()
   assert.equal(harness.page.layers[1].locked, true)
-  assert.equal(lastLabel(harness), "layers.history.lock")
-  assert.equal(harness.messages.at(-1)[0], "layers.status.locked")
+  assert.equal(lastLabel(harness), 'Khóa lớp "Cọ vẽ tay"')
+  assert.equal(harness.messages.at(-1)[0], 'Đã khóa lớp "Cọ vẽ tay": không vẽ vào, không đổi tên, độ đục, thứ tự và không xóa được.')
   assert.equal(harness.page.retouchStrokes.length, 1, "locking keeps the strokes")
 
   // Every control but the lock itself is inert while the row is locked.
@@ -137,7 +137,7 @@ test("a lock makes the row inert and the brush shortcuts leave its strokes alone
 
   row().children[7].click()
   assert.equal(harness.page.layers[1].locked, undefined)
-  assert.equal(lastLabel(harness), "layers.history.unlock")
+  assert.equal(lastLabel(harness), 'Mở khóa lớp "Cọ vẽ tay"')
   assert.equal(row().dataset.locked, undefined)
   assert.equal(row().children[0].disabled, false)
 })
@@ -329,3 +329,35 @@ test("undoLastStroke and clearStrokes return false without mutating when the edi
   assert.deepEqual(harness.recorded, [])
 })
 
+
+test("the up and down buttons follow the lock of the neighbor they would swap with", () => {
+  const harness = createHarness()
+  harness.layers.sync()
+  // Lock the retouch layer between cleanup and text.
+  layerRows(harness)[1].children[7].click()
+  assert.equal(harness.page.layers[1].locked, true)
+
+  // Row children: 0 eye, 1 name, 2 opacity, 3 up, 4 down, 5 copy, 6 remove, 7 lock.
+  const textRow = layerRows(harness)[2]
+  const cleanupRow = layerRows(harness)[0]
+  assert.equal(textRow.children[4].disabled, true, "down would swap with the locked retouch layer")
+  assert.equal(cleanupRow.children[3].disabled, true, "up would swap with the locked retouch layer")
+  assert.equal(textRow.children[3].disabled, true, "the top edge stays disabled either way")
+  assert.equal(cleanupRow.children[4].disabled, true, "the bottom edge stays disabled either way")
+
+  // Even invoked directly, a refused move records no undo entry and changes no order.
+  const before = harness.recorded.length
+  textRow.children[4].onclick()
+  cleanupRow.children[3].onclick()
+  assert.equal(harness.recorded.length, before, "a refused move records no history entry")
+  assert.deepEqual(harness.page.layers.map(({ kind }) => kind), ["cleanup", "retouch", "text"])
+
+  // Unlocking re-enables exactly those two buttons.
+  layerRows(harness)[1].children[7].click()
+  assert.equal(layerRows(harness)[2].children[4].disabled, false)
+  assert.equal(layerRows(harness)[0].children[3].disabled, false)
+  const recordedBeforeMove = harness.recorded.length
+  layerRows(harness)[2].children[4].onclick()
+  assert.deepEqual(harness.page.layers.map(({ kind }) => kind), ["cleanup", "text", "retouch"])
+  assert.equal(harness.recorded.length, recordedBeforeMove + 1, "the unlocked move records one named action")
+})

@@ -10,7 +10,9 @@ import {
   modelsForEndpoint,
   parseModelConfig,
   sanitizeModelConfig,
+  selectedUnavailableModel,
   serializeModelConfig,
+  unavailableModelFlag,
 } from "../src/model-config.js"
 
 const local = { id: "ollama", label: "Ollama", type: "openai", baseUrl: "http://localhost:11434/v1", models: ["qwen2.5:7b"] }
@@ -119,4 +121,21 @@ test("OpenCode JSON is imported into the existing catalogue without carrying ext
   assert.equal(parsed.config.providers[0].defaultModel, "vendor/b")
   assert.deepEqual(modelsForEndpoint(parsed.config, "http://localhost:11434/v1"), ["a", "vendor/b"])
   assert.doesNotMatch(serializeModelConfig(parsed.config), /"npm"|"options"/)
+})
+
+test("selectedUnavailableModel reports only a selected option marked as not in the catalog", () => {
+  const option = (value, marked = false) => ({
+    value,
+    dataset: marked ? { [unavailableModelFlag]: "true" } : {},
+  })
+  const select = (value, options) => ({ value, options })
+
+  assert.equal(selectedUnavailableModel(null), null)
+  assert.equal(selectedUnavailableModel(select("auto", [])), null)
+  assert.equal(selectedUnavailableModel(select("auto", [option("auto")])), null)
+  assert.equal(selectedUnavailableModel(select("gemini-9-custom", [option("auto"), option("gemini-9-custom", true)])), "gemini-9-custom")
+  // A marked option that is not the current selection blocks nothing.
+  assert.equal(selectedUnavailableModel(select("auto", [option("auto"), option("gemini-9-custom", true)])), null)
+  // A value no option carries (cleared selection) blocks nothing either.
+  assert.equal(selectedUnavailableModel(select("", [option("auto")])), null)
 })

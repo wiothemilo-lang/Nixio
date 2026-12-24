@@ -3,7 +3,7 @@ import test from "node:test"
 
 import { setupShortcuts } from "../src/controllers/shortcuts.js"
 
-function installDom({ openDialog = false } = {}) {
+function installDom({ openDialog = false, hash = "" } = {}) {
   const listeners = {}
   regions.clear()
   globalThis.document = {
@@ -14,6 +14,7 @@ function installDom({ openDialog = false } = {}) {
     getElementById: (id) => regions.get(id) ?? null,
   }
   globalThis.window = { addEventListener() {} }
+  globalThis.location = { hash }
   return listeners
 }
 
@@ -388,3 +389,93 @@ test("Escape abandons a pointer drag that is still in progress", () => {
   assert.equal(escape.defaultPrevented, true)
 })
 
+
+test("editor keys do not act while the Library view is open", () => {
+  const listeners = installDom({ hash: "#library" })
+  const { deps, calls, state } = makeDeps()
+  setupShortcuts(deps)
+  // Focus sits on a Library button; the editor keeps its selection behind the hidden view.
+  const libraryButton = { closest: () => null }
+
+  const del = keyEvent("Delete", { target: libraryButton })
+  press(listeners, del)
+  assert.equal(del.defaultPrevented, false)
+  assert.equal(calls.deleted, 0, "Delete in the Library must not remove the selected frame")
+  assert.equal(state.pages[0].boxes.length, 1)
+
+  const back = keyEvent("Backspace", { target: libraryButton })
+  press(listeners, back)
+  assert.equal(calls.deleted, 0, "Backspace in the Library must not remove the selected frame")
+
+  const duplicate = keyEvent("d", { target: libraryButton, metaKey: true })
+  press(listeners, duplicate)
+  assert.equal(calls.duplicated, 0, "Cmd+D in the Library must not duplicate the frame")
+
+  const undo = keyEvent("z", { target: libraryButton, ctrlKey: true })
+  press(listeners, undo)
+  assert.deepEqual(calls.restored, [], "Ctrl+Z in the Library must not touch history")
+
+  const nudge = keyEvent("ArrowLeft", { target: libraryButton })
+  press(listeners, nudge)
+  assert.equal(nudge.defaultPrevented, false)
+  assert.equal(calls.rendered, 0, "arrows in the Library must not move the frame")
+  assert.equal(state.pages[0].boxes[0].x, 0.5)
+
+  const pan = keyEvent(" ", { target: libraryButton })
+  press(listeners, pan)
+  assert.deepEqual(calls.space, [], "Space in the Library must not start panning")
+
+  const compare = keyEvent("\\", { target: libraryButton })
+  press(listeners, compare)
+  assert.equal(compare.defaultPrevented, false)
+  assert.equal(calls.rendered, 0, "the compare toggle must not fire in the Library")
+
+  const geometry = keyEvent("g", { target: libraryButton })
+  press(listeners, geometry)
+  assert.deepEqual(calls.focused, [], "the geometry shortcut must not steal focus in the Library")
+
+  // Global shortcuts keep working in the Library.
+  const find = keyEvent("f", { target: libraryButton, ctrlKey: true })
+  press(listeners, find)
+  assert.equal(calls.find, 1)
+  const help = keyEvent("?", { target: libraryButton })
+  press(listeners, help)
+  assert.equal(calls.shortcutsDialog, 1)
+})
+
+test("editor keys work again after returning from the Library", () => {
+  const listeners = installDom({ hash: "#library" })
+  const { deps, calls } = makeDeps()
+  setupShortcuts(deps)
+  const target = { closest: () => null }
+
+  press(listeners, keyEvent("Delete", { target }))
+  assert.equal(calls.deleted, 0)
+
+  globalThis.location.hash = ""
+  const del = keyEvent("Delete", { target })
+  press(listeners, del)
+  assert.equal(del.defaultPrevented, true)
+  assert.equal(calls.deleted, 1, "back in the editor the same key deletes again")
+})
+
+test("space on a summary toggles its section instead of panning", () => {
+  const listeners = installDom()
+  const { deps, calls } = makeDeps()
+  setupShortcuts(deps)
+  const summaryTarget = {
+    closest(selector) {
+      return selector === "summary" ? {} : null
+    },
+  }
+
+  const onSummary = keyEvent(" ", { target: summaryTarget })
+  press(listeners, onSummary)
+  assert.equal(onSummary.defaultPrevented, false, "a summary keeps its native Space toggle")
+  assert.deepEqual(calls.space, [], "pan mode must not start from a summary")
+
+  const onStage = keyEvent(" ", { target: plainTarget })
+  press(listeners, onStage)
+  assert.equal(onStage.defaultPrevented, true)
+  assert.deepEqual(calls.space, [true], "space still pans from the canvas")
+})

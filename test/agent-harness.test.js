@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { parseTextToolCalls, runAgentTurn, stripReasoning } from "../src/agent-harness.js"
+import { HARD_MAX_STEPS, HARD_MAX_TOOL_CALLS, parseTextToolCalls, resolveExecutionBudget, runAgentTurn, stripReasoning } from "../src/agent-harness.js"
 import { executeToolBatch, TOOL_ABORTED_BEFORE_DISPATCH } from "../src/agent-pipeline.js"
 import { createAgentTools } from "../src/agent-tools.js"
 import { EXTERNAL_WEB_CONTENT_NOTICE } from "../src/web-search.js"
@@ -741,3 +741,80 @@ for (const stream of [false, true]) {
     assert.ok(!JSON.stringify(requests).includes("Private earlier turn."))
   })
 }
+
+test("execution budgets clamp to hard caps, skip excess tool calls, carry continuation state, and abort stale runs", async (t) => {
+  const originalFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = originalFetch })
+
+  assert.equal(resolveExecutionBudget({ preset: "compact" }).maxSteps, 6)
+  assert.equal(resolveExecutionBudget({ preset: "thorough" }).maxSteps, 18)
+  assert.equal(resolveExecutionBudget({ maxSteps: 999, maxToolCalls: 999 }).maxSteps, HARD_MAX_STEPS)
+  assert.equal(resolveExecutionBudget({ maxSteps: 999, maxToolCalls: 999 }).maxToolCalls, HARD_MAX_TOOL_CALLS)
+
+  // Tool-call budget skips excess calls and returns continuation context without replaying completed writes.
+  let callIndex = 0
+  globalThis.fetch = async () => {
+    callIndex++
+    return Response.json({
+      choices: [{
+        message: {
+          content: "",
+          tool_calls: [
+            { id: `c_${callIndex}_1`, type: "function", function: { name: "get_project_state", arguments: "{}" } },
+            { id: `c_${callIndex}_2`, type: "function", function: { name: "list_boxes", arguments: "{}" } },
+          ],
+        },
+      }],
+    })
+  }
+  const { tools } = makeHarnessContext()
+  const capped = await runAgentTurn({
+    userMessage: "Rà trang",
+    settings: { provider: "openai", baseUrl: "http://localhost:11434/v1", llmModel: "gpt-4o" },
+    tools,
+    maxSteps: 4,
+    maxToolCalls: 1,
+    runIdentity: { runId: "r1", projectId: "p1", conversationId: "conv1", reviewSessionId: "rev1" },
+    maxRetries: 0,
+  })
+  assert.equal(capped.status, "capped")
+  assert.equal(capped.toolTrace.length, 2)
+  assert.equal(capped.toolTrace[0].ok, true)
+  assert.equal(capped.toolTrace[1].code, "TOOL_SKIPPED_BUDGET")
+  assert.equal(capped.continuation.projectId, "p1")
+  assert.equal(capped.continuation.priorToolCalls, 1)
+
+  // Continuation reminder passes completed mutations and denied actions so the resumed turn does not replay them.
+  let seenBody = ""
+  globalThis.fetch = async (_url, options) => {
+    seenBody = options.body
+    return Response.json({ choices: [{ message: { content: "Đã tiếp tục phần còn lại." } }] })
+  }
+  const resumed = await runAgentTurn({
+    userMessage: "Tiếp tục",
+    settings: { provider: "openai", baseUrl: "http://localhost:11434/v1", llmModel: "gpt-4o" },
+    tools,
+    continuation: {
+      completedMutations: ["update_box: Đã sửa khung b1"],
+      deniedCalls: ["delete_box: Người dùng từ chối"],
+      priorSteps: 1,
+      priorToolCalls: 1,
+    },
+    maxRetries: 0,
+  })
+  assert.equal(resumed.status, "completed")
+  assert.match(seenBody, /update_box: Đã sửa khung b1/)
+  assert.match(seenBody, /delete_box: Người dùng từ chối/)
+
+  // Stale project switch aborts cleanly before calling the model.
+  await assert.rejects(
+    runAgentTurn({
+      userMessage: "Chạy thử",
+      settings: { provider: "openai", baseUrl: "http://localhost:11434/v1", llmModel: "gpt-4o" },
+      tools,
+      isStale: () => true,
+      maxRetries: 0,
+    }),
+    (err) => err.name === "AbortError" && err.code === "STALE_RUN",
+  )
+})

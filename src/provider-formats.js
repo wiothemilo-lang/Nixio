@@ -16,6 +16,7 @@ export const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/
 export const RESPONSES_TOOL_NAMESPACE = "nixio"
 
 const DATA_URL_PATTERN = /^data:([a-z]+\/[a-z0-9.+-]+);base64,(.+)$/i
+let responsesCallSeq = 0
 
 function parseArguments(text) {
   if (typeof text !== "string" || !text.trim()) return {}
@@ -156,11 +157,38 @@ export function responsesTools(toolDefs) {
   }]
 }
 
+// Provider usage is untrusted arithmetic input. A field that is not a non-negative finite number is
+// *unmeasured* rather than zero: `normalizeUsage` then estimates it from the text, where a clamped
+// zero would have booked a billable call as free and marked it measured.
+const usageCount = (value) => {
+  const number = Number(value)
+  return Number.isFinite(number) && number > 0 ? Math.round(number) : 0
+}
+// A required counter (input/output) must be present and valid; an optional one (cache) may be absent,
+// which means zero cache rather than an unknown total.
+const usageValid = (value) => {
+  const number = Number(value)
+  return value !== null && value !== undefined && value !== "" && Number.isFinite(number) && number >= 0
+}
+const usageOptional = (value) => value === null || value === undefined || usageValid(value)
+
 function anthropicUsage(usage) {
   if (!usage) return null
-  const prompt = Number(usage.input_tokens || 0) + Number(usage.cache_read_input_tokens || 0) + Number(usage.cache_creation_input_tokens || 0)
-  const output = Number(usage.output_tokens || 0)
-  return { promptTokens: prompt, outputTokens: output, cachedTokens: Number(usage.cache_read_input_tokens || 0), totalTokens: prompt + output }
+  const promptValid =
+    usageValid(usage.input_tokens) &&
+    usageOptional(usage.cache_read_input_tokens) &&
+    usageOptional(usage.cache_creation_input_tokens)
+  const outputValid = usageValid(usage.output_tokens)
+  const measured = {}
+  if (promptValid) {
+    const prompt = usageCount(usage.input_tokens) + usageCount(usage.cache_read_input_tokens) + usageCount(usage.cache_creation_input_tokens)
+    measured.promptTokens = prompt
+  }
+  if (outputValid) measured.outputTokens = usageCount(usage.output_tokens)
+  if (usageOptional(usage.cache_read_input_tokens)) measured.cachedTokens = usageCount(usage.cache_read_input_tokens)
+  // A total built from a partly invalid aggregate would look measured, so only a complete one ships.
+  if (promptValid && outputValid) measured.totalTokens = measured.promptTokens + measured.outputTokens
+  return measured
 }
 
 function finishAnthropicBlocks(blocks) {
@@ -312,7 +340,7 @@ export function createResponsesStreamDecoder(onDelta) {
     result() {
       const toolCalls = [...calls.entries()]
         .sort(([a], [b]) => a - b)
-        .map(([, item], index) => {
+        .map(([, item]) => {
           let args = {}
           let argsError = false
           try {
@@ -322,7 +350,7 @@ export function createResponsesStreamDecoder(onDelta) {
             argsError = true
           }
           return {
-            id: item.call_id || "call_" + (index + 1),
+            id: item.call_id || "call_" + (++responsesCallSeq),
             name: item.name || "",
             args,
             ...(item.namespace && { namespace: item.namespace }),
