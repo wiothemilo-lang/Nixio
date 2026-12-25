@@ -157,8 +157,35 @@ func (e *Engine) Open(p domain.Project) (Snapshot, error) {
 	return snap, nil
 }
 
+// ErrNoOp indicates a command made no state change and should not create an empty Undo entry.
+var ErrNoOp = fmt.Errorf("NO_OP")
+
+// SetCurrentPage changes the active viewing page without dirtying the document or pushing Undo history.
+func (e *Engine) SetCurrentPage(pageIdx int) (Snapshot, error) {
+	e.mu.Lock()
+	if len(e.project.Pages) == 0 {
+		e.mu.Unlock()
+		return Snapshot{}, domain.ErrInvalidProject
+	}
+	if pageIdx < 0 || pageIdx >= len(e.project.Pages) {
+		e.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("page index %d out of range", pageIdx)
+	}
+	if e.project.CurrentPage == pageIdx {
+		snap := e.snapshotLocked()
+		e.mu.Unlock()
+		return snap, nil
+	}
+	e.project.CurrentPage = pageIdx
+	snap := e.snapshotLocked()
+	e.mu.Unlock()
+	e.notify(snap)
+	return snap, nil
+}
+
 // Apply runs a Command atomically against a staged copy.
 // If expectedRevision >= 0 and does not match the current revision, rejects with ErrStaleRevision.
+// If cmd.Execute returns ErrNoOp, returns the current snapshot without recording history.
 func (e *Engine) Apply(expectedRevision int64, cmd Command) (UndoToken, Snapshot, error) {
 	e.mu.Lock()
 	if expectedRevision >= 0 && e.history.Revision() != expectedRevision {
@@ -167,6 +194,11 @@ func (e *Engine) Apply(expectedRevision int64, cmd Command) (UndoToken, Snapshot
 	}
 	staged := CloneProjectEditable(e.project)
 	if err := cmd.Execute(staged); err != nil {
+		if err == ErrNoOp {
+			snap := e.snapshotLocked()
+			e.mu.Unlock()
+			return UndoToken{}, snap, nil
+		}
 		e.mu.Unlock()
 		return UndoToken{}, Snapshot{}, err
 	}

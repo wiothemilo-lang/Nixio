@@ -88,7 +88,9 @@ func main() {
 		E2ESmokeDir: *e2eSmoke,
 	})
 	if *screenshotPath != "" {
-		if err := ws.RenderScreenshotPNG(*screenshotPath, w, h, float32(*dpiScale)); err != nil {
+		err := ws.RenderScreenshotPNG(*screenshotPath, w, h, float32(*dpiScale))
+		ws.Close()
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "screenshot error: %v\n", err)
 			os.Exit(1)
 		}

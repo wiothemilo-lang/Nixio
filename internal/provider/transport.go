@@ -167,6 +167,28 @@ func ParseSSEStream(ctx context.Context, r io.Reader, onEvent func(SSEEvent) err
 	}
 }
 
+var (
+	geminiEffortRe       = regexp.MustCompile(`^gemini-(?:2\.5-|3(?:\.\d+)?-)`)
+	gemini3ProRe         = regexp.MustCompile(`^gemini-3(?:\.\d+)?-pro(?:-|$)`)
+	openAIReasoningRe    = regexp.MustCompile(`^(?:gpt-5(?:[.-]|$)|o[134](?:-|$))`)
+	deepSeekThinkingRe   = regexp.MustCompile(`^deepseek-(?:flash|v4-(?:flash|pro))$`)
+	legacyO1Re           = regexp.MustCompile(`^o1-(?:mini|preview)(?:-|$)`)
+	gptOssRe             = regexp.MustCompile(`^gpt-oss(?:[:-]|$)`)
+	anthropicEffortRe    = regexp.MustCompile(`^claude-(?:(?:opus|sonnet)-(?:4-[67]|5-5)|fable-5-2)(?:-|$)`)
+	responsesEffortRe    = regexp.MustCompile(`^(?:gpt-[56](?:[.-]|$)|o[134](?:-|$))`)
+	responsesExcludeRe   = regexp.MustCompile(`(?:-chat(?:-|$)|^o1-(?:mini|preview)(?:-|$))`)
+	gpt5ProRe            = regexp.MustCompile(`^gpt-5-pro(?:-|$)`)
+	geminiThinkingBudget = map[string]int{"low": 512, "medium": 2048, "high": 8192}
+)
+
+func normalizedModelBase(model string) string {
+	s := strings.ToLower(strings.TrimSpace(model))
+	if idx := strings.LastIndexByte(s, '/'); idx >= 0 {
+		s = s[idx+1:]
+	}
+	return s
+}
+
 // NormalizeEffort validates reasoning effort levels cleanly.
 func NormalizeEffort(e string) string {
 	switch strings.ToLower(strings.TrimSpace(e)) {
@@ -175,6 +197,104 @@ func NormalizeEffort(e string) string {
 	default:
 		return ""
 	}
+}
+
+// SupportsReasoningEffort mirrors src/reasoning-effort.js so unsupported models never receive invalid effort params.
+func SupportsReasoningEffort(provider ProviderID, model string) bool {
+	name := normalizedModelBase(model)
+	if name == "" {
+		return false
+	}
+	switch provider {
+	case ProviderGemini:
+		return geminiEffortRe.MatchString(name)
+	case ProviderAnthropic:
+		return anthropicEffortRe.MatchString(name)
+	case ProviderChatGPT:
+		return responsesEffortRe.MatchString(name) && !responsesExcludeRe.MatchString(name)
+	case ProviderOpenAI:
+		openAIReasoning := openAIReasoningRe.MatchString(name) && !strings.Contains(name, "-chat-latest")
+		legacyO1 := legacyO1Re.MatchString(name)
+		return (openAIReasoning && !legacyO1) || deepSeekThinkingRe.MatchString(name) || gptOssRe.MatchString(name)
+	default:
+		return false
+	}
+}
+
+func applyGeminiEffort(payload map[string]any, model, effort string) {
+	if effort == "" {
+		return
+	}
+	name := normalizedModelBase(model)
+	if !geminiEffortRe.MatchString(name) {
+		return
+	}
+	gc, _ := payload["generationConfig"].(map[string]any)
+	if gc == nil {
+		gc = map[string]any{}
+	}
+	if strings.HasPrefix(name, "gemini-2.5-") {
+		gc["thinkingConfig"] = map[string]any{"thinkingBudget": geminiThinkingBudget[effort]}
+	} else {
+		lvl := effort
+		if gemini3ProRe.MatchString(name) && effort == "medium" {
+			lvl = "high"
+		}
+		gc["thinkingConfig"] = map[string]any{"thinkingLevel": lvl}
+	}
+	payload["generationConfig"] = gc
+}
+
+func applyOpenAIEffort(payload map[string]any, model, effort string) {
+	if effort == "" || !SupportsReasoningEffort(ProviderOpenAI, model) {
+		return
+	}
+	name := normalizedModelBase(model)
+	if deepSeekThinkingRe.MatchString(name) {
+		dsMap := map[string]string{"low": "low", "medium": "high", "high": "max"}
+		payload["reasoning_effort"] = dsMap[effort]
+		return
+	}
+	payload["reasoning_effort"] = effort
+}
+
+func applyAnthropicEffort(payload map[string]any, model, effort string) {
+	if effort == "" || !SupportsReasoningEffort(ProviderAnthropic, model) {
+		return
+	}
+	payload["thinking"] = map[string]any{"type": "adaptive"}
+	payload["output_config"] = map[string]any{"effort": effort}
+}
+
+func applyResponsesEffort(payload map[string]any, model, effort string) {
+	if effort == "" || !SupportsReasoningEffort(ProviderChatGPT, model) {
+		return
+	}
+	name := normalizedModelBase(model)
+	eff := effort
+	if gpt5ProRe.MatchString(name) {
+		eff = "high"
+	}
+	payload["reasoning"] = map[string]any{"effort": eff}
+}
+
+// ProviderDescriptor describes static capabilities & authentication requirements of each provider.
+type ProviderDescriptor struct {
+	ID                ProviderID `json:"id"`
+	Label             string     `json:"label"`
+	DefaultModel      string     `json:"defaultModel"`
+	FixedEndpoint     bool       `json:"fixedEndpoint"`
+	RequiresKey       bool       `json:"requiresKey"`
+	SupportsOAuthFlow bool       `json:"supportsOAuthFlow"`
+	OAuthNotice       string     `json:"oauthNotice,omitempty"`
+}
+
+// ProviderCatalog enumerates the 4 provider descriptors honestly (no fake ChatGPT OAuth sign-in flow in Go).
+var ProviderCatalog = []ProviderDescriptor{
+	{ID: ProviderGemini, Label: "Gemini", DefaultModel: "gemini-3.1-flash-lite", FixedEndpoint: true, RequiresKey: true},
+	{ID: ProviderOpenAI, Label: "OpenAI-compatible / Local LLM", DefaultModel: "llama3.2", FixedEndpoint: false, RequiresKey: false},
+	{ID: ProviderAnthropic, Label: "Anthropic", DefaultModel: "claude-sonnet-4-6", FixedEndpoint: true, RequiresKey: true},
+	{ID: ProviderChatGPT, Label: "OpenAI Responses (API Token)", DefaultModel: "gpt-5-mini", FixedEndpoint: true, RequiresKey: true, SupportsOAuthFlow: false, OAuthNotice: "Requires an official OpenAI API token; browser OAuth sign-in is not implemented in Go native."},
 }
 
 // Transport builds provider HTTP requests from narrow specs, injects credentials from SecretVault,
@@ -228,14 +348,7 @@ func (t *Transport) build(spec RequestSpec) (builtRequest, error) {
 		if err != nil {
 			return builtRequest{}, err
 		}
-		if effort != "" {
-			gc, _ := payloadCopy["generationConfig"].(map[string]any)
-			if gc == nil {
-				gc = map[string]any{}
-			}
-			gc["thinkingConfig"] = map[string]any{"thinkingLevel": effort}
-			payloadCopy["generationConfig"] = gc
-		}
+		applyGeminiEffort(payloadCopy, spec.Model, effort)
 		body, err := json.Marshal(payloadCopy)
 		if err != nil || len(body) > MaxRequestBytes {
 			return builtRequest{}, ErrResponseLimit
@@ -262,9 +375,7 @@ func (t *Transport) build(spec RequestSpec) (builtRequest, error) {
 			return builtRequest{}, ErrInvalidModel
 		}
 		payloadCopy["model"] = spec.Model
-		if effort != "" {
-			payloadCopy["reasoning_effort"] = effort
-		}
+		applyOpenAIEffort(payloadCopy, spec.Model, effort)
 		headers := map[string]string{"Content-Type": "application/json"}
 		var secret string
 		if s, err := t.Vault.Get(canon.Scope); err == nil && s != "" {
@@ -300,6 +411,7 @@ func (t *Transport) build(spec RequestSpec) (builtRequest, error) {
 			return builtRequest{}, err
 		}
 		payloadCopy["model"] = spec.Model
+		applyAnthropicEffort(payloadCopy, spec.Model, effort)
 		body, err := json.Marshal(payloadCopy)
 		if err != nil || len(body) > MaxRequestBytes {
 			return builtRequest{}, ErrResponseLimit
@@ -326,10 +438,10 @@ func (t *Transport) build(spec RequestSpec) (builtRequest, error) {
 		if err != nil {
 			return builtRequest{}, err
 		}
-		// Enforce Sign in with ChatGPT contract: public Responses API, store=false, stream=true.
 		payloadCopy["model"] = spec.Model
 		payloadCopy["store"] = false
 		payloadCopy["stream"] = true
+		applyResponsesEffort(payloadCopy, spec.Model, effort)
 		body, err := json.Marshal(payloadCopy)
 		if err != nil || len(body) > MaxRequestBytes {
 			return builtRequest{}, ErrResponseLimit

@@ -134,7 +134,7 @@ func TestSSEParserFragmentedBytesUTF8AndMockProviderRetry(t *testing.T) {
 	out, err := tr.ExecuteJSON(context.Background(), RequestSpec{
 		Provider:  ProviderOpenAI,
 		Operation: "chat.completions",
-		Model:     "fixture-model",
+		Model:     "gpt-5-mini",
 		Endpoint:  srv.URL,
 		Effort:    "high",
 		Payload:   map[string]any{"messages": []any{}},
@@ -147,5 +147,79 @@ func TestSSEParserFragmentedBytesUTF8AndMockProviderRetry(t *testing.T) {
 	}
 	if strings.Contains(string(out), secret) || !strings.Contains(string(out), RedactedMarker) {
 		t.Fatalf("expected echoed secret to be redacted in response: %s", string(out))
+	}
+}
+
+// Regression P1-A9: reasoning effort params must be emitted strictly per model capability (matching src/reasoning-effort.js)
+// and MemoryVault must honestly report VaultModeSessionOnly rather than OS keyring.
+func TestReasoningEffortCapabilityMappingAndVaultMode(t *testing.T) {
+	vault := NewMemoryVault(true)
+	if vault.Mode() != VaultModeSessionOnly || vault.Status("gemini").StorageMode != VaultModeSessionOnly {
+		t.Fatalf("MemoryVault must report session-only storage mode, got %s", vault.Mode())
+	}
+	if NewMemoryVault(false).Mode() != VaultModeUnavailable {
+		t.Fatalf("disabled vault must report unavailable")
+	}
+	_ = vault.Save("gemini", "gem-key-1234")
+	_ = vault.Save("anthropic", "ant-key-1234")
+	_ = vault.Save("chatgpt:oauth", "cgpt-tok-1234")
+	tr := NewTransport(vault)
+
+	// 1. Gemini 2.5 uses thinkingBudget, Gemini 3.1 uses thinkingLevel, Gemini 3 Pro medium->high, Gemini 2.0 omits!
+	b25, err := tr.build(RequestSpec{Provider: ProviderGemini, Operation: "generateContent", Model: "gemini-2.5-flash-lite", Effort: "medium", Payload: map[string]any{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b25.Body), `"thinkingBudget":2048`) {
+		t.Fatalf("expected thinkingBudget=2048 for gemini-2.5, got %s", string(b25.Body))
+	}
+	b3Pro, err := tr.build(RequestSpec{Provider: ProviderGemini, Operation: "generateContent", Model: "gemini-3.1-pro", Effort: "medium", Payload: map[string]any{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b3Pro.Body), `"thinkingLevel":"high"`) {
+		t.Fatalf("expected thinkingLevel=high for gemini-3.1-pro medium, got %s", string(b3Pro.Body))
+	}
+	b20, err := tr.build(RequestSpec{Provider: ProviderGemini, Operation: "generateContent", Model: "gemini-2.0-flash", Effort: "high", Payload: map[string]any{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b20.Body), "thinkingConfig") {
+		t.Fatalf("unsupported gemini-2.0-flash must omit thinkingConfig, got %s", string(b20.Body))
+	}
+
+	// 2. OpenAI-compatible unsupported model (llama3 / gpt-4o / o1-mini) MUST omit reasoning_effort; DeepSeek maps high->max
+	for _, unsup := range []string{"llama3.2", "gpt-4o", "o1-mini", "gpt-5-chat-latest"} {
+		b, err := tr.build(RequestSpec{Provider: ProviderOpenAI, Operation: "chat.completions", Model: unsup, Endpoint: "http://localhost:11434/v1", Effort: "high", Payload: map[string]any{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b.Body), "reasoning_effort") {
+			t.Fatalf("unsupported OpenAI-compat model %s must omit reasoning_effort: %s", unsup, string(b.Body))
+		}
+	}
+	bDS, err := tr.build(RequestSpec{Provider: ProviderOpenAI, Operation: "chat.completions", Model: "deepseek-v4-pro", Endpoint: "http://localhost:11434/v1", Effort: "high", Payload: map[string]any{}})
+	if err != nil || !strings.Contains(string(bDS.Body), `"reasoning_effort":"max"`) {
+		t.Fatalf("expected deepseek-v4-pro high->max, got %s err=%v", string(bDS.Body), err)
+	}
+
+	// 3. Anthropic supported vs unsupported
+	bAntOK, err := tr.build(RequestSpec{Provider: ProviderAnthropic, Operation: "messages", Model: "claude-sonnet-4-6", Effort: "low", Payload: map[string]any{}})
+	if err != nil || !strings.Contains(string(bAntOK.Body), `"adaptive"`) || !strings.Contains(string(bAntOK.Body), `"effort":"low"`) {
+		t.Fatalf("expected adaptive effort for claude-sonnet-4-6, got %s err=%v", string(bAntOK.Body), err)
+	}
+	bAntNo, err := tr.build(RequestSpec{Provider: ProviderAnthropic, Operation: "messages", Model: "claude-3-5-haiku", Effort: "high", Payload: map[string]any{}})
+	if err != nil || strings.Contains(string(bAntNo.Body), "output_config") {
+		t.Fatalf("unsupported anthropic model must omit effort, got %s err=%v", string(bAntNo.Body), err)
+	}
+
+	// 4. Responses API (gpt-5-pro maps medium->high; gpt-4o omits; OAuth sign-in honestly marked unsupported)
+	bResp, err := tr.build(RequestSpec{Provider: ProviderChatGPT, Operation: "responses", Model: "gpt-5-pro", Effort: "low", Payload: map[string]any{}})
+	if err != nil || !strings.Contains(string(bResp.Body), `"effort":"high"`) {
+		t.Fatalf("expected gpt-5-pro effort high, got %s err=%v", string(bResp.Body), err)
+	}
+	bRespNo, err := tr.build(RequestSpec{Provider: ProviderChatGPT, Operation: "responses", Model: "gpt-4o", Effort: "high", Payload: map[string]any{}})
+	if err != nil || strings.Contains(string(bRespNo.Body), `"reasoning"`) {
+		t.Fatalf("unsupported responses model must omit reasoning, got %s err=%v", string(bRespNo.Body), err)
 	}
 }

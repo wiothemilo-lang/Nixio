@@ -180,25 +180,36 @@ func RedactSecrets(text string, secrets []string) string {
 	return out
 }
 
+// VaultMode describes where credentials are stored so UI never misrepresents session-only RAM as an OS keyring.
+type VaultMode string
+
+const (
+	VaultModeOSKeyring   VaultMode = "os-keyring"
+	VaultModeSessionOnly VaultMode = "session-only"
+	VaultModeUnavailable VaultMode = "unavailable"
+)
+
 // CredentialStatus is the only credential view ever exposed to UI layers (zero secret bytes).
 type CredentialStatus struct {
-	Scope     string `json:"scope"`
-	Handle    string `json:"handle"`
-	HasSecret bool   `json:"hasSecret"`
-	Available bool   `json:"available"`
+	Scope       string    `json:"scope"`
+	Handle      string    `json:"handle"`
+	HasSecret   bool      `json:"hasSecret"`
+	Available   bool      `json:"available"`
+	StorageMode VaultMode `json:"storageMode"`
 }
 
-// SecretVault abstracts the OS keyring boundary.
+// SecretVault abstracts the credential storage boundary.
 // Implementations MUST NOT fall back to plaintext files when OS keyring is unavailable.
 type SecretVault interface {
 	Available() bool
+	Mode() VaultMode
 	Status(scope string) CredentialStatus
 	Save(scope, secret string) error
 	Get(scope string) (string, error)
 	Remove(scope string) error
 }
 
-// MemoryVault is an in-memory SecretVault for unit tests and explicit session-only mode.
+// MemoryVault is an explicit session-only in-memory SecretVault (lost on exit; never writes plaintext to disk).
 type MemoryVault struct {
 	mu        sync.RWMutex
 	available bool
@@ -211,15 +222,23 @@ func NewMemoryVault(available bool) *MemoryVault {
 
 func (v *MemoryVault) Available() bool { return v.available }
 
+func (v *MemoryVault) Mode() VaultMode {
+	if !v.available {
+		return VaultModeUnavailable
+	}
+	return VaultModeSessionOnly
+}
+
 func (v *MemoryVault) Status(scope string) CredentialStatus {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
 	_, ok := v.secrets[scope]
 	return CredentialStatus{
-		Scope:     scope,
-		Handle:    ScopeHandle(scope),
-		HasSecret: v.available && ok,
-		Available: v.available,
+		Scope:       scope,
+		Handle:      ScopeHandle(scope),
+		HasSecret:   v.available && ok,
+		Available:   v.available,
+		StorageMode: v.Mode(),
 	}
 }
 

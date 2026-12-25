@@ -75,4 +75,36 @@ func TestCommittedReleaseKeyParsesAndSignedStagingRehearsal(t *testing.T) {
 	if _, err := StageAndVerifyPackage(pub, "1.4.4", "linux", "amd64", manifest, "AAAA", pkgBytes, stageDir); err != ErrInvalidSignature {
 		t.Fatalf("expected ErrInvalidSignature, got %v", err)
 	}
+
+	// Rehearsal: atomic apply + simulated unhealthy boot -> automatic rollback restores original binary!
+	targetBin := filepath.Join(t.TempDir(), "nixio")
+	if err := os.WriteFile(targetBin, []byte("v1.4.4-original-binary"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyStagedBinary(stageDir, targetBin); err != nil {
+		t.Fatalf("ApplyStagedBinary failed: %v", err)
+	}
+	gotNew, _ := os.ReadFile(targetBin)
+	if string(gotNew) != string(pkgBytes) {
+		t.Fatalf("expected updated bytes after apply")
+	}
+	rolled, err := RollbackIfUnhealthy(stageDir)
+	if err != nil || !rolled {
+		t.Fatalf("expected rollback on unhealthy candidate: rolled=%v err=%v", rolled, err)
+	}
+	gotRestored, _ := os.ReadFile(targetBin)
+	if string(gotRestored) != "v1.4.4-original-binary" {
+		t.Fatalf("rollback failed to restore original binary, got %q", string(gotRestored))
+	}
+
+	// Re-apply and ConfirmHealthy -> subsequent RollbackIfUnhealthy is a no-op
+	if err := ApplyStagedBinary(stageDir, targetBin); err != nil {
+		t.Fatal(err)
+	}
+	if err := ConfirmHealthy(stageDir); err != nil {
+		t.Fatal(err)
+	}
+	if rolled2, err := RollbackIfUnhealthy(stageDir); err != nil || rolled2 {
+		t.Fatalf("expected no rollback after ConfirmHealthy, got rolled=%v err=%v", rolled2, err)
+	}
 }
