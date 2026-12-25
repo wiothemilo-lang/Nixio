@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"gioui.org/app"
@@ -24,6 +25,7 @@ import (
 	"gioui.org/widget/material"
 
 	"github.com/wiothemilo-lang/Nixio/internal/agent"
+	"github.com/wiothemilo-lang/Nixio/internal/agent/orchestrator"
 	"github.com/wiothemilo-lang/Nixio/internal/appcore"
 	"github.com/wiothemilo-lang/Nixio/internal/document"
 	"github.com/wiothemilo-lang/Nixio/internal/domain"
@@ -43,6 +45,7 @@ type Config struct {
 	WorkerPath  string
 	UserDataDir string
 	E2ESmokeDir string
+	Vault       provider.SecretVault
 }
 
 // Workstation is the slim Gio shell composer delegating all domain/IO/worker/AI logic to appcore.Controller.
@@ -147,10 +150,20 @@ type Workstation struct {
 	btnApplyStyle   widget.Clickable
 	btnProvider     widget.Clickable
 	btnEffort       widget.Clickable
+	btnPermMode     widget.Clickable
+	btnCrewToggle   widget.Clickable
+	btnCrewPreset   widget.Clickable
+	btnRunCrew      widget.Clickable
 	btnDemoToggle   widget.Clickable
 	btnChatSend     widget.Clickable
+	btnChatStop     widget.Clickable
+	btnChatPause    widget.Clickable
+	btnApprAllow    widget.Clickable
+	btnApprDeny     widget.Clickable
 	btnApplyReview  widget.Clickable
 	btnRejReview    widget.Clickable
+	btnRestoreRun   widget.Clickable
+	btnDiscardRun   widget.Clickable
 	btnCloseSave    widget.Clickable
 	btnCloseDisc    widget.Clickable
 	btnCloseCancel  widget.Clickable
@@ -171,6 +184,13 @@ type Workstation struct {
 	pathEditor    widget.Editor
 	paletteEditor widget.Editor
 	syncedBox     string
+
+	// Thread-safe async UI update bridge for Supervisor / background jobs (H07).
+	asyncMu          sync.Mutex
+	pendingChatLines []string
+	pendingStatusMsg string
+	runCtx           context.Context
+	runCancel        context.CancelFunc
 }
 
 func NewWorkstation(cfg Config) *Workstation {
@@ -185,6 +205,7 @@ func NewWorkstation(cfg Config) *Workstation {
 	if !cfg.DarkTheme {
 		pal = LightPalette
 	}
+	runCtx, runCancel := context.WithCancel(context.Background())
 	ws := &Workstation{
 		cfg:         cfg,
 		canvas:      NewCanvasView(),
@@ -200,11 +221,17 @@ func NewWorkstation(cfg Config) *Workstation {
 		chatList:    widget.List{List: layout.List{Axis: layout.Vertical}},
 		paletteList: widget.List{List: layout.List{Axis: layout.Vertical}},
 		scriptList:  widget.List{List: layout.List{Axis: layout.Vertical}},
+		runCtx:      runCtx,
+		runCancel:   runCancel,
+	}
+	vault := cfg.Vault
+	if vault == nil {
+		vault = provider.NewDefaultVault()
 	}
 	ws.ctrl = appcore.NewController(appcore.Options{
 		UserDataDir: cfg.UserDataDir,
 		WorkerPath:  cfg.WorkerPath,
-		Vault:       provider.NewDefaultVault(),
+		Vault:       vault,
 		OnReset: func() {
 			ws.canvas.Cache.Clear()
 			ws.canvas.ResetFit()
@@ -216,10 +243,33 @@ func NewWorkstation(cfg Config) *Workstation {
 				ws.win.Invalidate()
 			}
 		},
+		OnAgentUpdate: func(ev orchestrator.RunEvent) {
+			switch ev.Kind {
+			case "run_finished":
+				sum := ws.ctrl.ActiveRunSummary()
+				line := sum.LastAnswer
+				if sum.LastError != "" {
+					if line != "" {
+						line += "\n"
+					}
+					line += "Error: " + sum.LastError
+				}
+				if line == "" {
+					line = fmt.Sprintf("AI run finished [%s]", ev.State)
+				}
+				ws.pushAsyncChatLine(line, fmt.Sprintf("AI: %s", ev.State))
+			case "approval":
+				ws.pushAsyncChatLine("⚠ "+ev.Summary, ws.t("chat.approval_title"))
+			default:
+				if ws.win != nil {
+					ws.win.Invalidate()
+				}
+			}
+		},
 	})
 	ws.commands = buildCommandRegistry()
 	ws.chatLog = []string{
-		fmt.Sprintf("Nixio Harness v3 (%d/%d active tools · draft review · 1 Undo)", ws.ctrl.Registry.ActiveCount(), ws.ctrl.Registry.Count()),
+		fmt.Sprintf("Nixio Harness v4 (%d/%d active tools · multi-agent · draft review · 1 Undo)", ws.ctrl.Registry.ActiveCount(), ws.ctrl.Registry.Count()),
 	}
 	ws.boxEditor.SingleLine = false
 	ws.chatEditor.SingleLine = true
@@ -247,8 +297,18 @@ func NewWorkstation(cfg Config) *Workstation {
 	return ws
 }
 
-// Close shuts down background scheduler and C# worker cleanly (P1-A8).
+func (ws *Workstation) runContext() context.Context {
+	if ws.runCtx != nil {
+		return ws.runCtx
+	}
+	return context.Background()
+}
+
+// Close shuts down active AI runs, background scheduler, and C# worker cleanly (P1-A8/M01).
 func (ws *Workstation) Close() {
+	if ws.runCancel != nil {
+		ws.runCancel()
+	}
 	if ws.ctrl != nil {
 		ws.ctrl.Shutdown()
 	}
@@ -563,26 +623,7 @@ func (ws *Workstation) actionPreviewRedraw(mode string) {
 }
 
 func (ws *Workstation) actionSendChat() {
-	q := strings.TrimSpace(ws.chatEditor.Text())
-	if q == "" {
-		ws.statusMsg = "Nhập yêu cầu trước khi gửi."
-		return
-	}
-	ws.chatEditor.SetText("")
-	ws.chatLog = append(ws.chatLog, "You: "+q)
-	snap := ws.ctrl.Engine.Snapshot()
-	bid := ws.selectedBoxID(snap)
-	res, err := ws.ctrl.SendAIMessage(context.Background(), q, bid)
-	if err != nil {
-		ws.chatLog = append(ws.chatLog, "Error: "+err.Error())
-		ws.statusMsg = err.Error()
-		return
-	}
-	if res.Answer != "" {
-		ws.chatLog = append(ws.chatLog, res.Answer)
-	} else if len(res.ReviewDiff) > 0 {
-		ws.chatLog = append(ws.chatLog, fmt.Sprintf("Staged %d review change(s) on draft.", len(res.ReviewDiff)))
-	}
+	ws.actionSendChatAsync()
 }
 
 // Run executes the native Gio desktop event loop with graceful defer shutdown (P1-A8).
@@ -699,6 +740,7 @@ func (ws *Workstation) handleShortcuts(gtx layout.Context, w *app.Window) {
 }
 
 func (ws *Workstation) layoutRoot(gtx layout.Context, w *app.Window) layout.Dimensions {
+	ws.drainAsyncEvents()
 	snap := ws.ctrl.Engine.Snapshot()
 	ws.syncInspectorFromSelection(snap)
 	ws.processClicks(gtx, w, snap)
@@ -966,29 +1008,96 @@ func (ws *Workstation) processClicks(gtx layout.Context, w *app.Window, snap doc
 		cfg.Effort = next
 		ws.ctrl.SetAIConfig(cfg)
 	}
+	if ws.btnPermMode.Clicked(gtx) {
+		cfg := ws.ctrl.AIConfig()
+		cycle := []agent.PermissionMode{agent.ModeAskReadOnly, agent.ModePlan, agent.ModeProposeEdit, agent.ModeApproved}
+		next := cycle[0]
+		for i, m := range cycle {
+			if m == cfg.Permission {
+				next = cycle[(i+1)%len(cycle)]
+				break
+			}
+		}
+		cfg.Permission = next
+		ws.ctrl.SetAIConfig(cfg)
+	}
+	if ws.btnCrewToggle.Clicked(gtx) {
+		cfg := ws.ctrl.AIConfig()
+		cfg.CrewMode = !cfg.CrewMode
+		ws.ctrl.SetAIConfig(cfg)
+	}
+	if ws.btnCrewPreset.Clicked(gtx) {
+		cfg := ws.ctrl.AIConfig()
+		cycle := []orchestrator.CrewPreset{orchestrator.PresetTranslate, orchestrator.PresetLetterAndProof, orchestrator.PresetFullChapter}
+		next := cycle[0]
+		for i, p := range cycle {
+			if p == cfg.CrewPreset {
+				next = cycle[(i+1)%len(cycle)]
+				break
+			}
+		}
+		cfg.CrewPreset = next
+		ws.ctrl.SetAIConfig(cfg)
+	}
+	if ws.btnRunCrew.Clicked(gtx) {
+		ws.actionStartCrewAsync()
+	}
 	if ws.btnDemoToggle.Clicked(gtx) {
 		cfg := ws.ctrl.AIConfig()
 		cfg.DemoMode = !cfg.DemoMode
 		ws.ctrl.SetAIConfig(cfg)
 	}
 	if ws.btnChatSend.Clicked(gtx) {
-		ws.actionSendChat()
+		ws.actionSendChatAsync()
 	}
-	if ws.btnApplyReview.Clicked(gtx) {
-		pending := ws.ctrl.PendingReview()
-		if len(pending) > 0 {
-			applied, conf, _, err := agent.ApplyAcceptedChanges(ws.ctrl.Engine, pending)
-			if err != nil {
-				ws.statusMsg = "Review apply error: " + err.Error()
+	if ws.btnChatStop.Clicked(gtx) {
+		_ = ws.ctrl.StopActiveRun()
+		ws.statusMsg = "AI stopped."
+	}
+	if ws.btnChatPause.Clicked(gtx) {
+		if runSnap, ok := ws.ctrl.ActiveRunSnapshot(); ok {
+			if runSnap.Paused {
+				_ = ws.ctrl.ResumeActiveRun()
 			} else {
-				ws.ctrl.ClearPendingReview()
-				ws.statusMsg = fmt.Sprintf("AI Review applied: %d OK, %d conflicts preserved", applied, conf)
+				_ = ws.ctrl.PauseActiveRun()
 			}
 		}
 	}
+	if ws.btnApprAllow.Clicked(gtx) {
+		if runSnap, ok := ws.ctrl.ActiveRunSnapshot(); ok && len(runSnap.PendingApprovals) > 0 {
+			_ = ws.ctrl.SubmitApproval(runSnap.RunID, runSnap.PendingApprovals[0].ApprovalID, true)
+		}
+	}
+	if ws.btnApprDeny.Clicked(gtx) {
+		if runSnap, ok := ws.ctrl.ActiveRunSnapshot(); ok && len(runSnap.PendingApprovals) > 0 {
+			_ = ws.ctrl.SubmitApproval(runSnap.RunID, runSnap.PendingApprovals[0].ApprovalID, false)
+		}
+	}
+	if ws.btnApplyReview.Clicked(gtx) {
+		ws.actionApplyTopReviewBatch()
+	}
 	if ws.btnRejReview.Clicked(gtx) {
-		ws.ctrl.ClearPendingReview()
+		if batches := ws.ctrl.PendingReviewBatches(); len(batches) > 0 {
+			ws.ctrl.DiscardReviewBatch(batches[0].BatchID)
+		} else {
+			ws.ctrl.ClearPendingReview()
+		}
 		ws.statusMsg = "AI proposal rejected"
+	}
+	if ws.btnRestoreRun.Clicked(gtx) {
+		if list := ws.ctrl.RecoverableRuns(); len(list) > 0 {
+			if _, err := ws.ctrl.RestoreCheckpointToReview(list[0].RunID); err != nil {
+				ws.statusMsg = err.Error()
+			} else {
+				ws.statusMsg = "Restored AI draft to Review Inbox"
+			}
+		}
+	}
+	if ws.btnDiscardRun.Clicked(gtx) {
+		for _, cp := range ws.ctrl.RecoverableRuns() {
+			_ = ws.ctrl.DiscardCheckpoint(cp.RunID)
+		}
+		ws.statusMsg = "Cleared local AI run checkpoints"
 	}
 }
 

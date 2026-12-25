@@ -13,6 +13,9 @@ import (
 	"time"
 
 	"github.com/wiothemilo-lang/Nixio/internal/agent"
+	"github.com/wiothemilo-lang/Nixio/internal/agent/orchestrator"
+	"github.com/wiothemilo-lang/Nixio/internal/agent/review"
+	"github.com/wiothemilo-lang/Nixio/internal/agent/session"
 	"github.com/wiothemilo-lang/Nixio/internal/document"
 	"github.com/wiothemilo-lang/Nixio/internal/domain"
 	"github.com/wiothemilo-lang/Nixio/internal/imagebridge"
@@ -60,14 +63,18 @@ type WorkerCapabilities struct {
 	ProbeError string   `json:"probeError,omitempty"`
 }
 
-// AIConfig holds canonical provider/model/endpoint/effort/permission state (never secrets).
+// AIConfig holds canonical provider/model/endpoint/effort/permission/multi-agent state (never secrets).
 type AIConfig struct {
-	Provider   provider.ProviderID
-	Model      string
-	Endpoint   string
-	Effort     string
-	Permission agent.PermissionMode
-	DemoMode   bool
+	Provider      provider.ProviderID
+	Model         string
+	Endpoint      string
+	Effort        string
+	Permission    agent.PermissionMode
+	DemoMode      bool
+	CrewMode      bool
+	CrewPreset    orchestrator.CrewPreset
+	MaxAgents     int
+	MaxConcurrent int
 }
 
 // ViewState persists UI navigation/zoom per project without marking the document dirty (D16).
@@ -103,7 +110,7 @@ type RedrawPreview struct {
 }
 
 // Controller is the UI-agnostic application service owning document lifecycle, storage, export,
-// KTR1 worker workflows, and real AI harness sessions.
+// KTR1 worker workflows, and real Harness v4 / multi-agent sessions.
 type Controller struct {
 	mu          sync.RWMutex
 	Engine      *document.Engine
@@ -114,6 +121,9 @@ type Controller struct {
 	Transport   *provider.Transport
 	Registry    *agent.Registry
 	Ledger      *provider.TokenLedger
+	Journal     *session.JournalStore
+	Reviews     *review.ReviewQueue
+	Supervisor  *orchestrator.Supervisor
 	UserDataDir string
 	LastDir     string
 
@@ -123,6 +133,10 @@ type Controller struct {
 	workerCaps        WorkerCapabilities
 	aiCfg             AIConfig
 	pendingReview     []agent.ReviewChange
+	activeRunID       string
+	lastRunAnswer     string
+	lastRunError      string
+	recoverableRuns   []session.RunCheckpoint
 	ocrInbox          []OCRReviewRow
 	redrawPreview     *RedrawPreview
 	recentPaths       []string
@@ -131,15 +145,18 @@ type Controller struct {
 	jobLog            []jobs.ProgressUpdate
 	onStateReset      func()
 	onJobUpdate       func(jobs.ProgressUpdate)
+	onAgentUpdate     func(orchestrator.RunEvent)
+	runWatchWG        sync.WaitGroup
 	closed            bool
 }
 
 type Options struct {
-	UserDataDir string
-	WorkerPath  string
-	Vault       provider.SecretVault
-	OnReset     func()
-	OnJobUpdate func(jobs.ProgressUpdate)
+	UserDataDir   string
+	WorkerPath    string
+	Vault         provider.SecretVault
+	OnReset       func()
+	OnJobUpdate   func(jobs.ProgressUpdate)
+	OnAgentUpdate func(orchestrator.RunEvent)
 }
 
 func NewController(opts Options) *Controller {
@@ -152,27 +169,48 @@ func NewController(opts Options) *Controller {
 		// Honest session-only vault (never writes plaintext to disk)
 		vault = provider.NewMemoryVault(true)
 	}
+	reg := agent.NewRegistry()
+	transport := provider.NewTransport(vault)
+	journal := session.NewJournalStore(opts.UserDataDir)
+	recoveredStartup, _ := journal.RecoverInterruptedRuns() // Mark prior unclean crashes as interrupted on startup (M11/C12).
+	sup := orchestrator.NewSupervisor(orchestrator.SupervisorOptions{
+		Transport:        transport,
+		Registry:         reg,
+		Journal:          journal,
+		GlobalConcurrent: 4,
+	})
+	orchestrator.RegisterOrchestrationTools(reg, sup)
+
 	c := &Controller{
-		Engine:        document.NewEngine(),
-		Catalog:       storage.NewRecoveryCatalog(opts.UserDataDir),
-		Worker:        imagebridge.NewWorkerClient(opts.WorkerPath, imagebridge.WorkerOptions{Isolated: true}),
-		Vault:         vault,
-		Transport:     provider.NewTransport(vault),
-		Registry:      agent.NewRegistry(),
-		Ledger:        provider.NewTokenLedger(0, 0),
-		UserDataDir:   opts.UserDataDir,
-		docKind:       DocNone,
-		pinnedPaths:   make(map[string]bool),
-		viewByProject: make(map[string]ViewState),
-		onStateReset:  opts.OnReset,
-		onJobUpdate:   opts.OnJobUpdate,
+		Engine:          document.NewEngine(),
+		Catalog:         storage.NewRecoveryCatalog(opts.UserDataDir),
+		Worker:          imagebridge.NewWorkerClient(opts.WorkerPath, imagebridge.WorkerOptions{Isolated: true}),
+		Vault:           vault,
+		Transport:       transport,
+		Registry:        reg,
+		Ledger:          provider.NewTokenLedger(0, 0),
+		Journal:         journal,
+		Reviews:         review.NewReviewQueue(),
+		Supervisor:      sup,
+		UserDataDir:     opts.UserDataDir,
+		docKind:         DocNone,
+		recoverableRuns: recoveredStartup,
+		pinnedPaths:     make(map[string]bool),
+		viewByProject:   make(map[string]ViewState),
+		onStateReset:    opts.OnReset,
+		onJobUpdate:     opts.OnJobUpdate,
+		onAgentUpdate:   opts.OnAgentUpdate,
 		aiCfg: AIConfig{
-			Provider:   provider.ProviderGemini,
-			Model:      "gemini-3.1-flash-lite",
-			Endpoint:   "http://localhost:11434/v1",
-			Effort:     "",
-			Permission: agent.ModeProposeEdit,
-			DemoMode:   false,
+			Provider:      provider.ProviderGemini,
+			Model:         "gemini-3.1-flash-lite",
+			Endpoint:      "http://localhost:11434/v1",
+			Effort:        "",
+			Permission:    agent.ModeProposeEdit,
+			DemoMode:      false,
+			CrewMode:      false, // Single-agent default; Multi-Agent opt-in (Section VIII)
+			CrewPreset:    orchestrator.PresetTranslate,
+			MaxAgents:     4,
+			MaxConcurrent: 2,
 		},
 	}
 	c.Scheduler = jobs.NewScheduler(2, 32, func(u jobs.ProgressUpdate) {
@@ -394,7 +432,7 @@ func (c *Controller) ProbeWorkerAsync(parent context.Context) (<-chan error, err
 	})
 }
 
-// Shutdown gracefully stops all background jobs and terminates the C# worker process tree (P1-A8).
+// Shutdown gracefully stops all active AI runs, background jobs, and the C# worker process tree (P1-A8/M01).
 func (c *Controller) Shutdown() {
 	c.mu.Lock()
 	if c.closed {
@@ -404,6 +442,10 @@ func (c *Controller) Shutdown() {
 	c.closed = true
 	c.mu.Unlock()
 
+	if c.Supervisor != nil {
+		c.Supervisor.Shutdown()
+	}
+	c.runWatchWG.Wait()
 	if c.Scheduler != nil {
 		c.Scheduler.Shutdown()
 	}
@@ -412,11 +454,25 @@ func (c *Controller) Shutdown() {
 	}
 }
 
-func (c *Controller) resetSessionTransientLocked() {
+func (c *Controller) resetSessionTransientLocked() string {
+	oldRun := c.activeRunID
+	c.activeRunID = ""
+	c.lastRunAnswer = ""
+	c.lastRunError = ""
 	c.pendingReview = nil
+	if c.Reviews != nil {
+		c.Reviews.Discard("")
+	}
 	c.ocrInbox = nil
 	c.redrawPreview = nil
 	c.pendingTransition = nil
+	return oldRun
+}
+
+func (c *Controller) stopRunIfAny(runID, reason string) {
+	if runID != "" && c.Supervisor != nil {
+		_ = c.Supervisor.StopRun(runID, reason)
+	}
 }
 
 func (c *Controller) needsDirtyGuard(force bool) bool {
@@ -449,9 +505,10 @@ func (c *Controller) OpenFile(path string, force bool) (document.Snapshot, error
 	c.activePath = path
 	c.docKind = DocFile
 	c.recordRecentLocked(path)
-	c.resetSessionTransientLocked()
+	oldRun := c.resetSessionTransientLocked()
 	cb := c.onStateReset
 	c.mu.Unlock()
+	c.stopRunIfAny(oldRun, "project_switched")
 	if cb != nil {
 		cb()
 	}
@@ -475,9 +532,10 @@ func (c *Controller) OpenSample(sample domain.Project, force bool) (document.Sna
 	c.mu.Lock()
 	c.activePath = "" // CRITICAL P0-A1 invariant: sample never inherits prior project path!
 	c.docKind = DocSamplePractice
-	c.resetSessionTransientLocked()
+	oldRun := c.resetSessionTransientLocked()
 	cb := c.onStateReset
 	c.mu.Unlock()
+	c.stopRunIfAny(oldRun, "project_switched")
 	if cb != nil {
 		cb()
 	}
@@ -500,9 +558,10 @@ func (c *Controller) OpenNewProject(proj domain.Project, force bool) (document.S
 	c.mu.Lock()
 	c.activePath = ""
 	c.docKind = DocNewUnsaved
-	c.resetSessionTransientLocked()
+	oldRun := c.resetSessionTransientLocked()
 	cb := c.onStateReset
 	c.mu.Unlock()
+	c.stopRunIfAny(oldRun, "project_switched")
 	if cb != nil {
 		cb()
 	}
@@ -524,9 +583,10 @@ func (c *Controller) CloseDocument(force bool) (document.Snapshot, error) {
 	c.mu.Lock()
 	c.activePath = ""
 	c.docKind = DocNone
-	c.resetSessionTransientLocked()
+	oldRun := c.resetSessionTransientLocked()
 	cb := c.onStateReset
 	c.mu.Unlock()
+	c.stopRunIfAny(oldRun, "document_closed")
 	if cb != nil {
 		cb()
 	}
