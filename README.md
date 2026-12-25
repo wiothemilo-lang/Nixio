@@ -21,14 +21,14 @@ Xem chi tiết cài đặt, SmartScreen/Gatekeeper và bật OCR cục bộ tạ
 | Xuất PNG & ZIP tất định (`1980-01-01`) đã ghép chữ | Shipped | E2E verified (`internal/render` ghép bong bóng/chữ/lớp ở độ phân giải gốc) |
 | Xuất PSD có lớp chữ chỉnh sửa được (`ag-psd`) | Shipped | **Bị chặn tường minh** (`ErrPSDNotSupportedYet`, không rasterize ngầm) |
 | Xoá chữ (Redraw/Tone/Clean Raw) & OCR cục bộ | Shipped | E2E verified (gọi worker C# KTR1 thật + Hộp duyệt OCR, 1 Undo) |
-| QA chương, Proof di động, Thẻ kiểu chữ, Kịch bản CSV/JSON | Shipped / main | QA, Proof & Style Cards E2E verified; 3-way CSV/JSON backend verified |
-| Trợ lý AI (tùy chọn) & kho khoá | Shipped (OS vault) | **37/75** tool hoạt động (38 tool trả `ERR_TOOL_UNAVAILABLE`); khoá lưu tạm trong phiên (RAM, không ghi đĩa); chế độ mô phỏng tách riêng |
+| QA chương, Proof di động, Thẻ kiểu chữ, Kịch bản CSV/JSON, Focus Mode | Shipped / main | E2E verified (QA, Proof, Style Cards, trình nhập 3-way CSV/JSON & chế độ Duyệt thoại tập trung) |
+| Trợ lý AI (tùy chọn) & kho khoá | Shipped (OS vault) | **54/75** tool hoạt động (21 tool trả `ERR_TOOL_UNAVAILABLE`); hỗ trợ OS Keyring (macOS Keychain / Windows Credential Manager / Linux Secret Service) với fallback lưu tạm phiên RAM (không ghi đĩa plaintext); chế độ mô phỏng tách riêng |
 
 ## Yêu cầu và giới hạn
 
 - **OS/Arch:** `v1.4.4` phát hành cho Windows x64, macOS `arm64`/`x64`, Linux x64. Bản Go-native trên `main` đã kiểm chứng đóng gói `.tar.gz` + GUI `--e2e-smoke` trên **Linux x64**; Windows và macOS mới kiểm chứng build/unit/race tests và gói portable CLI trên CI (chưa có installer ký số/GUI smoke trên 2 OS này).
 - **Phụ thuộc runtime Go-native:** cần thư viện đồ hoạ hệ thống (X11/Wayland + OpenGL/EGL trên Linux) và binary worker C# `KhungThoai.Redraw` đi kèm; OCR cục bộ cần người dùng cài riêng Tesseract + gói ngôn ngữ.
-- **Chặn cutover Go-native:** xuất PSD lớp chữ chỉnh sửa được, lưu khoá OS keyring bền vững, trợ năng screen-reader trên Gio, installer ký số Windows/macOS và tệp `LICENSE` gốc.
+- **Chặn cutover Go-native:** xuất PSD lớp chữ chỉnh sửa được, trợ năng screen-reader trên Gio, installer ký số Windows/macOS và tệp `LICENSE` gốc.
 
 ## Dành cho lập trình viên
 

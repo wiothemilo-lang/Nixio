@@ -458,3 +458,101 @@ func TestD01SmartImportD14StyleCardsAndD15MobileProof(t *testing.T) {
 		t.Fatalf("D14 Style Card failed contract: %+v", b2)
 	}
 }
+
+func TestD05ScriptTemplateAndD10DialogueFocusMode(t *testing.T) {
+	dir := t.TempDir()
+	ctrl := NewController(Options{UserDataDir: filepath.Join(dir, "ud")})
+	defer ctrl.Shutdown()
+
+	p := makeProjectFixture(t, "Hello Hero")
+	p.Settings["translation-glossary"] = "Hero -> Anh hùng\nSword -> Thanh kiếm"
+	p.Pages[0].Boxes[0].Script = &domain.ScriptFields{Source: "Hello Hero", Speaker: "Narrator"}
+	p.Pages[0].Boxes = append(p.Pages[0].Boxes, domain.Box{
+		ID: "22222222-2222-4222-8222-000000000002", ExchangeID: "22222222-2222-4222-8222-000000000002",
+		Rect:   domain.Rect{X: 0.1, Y: 0.6, W: 0.7, H: 0.25},
+		Style:  domain.Style{Size: 20, Font: "Arial", Color: "#111111", Align: "center", Fill: true, FillColor: "#ffffff", FillShape: "speech"},
+		Text:   "",
+		Script: &domain.ScriptFields{Source: "Take the Sword", Speaker: "Mentor"},
+	})
+	if _, err := ctrl.OpenSample(p, true); err != nil {
+		t.Fatalf("OpenSample failed: %v", err)
+	}
+
+	// 1. D05: Export CSV template, edit a row, save to file, preview via PreviewScriptFile, and apply with 1 Undo
+	csvTpl, err := ctrl.ExportScriptTemplate(true)
+	if err != nil || !strings.Contains(csvTpl, "Hello Hero") {
+		t.Fatalf("ExportScriptTemplate CSV failed: err=%v len=%d", err, len(csvTpl))
+	}
+	editedCSV := strings.Replace(csvTpl, `"Hello Hero","Hello Hero","Hello Hero"`, `"Hello Hero","Hello Hero","Xin chào Anh hùng"`, 1)
+	csvPath := filepath.Join(dir, "chapter.csv")
+	if err := os.WriteFile(csvPath, []byte(editedCSV), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changes, err := ctrl.PreviewScriptFile(csvPath)
+	if err != nil || len(changes) != 2 {
+		t.Fatalf("PreviewScriptFile failed: changes=%d err=%v", len(changes), err)
+	}
+	incomingFound := 0
+	for i := range changes {
+		if changes[i].Kind == domain.DiffIncoming {
+			incomingFound++
+			txt := changes[i].Row.Text
+			changes[i].Resolution = &txt
+		}
+	}
+	if incomingFound != 1 {
+		t.Fatalf("expected 1 incoming diff, got %d (%+v)", incomingFound, changes)
+	}
+	if n, err := ctrl.ApplyScriptImport(changes); err != nil || n != 1 {
+		t.Fatalf("ApplyScriptImport failed: n=%d err=%v", n, err)
+	}
+	if got := ctrl.Engine.Snapshot().Project.Pages[0].Boxes[0].Text; got != "Xin chào Anh hùng" {
+		t.Fatalf("expected imported box text, got %q", got)
+	}
+
+	// 2. D10: BuildDialogueFocusItems detects unresolved box 2 + glossary hint ("Sword -> Thanh kiếm")
+	items := ctrl.BuildDialogueFocusItems()
+	if len(items) != 2 {
+		t.Fatalf("expected 2 focus items, got %d", len(items))
+	}
+	if items[0].Status != "accepted" || items[1].Status != "unresolved" {
+		t.Fatalf("unexpected initial focus statuses: %s / %s", items[0].Status, items[1].Status)
+	}
+	if len(items[1].GlossaryHits) == 0 || !strings.Contains(items[1].GlossaryHits[0], "Thanh kiếm") {
+		t.Fatalf("expected glossary hint for Sword, got %+v", items[1].GlossaryHits)
+	}
+	if next := NextUnresolvedFocusIndex(items, 0); next != 1 {
+		t.Fatalf("expected next unresolved index 1, got %d", next)
+	}
+
+	// Edit box 2 in Focus Mode + add editor note + commit in 1 Undo
+	items[1].DraftText = "Cầm lấy Thanh kiếm!"
+	items[1].Note = "Đã kiểm thuật ngữ"
+	items[1].Status = "accepted"
+	applied, skipped, err := ctrl.CommitDialogueFocus(items)
+	if err != nil || applied != 1 || skipped != 0 {
+		t.Fatalf("CommitDialogueFocus failed: applied=%d skipped=%d err=%v", applied, skipped, err)
+	}
+	b2 := ctrl.Engine.Snapshot().Project.Pages[0].Boxes[1]
+	if b2.Text != "Cầm lấy Thanh kiếm!" || b2.Script == nil || b2.Script.Notes != "Đã kiểm thuật ngữ" {
+		t.Fatalf("unexpected box 2 after Focus Mode commit: %+v", b2)
+	}
+
+	// Single Undo rolls back the Focus Mode batch cleanly
+	if _, ok := ctrl.Engine.Undo(); !ok {
+		t.Fatalf("expected Undo after Focus Mode commit")
+	}
+	if got := ctrl.Engine.Snapshot().Project.Pages[0].Boxes[1].Text; got != "" {
+		t.Fatalf("expected Undo to restore empty text on box 2, got %q", got)
+	}
+
+	// Locked text layer prevents Focus Mode commit from mutating locked boxes
+	snap := ctrl.Engine.Snapshot()
+	if _, _, err := ctrl.Engine.Apply(snap.State.Revision, document.ToggleLayerLockCommand{PageIndex: 0, LayerIndex: 2}); err != nil {
+		t.Fatal(err)
+	}
+	applied, skipped, err = ctrl.CommitDialogueFocus(items)
+	if !errors.Is(err, domain.ErrLayerLocked) || applied != 0 || skipped != 1 {
+		t.Fatalf("expected ErrLayerLocked with skipped=1 on locked page, got applied=%d skipped=%d err=%v", applied, skipped, err)
+	}
+}

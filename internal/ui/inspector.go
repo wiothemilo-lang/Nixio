@@ -201,7 +201,11 @@ func (ws *Workstation) layoutRightPanel(gtx layout.Context, snap document.Snapsh
 						)
 					}),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						lbl := material.Caption(ws.theme, ws.t("chat.vault_session"))
+						vKey := "chat.vault_session"
+						if ws.ctrl.Vault.Mode() == provider.VaultModeOSKeyring {
+							vKey = "chat.vault_keyring"
+						}
+						lbl := material.Caption(ws.theme, ws.t(vKey))
 						lbl.Color = ws.palette.TextMuted
 						return lbl.Layout(gtx)
 					}),

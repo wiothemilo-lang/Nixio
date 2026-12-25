@@ -99,7 +99,8 @@ func TestWorkstationJourneyHomeSampleEditLockExportAndCloseGuard(t *testing.T) {
 		t.Fatalf("CancelTransition did not keep active sample open")
 	}
 
-	// 6. Export Wizard & Command Palette & Health Modal render cleanly across narrow (900x600) and wide (1920x1080) viewports
+	// 6. Export Wizard, D05 Script Import Wizard, D10 Dialogue Focus Mode, Command Palette & Health Modal
+	// render cleanly across narrow (900x600) and wide (1920x1080) viewports
 	ws.showExportDlg = true
 	renderFrame(ws, 900, 600)
 	ws.showExportDlg = false
@@ -109,6 +110,36 @@ func TestWorkstationJourneyHomeSampleEditLockExportAndCloseGuard(t *testing.T) {
 	ws.showHealthDlg = true
 	renderFrame(ws, 1366, 768)
 	ws.showHealthDlg = false
+
+	// Unlock text layer (index 2) to test D05 & D10 interactive commands end-to-end
+	snap = ws.ctrl.Engine.Snapshot()
+	if _, _, err := ws.ctrl.Engine.Apply(snap.State.Revision, document.ToggleLayerLockCommand{PageIndex: 0, LayerIndex: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if matches := ws.FilterCommands("nhap loi thoai"); len(matches) == 0 || matches[0].ID != "script.import" {
+		t.Fatalf("expected 'nhap loi thoai' to match script.import, got %+v", matches)
+	}
+	if matches := ws.FilterCommands("duyet thoai"); len(matches) == 0 || matches[0].ID != "dialogue.focus" {
+		t.Fatalf("expected 'duyet thoai' to match dialogue.focus, got %+v", matches)
+	}
+	if !ws.ExecuteCommandByID("script.import") || !ws.showScriptDlg {
+		t.Fatalf("script.import command failed to open wizard")
+	}
+	renderFrame(ws, 1366, 768)
+	ws.showScriptDlg = false
+
+	if !ws.ExecuteCommandByID("dialogue.focus") || !ws.showFocusDlg || len(ws.focusItems) == 0 {
+		t.Fatalf("dialogue.focus command failed to open focus mode")
+	}
+	renderFrame(ws, 900, 600)
+	ws.focusTextEd.SetText("Focus Mode Updated Line")
+	ws.focusItems[ws.focusIdx].Status = "accepted"
+	if n, _, err := ws.actionCommitFocusMode(); err != nil || n != 1 {
+		t.Fatalf("actionCommitFocusMode failed: n=%d err=%v", n, err)
+	}
+	if ws.showFocusDlg {
+		t.Fatalf("expected Focus Mode to close on commit")
+	}
 
 	// 7. Export composited PNG directly via actionExportPNG and verify file written
 	outPNG := filepath.Join(dir, "journey-export.png")

@@ -373,15 +373,20 @@ type TodoItem struct {
 // Registry owns the explicit tool catalog. Only StatusImplemented tools are advertised to models.
 // Unimplemented canonical names remain in the matrix with StatusUnavailable and return ErrToolUnavailable.
 type Registry struct {
-	mu    sync.RWMutex
-	tools map[string]ToolSpec
-	plan  string
-	todos []TodoItem
+	mu     sync.RWMutex
+	tools  map[string]ToolSpec
+	plan   string
+	todos  []TodoItem
+	spills map[string]string
 }
 
 func NewRegistry() *Registry {
-	r := &Registry{tools: make(map[string]ToolSpec, len(CanonicalToolNames))}
+	r := &Registry{
+		tools:  make(map[string]ToolSpec, len(CanonicalToolNames)),
+		spills: make(map[string]string),
+	}
 	r.registerImplemented()
+	r.registerExtendedImplemented()
 	r.registerUnavailableDefaults()
 	return r
 }

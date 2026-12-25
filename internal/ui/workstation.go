@@ -66,11 +66,39 @@ type Workstation struct {
 	showPalette   bool
 	showExportDlg bool
 	showHealthDlg bool
+	showScriptDlg bool
+	showFocusDlg  bool
 	showCloseDlg  bool
 	allowClose    bool
 	exitRequested bool
 	win           *app.Window
 	chatLog       []string
+
+	// D05 Script Import Wizard state
+	scriptChanges    []domain.ScriptChange
+	scriptSelected   []bool
+	scriptSummary    string
+	scriptPathEd     widget.Editor
+	scriptBodyEd     widget.Editor
+	scriptList       widget.List
+	scriptRowClicks  []widget.Clickable
+	btnScriptLoad    widget.Clickable
+	btnScriptTpl     widget.Clickable
+	btnScriptPreview widget.Clickable
+	btnScriptApply   widget.Clickable
+	btnScriptClose   widget.Clickable
+
+	// D10 Dialogue Focus Mode state
+	focusItems     []appcore.FocusItem
+	focusIdx       int
+	focusTextEd    widget.Editor
+	focusNoteEd    widget.Editor
+	btnFocusPrev   widget.Clickable
+	btnFocusNext   widget.Clickable
+	btnFocusAccept widget.Clickable
+	btnFocusReject widget.Clickable
+	btnFocusCommit widget.Clickable
+	btnFocusCancel widget.Clickable
 
 	// Stable Gio widget states
 	btnHome         widget.Clickable
@@ -171,10 +199,12 @@ func NewWorkstation(cfg Config) *Workstation {
 		leftList:    widget.List{List: layout.List{Axis: layout.Vertical}},
 		chatList:    widget.List{List: layout.List{Axis: layout.Vertical}},
 		paletteList: widget.List{List: layout.List{Axis: layout.Vertical}},
+		scriptList:  widget.List{List: layout.List{Axis: layout.Vertical}},
 	}
 	ws.ctrl = appcore.NewController(appcore.Options{
 		UserDataDir: cfg.UserDataDir,
 		WorkerPath:  cfg.WorkerPath,
+		Vault:       provider.NewDefaultVault(),
 		OnReset: func() {
 			ws.canvas.Cache.Clear()
 			ws.canvas.ResetFit()
@@ -195,6 +225,10 @@ func NewWorkstation(cfg Config) *Workstation {
 	ws.chatEditor.SingleLine = true
 	ws.pathEditor.SingleLine = true
 	ws.paletteEditor.SingleLine = true
+	ws.scriptPathEd.SingleLine = true
+	ws.scriptBodyEd.SingleLine = false
+	ws.focusTextEd.SingleLine = false
+	ws.focusNoteEd.SingleLine = true
 
 	// P1-A8: Probe C# worker capabilities asynchronously on background scheduler (never blocks window init!)
 	_, _ = ws.ctrl.ProbeWorkerAsync(context.Background())
@@ -614,7 +648,8 @@ func (ws *Workstation) Run() {
 }
 
 func (ws *Workstation) handleShortcuts(gtx layout.Context, w *app.Window) {
-	if gtx.Focused(&ws.boxEditor) || gtx.Focused(&ws.chatEditor) || gtx.Focused(&ws.pathEditor) || gtx.Focused(&ws.paletteEditor) {
+	if gtx.Focused(&ws.boxEditor) || gtx.Focused(&ws.chatEditor) || gtx.Focused(&ws.pathEditor) || gtx.Focused(&ws.paletteEditor) ||
+		gtx.Focused(&ws.scriptPathEd) || gtx.Focused(&ws.scriptBodyEd) || gtx.Focused(&ws.focusTextEd) || gtx.Focused(&ws.focusNoteEd) {
 		return
 	}
 	for {
@@ -652,6 +687,8 @@ func (ws *Workstation) handleShortcuts(gtx layout.Context, w *app.Window) {
 			ws.showPalette = false
 			ws.showExportDlg = false
 			ws.showHealthDlg = false
+			ws.showScriptDlg = false
+			ws.showFocusDlg = false
 			ws.showCloseDlg = false
 			ws.ctrl.CancelTransition()
 		}
@@ -722,6 +759,10 @@ func (ws *Workstation) layoutRoot(gtx layout.Context, w *app.Window) layout.Dime
 		ws.layoutTransitionDialog(gtx, w)
 	} else if ws.showExportDlg {
 		ws.layoutExportModal(gtx)
+	} else if ws.showScriptDlg {
+		ws.layoutScriptModal(gtx)
+	} else if ws.showFocusDlg {
+		ws.layoutFocusModal(gtx)
 	} else if ws.showHealthDlg {
 		ws.layoutHealthModal(gtx)
 	} else if ws.showPalette {

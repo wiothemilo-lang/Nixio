@@ -223,3 +223,94 @@ func TestReasoningEffortCapabilityMappingAndVaultMode(t *testing.T) {
 		t.Fatalf("unsupported responses model must omit reasoning, got %s err=%v", string(bRespNo.Body), err)
 	}
 }
+
+type fakeKeyringBackend struct {
+	probeErr error
+	setErr   error
+	store    map[string]string
+}
+
+func (f *fakeKeyringBackend) Name() string { return "fake-os-keyring" }
+func (f *fakeKeyringBackend) Probe(context.Context) error {
+	return f.probeErr
+}
+func (f *fakeKeyringBackend) Set(_ context.Context, account, payload string) error {
+	if f.setErr != nil {
+		return f.setErr
+	}
+	if f.store == nil {
+		f.store = map[string]string{}
+	}
+	f.store[account] = payload
+	return nil
+}
+func (f *fakeKeyringBackend) Get(_ context.Context, account string) (string, error) {
+	v, ok := f.store[account]
+	if !ok {
+		return "", ErrCredentialMissing
+	}
+	return v, nil
+}
+func (f *fakeKeyringBackend) Delete(_ context.Context, account string) error {
+	if _, ok := f.store[account]; !ok {
+		return ErrCredentialMissing
+	}
+	delete(f.store, account)
+	return nil
+}
+
+func TestOSKeyringVaultLifecycleAndDefaultFallback(t *testing.T) {
+	// 1. Failing probe must fail construction cleanly (never silent plaintext disk fallback)
+	if _, err := NewOSKeyringVaultWithBackend(&fakeKeyringBackend{probeErr: ErrKeyringUnavailable}); err != ErrKeyringUnavailable {
+		t.Fatalf("expected ErrKeyringUnavailable when probe fails, got %v", err)
+	}
+
+	// 2. Working OS backend stores opaque base64 payload under ScopeHandle, never exposing raw secret in account key
+	bk := &fakeKeyringBackend{store: map[string]string{}}
+	kv, err := NewOSKeyringVaultWithBackend(bk)
+	if err != nil {
+		t.Fatalf("NewOSKeyringVaultWithBackend failed: %v", err)
+	}
+	if kv.Mode() != VaultModeOSKeyring || !kv.Available() || kv.BackendName() != "fake-os-keyring" {
+		t.Fatalf("unexpected keyring metadata: mode=%s avail=%v backend=%s", kv.Mode(), kv.Available(), kv.BackendName())
+	}
+	if st := kv.Status("gemini"); st.HasSecret || st.StorageMode != VaultModeOSKeyring {
+		t.Fatalf("expected empty status before Save, got %+v", st)
+	}
+
+	// Secret with quotes, spaces, and symbols must round-trip intact through base64 encoding
+	secret := `sk-test-"quoted" + newline/safe==123`
+	if err := kv.Save("gemini", secret); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+	handle := ScopeHandle("gemini")
+	rawStored := bk.store[handle]
+	if !strings.HasPrefix(rawStored, keyringPayloadB64) || strings.Contains(rawStored, "sk-test") {
+		t.Fatalf("expected base64 encoded payload under ScopeHandle, got %q", rawStored)
+	}
+	if st := kv.Status("gemini"); !st.HasSecret || st.Handle != handle {
+		t.Fatalf("expected HasSecret=true after Save, got %+v", st)
+	}
+	got, err := kv.Get("gemini")
+	if err != nil || got != secret {
+		t.Fatalf("Get mismatch: got=%q err=%v", got, err)
+	}
+	if err := kv.Remove("gemini"); err != nil {
+		t.Fatalf("Remove failed: %v", err)
+	}
+	if _, err := kv.Get("gemini"); err != ErrCredentialMissing {
+		t.Fatalf("expected ErrCredentialMissing after Remove, got %v", err)
+	}
+	if st := kv.Status("gemini"); st.HasSecret {
+		t.Fatalf("expected HasSecret=false after Remove, got %+v", st)
+	}
+
+	// 3. NewDefaultVault must always return a usable honest vault (os-keyring or session-only)
+	def := NewDefaultVault()
+	if def == nil || !def.Available() {
+		t.Fatalf("NewDefaultVault returned unavailable vault")
+	}
+	if def.Mode() != VaultModeOSKeyring && def.Mode() != VaultModeSessionOnly {
+		t.Fatalf("unexpected default vault mode: %s", def.Mode())
+	}
+}

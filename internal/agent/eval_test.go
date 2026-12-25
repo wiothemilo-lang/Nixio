@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -671,5 +672,122 @@ func TestWaveE15ScenariosRealTransportAndNoMockFallback(t *testing.T) {
 	chk, undone := eng.UndoWithToken(tok, false, false, false)
 	if !chk.OK || undone.Project.Pages[0].Boxes[0].Text != "Orig 1" || undone.Project.Pages[0].Boxes[1].Text != "Human 2" {
 		t.Fatalf("14. single Undo failed to preserve human edit: %+v", chk)
+	}
+}
+
+func TestExtendedAgentToolsBehaviorLockAndValidation(t *testing.T) {
+	reg := NewRegistry()
+	if reg.ActiveCount() != 54 || reg.Count() != 75 {
+		t.Fatalf("expected 54/75 honest active tools, got %d/%d", reg.ActiveCount(), reg.Count())
+	}
+	sess := NewSession(reg, true, false)
+
+	proj := *document.NewEmptyProject()
+	proj.Pages = []domain.Page{
+		{
+			ID: "p1", Name: "01.png", Type: "image/png", Size: 16, Width: 800, Height: 2600, ImageBytes: []byte("0123456789abcdef"),
+			Boxes: []domain.Box{
+				{ID: "b1", Rect: domain.Rect{X: 0.10, Y: 0.10, W: 0.20, H: 0.08}, Style: domain.Style{Font: "DejaVu Sans", Size: 12, Color: "#dddddd", Fill: true, FillColor: "#ffffff", FillShape: "speech", Align: "center"}, Text: "Hello", Script: &domain.ScriptFields{Source: "Hello"}},
+				{ID: "b2", Rect: domain.Rect{X: 0.35, Y: 0.25, W: 0.20, H: 0.08}, Style: domain.Style{Font: "DejaVu Sans", Size: 22, Color: "#111111", Fill: true, FillColor: "#ffffff", FillShape: "speech", Align: "center"}, Text: "Translated"},
+				{ID: "b3", Rect: domain.Rect{X: 0.70, Y: 0.50, W: 0.20, H: 0.08}, Style: domain.Style{Font: "DejaVu Sans", Size: 22, Color: "#111111", Fill: true, FillColor: "#ffffff", FillShape: "speech", Align: "center"}, Text: ""},
+			},
+			Unplaced: []domain.UnplacedLine{{ID: "u1", Text: "Line 1", Source: "SRC 1", Script: &domain.ScriptFields{Source: "SRC 1", Speaker: "Hero"}}},
+		},
+	}
+
+	// 1. align_boxes (left) moves b2 and b3 to b1.X (0.10)
+	if res, err := sess.ExecuteCall(context.Background(), &proj, ToolCall{
+		CallID: "e1", Name: "align_boxes", Args: map[string]any{"pageIndex": 1, "boxIds": []any{"b1", "b2", "b3"}, "mode": "left"},
+	}, true); err != nil || res["aligned"] != 3 {
+		t.Fatalf("align_boxes failed: res=%v err=%v", res, err)
+	}
+	if proj.Pages[0].Boxes[1].X != 0.10 || proj.Pages[0].Boxes[2].X != 0.10 {
+		t.Fatalf("expected b2/b3 X=0.10, got %.2f / %.2f", proj.Pages[0].Boxes[1].X, proj.Pages[0].Boxes[2].X)
+	}
+
+	// 2. distribute_boxes (vertical) evenly spaces b2 at midpoint (0.30) between 0.10 and 0.50
+	if res, err := sess.ExecuteCall(context.Background(), &proj, ToolCall{
+		CallID: "e2", Name: "distribute_boxes", Args: map[string]any{"pageIndex": 1, "boxIds": []any{"b1", "b2", "b3"}, "axis": "vertical"},
+	}, true); err != nil || res["distributed"] != 3 {
+		t.Fatalf("distribute_boxes failed: res=%v err=%v", res, err)
+	}
+	if math.Abs(proj.Pages[0].Boxes[1].Y-0.30) > 1e-6 {
+		t.Fatalf("expected b2.Y=0.30, got %.4f", proj.Pages[0].Boxes[1].Y)
+	}
+
+	// 3. apply_style_preset changes visual style without altering text
+	if _, err := sess.ExecuteCall(context.Background(), &proj, ToolCall{
+		CallID: "e3", Name: "apply_style_preset", Args: map[string]any{"preset": "shout", "boxId": "b2"},
+	}, true); err != nil {
+		t.Fatalf("apply_style_preset failed: %v", err)
+	}
+	if proj.Pages[0].Boxes[1].FillShape != "shout" || proj.Pages[0].Boxes[1].Text != "Translated" {
+		t.Fatalf("unexpected apply_style_preset result: %+v", proj.Pages[0].Boxes[1])
+	}
+
+	// 4. add_retouch_stroke appends stroke and respects locked retouch layer
+	if res, err := sess.ExecuteCall(context.Background(), &proj, ToolCall{
+		CallID: "e4", Name: "add_retouch_stroke", Args: map[string]any{"pageIndex": 1, "kind": "paint", "x1": 0.1, "y1": 0.1, "x2": 0.2, "y2": 0.2},
+	}, true); err != nil || res["retouchCount"] != 1 {
+		t.Fatalf("add_retouch_stroke failed: res=%v err=%v", res, err)
+	}
+
+	// 5. place_unplaced_lines converts unplaced into real box
+	if res, err := sess.ExecuteCall(context.Background(), &proj, ToolCall{
+		CallID: "e5", Name: "place_unplaced_lines", Args: map[string]any{"pageIndex": 1},
+	}, true); err != nil || res["placedCount"] != 1 || len(proj.Pages[0].Unplaced) != 0 {
+		t.Fatalf("place_unplaced_lines failed: res=%v err=%v unplaced=%d", res, err, len(proj.Pages[0].Unplaced))
+	}
+
+	// 6. Read/inspection tools return real structured data
+	if res, err := sess.ExecuteCall(context.Background(), &proj, ToolCall{CallID: "e6", Name: "inspect_webtoon_slices", Args: map[string]any{"pageIndex": 1, "sliceHeight": 1000}}, true); err != nil || res["sliceCount"].(int) < 2 {
+		t.Fatalf("inspect_webtoon_slices failed: %v %v", res, err)
+	}
+	if res, err := sess.ExecuteCall(context.Background(), &proj, ToolCall{CallID: "e7", Name: "inspect_comic_layout", Args: map[string]any{"pageIndex": 1}}, true); err != nil || res["boxCount"] != 4 {
+		t.Fatalf("inspect_comic_layout failed: %v %v", res, err)
+	}
+	if res, err := sess.ExecuteCall(context.Background(), &proj, ToolCall{CallID: "e8", Name: "inspect_project_health"}, true); err != nil || res["pageCount"] != 1 {
+		t.Fatalf("inspect_project_health failed: %v %v", res, err)
+	}
+	if res, err := sess.ExecuteCall(context.Background(), &proj, ToolCall{CallID: "e9", Name: "inspect_translation_delta"}, true); err != nil || res["pendingCount"] != 2 {
+		t.Fatalf("inspect_translation_delta failed: %v %v", res, err)
+	}
+	if res, err := sess.ExecuteCall(context.Background(), &proj, ToolCall{CallID: "e10", Name: "plan_export_dry_run", Args: map[string]any{"format": "psd"}}, true); err != nil || res["supported"] != false {
+		t.Fatalf("plan_export_dry_run(psd) must honestly report supported=false: %v %v", res, err)
+	}
+	if res, err := sess.ExecuteCall(context.Background(), &proj, ToolCall{CallID: "e11", Name: "inspect_accessibility_proof", Args: map[string]any{"pageIndex": 1}}, true); err != nil || res["issueCount"].(int) < 2 {
+		t.Fatalf("inspect_accessibility_proof should flag small font + low contrast on b1: %v %v", res, err)
+	}
+	if res, err := sess.ExecuteCall(context.Background(), &proj, ToolCall{CallID: "e12", Name: "propose_balloon_tail", Args: map[string]any{"boxId": "b1"}}, true); err != nil || len(res["candidates"].([]map[string]any)) == 0 {
+		t.Fatalf("propose_balloon_tail failed: %v %v", res, err)
+	}
+	if res, err := sess.ExecuteCall(context.Background(), &proj, ToolCall{CallID: "e13", Name: "propose_lettering_variants", Args: map[string]any{"boxId": "b2"}}, true); err != nil || len(res["variants"].([]map[string]any)) != 3 {
+		t.Fatalf("propose_lettering_variants failed: %v %v", res, err)
+	}
+	if res, err := sess.ExecuteCall(context.Background(), &proj, ToolCall{CallID: "e14", Name: "plan_style_blueprint"}, true); err != nil || res["medianSize"].(float64) <= 0 {
+		t.Fatalf("plan_style_blueprint failed: %v %v", res, err)
+	}
+	if res, err := sess.ExecuteCall(context.Background(), &proj, ToolCall{CallID: "e15", Name: "inspect_handoff_contents"}, true); err != nil || res["pageCount"] != 1 {
+		t.Fatalf("inspect_handoff_contents failed: %v %v", res, err)
+	}
+	if res, err := sess.ExecuteCall(context.Background(), nil, ToolCall{CallID: "e16", Name: "build_support_diagnostic"}, true); err != nil || res["redacted"] != true {
+		t.Fatalf("build_support_diagnostic failed: %v %v", res, err)
+	}
+
+	// 7. recall_tool_output reads spilled chunks safely
+	reg.SpillOutput("spill-42", "ABCDEFGHIJ")
+	if res, err := sess.ExecuteCall(context.Background(), nil, ToolCall{
+		CallID: "e17", Name: "recall_tool_output", Args: map[string]any{"id": "spill-42", "offset": 2, "limit": 4},
+	}, true); err != nil || res["chunk"] != "CDEF" || res["hasMore"] != true {
+		t.Fatalf("recall_tool_output failed: %v %v", res, err)
+	}
+
+	// 8. Lock check on extended write tool
+	proj.Pages[0].Layers = domain.DefaultLayers()
+	proj.Pages[0].Layers[2].Locked = true // lock text layer
+	if _, err := sess.ExecuteCall(context.Background(), &proj, ToolCall{
+		CallID: "e18", Name: "align_boxes", Args: map[string]any{"pageIndex": 1, "boxIds": []any{"b1", "b2"}, "mode": "right"},
+	}, true); !errors.Is(err, domain.ErrLayerLocked) {
+		t.Fatalf("expected ErrLayerLocked for align_boxes on locked page, got %v", err)
 	}
 }

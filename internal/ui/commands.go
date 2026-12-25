@@ -180,6 +180,18 @@ func buildCommandRegistry() []CommandEntry {
 			Run:     func(ws *Workstation) { ws.proMode = !ws.proMode },
 		},
 		{
+			ID: "script.import", LabelKey: "menu.script_import", Shortcut: "",
+			Aliases: []string{"nhap loi thoai", "script", "csv", "json", "kich ban", "dialogue import", "merge"},
+			Enabled: hasActivePage,
+			Run:     func(ws *Workstation) { ws.openScriptWizard() },
+		},
+		{
+			ID: "dialogue.focus", LabelKey: "menu.focus_mode", Shortcut: "",
+			Aliases: []string{"tap trung thoai", "duyet thoai", "focus mode", "dich thoai", "dialogue review"},
+			Enabled: hasActivePage,
+			Run:     func(ws *Workstation) { ws.openFocusMode() },
+		},
+		{
 			ID: "view.health", LabelKey: "menu.health", Shortcut: "",
 			Aliases: []string{"suc khoe du an", "health", "diagnostics", "ram", "worker"},
 			Enabled: func(ws *Workstation) (bool, string) { return true, "" },
