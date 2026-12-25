@@ -184,7 +184,125 @@ func StageAndVerifyPackage(pub ed25519.PublicKey, currentVersion, hostOS, hostAr
 		return "", err
 	}
 	// Write rollback marker pointing to previous version before any apply step.
-	marker := fmt.Sprintf(`{"previousVersion":%q,"candidateVersion":%q,"staged":%q,"healthy":false}`, currentVersion, m.Version, filepath.Base(stagedPath))
-	_ = os.WriteFile(filepath.Join(stageDir, "rollback-marker.json"), []byte(marker), 0600)
+	marker := RollbackMarker{
+		PreviousVersion:  currentVersion,
+		CandidateVersion: m.Version,
+		StagedFile:       filepath.Base(stagedPath),
+		Healthy:          false,
+	}
+	mb, _ := json.MarshalIndent(marker, "", "  ")
+	if err := os.WriteFile(filepath.Join(stageDir, "rollback-marker.json"), mb, 0600); err != nil {
+		return "", err
+	}
 	return stagedPath, nil
+}
+
+// RollbackMarker records staged update state so an unhealthy launch rolls back cleanly.
+type RollbackMarker struct {
+	PreviousVersion  string `json:"previousVersion"`
+	CandidateVersion string `json:"candidateVersion"`
+	StagedFile       string `json:"staged"`
+	BackupFile       string `json:"backup,omitempty"`
+	TargetFile       string `json:"target,omitempty"`
+	Applied          bool   `json:"applied"`
+	Healthy          bool   `json:"healthy"`
+}
+
+func readRollbackMarker(stageDir string) (RollbackMarker, error) {
+	raw, err := os.ReadFile(filepath.Join(stageDir, "rollback-marker.json"))
+	if err != nil {
+		return RollbackMarker{}, err
+	}
+	var m RollbackMarker
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return RollbackMarker{}, err
+	}
+	return m, nil
+}
+
+func writeRollbackMarker(stageDir string, m RollbackMarker) error {
+	b, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(stageDir, "rollback-marker.json.tmp")
+	if err := os.WriteFile(tmp, b, 0600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(stageDir, "rollback-marker.json"))
+}
+
+// ApplyStagedBinary atomically swaps a verified staged artifact into targetPath while keeping a backup for rollback.
+// Refuses symlinks and requires a valid rollback-marker.json created by StageAndVerifyPackage.
+func ApplyStagedBinary(stageDir, targetPath string) error {
+	m, err := readRollbackMarker(stageDir)
+	if err != nil || m.StagedFile == "" {
+		return errors.New("UPDATE_NO_STAGED_MARKER")
+	}
+	if linfo, err := os.Lstat(targetPath); err == nil && linfo.Mode()&os.ModeSymlink != 0 {
+		return errors.New("UPDATE_SYMLINK_TARGET_BLOCKED")
+	}
+	stagedPath := filepath.Join(stageDir, filepath.Base(m.StagedFile))
+	stagedBytes, err := os.ReadFile(stagedPath)
+	if err != nil {
+		return err
+	}
+	backupPath := filepath.Join(stageDir, "previous-backup.bin")
+	if prevBytes, err := os.ReadFile(targetPath); err == nil {
+		if err := os.WriteFile(backupPath, prevBytes, 0600); err != nil {
+			return err
+		}
+		m.BackupFile = filepath.Base(backupPath)
+	}
+	tmpTarget := targetPath + ".updating"
+	if err := os.WriteFile(tmpTarget, stagedBytes, 0755); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpTarget, targetPath); err != nil {
+		_ = os.Remove(tmpTarget)
+		return err
+	}
+	m.TargetFile = targetPath
+	m.Applied = true
+	m.Healthy = false
+	return writeRollbackMarker(stageDir, m)
+}
+
+// ConfirmHealthy marks the applied candidate healthy after startup self-checks pass.
+func ConfirmHealthy(stageDir string) error {
+	m, err := readRollbackMarker(stageDir)
+	if err != nil {
+		return err
+	}
+	m.Healthy = true
+	return writeRollbackMarker(stageDir, m)
+}
+
+// RollbackIfUnhealthy restores the backed-up binary if an applied update crashed before ConfirmHealthy.
+func RollbackIfUnhealthy(stageDir string) (bool, error) {
+	m, err := readRollbackMarker(stageDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if !m.Applied || m.Healthy || m.BackupFile == "" || m.TargetFile == "" {
+		return false, nil
+	}
+	bakBytes, err := os.ReadFile(filepath.Join(stageDir, filepath.Base(m.BackupFile)))
+	if err != nil {
+		return false, err
+	}
+	tmp := m.TargetFile + ".rollback"
+	if err := os.WriteFile(tmp, bakBytes, 0755); err != nil {
+		return false, err
+	}
+	if err := os.Rename(tmp, m.TargetFile); err != nil {
+		_ = os.Remove(tmp)
+		return false, err
+	}
+	m.Applied = false
+	m.Healthy = true
+	return true, writeRollbackMarker(stageDir, m)
 }

@@ -218,3 +218,39 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1366x768x24" \
             "$APP_DIR/nixio" --sample --e2e-smoke "$TMP_OUT"
           rm -rf "$TMP_EXTRACT" "$TMP_OUT"
+      - name: Package and verify macOS Go-native portable bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          ARCH="$(uname -m)"
+          RID="osx-arm64"
+          if [[ "$ARCH" == "x86_64" ]]; then RID="osx-x64"; fi
+          STAGE="artifacts/go-native-${RID}/nixio-${RID}"
+          mkdir -p "$STAGE/native-worker"
+          cp artifacts/nixio-native "$STAGE/nixio"
+          cp "native/out/${RID}/native-worker/KhungThoai.Redraw" "$STAGE/native-worker/KhungThoai.Redraw"
+          chmod 755 "$STAGE/nixio" "$STAGE/native-worker/KhungThoai.Redraw"
+          (cd "$STAGE" && shasum -a 256 nixio native-worker/KhungThoai.Redraw > SHA256SUMS.txt && shasum -a 256 -c SHA256SUMS.txt)
+          TMP_DIR="$(mktemp -d)"
+          cp -R "$STAGE" "$TMP_DIR/app"
+          (cd "$TMP_DIR" && ./app/nixio --version)
+          rm -rf "$TMP_DIR"
+      - name: Package and verify Windows Go-native portable bundle
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $stage = "artifacts/go-native-win-x64/nixio-win-x64"
+          New-Item -ItemType Directory -Force -Path "$stage/native-worker" | Out-Null
+          Copy-Item "artifacts/nixio-native.exe" "$stage/nixio.exe" -Force
+          Copy-Item "native/out/win-x64/native-worker/KhungThoai.Redraw.exe" "$stage/native-worker/KhungThoai.Redraw.exe" -Force
+          Get-FileHash "$stage/nixio.exe", "$stage/native-worker/KhungThoai.Redraw.exe" -Algorithm SHA256 | Out-File "$stage/SHA256SUMS.txt" -Encoding utf8
+          $tmp = Join-Path $env:TEMP ("nixio-go-smoke-" + [guid]::NewGuid().ToString("N"))
+          Copy-Item -Recurse "$stage" "$tmp"
+          Push-Location $tmp
+          try {
+            & "$tmp\nixio.exe" --version
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+            Remove-Item -Recurse -Force "$tmp"
+          }

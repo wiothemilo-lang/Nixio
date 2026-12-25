@@ -209,8 +209,20 @@ func VerifyZipArchive(zipPath string, expectedNames []string, expectManifest boo
 		return ErrManifestMismatch
 	}
 	for i, want := range expectedNames {
-		if zr.File[i].Name != want {
+		zf := zr.File[i]
+		if zf.Name != want {
 			return ErrManifestMismatch
+		}
+		if strings.HasSuffix(strings.ToLower(want), ".png") {
+			rc, err := zf.Open()
+			if err != nil {
+				return err
+			}
+			cfg, derr := png.DecodeConfig(io.LimitReader(rc, MaxUncompressedEntryCap))
+			_ = rc.Close()
+			if derr != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+				return ErrInvalidPNGArtifact
+			}
 		}
 	}
 	if expectManifest {
