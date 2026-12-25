@@ -19,6 +19,8 @@ import (
 	"unicode"
 
 	"github.com/wiothemilo-lang/Nixio/internal/agent"
+	"github.com/wiothemilo-lang/Nixio/internal/agent/orchestrator"
+	"github.com/wiothemilo-lang/Nixio/internal/agent/review"
 	"github.com/wiothemilo-lang/Nixio/internal/document"
 	"github.com/wiothemilo-lang/Nixio/internal/domain"
 	"github.com/wiothemilo-lang/Nixio/internal/render"
@@ -617,32 +619,48 @@ func (c *Controller) SendAIMessage(ctx context.Context, userPrompt string, selec
 			return agent.TurnResult{State: agent.StateFailed, Status: "failed"}, err
 		}
 		diff := agent.BuildReviewDiff(snap.Project, draft)
-		c.SetPendingReview(diff)
+		ps := review.BuildPatchSet(snap.Project, draft, snap.State.Revision, review.Provenance{
+			RunID: "demo", AgentID: "demo-agent", TaskID: "demo-task", Role: string(agent.RoleTranslator),
+		})
+		c.stageReviewIfFresh(snap.State.ProjectID, snap.State.Generation, snap.State.Revision, "demo", "Đề xuất mô phỏng (Offline)", ps, diff)
 		return agent.TurnResult{
 			State:      agent.StateAwaitingReview,
 			Status:     "completed",
 			Steps:      1,
 			Answer:     fmt.Sprintf("[Mô phỏng / không gọi AI] Đã tạo %d đề xuất thử nghiệm trên bản nháp (bản thật chưa đổi).", len(diff)),
 			ReviewDiff: diff,
+			PatchSet:   ps,
 			Draft:      draft,
 		}, nil
 	}
 
-	// Production path: real provider Transport + Harness v3 RunTurn!
+	// H07: Never dereference snap.Project.Settings when no active chapter/project is open.
+	if snap.Project == nil || len(snap.Project.Pages) == 0 {
+		return agent.TurnResult{
+			State:      agent.StateFailed,
+			Status:     "failed",
+			StopReason: "project_required",
+		}, agent.ErrProjectRequired
+	}
+
+	// Production path: real provider Transport + Harness v4 RunTurn!
 	startGen := snap.State.Generation
 	startProjID := snap.State.ProjectID
+	startRev := snap.State.Revision
 	res, err := agent.RunTurn(ctx, c.Transport, agent.RegistryExecutor{Reg: c.Registry}, snap.Project, agent.TurnConfig{
-		Provider:    cfg.Provider,
-		Model:       cfg.Model,
-		Endpoint:    cfg.Endpoint,
-		Effort:      cfg.Effort,
-		Permission:  cfg.Permission,
-		SourceLang:  snap.Project.Settings["source-language"],
-		TargetLang:  snap.Project.Settings["target-language"],
-		Direction:   snap.Project.Settings["direction"],
-		Glossary:    snap.Project.Settings["translation-glossary"],
-		UserMessage: q,
-		Ledger:      c.Ledger,
+		Provider:     cfg.Provider,
+		Model:        cfg.Model,
+		Endpoint:     cfg.Endpoint,
+		Effort:       cfg.Effort,
+		Permission:   cfg.Permission,
+		BaseRevision: startRev,
+		RunID:        orchestrator.OpaqueID("turn"),
+		SourceLang:   snap.Project.Settings["source-language"],
+		TargetLang:   snap.Project.Settings["target-language"],
+		Direction:    snap.Project.Settings["direction"],
+		Glossary:     snap.Project.Settings["translation-glossary"],
+		UserMessage:  q,
+		Ledger:       c.Ledger,
 		IsStale: func() bool {
 			cur := c.Engine.Snapshot().State
 			return cur.ProjectID != startProjID || cur.Generation != startGen
@@ -651,8 +669,16 @@ func (c *Controller) SendAIMessage(ctx context.Context, userPrompt string, selec
 	if err != nil {
 		return res, err
 	}
-	if len(res.ReviewDiff) > 0 {
-		c.SetPendingReview(res.ReviewDiff)
+	// H02: Re-verify project identity & generation BEFORE staging any result into UI/ReviewQueue!
+	if cur := c.Engine.Snapshot().State; cur.ProjectID != startProjID || cur.Generation != startGen {
+		return agent.TurnResult{
+			State:      agent.StateStale,
+			Status:     "stale",
+			StopReason: "stale_generation",
+		}, agent.ErrStaleRun
+	}
+	if len(res.PatchSet.Ops) > 0 || len(res.PatchSet.Conflicts) > 0 || len(res.ReviewDiff) > 0 {
+		c.stageReviewIfFresh(startProjID, startGen, startRev, "", "Đề xuất AI", res.PatchSet, res.ReviewDiff)
 	}
 	return res, nil
 }

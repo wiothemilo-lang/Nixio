@@ -1,9 +1,14 @@
 package ui
 
 import (
+	"context"
+	"encoding/json"
 	"image"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,9 +17,11 @@ import (
 	"gioui.org/op"
 	"gioui.org/unit"
 
+	"github.com/wiothemilo-lang/Nixio/internal/agent/orchestrator"
 	"github.com/wiothemilo-lang/Nixio/internal/appcore"
 	"github.com/wiothemilo-lang/Nixio/internal/document"
 	"github.com/wiothemilo-lang/Nixio/internal/i18n"
+	"github.com/wiothemilo-lang/Nixio/internal/provider"
 )
 
 func renderFrame(ws *Workstation, w, h int) {
@@ -146,5 +153,145 @@ func TestWorkstationJourneyHomeSampleEditLockExportAndCloseGuard(t *testing.T) {
 	ws.actionExportPNG(outPNG)
 	if info, err := os.Stat(outPNG); err != nil || info.Size() < 500 {
 		t.Fatalf("expected verified composited PNG export, err=%v", err)
+	}
+}
+
+func renderFrameDPI(ws *Workstation, w, h int, scale float32) {
+	var ops op.Ops
+	var router input.Router
+	gtx := layout.Context{
+		Ops:         &ops,
+		Now:         time.Now(),
+		Metric:      unit.Metric{PxPerDp: scale, PxPerSp: scale},
+		Constraints: layout.Exact(image.Pt(w, h)),
+		Source:      router.Source(),
+	}
+	ws.layoutRoot(gtx, nil)
+}
+
+func TestWorkstationMultiAgentDockAsyncNonBlockingReviewAndViewports(t *testing.T) {
+	dir := t.TempDir()
+	ws := NewWorkstation(Config{
+		Locale:      i18n.LocaleVI,
+		DarkTheme:   true,
+		Width:       1366,
+		Height:      768,
+		UserDataDir: filepath.Join(dir, "ud"),
+		Vault:       provider.NewMemoryVault(true),
+	})
+	defer ws.Close()
+
+	// 1. H07 no-doc Send guard: never panics on Home screen when no project is open.
+	ws.chatEditor.SetText("Translate without project")
+	ws.actionSendChatAsync()
+	if !strings.Contains(ws.statusMsg, "mở chương") {
+		t.Fatalf("expected localized project-required notice, got %q", ws.statusMsg)
+	}
+
+	// 2. Open sample, enable AI Dock & Crew Mode, verify rendering across viewports/DPI/themes/locales.
+	if !ws.ExecuteCommandByID("file.sample") {
+		t.Fatalf("failed to open sample")
+	}
+	ws.showChat = true
+	cfg := ws.ctrl.AIConfig()
+	cfg.CrewMode = true
+	cfg.CrewPreset = orchestrator.PresetFullChapter
+	ws.ctrl.SetAIConfig(cfg)
+
+	for _, vp := range [][2]int{{900, 600}, {1366, 768}, {1920, 1080}} {
+		for _, dpi := range []float32{1.0, 1.25, 1.5} {
+			renderFrameDPI(ws, vp[0], vp[1], dpi)
+		}
+	}
+	ws.palette = LightPalette
+	ws.theme = NewTheme(ws.palette, ws.shaper)
+	for _, loc := range []i18n.Locale{i18n.LocaleVI, i18n.LocaleEN, i18n.LocaleJA} {
+		ws.locale = loc
+		renderFrameDPI(ws, 1366, 768, 1.0)
+	}
+	ws.locale = i18n.LocaleVI
+
+	// 3. Delayed httptest provider: verify async Send never blocks Gio frames, manual edits stay responsive, and Stop cancels cleanly.
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-release:
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{
+				"finish_reason": "stop",
+				"message":       map[string]any{"role": "assistant", "content": "ok"},
+			}},
+		})
+	}))
+	defer func() {
+		close(release)
+		srv.Close()
+	}()
+
+	_ = ws.ctrl.Vault.Save(string(provider.ProviderOpenAI), "sk-ui-delayed-test")
+	cfg = ws.ctrl.AIConfig()
+	cfg.Provider = provider.ProviderOpenAI
+	cfg.Model = "ui-delayed-model"
+	cfg.Endpoint = srv.URL + "/v1"
+	cfg.CrewMode = false
+	ws.ctrl.SetAIConfig(cfg)
+
+	ws.chatEditor.SetText("Delayed provider responsiveness test")
+	t0 := time.Now()
+	ws.actionSendChatAsync()
+	if d := time.Since(t0); d > 250*time.Millisecond {
+		t.Fatalf("H07 UI freeze: actionSendChatAsync blocked for %v", d)
+	}
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		rs, _ := ws.ctrl.ActiveRunSnapshot()
+		t.Fatalf("delayed provider never received request (status=%q runState=%s stopReason=%s)", ws.statusMsg, rs.State, rs.StopReason)
+	}
+	// Render multiple UI frames and perform a manual edit while provider is delayed!
+	tf := time.Now()
+	renderFrameDPI(ws, 1366, 768, 1.0)
+	if fd := time.Since(tf); fd > 250*time.Millisecond {
+		t.Fatalf("UI frame blocked during delayed provider: %v", fd)
+	}
+	ws.boxEditor.SetText("Edited while AI running")
+	ws.actionApplyBoxText()
+	if got := ws.ctrl.Engine.Snapshot().Project.Pages[0].Boxes[0].Text; got != "Edited while AI running" {
+		t.Fatalf("manual edit failed while AI run active: got %q", got)
+	}
+	if err := ws.ctrl.StopActiveRun(); err != nil {
+		t.Fatalf("StopActiveRun failed: %v", err)
+	}
+	if runID := ws.ctrl.ActiveRunID(); runID != "" {
+		_, _ = ws.ctrl.Supervisor.WaitRun(context.Background(), runID)
+	}
+	renderFrameDPI(ws, 1366, 768, 1.0)
+
+	// 4. Demo proposal staged into Review Inbox -> renders -> applies in 1 Undo -> Undo restores!
+	cfg = ws.ctrl.AIConfig()
+	cfg.DemoMode = true
+	ws.ctrl.SetAIConfig(cfg)
+	ws.chatEditor.SetText("Generate offline demo draft")
+	ws.actionSendChatAsync()
+	if len(ws.ctrl.PendingReviewBatches()) == 0 {
+		t.Fatalf("expected queued ReviewBatch in UI Review Inbox")
+	}
+	renderFrameDPI(ws, 1366, 768, 1.0)
+	ws.actionApplyTopReviewBatch()
+	if !strings.Contains(ws.ctrl.Engine.Snapshot().Project.Pages[0].Boxes[0].Text, "bản nháp mô phỏng") {
+		t.Fatalf("expected demo draft applied to box")
+	}
+	ws.actionUndo()
+	if got := ws.ctrl.Engine.Snapshot().Project.Pages[0].Boxes[0].Text; got != "Edited while AI running" {
+		t.Fatalf("expected 1 Undo to restore pre-apply text, got %q", got)
 	}
 }

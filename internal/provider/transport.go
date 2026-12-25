@@ -70,24 +70,130 @@ type TokenLedger struct {
 	mu                  sync.Mutex
 	InputPerMillionUSD  float64
 	OutputPerMillionUSD float64
+	HasPricing          bool
+	MaxTotalTokens      int
+	MaxCalls            int
+	ReservedTokens      int
 	TotalPromptTokens   int
 	TotalOutputTokens   int
 	Calls               int
+	UnknownUsageCalls   int
 	EstimatedCostUSD    float64
 }
 
+// BudgetReservation holds a pre-reserved token/call slice released or reconciled after a provider request.
+type BudgetReservation struct {
+	Tokens int
+	Active bool
+}
+
+// LedgerSnapshot is an immutable point-in-time view of token & cost accounting.
+type LedgerSnapshot struct {
+	PromptTokens      int     `json:"promptTokens"`
+	OutputTokens      int     `json:"outputTokens"`
+	ReservedTokens    int     `json:"reservedTokens"`
+	Calls             int     `json:"calls"`
+	UnknownUsageCalls int     `json:"unknownUsageCalls"`
+	HasPricing        bool    `json:"hasPricing"`
+	EstimatedCostUSD  float64 `json:"estimatedCostUsd"`
+	MaxTotalTokens    int     `json:"maxTotalTokens,omitempty"`
+	MaxCalls          int     `json:"maxCalls,omitempty"`
+}
+
 func NewTokenLedger(inPerM, outPerM float64) *TokenLedger {
-	return &TokenLedger{InputPerMillionUSD: inPerM, OutputPerMillionUSD: outPerM}
+	return &TokenLedger{
+		InputPerMillionUSD:  inPerM,
+		OutputPerMillionUSD: outPerM,
+		HasPricing:          inPerM > 0 || outPerM > 0,
+	}
+}
+
+// SetLimits configures optional hard global caps enforced atomically across concurrent agents (M09).
+func (l *TokenLedger) SetLimits(maxTotalTokens, maxCalls int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.MaxTotalTokens = maxTotalTokens
+	l.MaxCalls = maxCalls
+}
+
+// Reserve atomically reserves estimated tokens + 1 call slot before issuing a provider call or child spawn.
+func (l *TokenLedger) Reserve(estimatedTokens int) (BudgetReservation, error) {
+	if estimatedTokens < 0 {
+		estimatedTokens = 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.MaxCalls > 0 && l.Calls >= l.MaxCalls {
+		return BudgetReservation{}, ErrBudgetExceeded
+	}
+	used := l.TotalPromptTokens + l.TotalOutputTokens + l.ReservedTokens
+	if l.MaxTotalTokens > 0 && used+estimatedTokens > l.MaxTotalTokens {
+		return BudgetReservation{}, ErrBudgetExceeded
+	}
+	l.ReservedTokens += estimatedTokens
+	l.Calls++
+	return BudgetReservation{Tokens: estimatedTokens, Active: true}, nil
+}
+
+// Reconcile releases a reservation and records actual provider usage (marking unknown if provider omitted counts).
+func (l *TokenLedger) Reconcile(res *BudgetReservation, u UsageMetrics) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if res != nil && res.Active {
+		l.ReservedTokens -= res.Tokens
+		if l.ReservedTokens < 0 {
+			l.ReservedTokens = 0
+		}
+		res.Active = false
+	} else {
+		l.Calls++
+	}
+	if u.PromptTokens == 0 && u.OutputTokens == 0 && u.TotalTokens == 0 {
+		l.UnknownUsageCalls++
+		return
+	}
+	l.TotalPromptTokens += u.PromptTokens
+	l.TotalOutputTokens += u.OutputTokens
+	if l.HasPricing {
+		l.EstimatedCostUSD = (float64(l.TotalPromptTokens)/1e6)*l.InputPerMillionUSD +
+			(float64(l.TotalOutputTokens)/1e6)*l.OutputPerMillionUSD
+	}
+}
+
+// Release cancels an unused reservation (for example, when a request was canceled before reaching the wire).
+func (l *TokenLedger) Release(res *BudgetReservation) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if res != nil && res.Active {
+		l.ReservedTokens -= res.Tokens
+		if l.ReservedTokens < 0 {
+			l.ReservedTokens = 0
+		}
+		if l.Calls > 0 {
+			l.Calls--
+		}
+		res.Active = false
+	}
 }
 
 func (l *TokenLedger) Record(u UsageMetrics) {
+	l.Reconcile(nil, u)
+}
+
+func (l *TokenLedger) Snapshot() LedgerSnapshot {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.TotalPromptTokens += u.PromptTokens
-	l.TotalOutputTokens += u.OutputTokens
-	l.Calls++
-	l.EstimatedCostUSD = (float64(l.TotalPromptTokens)/1e6)*l.InputPerMillionUSD +
-		(float64(l.TotalOutputTokens)/1e6)*l.OutputPerMillionUSD
+	return LedgerSnapshot{
+		PromptTokens:      l.TotalPromptTokens,
+		OutputTokens:      l.TotalOutputTokens,
+		ReservedTokens:    l.ReservedTokens,
+		Calls:             l.Calls,
+		UnknownUsageCalls: l.UnknownUsageCalls,
+		HasPricing:        l.HasPricing,
+		EstimatedCostUSD:  l.EstimatedCostUSD,
+		MaxTotalTokens:    l.MaxTotalTokens,
+		MaxCalls:          l.MaxCalls,
+	}
 }
 
 func (l *TokenLedger) Totals() (prompt, output, calls int, cost float64) {
@@ -302,6 +408,7 @@ var ProviderCatalog = []ProviderDescriptor{
 type Transport struct {
 	Vault      SecretVault
 	HTTPClient *http.Client // Injectable for 100% offline mock testing
+	Limiter    *RateLimiter // Shared per-(provider, endpointHandle) rate limiter (M10)
 	MaxRetries int
 	BaseDelay  time.Duration
 }
@@ -310,6 +417,7 @@ func NewTransport(vault SecretVault) *Transport {
 	return &Transport{
 		Vault:      vault,
 		HTTPClient: NewGuardedHTTPClient(true, 120*time.Second),
+		Limiter:    NewRateLimiter(0),
 		MaxRetries: 2,
 		BaseDelay:  200 * time.Millisecond,
 	}
@@ -473,10 +581,16 @@ func (t *Transport) ExecuteJSON(ctx context.Context, spec RequestSpec) ([]byte, 
 		attempts = 1
 	}
 
+	rateKey := string(spec.Provider) + ":" + ScopeHandle(spec.Endpoint)
 	var lastErr error
 	for attempt := 0; attempt < attempts; attempt++ {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if t.Limiter != nil {
+			if wErr := t.Limiter.Wait(ctx, rateKey); wErr != nil {
+				return nil, wErr
+			}
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, built.URL, bytes.NewReader(built.Body))
 		if err != nil {
@@ -514,6 +628,9 @@ func (t *Transport) ExecuteJSON(ctx context.Context, spec RequestSpec) ([]byte, 
 					delay = d
 				}
 			}
+			if t.Limiter != nil {
+				t.Limiter.ApplyRetryAfter(rateKey, delay)
+			}
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
@@ -535,6 +652,12 @@ func (t *Transport) ExecuteStream(ctx context.Context, spec RequestSpec, onEvent
 	built, err := t.build(spec)
 	if err != nil {
 		return err
+	}
+	rateKey := string(spec.Provider) + ":" + ScopeHandle(spec.Endpoint)
+	if t.Limiter != nil {
+		if wErr := t.Limiter.Wait(ctx, rateKey); wErr != nil {
+			return wErr
+		}
 	}
 	secrets := []string{built.Secret}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, built.URL, bytes.NewReader(built.Body))

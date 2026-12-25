@@ -22,13 +22,14 @@ Xem chi tiết cài đặt, SmartScreen/Gatekeeper và bật OCR cục bộ tạ
 | Xuất PSD có lớp chữ chỉnh sửa được (`ag-psd`) | Shipped | **Bị chặn tường minh** (`ErrPSDNotSupportedYet`, không rasterize ngầm) |
 | Xoá chữ (Redraw/Tone/Clean Raw) & OCR cục bộ | Shipped | E2E verified (gọi worker C# KTR1 thật + Hộp duyệt OCR, 1 Undo) |
 | QA chương, Proof di động, Thẻ kiểu chữ, Kịch bản CSV/JSON, Focus Mode | Shipped / main | E2E verified (QA, Proof, Style Cards, trình nhập 3-way CSV/JSON & chế độ Duyệt thoại tập trung) |
-| Trợ lý AI (tùy chọn) & kho khoá | Shipped (OS vault) | **54/75** tool hoạt động (21 tool trả `ERR_TOOL_UNAVAILABLE`); hỗ trợ OS Keyring (macOS Keychain / Windows Credential Manager / Linux Secret Service) với fallback lưu tạm phiên RAM (không ghi đĩa plaintext); chế độ mô phỏng tách riêng |
+| Trợ lý AI Harness v4 & Nhóm AI (tùy chọn) | Shipped (OS vault) | **65/84** tool hoạt động (`56/75` canonical + `9` điều phối; **19** tool trả `ERR_TOOL_UNAVAILABLE`); chạy bất đồng bộ với Supervisor/DAG, quyền `ask`/`plan`/`propose`/`apply`, Nhóm AI opt-in (Dịch / Dàn chữ & QA / Cả chương), Review Queue 1 Hoàn tác, OS Keyring + fallback RAM phiên; chế độ mô phỏng tách riêng |
 
 ## Yêu cầu và giới hạn
 
-- **OS/Arch:** `v1.4.4` phát hành cho Windows x64, macOS `arm64`/`x64`, Linux x64. Bản Go-native trên `main` đã kiểm chứng đóng gói `.tar.gz` + GUI `--e2e-smoke` trên **Linux x64**; Windows và macOS mới kiểm chứng build/unit/race tests và gói portable CLI trên CI (chưa có installer ký số/GUI smoke trên 2 OS này).
-- **Phụ thuộc runtime Go-native:** cần thư viện đồ hoạ hệ thống (X11/Wayland + OpenGL/EGL trên Linux) và binary worker C# `KhungThoai.Redraw` đi kèm; OCR cục bộ cần người dùng cài riêng Tesseract + gói ngôn ngữ.
-- **Chặn cutover Go-native:** xuất PSD lớp chữ chỉnh sửa được, trợ năng screen-reader trên Gio, installer ký số Windows/macOS và tệp `LICENSE` gốc.
+- **OS/Arch:** `v1.4.4` phát hành cho Windows x64, macOS `arm64`/`x64`, Linux x64. Bản Go-native trên `main` đã kiểm chứng đóng gói `.tar.gz` + GUI `--e2e-smoke` trên **Linux x64**; Windows và macOS kiểm chứng build/unit/race tests và gói portable CLI trên CI (chưa có installer ký số/GUI smoke trên 2 OS này).
+- **Chế độ thủ công & Đa tác tử (Multi-Agent):** mọi tính năng dàn thoại, lưu `.khungthoai`, xoá chữ, OCR và xuất PNG/ZIP hoạt động **hoàn toàn ngoại tuyến** không cần AI. Khi bật AI (1 tác tử mặc định hoặc Nhóm AI tùy chọn), hỗ trợ Gemini, OpenAI-compatible/Local LLM (streaming `tool_calls`), Anthropic (`tool_use`/`tool_result`) và OpenAI Responses API với giới hạn ngân sách/luồng và hộp duyệt diff 1 bước Hoàn tác — không tự ghi đè chỉnh sửa thủ công hay tự duyệt thao tác rủi ro.
+- **Phụ thuộc runtime Go-native:** thư viện đồ hoạ hệ thống (X11/Wayland + OpenGL/EGL trên Linux) và binary worker C# `KhungThoai.Redraw` đi kèm; OCR cục bộ cần cài riêng Tesseract + gói ngôn ngữ.
+- **Chặn cutover Go-native:** xuất PSD lớp chữ chỉnh sửa được, trợ năng screen-reader trên Gio, installer ký số Windows/macOS, 19 tool UI/KTR1/web còn lại và tệp `LICENSE` gốc.
 
 ## Dành cho lập trình viên
 
@@ -52,5 +53,5 @@ go build -trimpath -o artifacts/nixio-native ./cmd/nixio
 
 ## Tài liệu và giấy phép
 
-- **Tài liệu:** [Bắt đầu](docs/getting-started.md) · [Cài đặt](docs/install.md) · [Trạng thái tính năng](docs/feature-status.md) · [Sổ kiểm chứng Go-native](docs/native-parity-ledger.md) · [Kiến trúc](docs/architecture.md) · [ADR-001](docs/adr/001-go-native-desktop-architecture.md) · [Nhà cung cấp AI](docs/providers.md) · [Trợ lý AI](docs/agent-guide.md) · [Sản xuất chương](docs/chapter-production.md) · [Đa ngôn ngữ](docs/i18n.md) · [AGENTS.md](AGENTS.md).
+- **Tài liệu:** [Bắt đầu](docs/getting-started.md) · [Cài đặt](docs/install.md) · [Trạng thái tính năng](docs/feature-status.md) · [Sổ kiểm chứng Go-native](docs/native-parity-ledger.md) · [Kiến trúc](docs/architecture.md) · [ADR-001](docs/adr/001-go-native-desktop-architecture.md) · [ADR-002](docs/adr/002-multi-agent-orchestrator-permissions.md) · [Agent Runtime](docs/agent-runtime.md) · [Ma trận công cụ AI](docs/agent-tool-matrix.md) · [Nhà cung cấp AI](docs/providers.md) · [Đa ngôn ngữ](docs/i18n.md) · [AGENTS.md](AGENTS.md).
 - **Giấy phép:** kho mã hiện **chưa có tệp `LICENSE` gốc** (cần chủ dự án quyết định trước khi phát hành bản mới); giấy phép font OFL nằm ở `src/assets/fonts/`.

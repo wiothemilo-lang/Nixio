@@ -9,12 +9,15 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/wiothemilo-lang/Nixio/internal/agent/policy"
+	"github.com/wiothemilo-lang/Nixio/internal/agent/review"
+	"github.com/wiothemilo-lang/Nixio/internal/agent/session"
 	"github.com/wiothemilo-lang/Nixio/internal/document"
 	"github.com/wiothemilo-lang/Nixio/internal/domain"
 	"github.com/wiothemilo-lang/Nixio/internal/provider"
 )
 
-// TurnState models the explicit Harness v3 execution state machine (Wave E).
+// TurnState models the explicit Harness v4 execution state machine.
 type TurnState string
 
 const (
@@ -28,10 +31,11 @@ const (
 	StateCapped         TurnState = "capped"
 	StateStalled        TurnState = "stalled"
 	StateStopped        TurnState = "stopped"
+	StateStale          TurnState = "stale"
 	StateFailed         TurnState = "failed"
 )
 
-// PermissionMode represents the 4 user-facing policy presets backed directly by harness enforcement.
+// PermissionMode represents the 4 user-facing policy presets backed directly by policy.Evaluate.
 type PermissionMode string
 
 const (
@@ -43,25 +47,37 @@ const (
 
 // TurnConfig configures one real provider-backed or offline-replay agent turn.
 type TurnConfig struct {
-	Provider       provider.ProviderID
-	Model          string
-	Endpoint       string
-	Effort         string
-	Permission     PermissionMode
-	AllowWebSearch bool
-	Stream         bool
-	MaxSteps       int
-	MaxToolCalls   int
-	SourceLang     string
-	TargetLang     string
-	Direction      string
-	Glossary       string
-	UserMessage    string
-	IsStale        func() bool
-	ApproveTool    func(tc ToolCall) bool
-	OnState        func(TurnState)
-	OnDelta        func(text, thought string)
-	Ledger         *provider.TokenLedger
+	RunID             string
+	AgentID           string
+	TaskID            string
+	Role              RoleName
+	Objective         string
+	IsChild           bool
+	BaseRevision      int64
+	Provider          provider.ProviderID
+	Model             string
+	Endpoint          string
+	Effort            string
+	Permission        PermissionMode
+	AllowDirect       bool
+	AllowWebSearch    bool
+	AllowedTools      map[string]bool
+	ScopedPageIDs     map[string]bool
+	Stream            bool
+	MaxSteps          int
+	MaxToolCalls      int
+	SourceLang        string
+	TargetLang        string
+	Direction         string
+	Glossary          string
+	UserMessage       string
+	IsStale           func() bool
+	ApproveTool       func(tc ToolCall) bool
+	Approvals         *policy.ApprovalStore
+	OnState           func(TurnState)
+	OnDelta           func(text, thought string)
+	Ledger            *provider.TokenLedger
+	MaxToolOutputByte int
 }
 
 // ToolExecutionRecord logs one model-requested tool call and its actual outcome.
@@ -73,13 +89,17 @@ type ToolExecutionRecord struct {
 	Code     string         `json:"code,omitempty"`
 	Error    string         `json:"error,omitempty"`
 	Result   map[string]any `json:"result,omitempty"`
+	SpillRef string         `json:"spillRef,omitempty"`
 	Category ToolCategory   `json:"category,omitempty"`
 }
 
-// TurnResult captures the full observable outcome of RunTurn.
+// TurnResult captures the full observable outcome of RunTurn (including typed PatchSet + StopReason).
 type TurnResult struct {
+	RunID        string                `json:"runId,omitempty"`
+	AgentID      string                `json:"agentId,omitempty"`
 	State        TurnState             `json:"state"`
-	Status       string                `json:"status"` // "completed", "capped", "stalled", "stopped", "failed"
+	Status       string                `json:"status"` // "completed", "capped", "stalled", "stopped", "stale", "failed"
+	StopReason   string                `json:"stopReason,omitempty"`
 	Steps        int                   `json:"steps"`
 	Answer       string                `json:"answer"`
 	Thought      string                `json:"thought,omitempty"`
@@ -87,7 +107,9 @@ type TurnResult struct {
 	BlockedTools []string              `json:"blockedTools,omitempty"`
 	BlockedCodes []string              `json:"blockedCodes,omitempty"`
 	Usage        provider.UsageMetrics `json:"usage"`
+	UnknownUsage bool                  `json:"unknownUsage,omitempty"`
 	ReviewDiff   []ReviewChange        `json:"reviewDiff,omitempty"`
+	PatchSet     review.PatchSet       `json:"patchSet,omitempty"`
 	PromptHash   string                `json:"promptHash"`
 	Draft        *domain.Project       `json:"-"`
 }
@@ -100,19 +122,27 @@ type ToolExecutor interface {
 	Execute(ctx context.Context, draft *domain.Project, tc ToolCall, allowEdits, allowWeb, planMode, forceWriteApproval, approved bool) (map[string]any, string, error)
 }
 
-// RegistryExecutor adapts the production Go agent.Registry to ToolExecutor.
+// RegistryExecutor adapts the production Go agent.Registry to ToolExecutor with real compiled JSON Schemas (H03)
+// and centralized policy.Evaluate authorization (H08).
 type RegistryExecutor struct {
-	Reg *Registry
+	Reg           *Registry
+	AllowedTools  map[string]bool
+	ScopedPageIDs map[string]bool
+	Approvals     *policy.ApprovalStore
+	BaseRevision  int64
 }
 
 func (re RegistryExecutor) Definitions(allowEdits, allowWeb, planMode bool) []map[string]any {
 	active := re.Reg.ActiveTools(allowEdits, allowWeb, planMode)
 	defs := make([]map[string]any, 0, len(active))
 	for _, s := range active {
+		if re.AllowedTools != nil && !re.AllowedTools[s.Name] {
+			continue
+		}
 		defs = append(defs, map[string]any{
 			"name":        s.Name,
 			"description": s.Description,
-			"parameters":  map[string]any{"type": "object", "properties": map[string]any{}},
+			"parameters":  CompileToolSchema(s, provider.ProviderOpenAI),
 		})
 	}
 	return defs
@@ -130,34 +160,56 @@ func (re RegistryExecutor) NeedsApproval(name string, forceWriteApproval bool) b
 	if !ok {
 		return false
 	}
-	return s.RequiresApproval || (forceWriteApproval && s.Category == CatWrite)
+	return s.RequiresApproval || s.Destructive || (forceWriteApproval && (s.Category == CatWrite || s.Category == CatDirect))
 }
 
 func (re RegistryExecutor) Execute(ctx context.Context, draft *domain.Project, tc ToolCall, allowEdits, allowWeb, planMode, forceWriteApproval, approved bool) (map[string]any, string, error) {
 	spec, ok := re.Reg.Lookup(tc.Name)
 	if !ok {
-		return nil, "TOOL_UNKNOWN", ErrUnknownTool
+		return nil, policy.CodeToolUnknown, ErrUnknownTool
 	}
-	if spec.Status != StatusImplemented {
-		return nil, "ERR_TOOL_UNAVAILABLE", fmt.Errorf("%w: %s", ErrToolUnavailable, tc.Name)
+	sc := ScopeFromContext(ctx)
+	targetPageID := inferTargetPageID(draft, tc.Args)
+	eff := policy.EffectivePolicy{
+		AllowEdits:         allowEdits,
+		AllowDirect:        allowEdits && !planMode,
+		AllowWebSearch:     allowWeb,
+		PlanMode:           planMode,
+		ForceWriteApproval: forceWriteApproval,
+		AllowedTools:       re.AllowedTools,
+		ScopedPageIDs:      re.ScopedPageIDs,
+	}
+	dec := policy.Evaluate(policy.Request{
+		RunID:            sc.RunID,
+		AgentID:          sc.AgentID,
+		ToolName:         tc.Name,
+		Category:         policy.Category(spec.Category),
+		Implemented:      spec.Status == StatusImplemented,
+		RequiresProject:  spec.RequiresProject,
+		RequiresApproval: spec.RequiresApproval,
+		Destructive:      spec.Destructive,
+		HasProject:       draft != nil,
+		TargetPageID:     targetPageID,
+		ArgsDigest:       policy.CanonicalArgsDigest(tc.Args),
+		BaseRevision:     re.BaseRevision,
+		Approved:         approved,
+		Approvals:        re.Approvals,
+	}, eff)
+	if !dec.Allowed {
+		switch dec.Code {
+		case policy.CodeToolUnavailable:
+			return nil, dec.Code, fmt.Errorf("%w: %s", ErrToolUnavailable, tc.Name)
+		case policy.CodeProjectRequired:
+			return nil, "ERR_PROJECT_REQUIRED", ErrProjectRequired
+		default:
+			return nil, dec.Code, ErrApprovalRejected
+		}
 	}
 	if tc.ArgsError != "" {
-		return nil, "BAD_ARGS", fmt.Errorf("%w: %s", ErrBadArgs, tc.ArgsError)
+		return nil, policy.CodeBadArgs, fmt.Errorf("%w: %s", ErrBadArgs, tc.ArgsError)
 	}
 	if err := ValidateArgs(spec, tc.Args); err != nil {
-		return nil, "BAD_ARGS", err
-	}
-	if spec.Category == CatNetwork && !allowWeb {
-		return nil, "PERMISSION_DENIED", ErrApprovalRejected
-	}
-	if (spec.Category == CatWrite || spec.Category == CatDirect) && (!allowEdits || planMode) {
-		return nil, "PERMISSION_DENIED", ErrApprovalRejected
-	}
-	if re.NeedsApproval(tc.Name, forceWriteApproval) && !approved {
-		return nil, "TOOL_APPROVAL_REJECTED", ErrApprovalRejected
-	}
-	if spec.RequiresProject && draft == nil {
-		return nil, "ERR_PROJECT_REQUIRED", ErrProjectRequired
+		return nil, policy.CodeBadArgs, err
 	}
 	res, err := spec.Handler(ctx, draft, tc.Args)
 	if err != nil {
@@ -165,11 +217,36 @@ func (re RegistryExecutor) Execute(ctx context.Context, draft *domain.Project, t
 		if errors.Is(err, domain.ErrLayerLocked) {
 			code = "LAYER_LOCKED"
 		} else if errors.Is(err, ErrBadArgs) {
-			code = "BAD_ARGS"
+			code = policy.CodeBadArgs
+		} else if errors.Is(err, session.ErrForeignRun) {
+			code = policy.CodeForeignRun
 		}
 		return nil, code, err
 	}
 	return res, "", nil
+}
+
+func inferTargetPageID(draft *domain.Project, args map[string]any) string {
+	if draft == nil || len(draft.Pages) == 0 || args == nil {
+		return ""
+	}
+	if bid, ok := args["boxId"].(string); ok && bid != "" {
+		if pi, _, err := document.FindBoxByID(draft, bid); err == nil {
+			return document.PageKey(draft.Pages[pi])
+		}
+	}
+	if bid, ok := args["id"].(string); ok && bid != "" {
+		if pi, _, err := document.FindBoxByID(draft, bid); err == nil {
+			return document.PageKey(draft.Pages[pi])
+		}
+	}
+	if n, ok := numArg(args, "pageIndex"); ok {
+		pi := int(n) - 1
+		if pi >= 0 && pi < len(draft.Pages) {
+			return document.PageKey(draft.Pages[pi])
+		}
+	}
+	return ""
 }
 
 // RepeatToolGuard mirrors src/agent-guards.js sliding-window stall detection (3 consecutive failures = stage 1/2/stop).
@@ -247,11 +324,13 @@ func (g *RepeatToolGuard) Observe(toolName string, args map[string]any, ok bool)
 }
 
 type providerStepReply struct {
-	Text      string
-	Thought   string
-	ToolCalls []ToolCall
-	Usage     provider.UsageMetrics
-	RawMsg    map[string]any
+	Text         string
+	Thought      string
+	ToolCalls    []ToolCall
+	FinishReason string
+	Usage        provider.UsageMetrics
+	HasUsage     bool
+	RawBlocks    []map[string]any // Preserves Anthropic assistant content blocks for multi-turn tool_use
 }
 
 func decodeOpenAIStep(raw []byte) (providerStepReply, error) {
@@ -272,7 +351,7 @@ func decodeOpenAIStep(raw []byte) (providerStepReply, error) {
 				} `json:"tool_calls"`
 			} `json:"message"`
 		} `json:"choices"`
-		Usage struct {
+		Usage *struct {
 			PromptTokens     int `json:"prompt_tokens"`
 			CompletionTokens int `json:"completion_tokens"`
 			TotalTokens      int `json:"total_tokens"`
@@ -282,14 +361,18 @@ func decodeOpenAIStep(raw []byte) (providerStepReply, error) {
 		return providerStepReply{}, err
 	}
 	var out providerStepReply
-	out.Usage = provider.UsageMetrics{
-		PromptTokens: resp.Usage.PromptTokens,
-		OutputTokens: resp.Usage.CompletionTokens,
-		TotalTokens:  resp.Usage.TotalTokens,
+	if resp.Usage != nil {
+		out.HasUsage = true
+		out.Usage = provider.UsageMetrics{
+			PromptTokens: resp.Usage.PromptTokens,
+			OutputTokens: resp.Usage.CompletionTokens,
+			TotalTokens:  resp.Usage.TotalTokens,
+		}
 	}
 	if len(resp.Choices) == 0 {
 		return out, nil
 	}
+	out.FinishReason = resp.Choices[0].FinishReason
 	msg := resp.Choices[0].Message
 	rawContent := ""
 	switch c := msg.Content.(type) {
@@ -321,12 +404,147 @@ func decodeOpenAIStep(raw []byte) (providerStepReply, error) {
 	return out, nil
 }
 
+// openAIStreamAssembler reconstructs fragmented OpenAI SSE deltas including multi-index tool_calls,
+// Unicode chunks, finish_reason, terminal usage, and truncation detection (H04).
+type openAIStreamAssembler struct {
+	textBuf      strings.Builder
+	thoughtBuf   strings.Builder
+	finishReason string
+	usage        provider.UsageMetrics
+	hasUsage     bool
+	sawAnyChunk  bool
+	calls        map[int]*streamToolAccum
+}
+
+type streamToolAccum struct {
+	id   string
+	name strings.Builder
+	args strings.Builder
+}
+
+func newOpenAIStreamAssembler() *openAIStreamAssembler {
+	return &openAIStreamAssembler{calls: make(map[int]*streamToolAccum)}
+}
+
+func (a *openAIStreamAssembler) consume(ev provider.SSEEvent, onDelta func(text, thought string)) error {
+	var chunk struct {
+		Choices []struct {
+			FinishReason string `json:"finish_reason"`
+			Delta        struct {
+				Content          string `json:"content"`
+				ReasoningContent string `json:"reasoning_content"`
+				ToolCalls        []struct {
+					Index    int    `json:"index"`
+					ID       string `json:"id"`
+					Type     string `json:"type"`
+					Function struct {
+						Name      string `json:"name"`
+						Arguments string `json:"arguments"`
+					} `json:"function"`
+				} `json:"tool_calls"`
+			} `json:"delta"`
+		} `json:"choices"`
+		Usage *struct {
+			PromptTokens     int `json:"prompt_tokens"`
+			CompletionTokens int `json:"completion_tokens"`
+			TotalTokens      int `json:"total_tokens"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal([]byte(ev.Data), &chunk); err != nil {
+		return fmt.Errorf("malformed SSE JSON chunk: %w", err)
+	}
+	a.sawAnyChunk = true
+	if chunk.Usage != nil {
+		a.hasUsage = true
+		a.usage = provider.UsageMetrics{
+			PromptTokens: chunk.Usage.PromptTokens,
+			OutputTokens: chunk.Usage.CompletionTokens,
+			TotalTokens:  chunk.Usage.TotalTokens,
+		}
+	}
+	if len(chunk.Choices) > 0 {
+		ch := chunk.Choices[0]
+		if ch.FinishReason != "" {
+			a.finishReason = ch.FinishReason
+		}
+		if ch.Delta.Content != "" {
+			a.textBuf.WriteString(ch.Delta.Content)
+		}
+		if ch.Delta.ReasoningContent != "" {
+			a.thoughtBuf.WriteString(ch.Delta.ReasoningContent)
+		}
+		if onDelta != nil && (ch.Delta.Content != "" || ch.Delta.ReasoningContent != "") {
+			onDelta(ch.Delta.Content, ch.Delta.ReasoningContent)
+		}
+		for _, tc := range ch.Delta.ToolCalls {
+			acc, ok := a.calls[tc.Index]
+			if !ok {
+				acc = &streamToolAccum{}
+				a.calls[tc.Index] = acc
+			}
+			if tc.ID != "" {
+				acc.id = tc.ID
+			}
+			if tc.Function.Name != "" {
+				acc.name.WriteString(tc.Function.Name)
+			}
+			if tc.Function.Arguments != "" {
+				acc.args.WriteString(tc.Function.Arguments)
+			}
+		}
+	}
+	return nil
+}
+
+func (a *openAIStreamAssembler) finalize() (providerStepReply, error) {
+	// If tool calls were streamed without any finish_reason (e.g. abrupt TCP disconnect), reject as truncated (H04).
+	if len(a.calls) > 0 && a.finishReason == "" {
+		return providerStepReply{}, ErrStreamTruncated
+	}
+	th, ans := StripReasoning(a.textBuf.String())
+	out := providerStepReply{
+		Text:         ans,
+		Thought:      strings.TrimSpace(a.thoughtBuf.String() + "\n" + th),
+		FinishReason: a.finishReason,
+		Usage:        a.usage,
+		HasUsage:     a.hasUsage,
+	}
+	idxs := make([]int, 0, len(a.calls))
+	for idx := range a.calls {
+		idxs = append(idxs, idx)
+	}
+	sort.Ints(idxs)
+	for _, idx := range idxs {
+		acc := a.calls[idx]
+		rawArgs := strings.TrimSpace(acc.args.String())
+		args := map[string]any{}
+		argsErr := ""
+		if rawArgs != "" {
+			if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+				argsErr = "invalid streamed tool JSON arguments"
+			}
+		}
+		id := acc.id
+		if id == "" {
+			id = fmt.Sprintf("stream_call_%d", idx+1)
+		}
+		out.ToolCalls = append(out.ToolCalls, ToolCall{
+			CallID:    id,
+			Name:      acc.name.String(),
+			Args:      args,
+			ArgsError: argsErr,
+		})
+	}
+	return out, nil
+}
+
 var geminiCallSeq atomic.Int64
 
 func decodeGeminiStep(raw []byte) (providerStepReply, error) {
 	var resp struct {
 		Candidates []struct {
-			Content struct {
+			FinishReason string `json:"finishReason"`
+			Content      struct {
 				Role  string `json:"role"`
 				Parts []struct {
 					Text         string `json:"text"`
@@ -338,7 +556,7 @@ func decodeGeminiStep(raw []byte) (providerStepReply, error) {
 				} `json:"parts"`
 			} `json:"content"`
 		} `json:"candidates"`
-		UsageMetadata struct {
+		UsageMetadata *struct {
 			PromptTokenCount     int `json:"promptTokenCount"`
 			CandidatesTokenCount int `json:"candidatesTokenCount"`
 			TotalTokenCount      int `json:"totalTokenCount"`
@@ -348,14 +566,18 @@ func decodeGeminiStep(raw []byte) (providerStepReply, error) {
 		return providerStepReply{}, err
 	}
 	var out providerStepReply
-	out.Usage = provider.UsageMetrics{
-		PromptTokens: resp.UsageMetadata.PromptTokenCount,
-		OutputTokens: resp.UsageMetadata.CandidatesTokenCount,
-		TotalTokens:  resp.UsageMetadata.TotalTokenCount,
+	if resp.UsageMetadata != nil {
+		out.HasUsage = true
+		out.Usage = provider.UsageMetrics{
+			PromptTokens: resp.UsageMetadata.PromptTokenCount,
+			OutputTokens: resp.UsageMetadata.CandidatesTokenCount,
+			TotalTokens:  resp.UsageMetadata.TotalTokenCount,
+		}
 	}
 	if len(resp.Candidates) == 0 {
 		return out, nil
 	}
+	out.FinishReason = resp.Candidates[0].FinishReason
 	var texts, thoughts []string
 	for _, p := range resp.Candidates[0].Content.Parts {
 		if p.Thought && p.Text != "" {
@@ -388,8 +610,81 @@ func decodeGeminiStep(raw []byte) (providerStepReply, error) {
 	return out, nil
 }
 
+// decodeAnthropicStep decodes full Anthropic Messages API responses: text, thinking, tool_use blocks,
+// stop_reason, and input/output token usage (H05).
+func decodeAnthropicStep(raw []byte) (providerStepReply, error) {
+	var resp struct {
+		StopReason string `json:"stop_reason"`
+		Content    []struct {
+			Type     string         `json:"type"`
+			Text     string         `json:"text"`
+			Thinking string         `json:"thinking"`
+			ID       string         `json:"id"`
+			Name     string         `json:"name"`
+			Input    map[string]any `json:"input"`
+		} `json:"content"`
+		Usage *struct {
+			InputTokens  int `json:"input_tokens"`
+			OutputTokens int `json:"output_tokens"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return providerStepReply{}, err
+	}
+	var out providerStepReply
+	out.FinishReason = resp.StopReason
+	if resp.Usage != nil {
+		out.HasUsage = true
+		out.Usage = provider.UsageMetrics{
+			PromptTokens: resp.Usage.InputTokens,
+			OutputTokens: resp.Usage.OutputTokens,
+			TotalTokens:  resp.Usage.InputTokens + resp.Usage.OutputTokens,
+		}
+	}
+	var texts, thoughts []string
+	for _, blk := range resp.Content {
+		switch blk.Type {
+		case "text":
+			if blk.Text != "" {
+				th, ans := StripReasoning(blk.Text)
+				if th != "" {
+					thoughts = append(thoughts, th)
+				}
+				if ans != "" {
+					texts = append(texts, ans)
+				}
+				out.RawBlocks = append(out.RawBlocks, map[string]any{"type": "text", "text": blk.Text})
+			}
+		case "thinking":
+			if blk.Thinking != "" {
+				thoughts = append(thoughts, blk.Thinking)
+			}
+		case "tool_use":
+			in := blk.Input
+			if in == nil {
+				in = map[string]any{}
+			}
+			id := blk.ID
+			if id == "" {
+				id = fmt.Sprintf("ant_%d", geminiCallSeq.Add(1))
+			}
+			out.ToolCalls = append(out.ToolCalls, ToolCall{
+				CallID: id,
+				Name:   blk.Name,
+				Args:   in,
+			})
+			out.RawBlocks = append(out.RawBlocks, map[string]any{
+				"type": "tool_use", "id": id, "name": blk.Name, "input": in,
+			})
+		}
+	}
+	out.Text = strings.TrimSpace(strings.Join(texts, "\n"))
+	out.Thought = strings.TrimSpace(strings.Join(thoughts, "\n"))
+	return out, nil
+}
+
 // RunTurn executes a real multi-step provider-backed agent turn against a cloned project draft.
-// Live project state is NEVER mutated; proposed changes are returned in TurnResult.ReviewDiff for explicit user approval.
+// Live project state is NEVER mutated; proposed changes are returned as a typed review.PatchSet + ReviewDiff.
 func RunTurn(ctx context.Context, tr *provider.Transport, exec ToolExecutor, live *domain.Project, cfg TurnConfig) (TurnResult, error) {
 	emitState := func(st TurnState) {
 		if cfg.OnState != nil {
@@ -401,19 +696,19 @@ func RunTurn(ctx context.Context, tr *provider.Transport, exec ToolExecutor, liv
 	prompt := strings.TrimSpace(cfg.UserMessage)
 	if prompt == "" {
 		emitState(StateFailed)
-		return TurnResult{State: StateFailed, Status: "failed"}, ErrEmptyPrompt
+		return TurnResult{RunID: cfg.RunID, AgentID: cfg.AgentID, State: StateFailed, Status: "failed", StopReason: "empty_prompt"}, ErrEmptyPrompt
 	}
 	if tr == nil {
 		emitState(StateFailed)
-		return TurnResult{State: StateFailed, Status: "failed"}, errors.New("ERR_PROVIDER_UNCONFIGURED")
+		return TurnResult{RunID: cfg.RunID, AgentID: cfg.AgentID, State: StateFailed, Status: "failed", StopReason: "provider_unconfigured"}, errors.New("ERR_PROVIDER_UNCONFIGURED")
 	}
 	if ctx.Err() != nil {
 		emitState(StateStopped)
-		return TurnResult{State: StateStopped, Status: "stopped"}, ctx.Err()
+		return TurnResult{RunID: cfg.RunID, AgentID: cfg.AgentID, State: StateStopped, Status: "stopped", StopReason: "canceled"}, ctx.Err()
 	}
 	if cfg.IsStale != nil && cfg.IsStale() {
-		emitState(StateStopped)
-		return TurnResult{State: StateStopped, Status: "stopped"}, ErrStaleRun
+		emitState(StateStale)
+		return TurnResult{RunID: cfg.RunID, AgentID: cfg.AgentID, State: StateStale, Status: "stale", StopReason: "stale_generation"}, ErrStaleRun
 	}
 
 	allowEdits := cfg.Permission == ModeProposeEdit || cfg.Permission == ModeApproved
@@ -426,13 +721,28 @@ func RunTurn(ctx context.Context, tr *provider.Transport, exec ToolExecutor, liv
 	if maxCalls <= 0 || maxCalls > HardMaxToolCalls {
 		maxCalls = 40
 	}
+	maxToolBytes := cfg.MaxToolOutputByte
+	if maxToolBytes <= 0 {
+		maxToolBytes = 16 * 1024
+	}
 
 	var draft *domain.Project
+	projectID := ""
 	if live != nil {
 		draft = document.CloneProjectEditable(live)
+		projectID = live.ProjectID
 	}
 
 	toolDefs := exec.Definitions(allowEdits, cfg.AllowWebSearch, planMode)
+	if cfg.AllowedTools != nil {
+		filtered := make([]map[string]any, 0, len(toolDefs))
+		for _, td := range toolDefs {
+			if n, ok := td["name"].(string); ok && cfg.AllowedTools[n] {
+				filtered = append(filtered, td)
+			}
+		}
+		toolDefs = filtered
+	}
 	activeNames := make([]string, 0, len(toolDefs))
 	for _, td := range toolDefs {
 		if n, ok := td["name"].(string); ok {
@@ -453,25 +763,43 @@ func RunTurn(ctx context.Context, tr *provider.Transport, exec ToolExecutor, liv
 	if strings.TrimSpace(cfg.Glossary) != "" {
 		untrusted["glossary"] = cfg.Glossary
 	}
-	builtPrompt := BuildLayeredSystemPrompt(PromptConfig{
+	var scopeList []string
+	for pid := range cfg.ScopedPageIDs {
+		scopeList = append(scopeList, pid)
+	}
+	builtPrompt := BuildHarnessV4Prompt(V4PromptConfig{
+		Role:           cfg.Role,
+		Objective:      cfg.Objective,
+		AllowedScope:   scopeList,
+		ActiveTools:    activeNames,
+		BudgetSummary:  fmt.Sprintf("maxSteps=%d maxToolCalls=%d", maxSteps, maxCalls),
 		AllowEdits:     allowEdits,
 		AllowWebSearch: cfg.AllowWebSearch,
 		PlanMode:       planMode,
+		Direction:      cfg.Direction,
 		SourceLang:     cfg.SourceLang,
 		TargetLang:     cfg.TargetLang,
-		Direction:      cfg.Direction,
-		ActiveTools:    activeNames,
+		IsChild:        cfg.IsChild,
 		UntrustedData:  untrusted,
 	})
 
 	result := TurnResult{
+		RunID:      cfg.RunID,
+		AgentID:    cfg.AgentID,
 		State:      StatePreparing,
 		Status:     "completed",
 		PromptHash: builtPrompt.Hash,
 		Draft:      draft,
 	}
 
-	// Build provider-specific conversation thread
+	// Scoped context for spill store isolation (H09).
+	toolCtx := WithRunScope(ctx, RunScope{ProjectID: projectID, RunID: cfg.RunID, AgentID: cfg.AgentID})
+	var spillReg *Registry
+	if re, ok := exec.(RegistryExecutor); ok {
+		spillReg = re.Reg
+	}
+
+	// Build provider-specific conversation threads (OpenAI, Gemini, Anthropic — H05)
 	openAIMsgs := []map[string]any{
 		{"role": "system", "content": builtPrompt.Text},
 		{"role": "user", "content": prompt},
@@ -479,24 +807,48 @@ func RunTurn(ctx context.Context, tr *provider.Transport, exec ToolExecutor, liv
 	geminiContents := []map[string]any{
 		{"role": "user", "parts": []map[string]any{{"text": prompt}}},
 	}
+	anthropicMsgs := []map[string]any{
+		{"role": "user", "content": prompt},
+	}
 
 	seenCallIDs := map[string]bool{}
 	dispatched := 0
 	webTainted := false
 	guard := &RepeatToolGuard{}
+	reachedFinalAnswer := false
+
+	checkStale := func() bool {
+		return cfg.IsStale != nil && cfg.IsStale()
+	}
 
 	for step := 1; step <= maxSteps; step++ {
 		if ctx.Err() != nil {
 			result.State = StateStopped
 			result.Status = "stopped"
+			result.StopReason = "canceled"
 			emitState(StateStopped)
 			return result, ctx.Err()
 		}
-		if cfg.IsStale != nil && cfg.IsStale() {
-			result.State = StateStopped
-			result.Status = "stopped"
-			emitState(StateStopped)
+		if checkStale() {
+			result.State = StateStale
+			result.Status = "stale"
+			result.StopReason = "stale_generation"
+			emitState(StateStale)
 			return result, ErrStaleRun
+		}
+
+		// Atomic budget reservation before provider call (M09)
+		var resv provider.BudgetReservation
+		if cfg.Ledger != nil {
+			r, bErr := cfg.Ledger.Reserve(512)
+			if bErr != nil {
+				result.State = StateCapped
+				result.Status = "capped"
+				result.StopReason = "budget_exceeded"
+				emitState(StateCapped)
+				return result, bErr
+			}
+			resv = r
 		}
 
 		emitState(StateContacting)
@@ -506,46 +858,22 @@ func RunTurn(ctx context.Context, tr *provider.Transport, exec ToolExecutor, liv
 		case provider.ProviderOpenAI:
 			payload := map[string]any{"messages": openAIMsgs}
 			if len(toolDefs) > 0 {
-				var funcs []map[string]any
-				for _, td := range toolDefs {
-					funcs = append(funcs, map[string]any{"type": "function", "function": td})
-				}
-				payload["tools"] = funcs
+				payload["tools"] = CompileOpenAITools(toolDefs)
 				payload["tool_choice"] = "auto"
 			}
 			if cfg.Stream {
 				payload["stream"] = true
+				payload["stream_options"] = map[string]any{"include_usage": true}
 				emitState(StateStreaming)
-				var textBuf, thoughtBuf strings.Builder
+				asm := newOpenAIStreamAssembler()
 				err = tr.ExecuteStream(ctx, provider.RequestSpec{
 					Provider: provider.ProviderOpenAI, Operation: "chat.completions",
 					Model: cfg.Model, Endpoint: cfg.Endpoint, Effort: cfg.Effort, Payload: payload,
 				}, func(ev provider.SSEEvent) error {
-					var chunk struct {
-						Choices []struct {
-							Delta struct {
-								Content          string `json:"content"`
-								ReasoningContent string `json:"reasoning_content"`
-							} `json:"delta"`
-						} `json:"choices"`
-					}
-					if json.Unmarshal([]byte(ev.Data), &chunk) == nil && len(chunk.Choices) > 0 {
-						d := chunk.Choices[0].Delta
-						if d.Content != "" {
-							textBuf.WriteString(d.Content)
-						}
-						if d.ReasoningContent != "" {
-							thoughtBuf.WriteString(d.ReasoningContent)
-						}
-						if cfg.OnDelta != nil && (d.Content != "" || d.ReasoningContent != "") {
-							cfg.OnDelta(d.Content, d.ReasoningContent)
-						}
-					}
-					return nil
+					return asm.consume(ev, cfg.OnDelta)
 				})
 				if err == nil {
-					_, ans := StripReasoning(textBuf.String())
-					reply = providerStepReply{Text: ans, Thought: thoughtBuf.String()}
+					reply, err = asm.finalize()
 				}
 			} else {
 				raw, callErr := tr.ExecuteJSON(ctx, provider.RequestSpec{
@@ -565,7 +893,7 @@ func RunTurn(ctx context.Context, tr *provider.Transport, exec ToolExecutor, liv
 				"contents":          geminiContents,
 			}
 			if len(toolDefs) > 0 {
-				payload["tools"] = []map[string]any{{"functionDeclarations": toolDefs}}
+				payload["tools"] = CompileGeminiTools(toolDefs)
 			}
 			raw, callErr := tr.ExecuteJSON(ctx, provider.RequestSpec{
 				Provider: provider.ProviderGemini, Operation: "generateContent",
@@ -581,7 +909,10 @@ func RunTurn(ctx context.Context, tr *provider.Transport, exec ToolExecutor, liv
 			payload := map[string]any{
 				"max_tokens": 4096,
 				"system":     builtPrompt.Text,
-				"messages":   []map[string]any{{"role": "user", "content": prompt}},
+				"messages":   anthropicMsgs,
+			}
+			if len(toolDefs) > 0 {
+				payload["tools"] = CompileAnthropicTools(toolDefs)
 			}
 			raw, callErr := tr.ExecuteJSON(ctx, provider.RequestSpec{
 				Provider: provider.ProviderAnthropic, Operation: "messages",
@@ -590,21 +921,7 @@ func RunTurn(ctx context.Context, tr *provider.Transport, exec ToolExecutor, liv
 			if callErr != nil {
 				err = callErr
 			} else {
-				var ant struct {
-					Content []struct {
-						Type string `json:"type"`
-						Text string `json:"text"`
-					} `json:"content"`
-				}
-				if jErr := json.Unmarshal(raw, &ant); jErr == nil {
-					var parts []string
-					for _, c := range ant.Content {
-						if c.Type == "text" && c.Text != "" {
-							parts = append(parts, c.Text)
-						}
-					}
-					reply.Text = strings.TrimSpace(strings.Join(parts, "\n"))
-				}
+				reply, err = decodeAnthropicStep(raw)
 			}
 
 		default:
@@ -612,34 +929,48 @@ func RunTurn(ctx context.Context, tr *provider.Transport, exec ToolExecutor, liv
 		}
 
 		if err != nil {
+			if cfg.Ledger != nil {
+				cfg.Ledger.Release(&resv)
+			}
 			if ctx.Err() != nil {
 				result.State = StateStopped
 				result.Status = "stopped"
+				result.StopReason = "canceled"
 				emitState(StateStopped)
 			} else {
 				result.State = StateFailed
 				result.Status = "failed"
+				result.StopReason = "provider_error"
 				emitState(StateFailed)
 			}
 			return result, err
 		}
 
 		result.Steps = step
-		result.Usage.PromptTokens += reply.Usage.PromptTokens
-		result.Usage.OutputTokens += reply.Usage.OutputTokens
-		result.Usage.TotalTokens += reply.Usage.TotalTokens
-		if cfg.Ledger != nil && (reply.Usage.PromptTokens > 0 || reply.Usage.OutputTokens > 0) {
-			cfg.Ledger.Record(reply.Usage)
+		if reply.HasUsage && (reply.Usage.PromptTokens > 0 || reply.Usage.OutputTokens > 0) {
+			result.Usage.PromptTokens += reply.Usage.PromptTokens
+			result.Usage.OutputTokens += reply.Usage.OutputTokens
+			result.Usage.TotalTokens += reply.Usage.TotalTokens
+			if cfg.Ledger != nil {
+				cfg.Ledger.Reconcile(&resv, reply.Usage)
+			}
+		} else {
+			result.UnknownUsage = true
+			if cfg.Ledger != nil {
+				cfg.Ledger.Reconcile(&resv, provider.UsageMetrics{})
+			}
 		}
 
 		if len(reply.ToolCalls) == 0 {
 			result.Answer = reply.Text
 			result.Thought = reply.Thought
+			reachedFinalAnswer = true
 			break
 		}
 
-		// Append assistant step to thread
-		if cfg.Provider == provider.ProviderOpenAI {
+		// Append assistant step to provider-specific conversation thread
+		switch cfg.Provider {
+		case provider.ProviderOpenAI:
 			var tcs []map[string]any
 			for _, tc := range reply.ToolCalls {
 				ab, _ := json.Marshal(tc.Args)
@@ -649,21 +980,46 @@ func RunTurn(ctx context.Context, tr *provider.Transport, exec ToolExecutor, liv
 				})
 			}
 			openAIMsgs = append(openAIMsgs, map[string]any{"role": "assistant", "content": reply.Text, "tool_calls": tcs})
-		} else if cfg.Provider == provider.ProviderGemini {
+		case provider.ProviderGemini:
 			var parts []map[string]any
 			for _, tc := range reply.ToolCalls {
 				parts = append(parts, map[string]any{"functionCall": map[string]any{"name": tc.Name, "args": tc.Args}})
 			}
 			geminiContents = append(geminiContents, map[string]any{"role": "model", "parts": parts})
+		case provider.ProviderAnthropic:
+			blocks := reply.RawBlocks
+			if len(blocks) == 0 {
+				for _, tc := range reply.ToolCalls {
+					blocks = append(blocks, map[string]any{"type": "tool_use", "id": tc.CallID, "name": tc.Name, "input": tc.Args})
+				}
+			}
+			anthropicMsgs = append(anthropicMsgs, map[string]any{"role": "assistant", "content": blocks})
 		}
 
 		emitState(StateExecutingTools)
-		var toolReplies []map[string]any
+		var geminiReplies []map[string]any
+		var anthropicToolResults []map[string]any
 		var reminders []string
 		budgetHit := false
 		stalled := false
 
 		for _, tc := range reply.ToolCalls {
+			// H02: Re-check staleness right before every tool call and approval!
+			if ctx.Err() != nil {
+				result.State = StateStopped
+				result.Status = "stopped"
+				result.StopReason = "canceled"
+				emitState(StateStopped)
+				return result, ctx.Err()
+			}
+			if checkStale() {
+				result.State = StateStale
+				result.Status = "stale"
+				result.StopReason = "stale_generation"
+				emitState(StateStale)
+				return result, ErrStaleRun
+			}
+
 			rec := ToolExecutionRecord{
 				CallID:   tc.CallID,
 				Name:     tc.Name,
@@ -695,7 +1051,17 @@ func RunTurn(ctx context.Context, tr *provider.Transport, exec ToolExecutor, liv
 						approvalUnavailable = true
 					} else {
 						approved = cfg.ApproveTool(tc)
+						if !approved && cfg.Approvals != nil && cfg.RunID != "" {
+							cfg.Approvals.RecordDenial(cfg.RunID, tc.Name, policy.CanonicalArgsDigest(tc.Args))
+						}
 					}
+				}
+				if checkStale() {
+					result.State = StateStale
+					result.Status = "stale"
+					result.StopReason = "stale_generation"
+					emitState(StateStale)
+					return result, ErrStaleRun
 				}
 				if approvalUnavailable {
 					rec.OK = false
@@ -704,7 +1070,7 @@ func RunTurn(ctx context.Context, tr *provider.Transport, exec ToolExecutor, liv
 					result.BlockedTools = append(result.BlockedTools, tc.Name)
 					result.BlockedCodes = append(result.BlockedCodes, rec.Code)
 				} else {
-					res, code, execErr := exec.Execute(ctx, draft, tc, allowEdits, cfg.AllowWebSearch, planMode, webTainted, approved)
+					res, code, execErr := exec.Execute(toolCtx, draft, tc, allowEdits, cfg.AllowWebSearch, planMode, webTainted, approved)
 					if execErr != nil {
 						rec.OK = false
 						rec.Code = code
@@ -728,49 +1094,102 @@ func RunTurn(ctx context.Context, tr *provider.Transport, exec ToolExecutor, liv
 				}
 			}
 
-			result.ToolRecords = append(result.ToolRecords, rec)
+			// H09: Spill oversized tool payloads into owner-scoped SpillStore so context never explodes.
 			resPayload, _ := json.Marshal(rec)
-			if cfg.Provider == provider.ProviderOpenAI {
+			if len(resPayload) > maxToolBytes && spillReg != nil && cfg.RunID != "" {
+				ref, _ := spillReg.SpillOutputScoped(projectID, cfg.RunID, cfg.AgentID, string(resPayload))
+				rec.SpillRef = ref
+				compact := map[string]any{
+					"ok":       rec.OK,
+					"spilled":  true,
+					"spillRef": ref,
+					"bytes":    len(resPayload),
+					"hint":     "Use recall_tool_output(id=spillRef, offset=0, limit=4096) to read chunks.",
+				}
+				resPayload, _ = json.Marshal(compact)
+			}
+
+			result.ToolRecords = append(result.ToolRecords, rec)
+			switch cfg.Provider {
+			case provider.ProviderOpenAI:
 				openAIMsgs = append(openAIMsgs, map[string]any{"role": "tool", "tool_call_id": tc.CallID, "content": string(resPayload)})
-			} else if cfg.Provider == provider.ProviderGemini {
-				toolReplies = append(toolReplies, map[string]any{
+			case provider.ProviderGemini:
+				geminiReplies = append(geminiReplies, map[string]any{
 					"functionResponse": map[string]any{
 						"name":     tc.Name,
-						"response": map[string]any{"ok": rec.OK, "error": rec.Error, "code": rec.Code, "data": rec.Result},
+						"response": map[string]any{"ok": rec.OK, "error": rec.Error, "code": rec.Code, "data": rec.Result, "spillRef": rec.SpillRef},
 					},
+				})
+			case provider.ProviderAnthropic:
+				anthropicToolResults = append(anthropicToolResults, map[string]any{
+					"type":        "tool_result",
+					"tool_use_id": tc.CallID,
+					"content":     string(resPayload),
+					"is_error":    !rec.OK,
 				})
 			}
 		}
 
-		if cfg.Provider == provider.ProviderOpenAI {
+		switch cfg.Provider {
+		case provider.ProviderOpenAI:
 			for _, rem := range reminders {
 				openAIMsgs = append(openAIMsgs, map[string]any{"role": "user", "content": rem})
 			}
-		} else if cfg.Provider == provider.ProviderGemini {
+		case provider.ProviderGemini:
 			for _, rem := range reminders {
-				toolReplies = append(toolReplies, map[string]any{"text": rem})
+				geminiReplies = append(geminiReplies, map[string]any{"text": rem})
 			}
-			geminiContents = append(geminiContents, map[string]any{"role": "user", "parts": toolReplies})
+			geminiContents = append(geminiContents, map[string]any{"role": "user", "parts": geminiReplies})
+		case provider.ProviderAnthropic:
+			for _, rem := range reminders {
+				anthropicToolResults = append(anthropicToolResults, map[string]any{"type": "text", "text": rem})
+			}
+			anthropicMsgs = append(anthropicMsgs, map[string]any{"role": "user", "content": anthropicToolResults})
 		}
 
 		if stalled {
 			result.State = StateStalled
 			result.Status = "stalled"
+			result.StopReason = "repeat_stalled"
 			emitState(StateStalled)
 			return result, nil
 		}
 		if budgetHit {
 			result.State = StateCapped
 			result.Status = "capped"
+			result.StopReason = "tool_budget_exhausted"
 			emitState(StateCapped)
 			return result, nil
 		}
 	}
 
+	// H02: Final staleness gate right before publishing review patches!
+	if checkStale() {
+		result.State = StateStale
+		result.Status = "stale"
+		result.StopReason = "stale_generation"
+		emitState(StateStale)
+		return result, ErrStaleRun
+	}
+
+	// Build complete typed PatchSet (H01) alongside legacy ReviewDiff
 	if live != nil && draft != nil {
+		result.PatchSet = review.BuildPatchSet(live, draft, cfg.BaseRevision, review.Provenance{
+			RunID: cfg.RunID, AgentID: cfg.AgentID, TaskID: cfg.TaskID, Role: string(cfg.Role),
+		})
 		result.ReviewDiff = BuildReviewDiff(live, draft)
 	}
-	if len(result.ReviewDiff) > 0 {
+
+	// H06: If maxSteps exhausted while still issuing tools (never reached final answer), MUST report capped!
+	if !reachedFinalAnswer {
+		result.State = StateCapped
+		result.Status = "capped"
+		result.StopReason = "max_steps"
+		emitState(StateCapped)
+		return result, nil
+	}
+
+	if len(result.PatchSet.Ops) > 0 || len(result.ReviewDiff) > 0 {
 		result.State = StateAwaitingReview
 	} else {
 		result.State = StateCompleted
@@ -880,7 +1299,6 @@ func RunTranslateBoxes(ctx context.Context, tr *provider.Transport, prov provide
 			lastErr = errors.New("thiếu hoặc trùng mã thoại trong kết quả dịch")
 			continue
 		}
-		// Normalize keys back to original casing from input boxes
 		out := make(map[string]string, len(boxes))
 		for _, b := range boxes {
 			out[b.ID] = got[strings.ToLower(b.ID)]
