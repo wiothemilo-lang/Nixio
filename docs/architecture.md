@@ -1,10 +1,43 @@
 # Kiến trúc hệ thống
 
-Tài liệu này mô tả kiến trúc thực tế của mã nguồn: luồng RPC giữa renderer và worker C#, quy tắc phiên bản giao thức, máy trạng thái tác vụ và phục hồi, ranh giới tin cậy IPC, và cách phân định dữ liệu persist / phiên / danh mục. Các sơ đồ đối chiếu trực tiếp với mã tại thời điểm viết; khi giao thức thay đổi cần cập nhật lại tài liệu này.
+Tài liệu này mô tả cả hai đường chạy đang tồn tại song song trong giai đoạn chuyển đổi:
+
+- **Đường chạy mục tiêu Go-first native (nhánh `refactor/go-native-desktop`, đang phát triển):** ứng dụng desktop Go + Gio (`cmd/nixio`, `internal/*`) nói chuyện trực tiếp với worker C#/.NET 10 (`KhungThoai.Redraw --rpc`) qua KTR1 v1 — không có Chromium, WebView, Electron hay máy chủ HTTP cục bộ. Quyết định kiến trúc chi tiết nằm ở [ADR-001](adr/001-go-native-desktop-architecture.md).
+- **Đường chạy ổn định/kế thừa Electron + Web (`v1.4.4` và parity trước cutover):** giữ nguyên ở Mục 1 trở đi cho đến khi hoàn tất toàn bộ tiêu chí cutover (xem [feature-status.md](feature-status.md)).
 
 Phần mô tả giao thức khung chi tiết từng operation nằm ở [native/README.md](../native/README.md#protocol); hướng dẫn thêm operation mới nằm ở [Extending the worker](../native/README.md#extending-the-worker).
 
-## 1. Sơ đồ tiến trình
+## 0. Kiến trúc Go-first Native Desktop (đang chuyển đổi)
+
+```mermaid
+flowchart LR
+    subgraph GoApp["Go Native Desktop (cmd/nixio — Gio v0.10.3)"]
+        UI["internal/ui<br/>Canvas, Inspector, Review, i18n"]
+        Doc["internal/document<br/>Single-writer Engine, Undo/Redo"]
+        Dom["internal/domain<br/>Schema v1–v6, Script Sync, QA, E01/N02"]
+        Store["internal/storage<br/>Atomic .khungthoai, Recovery, PNG/ZIP"]
+        Jobs["internal/jobs<br/>Bounded Priority Scheduler"]
+        AI["internal/agent + internal/provider<br/>Harness v3 (75 tools), SSRF-safe HTTP, SecretVault"]
+        Upd["internal/update<br/>Ed25519 Verifier + Rollback Marker"]
+        Bridge["internal/imagebridge<br/>KTR1 v1 Framed RPC Client"]
+    end
+
+    subgraph Worker["Worker C#/.NET 10 (KhungThoai.Redraw --rpc)"]
+        Pix["PatchMatch, Poisson, CleanRaw, Tone,<br/>SpatialFilter, Webtoon, Bubbles, OCR"]
+    end
+
+    UI --> Doc --> Dom
+    Doc --> Store
+    UI --> Jobs --> Bridge -->|"stdin/stdout KTR1 v1"| Pix
+    UI --> AI
+    UI --> Upd
+```
+
+- **Vòng đời dữ liệu:** `internal/document.Engine` giữ quyền ghi đơn luồng (single-writer) với lịch sử Undo/Redo 40 bước dùng chung `ImageBytes` bất biến; `internal/storage` đọc lazy theo offset và ghi nguyên tử (`temp` + `fsync` + `rename` + `.bak`, từ chối symlink), quản lý danh mục phục hồi riêng (`RecoveryCatalog`) và xuất PNG/ZIP tất định (`1980-01-01`). Xuất PSD có lớp chữ trả lỗi tường minh `ErrPSDNotSupportedYet` thay vì âm thầm rasterize.
+- **Ranh giới bảo mật & quyền:** `internal/provider.SecretVault` không lưu văn bản thuần nếu thiếu kho bảo mật hệ điều hành, lọc rò rỉ khóa ở nhiều dạng mã hóa, và chỉ cho phép kết nối tới endpoint đã chuẩn hóa + kiểm tra SSRF/DNS pinning. `internal/agent` chạy Harness v3 trên bản nháp tách biệt, kiểm tra xung đột trước khi áp dụng một bước Undo duy nhất kèm `UndoToken`. `internal/update` xác minh khóa công khai `desktop/release-key.pub` (Ed25519), allowlist host GitHub và chống hạ cấp SemVer.
+- **Build & đóng gói:** `go build ./cmd/nixio` tạo nhị phân desktop liên kết thư viện đồ họa/cửa sổ hệ thống (X11/Wayland/EGL trên Linux); `scripts/package-go-native.sh` đóng gói nhị phân Go cùng `native-worker/KhungThoai.Redraw` vào gói `.tar.gz` tất định (`SOURCE_DATE_EPOCH`). Đường chạy Electron ở Mục 1 vẫn được duy trì cho bản phát hành ổn định `v1.4.4` và kiểm thử đối chiếu parity cho tới khi hoàn tất cutover.
+
+## 1. Sơ đồ tiến trình (Electron / Web kế thừa & v1.4.4)
 
 ```mermaid
 flowchart LR

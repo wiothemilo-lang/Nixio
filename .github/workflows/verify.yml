@@ -124,3 +124,76 @@ jobs:
         with:
           name: verification-${{ runner.os }}
           path: artifacts/
+
+  verify-go:
+    name: Verify Go Native (${{ matrix.os }})
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Install Linux Gio and OCR dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-xcb-dev libxcursor-dev libegl-dev libgles-dev libvulkan-dev \
+            libgl-dev libxrandr-dev libxinerama-dev libxi-dev libxxf86vm-dev \
+            tesseract-ocr tesseract-ocr-eng tesseract-ocr-jpn-vert xvfb \
+            fonts-dejavu-core fonts-dejavu-mono
+      - name: Install Windows OCR
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install tesseract --yes --no-progress
+          "C:\Program Files\Tesseract-OCR" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Install macOS OCR
+        if: runner.os == 'macOS'
+        run: brew install tesseract tesseract-lang
+      - name: Check Go formatting
+        shell: bash
+        run: |
+          UNFORMATTED="$(gofmt -l cmd/ internal/)"
+          if [[ -n "$UNFORMATTED" ]]; then
+            echo "Unformatted Go files:"
+            echo "$UNFORMATTED"
+            exit 1
+          fi
+      - name: Run go vet
+        run: go vet ./...
+      - name: Build C# KTR1 native worker
+        run: node scripts/build-native.mjs
+      - name: Run Go unit, integration, and race tests
+        run: go test -race -count=1 ./...
+      - name: Run bounded Go fuzz tests
+        run: |
+          go test -fuzz=FuzzParseCSVStrict -fuzztime=2s ./internal/domain/...
+          go test -fuzz=FuzzReadProject -fuzztime=2s ./internal/storage/...
+      - name: Build Go native desktop binary
+        run: go build -trimpath -o artifacts/nixio-native ./cmd/nixio
+      - name: Package and smoke-test Linux Go-native bundle offline
+        if: runner.os == 'Linux'
+        run: |
+          ./scripts/package-go-native.sh
+          TMP_EXTRACT="$(mktemp -d)"
+          tar -xzf artifacts/go-native-linux-x64/nixio-go-native-*-linux-x64.tar.gz -C "$TMP_EXTRACT"
+          APP_DIR="$(find "$TMP_EXTRACT" -maxdepth 1 -mindepth 1 -type d | head -n 1)"
+          (cd "$APP_DIR" && sha256sum -c SHA256SUMS.txt)
+          TMP_OUT="$(mktemp -d)"
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1366x768x24" \
+            "$APP_DIR/nixio" --sample --e2e-smoke "$TMP_OUT"
+          rm -rf "$TMP_EXTRACT" "$TMP_OUT"
