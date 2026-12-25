@@ -11,9 +11,34 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/wiothemilo-lang/Nixio/internal/agent/policy"
+	"github.com/wiothemilo-lang/Nixio/internal/agent/session"
 	"github.com/wiothemilo-lang/Nixio/internal/document"
 	"github.com/wiothemilo-lang/Nixio/internal/domain"
 )
+
+// RunScope carries opaque (ProjectID, RunID, AgentID) ownership across tool calls (H09).
+type RunScope struct {
+	ProjectID string
+	RunID     string
+	AgentID   string
+}
+
+type runScopeCtxKey struct{}
+
+// WithRunScope binds a RunScope to ctx for owner-scoped spill recall and policy attribution.
+func WithRunScope(ctx context.Context, sc RunScope) context.Context {
+	return context.WithValue(ctx, runScopeCtxKey{}, sc)
+}
+
+// ScopeFromContext extracts RunScope from ctx (empty fields for unscoped legacy unit calls).
+func ScopeFromContext(ctx context.Context) RunScope {
+	if ctx == nil {
+		return RunScope{}
+	}
+	sc, _ := ctx.Value(runScopeCtxKey{}).(RunScope)
+	return sc
+}
 
 const (
 	LayerPromptVersion = "4.0"
@@ -34,6 +59,7 @@ var (
 	ErrStaleReview       = errors.New("REVIEW_STALE_CONFLICT")
 	ErrEmptyPrompt       = errors.New("ERR_EMPTY_PROMPT")
 	ErrStaleRun          = errors.New("STALE_RUN")
+	ErrStreamTruncated   = errors.New("ERR_STREAM_TRUNCATED")
 	untrustedTagEscapeRe = regexp.MustCompile(`(?i)<(/?)(system-reminder|untrusted-data|compacted-summary)\b([^>]*)>`)
 	thinkBlockRe         = regexp.MustCompile(`(?is)<think>([\s\S]*?)</think>`)
 	codeFenceRe          = regexp.MustCompile("(?s)```(?:json)?\\s*([\\s\\S]*?)```")
@@ -48,6 +74,7 @@ const (
 	CatNetwork ToolCategory = "web"
 	CatPlan    ToolCategory = "plan"
 	CatDirect  ToolCategory = "direct"
+	CatCoord   ToolCategory = "coord"
 )
 
 // ToolStatus truthfully reports whether a canonical tool has a real Go implementation.
@@ -377,18 +404,30 @@ type Registry struct {
 	tools  map[string]ToolSpec
 	plan   string
 	todos  []TodoItem
-	spills map[string]string
+	Spills *session.SpillStore
+	spills map[string]string // Legacy unscoped key fallback for existing single-test compatibility
 }
 
 func NewRegistry() *Registry {
 	r := &Registry{
 		tools:  make(map[string]ToolSpec, len(CanonicalToolNames)),
+		Spills: session.NewSpillStore(session.DefaultSpillConfig()),
 		spills: make(map[string]string),
 	}
 	r.registerImplemented()
 	r.registerExtendedImplemented()
 	r.registerUnavailableDefaults()
 	return r
+}
+
+// RegisterTool registers an additional genuine tool handler (used by multi-agent orchestrator).
+func (r *Registry) RegisterTool(spec ToolSpec) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if spec.MaxArgsBytes <= 0 {
+		spec.MaxArgsBytes = 64 * 1024
+	}
+	r.tools[spec.Name] = spec
 }
 
 func (r *Registry) register(spec ToolSpec) {
@@ -1623,12 +1662,36 @@ func (r *Registry) ActiveTools(allowEdits, allowWeb, planMode bool) []ToolSpec {
 	return out
 }
 
-// ToolMatrix returns an auditable sorted feature matrix of all 75 canonical tool names.
+// ToolMatrix returns an auditable feature matrix of all registered tools (canonical 75 + orchestration/extended tools).
 func (r *Registry) ToolMatrix() []ToolMatrixEntry {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	out := make([]ToolMatrixEntry, 0, len(CanonicalToolNames))
+	seen := make(map[string]bool, len(r.tools))
+	out := make([]ToolMatrixEntry, 0, len(r.tools))
 	for _, name := range CanonicalToolNames {
+		s, ok := r.tools[name]
+		if !ok {
+			continue
+		}
+		seen[name] = true
+		out = append(out, ToolMatrixEntry{
+			Name:             s.Name,
+			Category:         s.Category,
+			Status:           s.Status,
+			RequiresProject:  s.RequiresProject,
+			RequiresApproval: s.RequiresApproval,
+			Destructive:      s.Destructive,
+			Reason:           s.UnavailableNote,
+		})
+	}
+	var extras []string
+	for name := range r.tools {
+		if !seen[name] {
+			extras = append(extras, name)
+		}
+	}
+	sort.Strings(extras)
+	for _, name := range extras {
 		s := r.tools[name]
 		out = append(out, ToolMatrixEntry{
 			Name:             s.Name,
@@ -1693,37 +1756,56 @@ func (s *Session) ExecuteCall(ctx context.Context, draft *domain.Project, tc Too
 		}
 		s.seenCallIDs[tc.CallID] = true
 	}
-	if s.executed >= s.MaxToolCalls || s.executed >= HardMaxToolCalls {
-		return nil, ErrBudgetExceeded
-	}
-	if s.DisabledTools[tc.Name] {
-		return nil, ErrToolDisabled
-	}
 	spec, ok := s.Registry.Lookup(tc.Name)
 	if !ok {
 		return nil, ErrUnknownTool
 	}
-	if spec.Status != StatusImplemented {
-		return nil, fmt.Errorf("%w: %s", ErrToolUnavailable, tc.Name)
+	eff := policy.EffectivePolicy{
+		AllowEdits:         s.AllowEdits,
+		AllowDirect:        s.AllowEdits && !s.PlanMode,
+		AllowWebSearch:     s.AllowWebSearch,
+		PlanMode:           s.PlanMode,
+		ForceWriteApproval: s.ForceWriteApproval,
+		MaxToolCalls:       s.MaxToolCalls,
+		DisabledTools:      s.DisabledTools,
+	}
+	if eff.MaxToolCalls <= 0 || eff.MaxToolCalls > HardMaxToolCalls {
+		eff.MaxToolCalls = HardMaxToolCalls
+	}
+	sc := ScopeFromContext(ctx)
+	dec := policy.Evaluate(policy.Request{
+		RunID:            sc.RunID,
+		AgentID:          sc.AgentID,
+		ToolName:         tc.Name,
+		Category:         policy.Category(spec.Category),
+		Implemented:      spec.Status == StatusImplemented,
+		RequiresProject:  spec.RequiresProject,
+		RequiresApproval: spec.RequiresApproval,
+		Destructive:      spec.Destructive,
+		HasProject:       draft != nil,
+		ArgsDigest:       policy.CanonicalArgsDigest(tc.Args),
+		DispatchedCalls:  s.executed,
+		Approved:         approved,
+	}, eff)
+	if !dec.Allowed {
+		switch dec.Code {
+		case policy.CodeBudgetExceeded:
+			return nil, ErrBudgetExceeded
+		case policy.CodeToolDisabled:
+			return nil, ErrToolDisabled
+		case policy.CodeToolUnavailable:
+			return nil, fmt.Errorf("%w: %s", ErrToolUnavailable, tc.Name)
+		case policy.CodeProjectRequired:
+			return nil, ErrProjectRequired
+		default:
+			return nil, ErrApprovalRejected
+		}
 	}
 	if tc.ArgsError != "" {
 		return nil, fmt.Errorf("%w: %s", ErrBadArgs, tc.ArgsError)
 	}
 	if err := ValidateArgs(spec, tc.Args); err != nil {
 		return nil, err
-	}
-	if spec.Category == CatNetwork && !s.AllowWebSearch {
-		return nil, ErrApprovalRejected
-	}
-	if (spec.Category == CatWrite || spec.Category == CatDirect) && (!s.AllowEdits || s.PlanMode) {
-		return nil, ErrApprovalRejected
-	}
-	needsApproval := spec.RequiresApproval || (s.ForceWriteApproval && spec.Category == CatWrite)
-	if needsApproval && !approved {
-		return nil, ErrApprovalRejected
-	}
-	if spec.RequiresProject && draft == nil {
-		return nil, ErrProjectRequired
 	}
 	rawArgs, _ := json.Marshal(tc.Args)
 	sig := tc.Name + ":" + string(rawArgs)

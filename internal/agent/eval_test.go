@@ -617,8 +617,8 @@ func TestWaveE15ScenariosRealTransportAndNoMockFallback(t *testing.T) {
 		Provider: provider.ProviderOpenAI, Model: "llama3.2", Endpoint: srv.URL, UserMessage: "Stale check",
 		IsStale: func() bool { return true },
 	})
-	if !errors.Is(err, ErrStaleRun) || resStale.Status != "stopped" {
-		t.Fatalf("8. expected ErrStaleRun, got status=%s err=%v", resStale.Status, err)
+	if !errors.Is(err, ErrStaleRun) || resStale.Status != "stale" {
+		t.Fatalf("8. expected ErrStaleRun/stale, got status=%s err=%v", resStale.Status, err)
 	}
 
 	// 9. Prompt injection inside OCR escaped inside <untrusted-data>

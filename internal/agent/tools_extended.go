@@ -7,19 +7,27 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/wiothemilo-lang/Nixio/internal/agent/session"
 	"github.com/wiothemilo-lang/Nixio/internal/document"
 	"github.com/wiothemilo-lang/Nixio/internal/domain"
 	"github.com/wiothemilo-lang/Nixio/internal/render"
 )
 
-// SpillOutput stores an oversized tool result payload under a bounded in-memory key for recall_tool_output.
+// SpillOutputScoped stores oversized tool output strictly scoped to (projectID, runID, agentID) (H09).
+func (r *Registry) SpillOutputScoped(projectID, runID, agentID, content string, secrets ...string) (string, bool) {
+	if r.Spills == nil {
+		r.Spills = session.NewSpillStore(session.DefaultSpillConfig())
+	}
+	return r.Spills.Put(projectID, runID, agentID, content, secrets...)
+}
+
+// SpillOutput stores an unscoped key (retained for direct unit test compatibility; UTF-8 safe).
 func (r *Registry) SpillOutput(id, content string) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.spills == nil {
 		r.spills = make(map[string]string)
 	}
-	// Bound total spilled entries to 32 (evict oldest-by-key deterministically).
 	if len(r.spills) >= 32 {
 		keys := make([]string, 0, len(r.spills))
 		for k := range r.spills {
@@ -28,9 +36,7 @@ func (r *Registry) SpillOutput(id, content string) string {
 		sort.Strings(keys)
 		delete(r.spills, keys[0])
 	}
-	if len(content) > 256*1024 {
-		content = content[:256*1024]
-	}
+	content = session.TruncateUTF8Safely(content, 128*1024)
 	r.spills[id] = content
 	return id
 }
@@ -909,12 +915,6 @@ func (r *Registry) registerExtendedImplemented() {
 		},
 		Handler: func(ctx context.Context, draft *domain.Project, args map[string]any) (map[string]any, error) {
 			id := strings.TrimSpace(strArg(args, "id"))
-			r.mu.RLock()
-			content, ok := r.spills[id]
-			r.mu.RUnlock()
-			if !ok {
-				return nil, fmt.Errorf("%w: spilled output %q not found", ErrBadArgs, id)
-			}
 			off := 0
 			if n, ok := numArg(args, "offset"); ok {
 				off = int(n)
@@ -923,19 +923,46 @@ func (r *Registry) registerExtendedImplemented() {
 			if n, ok := numArg(args, "limit"); ok {
 				lim = int(n)
 			}
-			if off > len(content) {
-				off = len(content)
+			sc := ScopeFromContext(ctx)
+			if r.Spills != nil {
+				chunk, total, more, err := r.Spills.Recall(sc.ProjectID, sc.RunID, id, off, lim)
+				if err == nil {
+					return map[string]any{
+						"id":        id,
+						"offset":    off,
+						"totalSize": total,
+						"chunk":     chunk,
+						"hasMore":   more,
+					}, nil
+				}
+				if err == session.ErrForeignRun || err == session.ErrSpillExpired {
+					return nil, err
+				}
+			}
+			// Unscoped fallback only when ctx has no RunID (preserves direct unit test compatibility).
+			if sc.RunID != "" {
+				return nil, fmt.Errorf("%w: spilled output %q not found in run", ErrBadArgs, id)
+			}
+			r.mu.RLock()
+			content, ok := r.spills[id]
+			r.mu.RUnlock()
+			if !ok {
+				return nil, fmt.Errorf("%w: spilled output %q not found", ErrBadArgs, id)
+			}
+			runes := []rune(content)
+			if off > len(runes) {
+				off = len(runes)
 			}
 			end := off + lim
-			if end > len(content) {
-				end = len(content)
+			if end > len(runes) {
+				end = len(runes)
 			}
 			return map[string]any{
 				"id":        id,
 				"offset":    off,
-				"totalSize": len(content),
-				"chunk":     content[off:end],
-				"hasMore":   end < len(content),
+				"totalSize": len(runes),
+				"chunk":     string(runes[off:end]),
+				"hasMore":   end < len(runes),
 			}, nil
 		},
 	})
