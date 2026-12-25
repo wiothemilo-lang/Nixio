@@ -1,0 +1,450 @@
+package provider
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+type ProviderID string
+
+const (
+	ProviderGemini    ProviderID = "gemini"
+	ProviderOpenAI    ProviderID = "openai"
+	ProviderAnthropic ProviderID = "anthropic"
+	ProviderChatGPT   ProviderID = "chatgpt"
+)
+
+const (
+	GeminiHost          = "generativelanguage.googleapis.com"
+	AnthropicURL        = "https://api.anthropic.com/v1/messages"
+	AnthropicAPIVersion = "2023-06-01"
+	ChatGPTResponsesURL = "https://api.openai.com/v1/responses"
+	MaxRequestBytes     = 20 * 1024 * 1024
+	MaxResponseBytes    = 8 * 1024 * 1024
+	MaxStreamChunks     = 20000
+	MaxRetryAfter       = 15 * time.Second
+)
+
+var (
+	geminiModelRe = regexp.MustCompile(`^[a-z][a-z0-9]*(?:[.-][a-z0-9]+){0,7}$`)
+	fixedModelRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
+
+	ErrInvalidModel     = errors.New("ERR_PROVIDER_MODEL")
+	ErrInvalidOperation = errors.New("ERR_PROVIDER_OPERATION")
+	ErrResponseLimit    = errors.New("ERR_PROVIDER_LIMIT")
+	ErrProviderStatus   = errors.New("ERR_PROVIDER_STATUS")
+	ErrContextOverflow  = errors.New("ERR_CONTEXT_OVERFLOW")
+)
+
+// RequestSpec is the narrow typed input UI/Agent passes to the trusted transport service.
+// Callers NEVER pass raw URLs, arbitrary HTTP headers, or API keys.
+type RequestSpec struct {
+	Provider  ProviderID
+	Operation string // "generateContent", "streamGenerateContent", "chat.completions", "messages", "responses"
+	Model     string
+	Endpoint  string // Only used for OpenAI-compatible endpoints
+	Effort    string // "", "low", "medium", "high"
+	Payload   map[string]any
+	Timeout   time.Duration
+}
+
+type UsageMetrics struct {
+	PromptTokens int `json:"promptTokens"`
+	OutputTokens int `json:"outputTokens"`
+	TotalTokens  int `json:"totalTokens"`
+}
+
+// TokenLedger tracks cumulative simulated or actual token usage & estimated cost per session.
+type TokenLedger struct {
+	mu                  sync.Mutex
+	InputPerMillionUSD  float64
+	OutputPerMillionUSD float64
+	TotalPromptTokens   int
+	TotalOutputTokens   int
+	Calls               int
+	EstimatedCostUSD    float64
+}
+
+func NewTokenLedger(inPerM, outPerM float64) *TokenLedger {
+	return &TokenLedger{InputPerMillionUSD: inPerM, OutputPerMillionUSD: outPerM}
+}
+
+func (l *TokenLedger) Record(u UsageMetrics) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.TotalPromptTokens += u.PromptTokens
+	l.TotalOutputTokens += u.OutputTokens
+	l.Calls++
+	l.EstimatedCostUSD = (float64(l.TotalPromptTokens)/1e6)*l.InputPerMillionUSD +
+		(float64(l.TotalOutputTokens)/1e6)*l.OutputPerMillionUSD
+}
+
+func (l *TokenLedger) Totals() (prompt, output, calls int, cost float64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.TotalPromptTokens, l.TotalOutputTokens, l.Calls, l.EstimatedCostUSD
+}
+
+// SSEEvent represents one incremental Server-Sent Event parsed safely across arbitrary byte chunks.
+type SSEEvent struct {
+	Event string
+	Data  string
+}
+
+// ParseSSEStream reads an SSE stream across fragmented chunks/UTF-8 boundaries up to bounded caps.
+func ParseSSEStream(ctx context.Context, r io.Reader, onEvent func(SSEEvent) error) error {
+	reader := bufio.NewReaderSize(r, 8*1024)
+	var eventName string
+	var dataLines []string
+	var totalBytes int
+	var chunks int
+
+	flush := func() error {
+		if len(dataLines) == 0 && eventName == "" {
+			return nil
+		}
+		ev := SSEEvent{
+			Event: eventName,
+			Data:  strings.Join(dataLines, "\n"),
+		}
+		eventName = ""
+		dataLines = nil
+		if ev.Data == "[DONE]" {
+			return io.EOF
+		}
+		return onEvent(ev)
+	}
+
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		line, err := reader.ReadString('\n')
+		if len(line) > 0 {
+			totalBytes += len(line)
+			chunks++
+			if totalBytes > MaxResponseBytes || chunks > MaxStreamChunks {
+				return ErrResponseLimit
+			}
+			trimmed := strings.TrimRight(line, "\r\n")
+			if trimmed == "" {
+				if fErr := flush(); fErr != nil {
+					if errors.Is(fErr, io.EOF) {
+						return nil
+					}
+					return fErr
+				}
+			} else if strings.HasPrefix(trimmed, ":") {
+				// SSE comment keep-alive line; ignore safely.
+			} else if strings.HasPrefix(trimmed, "event:") {
+				eventName = strings.TrimSpace(strings.TrimPrefix(trimmed, "event:"))
+			} else if strings.HasPrefix(trimmed, "data:") {
+				d := strings.TrimPrefix(trimmed, "data:")
+				d = strings.TrimPrefix(d, " ")
+				dataLines = append(dataLines, d)
+			}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				if fErr := flush(); fErr != nil && !errors.Is(fErr, io.EOF) {
+					return fErr
+				}
+				return nil
+			}
+			return err
+		}
+	}
+}
+
+// NormalizeEffort validates reasoning effort levels cleanly.
+func NormalizeEffort(e string) string {
+	switch strings.ToLower(strings.TrimSpace(e)) {
+	case "low", "medium", "high":
+		return strings.ToLower(strings.TrimSpace(e))
+	default:
+		return ""
+	}
+}
+
+// Transport builds provider HTTP requests from narrow specs, injects credentials from SecretVault,
+// enforces SSRF/redaction rules, and retries transient 429/503 responses.
+type Transport struct {
+	Vault      SecretVault
+	HTTPClient *http.Client // Injectable for 100% offline mock testing
+	MaxRetries int
+	BaseDelay  time.Duration
+}
+
+func NewTransport(vault SecretVault) *Transport {
+	return &Transport{
+		Vault:      vault,
+		HTTPClient: NewGuardedHTTPClient(true, 120*time.Second),
+		MaxRetries: 2,
+		BaseDelay:  200 * time.Millisecond,
+	}
+}
+
+type builtRequest struct {
+	URL        string
+	Headers    map[string]string
+	Body       []byte
+	Secret     string
+	IsLoopback bool
+}
+
+func (t *Transport) build(spec RequestSpec) (builtRequest, error) {
+	payloadCopy := make(map[string]any, len(spec.Payload)+2)
+	for k, v := range spec.Payload {
+		payloadCopy[k] = v
+	}
+	effort := NormalizeEffort(spec.Effort)
+
+	switch spec.Provider {
+	case ProviderGemini:
+		if !geminiModelRe.MatchString(spec.Model) || len(spec.Model) > 64 {
+			return builtRequest{}, ErrInvalidModel
+		}
+		var suffix string
+		switch spec.Operation {
+		case "generateContent":
+			suffix = ":generateContent"
+		case "streamGenerateContent":
+			suffix = ":streamGenerateContent?alt=sse"
+		default:
+			return builtRequest{}, ErrInvalidOperation
+		}
+		key, err := t.Vault.Get("gemini")
+		if err != nil {
+			return builtRequest{}, err
+		}
+		if effort != "" {
+			gc, _ := payloadCopy["generationConfig"].(map[string]any)
+			if gc == nil {
+				gc = map[string]any{}
+			}
+			gc["thinkingConfig"] = map[string]any{"thinkingLevel": effort}
+			payloadCopy["generationConfig"] = gc
+		}
+		body, err := json.Marshal(payloadCopy)
+		if err != nil || len(body) > MaxRequestBytes {
+			return builtRequest{}, ErrResponseLimit
+		}
+		return builtRequest{
+			URL: fmt.Sprintf("https://%s/v1beta/models/%s%s", GeminiHost, spec.Model, suffix),
+			Headers: map[string]string{
+				"Content-Type":   "application/json",
+				"x-goog-api-key": key,
+			},
+			Body:   body,
+			Secret: key,
+		}, nil
+
+	case ProviderOpenAI:
+		if spec.Operation != "chat.completions" {
+			return builtRequest{}, ErrInvalidOperation
+		}
+		canon, err := CanonicalizeEndpoint(spec.Endpoint)
+		if err != nil {
+			return builtRequest{}, err
+		}
+		if strings.TrimSpace(spec.Model) == "" || len(spec.Model) > 128 {
+			return builtRequest{}, ErrInvalidModel
+		}
+		payloadCopy["model"] = spec.Model
+		if effort != "" {
+			payloadCopy["reasoning_effort"] = effort
+		}
+		headers := map[string]string{"Content-Type": "application/json"}
+		var secret string
+		if s, err := t.Vault.Get(canon.Scope); err == nil && s != "" {
+			headers["Authorization"] = "Bearer " + s
+			secret = s
+		} else if !canon.IsLoopback {
+			// Public OpenAI-compatible endpoints require an API key unless explicitly local loopback.
+			if err != nil {
+				return builtRequest{}, err
+			}
+		}
+		body, err := json.Marshal(payloadCopy)
+		if err != nil || len(body) > MaxRequestBytes {
+			return builtRequest{}, ErrResponseLimit
+		}
+		return builtRequest{
+			URL:        canon.RawURL + "/chat/completions",
+			Headers:    headers,
+			Body:       body,
+			Secret:     secret,
+			IsLoopback: canon.IsLoopback,
+		}, nil
+
+	case ProviderAnthropic:
+		if spec.Operation != "messages" {
+			return builtRequest{}, ErrInvalidOperation
+		}
+		if !fixedModelRe.MatchString(spec.Model) {
+			return builtRequest{}, ErrInvalidModel
+		}
+		key, err := t.Vault.Get("anthropic")
+		if err != nil {
+			return builtRequest{}, err
+		}
+		payloadCopy["model"] = spec.Model
+		body, err := json.Marshal(payloadCopy)
+		if err != nil || len(body) > MaxRequestBytes {
+			return builtRequest{}, ErrResponseLimit
+		}
+		return builtRequest{
+			URL: AnthropicURL,
+			Headers: map[string]string{
+				"Content-Type":      "application/json",
+				"x-api-key":         key,
+				"anthropic-version": AnthropicAPIVersion,
+			},
+			Body:   body,
+			Secret: key,
+		}, nil
+
+	case ProviderChatGPT:
+		if spec.Operation != "responses" {
+			return builtRequest{}, ErrInvalidOperation
+		}
+		if !fixedModelRe.MatchString(spec.Model) {
+			return builtRequest{}, ErrInvalidModel
+		}
+		tok, err := t.Vault.Get("chatgpt:oauth")
+		if err != nil {
+			return builtRequest{}, err
+		}
+		// Enforce Sign in with ChatGPT contract: public Responses API, store=false, stream=true.
+		payloadCopy["model"] = spec.Model
+		payloadCopy["store"] = false
+		payloadCopy["stream"] = true
+		body, err := json.Marshal(payloadCopy)
+		if err != nil || len(body) > MaxRequestBytes {
+			return builtRequest{}, ErrResponseLimit
+		}
+		return builtRequest{
+			URL: ChatGPTResponsesURL,
+			Headers: map[string]string{
+				"Content-Type":  "application/json",
+				"Authorization": "Bearer " + tok,
+			},
+			Body:   body,
+			Secret: tok,
+		}, nil
+
+	default:
+		return builtRequest{}, ErrInvalidOperation
+	}
+}
+
+// ExecuteJSON sends a non-streaming request with 429/503 retries and strict secret redaction on any error/response.
+func (t *Transport) ExecuteJSON(ctx context.Context, spec RequestSpec) ([]byte, error) {
+	built, err := t.build(spec)
+	if err != nil {
+		return nil, err
+	}
+	secrets := []string{built.Secret}
+	attempts := t.MaxRetries + 1
+	if attempts < 1 {
+		attempts = 1
+	}
+
+	var lastErr error
+	for attempt := 0; attempt < attempts; attempt++ {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, built.URL, bytes.NewReader(built.Body))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "Nixio/1.0 (Go Native Desktop Transport)")
+		for k, v := range built.Headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := t.HTTPClient.Do(req)
+		if err != nil {
+			return nil, errors.New(RedactSecrets(err.Error(), secrets))
+		}
+		raw, rErr := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))
+		_ = resp.Body.Close()
+		if rErr != nil {
+			return nil, errors.New(RedactSecrets(rErr.Error(), secrets))
+		}
+		if len(raw) > MaxResponseBytes {
+			return nil, ErrResponseLimit
+		}
+		redacted := RedactSecrets(string(raw), secrets)
+
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return []byte(redacted), nil
+		}
+		if (resp.StatusCode == 429 || resp.StatusCode == 503) && attempt+1 < attempts {
+			delay := t.BaseDelay * time.Duration(1<<attempt)
+			if ra := resp.Header.Get("Retry-After"); ra != "" {
+				if secs, pErr := strconv.Atoi(strings.TrimSpace(ra)); pErr == nil && secs >= 0 {
+					d := time.Duration(secs) * time.Second
+					if d > MaxRetryAfter {
+						d = MaxRetryAfter
+					}
+					delay = d
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(delay):
+				continue
+			}
+		}
+		if strings.Contains(strings.ToLower(redacted), "context length") || strings.Contains(strings.ToLower(redacted), "token limit") {
+			return nil, ErrContextOverflow
+		}
+		lastErr = fmt.Errorf("%w (%d): %s", ErrProviderStatus, resp.StatusCode, redacted)
+		break
+	}
+	return nil, lastErr
+}
+
+// ExecuteStream opens a streaming SSE provider request and delivers redacted SSEEvents incrementally.
+func (t *Transport) ExecuteStream(ctx context.Context, spec RequestSpec, onEvent func(SSEEvent) error) error {
+	built, err := t.build(spec)
+	if err != nil {
+		return err
+	}
+	secrets := []string{built.Secret}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, built.URL, bytes.NewReader(built.Body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "Nixio/1.0 (Go Native Desktop Transport)")
+	req.Header.Set("Accept", "text/event-stream")
+	for k, v := range built.Headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := t.HTTPClient.Do(req)
+	if err != nil {
+		return errors.New(RedactSecrets(err.Error(), secrets))
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+		return fmt.Errorf("%w (%d): %s", ErrProviderStatus, resp.StatusCode, RedactSecrets(string(raw), secrets))
+	}
+	return ParseSSEStream(ctx, resp.Body, func(ev SSEEvent) error {
+		ev.Data = RedactSecrets(ev.Data, secrets)
+		return onEvent(ev)
+	})
+}
