@@ -176,15 +176,36 @@ jobs:
       - name: Run go vet
         run: go vet ./...
       - name: Build C# KTR1 native worker
-        run: node scripts/build-native.mjs
+        shell: bash
+        run: |
+          case "${RUNNER_OS}" in
+            Linux)   FAM="linux" ;;
+            macOS)   FAM="osx" ;;
+            Windows) FAM="win" ;;
+            *)       echo "Unsupported OS: ${RUNNER_OS}" >&2; exit 1 ;;
+          esac
+          case "${RUNNER_ARCH}" in
+            X64)   ARCH="x64" ;;
+            ARM64) ARCH="arm64" ;;
+            *)     echo "Unsupported ARCH: ${RUNNER_ARCH}" >&2; exit 1 ;;
+          esac
+          RID="${FAM}-${ARCH}"
+          dotnet publish native/KhungThoai.Redraw.csproj -c Release -r "${RID}" \
+            --self-contained -p:PublishSingleFile=true -p:PublishTrimmed=true \
+            -p:RestoreLockedMode=true -o "native/out/${RID}/native-worker"
       - name: Run Go unit, integration, and race tests
         run: go test -race -count=1 ./...
       - name: Run bounded Go fuzz tests
+        shell: bash
         run: |
           go test -fuzz=FuzzParseCSVStrict -fuzztime=2s ./internal/domain/...
           go test -fuzz=FuzzReadProject -fuzztime=2s ./internal/storage/...
       - name: Build Go native desktop binary
-        run: go build -trimpath -o artifacts/nixio-native ./cmd/nixio
+        shell: bash
+        run: |
+          EXT=""
+          if [[ "${RUNNER_OS}" == "Windows" ]]; then EXT=".exe"; fi
+          go build -trimpath -o "artifacts/nixio-native${EXT}" ./cmd/nixio
       - name: Package and smoke-test Linux Go-native bundle offline
         if: runner.os == 'Linux'
         run: |

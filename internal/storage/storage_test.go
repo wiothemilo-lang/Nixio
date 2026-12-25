@@ -148,14 +148,15 @@ func TestKhungThoai50PagesAtomicBackupLazyAndLegacyJSInterop(t *testing.T) {
 		repoRoot, _ := filepath.Abs("../..")
 		jsScript := fmt.Sprintf(`
 			import { readFile } from "node:fs/promises";
-			import { readProject } from %q;
+			import { pathToFileURL } from "node:url";
+			const { readProject } = await import(pathToFileURL(%q).href);
 			const buf = await readFile(%q);
 			const proj = await readProject(new File([buf], "interop.khungthoai"));
 			if (proj.pages.length !== 50) throw new Error("bad page count");
 			if (proj.pages[0].boxes[0].text !== "Updated line after reopen") throw new Error("bad text");
 			if (proj.pages[0].boxes[0].fillShape !== "speech") throw new Error("bad balloon");
 			console.log("JS_READ_OK");
-		`, filepath.Join(repoRoot, "src/project.js"), dest)
+		`, filepath.Join(repoRoot, "src", "project.js"), dest)
 		cmd := exec.Command(nodeBin, "--input-type=module", "-e", jsScript)
 		out, err := cmd.CombinedOutput()
 		if err != nil {

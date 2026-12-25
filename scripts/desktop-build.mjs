@@ -40,7 +40,7 @@ if (mode === "app") {
     overwrite: true,
     out: path.join(root, "desktop-dist"),
     extraResource: [worker, ...(platform === "win32" ? [path.join(root, "desktop/assets/icon.ico")] : [])],
-    ignore: /^(\/(?:node_modules|native|scripts|src|test|desktop-dist|release-dist|release-stage|release-verify|artifacts|\.git)(?:\/|$)|\/(?:package-lock\.json|global\.json|index\.html|vite\.config\.js|.*\.md)$)/,
+    ignore: /^(\/(?:node_modules|native|scripts|src|test|cmd|internal|docs|desktop-dist|release-dist|release-stage|release-verify|artifacts|\.git)(?:\/|$)|\/(?:package-lock\.json|global\.json|go\.mod|go\.sum|index\.html|vite\.config\.js|.*\.md)$)/,
   })
   paths.forEach((location) => console.log(location))
 }
