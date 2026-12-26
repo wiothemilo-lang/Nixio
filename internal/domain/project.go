@@ -14,7 +14,7 @@ var (
 	looseUUIDRegex  = regexp.MustCompile(`^[0-9a-fA-F-]{36}$`)
 	stampHashRegex  = regexp.MustCompile(`^[0-9a-f]{8,32}$`)
 	fontInvalidRe   = regexp.MustCompile(`[\x00-\x1f"\\]`)
-	qaReviewStates  = map[string]bool{"open": true, "fixed": true, "ignored": true, "resolved": true}
+	qaReviewStates  = map[string]bool{"open": true, "accepted": true, "fixed": true, "ignored": true, "false-positive": true, "resolved": true}
 	validWarps      = map[string]bool{"none": true, "arc": true, "arcDown": true, "wave": true}
 	validAligns     = map[string]bool{"left": true, "center": true, "right": true}
 	validCleanupMod = map[string]bool{"auto": true, "content-aware": true}

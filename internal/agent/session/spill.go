@@ -79,7 +79,10 @@ func NewSpillStore(cfg SpillConfig) *SpillStore {
 
 // TruncateUTF8Safely truncates s to at most maxBytes bytes without ever splitting a UTF-8 rune.
 func TruncateUTF8Safely(s string, maxBytes int) string {
-	if maxBytes <= 0 || len(s) <= maxBytes {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
 		return s
 	}
 	cut := maxBytes

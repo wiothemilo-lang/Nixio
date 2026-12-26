@@ -99,6 +99,11 @@ export function sanitizeQaReview(review) {
     seen.add(valid.id)
     entries.push(valid)
   }
+  if (entries.length > qaReviewEntryLimit) {
+    // Preserve the most recently updated decisions while enforcing the 2000-entry contract.
+    entries.sort((a, b) => b.updatedAt - a.updatedAt)
+    entries.length = qaReviewEntryLimit
+  }
   return { version: qaReviewVersion, entries }
 }
 

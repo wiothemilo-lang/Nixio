@@ -716,6 +716,15 @@ func applyPageOp(pg *domain.Page, op *PatchOp) bool {
 		if bx.ID == "" && bx.ExchangeID == "" {
 			bx.ID = op.EntityID
 		}
+		if bx.Align == "" {
+			bx.Align = "center"
+		}
+		if bx.FillColor == "" {
+			bx.FillColor = domain.DefaultFillColor
+		}
+		if bx.FillShape == "" {
+			bx.FillShape = "rect"
+		}
 		for _, ex := range pg.Boxes {
 			if document.BoxKey(ex) == document.BoxKey(bx) {
 				op.Conflicted = true
