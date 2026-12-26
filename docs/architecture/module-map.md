@@ -47,3 +47,39 @@ JS vào qua Vite `index.html` / `src/main.js` và Electron `desktop/main.cjs` th
 | Quyền Agent | dispatcher, child runtime, review, manual offline | Chỉnh sửa thủ công dùng command qua Engine. |
 | i18n và cấu hình | view, catalogue, preferences | Bản dịch UI không đổi revision tài liệu. |
 | Update | staging, package, rollback | Update chỉ xử lý binary. |
+
+## Đồ thị sau khi tách các luồng
+
+```mermaid
+flowchart LR
+  Cmd[cmd/nixio] --> UI[Workstation và nhóm intent]
+  UI --> Facade[appcore facade]
+  UI --> Smoke[smoke riêng]
+  Smoke --> Store[storage]
+  Facade --> Doc[Document Engine]
+  Facade --> Export[chapterexport riêng]
+  Facade --> Store
+  Export --> Scene[Shared render]
+  Facade --> Orch[Supervisor]
+  Orch --> Runner[Agent turn loop]
+  Runner --> Wire[Provider conversation và codec]
+  Facade --> Jobs[jobs]
+  Facade --> KTR[imagebridge KTR1]
+```
+
+Các module độc lập có thể kiểm riêng, kể cả `chapterexport` với writer giả lập ngắn và provider với hai lượt gọi qua HTTP transport fixture. Cổng appcore giữ chữ ký xuất cũ. Luồng smoke xác minh tệp từ CLI và dùng profile tạm. Thao tác giao diện có kiểm thử riêng qua Gio Router. Appcore có thể khởi tạo phiên thủ công mà không tạo registry, transport, journal hoặc Supervisor. Khởi tạo thông thường vẫn dùng cấu hình hiện hành.
+
+| Chỉ số và điểm chạm | Trước | Sau |
+|---|---:|---:|
+| Package Go khai báo | 17 | 21 |
+| Cạnh Go nội bộ production trực tiếp | 45 | 52 |
+| Dòng `workstation.go` | 1.351 | 564 |
+| Dòng `lifecycle.go` | 835 | 706 |
+| Dòng `workflows.go` | 974 | 965 |
+| Dòng `runner.go` | 1.315 | 820 |
+| Dòng `harness.go` | 1.956 | 1.948 |
+| Field công khai của Controller | 13 | 13 |
+
+Tám cạnh mới kết nối hai package use case và hai package công cụ. Đường UI gọi storage trực tiếp đã được gỡ. Package xác minh smoke đọc/xác minh tệp qua storage. Cổng chặn mở rộng field công khai trên Controller và chặn các truy cập `ws.ctrl` tới dependency cụ thể có tên trong policy. Đó là kiểm tra cú pháp trên đường gọi hiện hành, không phân tích alias theo kiểu. Cạnh ngoại lệ còn lại dùng cho DTO trình bày Agent, cấu hình, jobs và orchestrator. Dashboard vẫn dùng một Controller cho nhiều phần, và phần đăng ký handler lớn còn trong Harness. File `workflows.go` còn OCR/cleanup và các tác vụ khác. Những phần này là seam cho các bước tiếp theo.
+
+Impact của PR này cần đầy đủ CI do thay đổi cấu trúc import, điểm vào CLI, fixture chia sẻ và cấu hình workflow. Khi chỉ đổi code một panel mà giữ nguyên import, báo cáo liệt kê consumer đã phân tích, không kéo provider vào qua cạnh xuôi. Khi thay codec, chạy fixture transport và agent plus đường thao tác thủ công. Khi thay storage, chạy tương thích tệp, phục hồi, export và kiểm thử lifecycle của consumer. [Cách chạy và phương pháp đo](verification.md)

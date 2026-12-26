@@ -876,8 +876,8 @@
     {
       "to": "internal/jobs",
       "owner": "Gio workstation",
-      "reason": "Page job dialogs submit via current scheduler.",
-      "exit": "Move job scheduling and view status into appcore API.",
+      "reason": "Gio receives progress DTOs from an appcore callback and presents scheduler status.",
+      "exit": "Expose localized-status inputs and progress DTOs through the application facade.",
       "expires": "2027-12-31",
       "from": "internal/ui"
     },
