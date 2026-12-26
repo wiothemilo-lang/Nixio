@@ -5,7 +5,6 @@ import { readFile } from "node:fs/promises"
 import {
   duplicatePage,
   moveSelectedPages,
-  pageIndex,
   pageRangeIds,
   rangeAnchorId,
   selectAllPageIds,
