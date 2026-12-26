@@ -8,7 +8,7 @@ Linux amd64 dùng Go 1.24.3, Gio 0.10.3, .NET SDK 10.0.404 và Tesseract có eng
 
 | Phép kiểm | Mốc trước | Sau |
 |---|---|---|
-| `NIXIO_PERF_BENCH=1 go test -race -count=1 -json ./...` | 416 kết quả test và ca con đạt | 492 đạt, 0 lỗi, 0 test bỏ qua |
+| `NIXIO_PERF_BENCH=1 go test -race -count=1 -json ./...` | 416 kết quả test và ca con đạt | 493 đạt, 0 lỗi, 0 test bỏ qua |
 | `REQUIRE_NATIVE=1 npm test` | 1.837 đạt | 1.849 đạt, 0 lỗi, 0 bỏ qua |
 | `go test -count=1 ./...`, `go vet ./...` | Đạt | Đạt |
 | `npm run eval:agent`, `npm run build` | 35/35 và build đạt | 35/35 và build đạt |
@@ -17,15 +17,17 @@ Linux amd64 dùng Go 1.24.3, Gio 0.10.3, .NET SDK 10.0.404 và Tesseract có eng
 | `go run ./cmd/archguard check` | Chưa có | 21 module, 48 API chọn lọc và các ca vi phạm có chẩn đoán |
 | Chạy thử từ tarball đã xác minh SHA256 | Gio + KTR1 trên Xvfb | Test cùng chương mẫu, thêm xác minh ZIP, profile tạm và chặn ghi đè output |
 
+Ở lần CI [51956690325](https://github.com/wiothemilo-lang/Nixio/actions/runs/51956690325), Verify Go trên Windows đã vượt qua LRU nhưng phát hiện truy cập đồng thời ở `SteerRun`. Test cũ và ca điều phối bằng channel đều tái hiện race cục bộ trước sửa. Chụp trạng thái dưới mutex, gọi callback sau khi nhả khóa và chạy 50 lượt test steer/pause/resume/cancel có race detector.
+
 Race detector chạy 20 lượt với các bộ xuất, page ticket, preview kịch bản, provider, điều phối và LRU. Fuzz có giới hạn chạy 9.749 đầu vào CSV, 16.056 đầu vào dự án và 1.572 đầu vào SSE trong lượt đo này. Demo review vẫn có một thay đổi, không xung đột. Fixture hai lượt với ba provider kiểm tra replay, tool ID, usage, lỗi 401/429, JSON malformed, cancel và SSE bị cắt. Catalogue được so với fixture baseline 84 tool, 65 hoạt động và 19 không sẵn sàng.
 
 Bài mô tả Gio dùng con trỏ và cây semantic để thực hiện chọn mẫu, đổi cỡ chữ, Undo/Redo, hủy đóng, lưu và xuất PNG. Các test canvas hiện có kiểm tra kéo, tay nắm, nét cọ và bộ đọc ảnh Gio. Chạy smoke sau các frame thật thử command/save/reopen/PNG/ZIP/KTR1. Windows và macOS CI Go có unit, race và gói portable. Việc thao tác GUI Go với trình cài đặt ký số trên Windows/macOS cần chạy riêng.
 
 ## Cách đọc phép đo
 
-Các phép đo thực hiện xen kẽ baseline và bản refactor trên cùng môi trường, `GOMAXPROCS=2`. Mỗi bên làm nóng gói một lượt trước khi ghi năm lần. Dùng `scripts/package-go-native.sh`, giải nén tarball, kiểm SHA256 và chạy trong thư mục đã giải nén với `LIBGL_ALWAYS_SOFTWARE=1 xvfb-run`. Mỗi lần dùng profile và output mới. RSS lấy mẫu cây tiến trình từ `/proc` mỗi khoảng 35 ms. Mẫu gồm Xvfb, Gio, worker và tiến trình con trong thời điểm chúng tồn tại. Số đỉnh là giá trị quan sát, có thể bỏ lỡ các đỉnh ngắn giữa hai mẫu. Go heap lấy tại cuối smoke.
+Các phép đo thực hiện xen kẽ baseline và bản refactor ở commit mã `af7f9fe` trên cùng môi trường, `GOMAXPROCS=2`. Mỗi bên làm nóng gói một lượt trước khi ghi năm lần. Dùng `scripts/package-go-native.sh`, giải nén tarball, kiểm SHA256 và chạy trong thư mục đã giải nén với `LIBGL_ALWAYS_SOFTWARE=1 xvfb-run`. Mỗi lần dùng profile và output mới. RSS lấy mẫu cây tiến trình từ `/proc` mỗi khoảng 35 ms. Mẫu gồm Xvfb, Gio, worker và tiến trình con trong thời điểm chúng tồn tại. Số đỉnh là giá trị quan sát, có thể bỏ lỡ các đỉnh ngắn giữa hai mẫu. Go heap lấy tại cuối smoke.
 
-`BenchmarkChapterZip50` dùng 50 ảnh 192 × 256 riêng biệt có chữ và nét cọ. Mỗi mẫu dùng một tiến trình Go test đã build với `-test.run '^$' -test.bench '^BenchmarkChapterZip50$' -test.benchtime=1x -test.count=1`. Thời gian benchmark bỏ phần dựng fixture, còn RSS mẫu tính cả tiến trình chứa fixture. Số liệu không dự báo trực tiếp dự án ảnh 4K hay máy 8 GB. Chưa có mẫu độ trễ thao tác cọ, chuyển trang, provider hoặc phiên OCR dài trên máy 8 GB.
+`BenchmarkChapterZip50` dùng 50 ảnh 192 × 256 riêng biệt có chữ và nét cọ. Mỗi mẫu dùng một tiến trình Go test đã build với `-test.run '^$' -test.bench '^BenchmarkChapterZip50$' -test.benchtime=1x -test.count=1`. Thời gian benchmark bỏ phần dựng fixture, còn RSS mẫu tính cả tiến trình chứa fixture. Sau bản sửa race của Windows, chạy lại smoke nhưng giữ nguyên bộ năm mẫu với SHA đo ban đầu. Số liệu không dự báo trực tiếp dự án ảnh 4K hay máy 8 GB. Chưa có mẫu độ trễ thao tác cọ, chuyển trang, provider hoặc phiên OCR dài trên máy 8 GB.
 
 [Giá trị đo và từng mẫu](measurements.json)
 

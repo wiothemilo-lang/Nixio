@@ -336,7 +336,10 @@ func (s *Supervisor) SteerRun(runID, targetAgentID, message string) (AgentMessag
 	if err != nil {
 		return AgentMessage{}, err
 	}
-	s.emitEvent(mr, targetAgentID, "", "steer", string(mr.state), "User steer queued", "")
+	mr.mu.Lock()
+	state := mr.state
+	mr.mu.Unlock()
+	s.emitEvent(mr, targetAgentID, "", "steer", string(state), "User steer queued", "")
 	return msg, nil
 }
 
@@ -914,10 +917,10 @@ func (s *Supervisor) finalizeRun(mr *managedRun) {
 		mr.summary = fmt.Sprintf("Tasks: %d done, %d failed, %d skipped · Proposed ops: %d, conflicts: %d",
 			completed, failed, skipped, len(agg.Ops), len(agg.Conflicts))
 	}
-	finalState := mr.state
+	finalState, summary, stopReason := mr.state, mr.summary, mr.stopReason
 	mr.mu.Unlock()
 
-	s.emitEvent(mr, "", "", "run_state", string(finalState), mr.summary, mr.stopReason)
+	s.emitEvent(mr, "", "", "run_state", string(finalState), summary, stopReason)
 	s.persistCheckpoint(mr)
 }
 
