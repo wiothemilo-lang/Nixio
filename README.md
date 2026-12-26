@@ -36,6 +36,8 @@ Xem chi tiết cài đặt, SmartScreen/Gatekeeper và bật OCR cục bộ tạ
 
 ## Dành cho lập trình viên
 
+Trước khi sửa mã, đọc [AGENTS.md](AGENTS.md). Mã phải cẩn thận, không chỉ cần chạy được với ca đang thử: tính tới mở rộng, tương thích dữ liệu cũ và di trú, lỗi/hủy, nhiều nền tảng và hiệu năng tương lai (mục §3.1 của AGENTS.md).
+
 Bản Electron/JS kế thừa cần **Node.js 22.12+** và **.NET 10 SDK** (`global.json`):
 
 ```sh

@@ -301,6 +301,8 @@ Phụ thuộc môi trường: `run_ocr` chỉ có khi host cung cấp OCR (Deskt
 
 **Mở rộng Harness cho lập trình viên**
 
+Trước khi sửa mã theo [AGENTS.md](../AGENTS.md) §3.1: không viết cho chạy được là xong; cân nhắc mở rộng sau này (thêm công cụ, chế độ, nhà cung cấp, ngôn ngữ), tương thích dữ liệu cũ, ca lỗi/hủy, cả hai runtime và hiệu năng. Mọi thay đổi ghi lại giả định, đánh đổi trong PR.
+
 1. **Thêm công cụ mới**: khai báo descriptor trong `src/agent-manga-tools.js` (hoặc `src/agent-tools.js`) với đủ metadata (`name`, `title`, `category`, `group`, `description`, `parameters`, `isConcurrencySafe`, `timeoutMs`, `outputBudget`, `forceManualReview`, `userConfigurable`, `sandbox`, `requiresApproval`, `run`). Mọi thao tác ghi phải đi qua `stageEdit` để vào hàng duyệt + kiểm tra phạm vi Edit + xung đột trước khi áp dụng. Thêm nhãn vào `locales/{vi,en,ja}.js` (`agent.tool.<name>`) và cập nhật `BUILT_IN_TOOLS` trong `test/tool-registry.test.js`.
 2. **Thêm kỹ năng / lệnh nhanh**: thêm mục vào `BUILTIN_SKILLS` trong `src/agent-skills.js` (kèm khóa `agent.skill.<id>.name/description` ở 3 locale) và khai báo lệnh vào `SLASH_COMMANDS` + `parseSlashCommand` trong `src/agent-commands.js`.
 3. **Thêm nhà cung cấp**: đăng ký adapter trong `src/provider-registry.js`, giữ ranh giới transport ở main process (`desktop/provider-bridge.cjs`), cập nhật `supportsReasoningEffort` trong `src/reasoning-effort.js` nếu hỗ trợ mức suy luận.
