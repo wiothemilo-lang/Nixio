@@ -196,3 +196,37 @@ func TestJournalStoreListProjectRunsIsStrictlyReadOnlyAndRedactedDiagnostic(t *t
 		t.Fatalf("ExportRedactedDiagnostic leaked summary/path: %s", string(diag))
 	}
 }
+
+func TestSpillStoreLRUUsesAccessOrderAtAnEqualClockTick(t *testing.T) {
+	now := time.Unix(123, 0)
+	for _, budget := range []string{"per run", "global"} {
+		t.Run(budget, func(t *testing.T) {
+			// All writes and recalls share the same timestamp. Test both
+			// insertion and the change in priority caused by a recall.
+			cfg := DefaultSpillConfig()
+			if budget == "per run" {
+				cfg.MaxRunBytes = 10
+			} else {
+				cfg.MaxGlobalBytes = 10
+			}
+			for i := 0; i < 24; i++ {
+				store := NewSpillStore(cfg)
+				store.nowFn = func() time.Time { return now }
+				a, _ := store.Put("p", "r", "ag", "first")
+				b, _ := store.Put("p", "r", "ag", "later")
+				if _, _, _, err := store.Recall("p", "r", a, 0, 5); err != nil {
+					t.Fatal(err)
+				}
+				c, _ := store.Put("p", "r", "ag", "third")
+				if _, _, _, err := store.Recall("p", "r", b, 0, 5); !errors.Is(err, ErrSpillNotFound) {
+					t.Fatalf("least recently used entry was not evicted: %v", err)
+				}
+				for _, ref := range []string{a, c} {
+					if _, _, _, err := store.Recall("p", "r", ref, 0, 5); err != nil {
+						t.Fatalf("recent entry evicted: %v", err)
+					}
+				}
+			}
+		})
+	}
+}

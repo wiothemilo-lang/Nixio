@@ -41,7 +41,7 @@ type spillEntry struct {
 	content   string
 	size      int
 	createdAt time.Time
-	lastUsed  time.Time
+	access    uint64
 }
 
 // SpillStore holds oversized tool outputs with strict (ProjectID, RunID) ownership isolation,
@@ -52,6 +52,7 @@ type SpillStore struct {
 	entries     map[string]*spillEntry
 	runBytes    map[string]int
 	globalBytes int
+	accessSeq   uint64
 	nowFn       func() time.Time
 }
 
@@ -134,6 +135,7 @@ func (s *SpillStore) Put(projectID, runID, agentID, content string, secrets ...s
 	}
 
 	ref = newOpaqueRef()
+	s.accessSeq++
 	s.entries[ref] = &spillEntry{
 		ref:       ref,
 		projectID: projectID,
@@ -142,7 +144,7 @@ func (s *SpillStore) Put(projectID, runID, agentID, content string, secrets ...s
 		content:   content,
 		size:      size,
 		createdAt: now,
-		lastUsed:  now,
+		access:    s.accessSeq,
 	}
 	s.runBytes[runID] += size
 	s.globalBytes += size
@@ -165,7 +167,8 @@ func (s *SpillStore) Recall(projectID, runID, ref string, offset, limit int) (ch
 	if ent.runID != runID || ent.projectID != projectID {
 		return "", 0, false, ErrForeignRun
 	}
-	ent.lastUsed = now
+	s.accessSeq++
+	ent.access = s.accessSeq
 	runes := []rune(ent.content)
 	total = len(runes)
 	if offset < 0 {
@@ -227,7 +230,7 @@ func (s *SpillStore) evictLRULocked(onlyRunID string) bool {
 		if onlyRunID != "" && ent.runID != onlyRunID {
 			continue
 		}
-		if oldest == nil || ent.lastUsed.Before(oldest.lastUsed) {
+		if oldest == nil || ent.access < oldest.access {
 			oldest = ent
 		}
 	}
