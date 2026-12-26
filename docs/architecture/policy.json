@@ -263,6 +263,7 @@
       "legacyOracle": "src/controllers and desktop/project files",
       "allowed": [
         "agent",
+        "chapterexport",
         "document",
         "domain",
         "imagebridge",
@@ -710,6 +711,47 @@
         "session",
         "storage",
         "ui"
+      ],
+      "externalPrefixes": []
+    },
+    {
+      "name": "chapterexport",
+      "root": "internal/appcore/internal/chapterexport",
+      "packages": [
+        "internal/appcore/internal/chapterexport"
+      ],
+      "owner": "Chapter export",
+      "responsibility": "Render a captured chapter and stream verified output through a writer port",
+      "dataOwner": "Per-call read-only snapshot and export progress",
+      "entrypoints": [
+        "Service.PagePNG",
+        "Service.ChapterZIP"
+      ],
+      "contracts": [
+        "Web-default ZIP, PNG, progress and cancellation"
+      ],
+      "tests": [
+        "go test -race ./internal/appcore/internal/chapterexport",
+        "go test -race ./internal/appcore"
+      ],
+      "risk": "atomic artifact replacement and source preservation",
+      "legacyOracle": "src/canvas.js and legacy export tests",
+      "allowed": [
+        "domain",
+        "render"
+      ],
+      "testOnly": [],
+      "forbiddenReach": [
+        "agent",
+        "appcore",
+        "desktop",
+        "imagebridge",
+        "jobs",
+        "orchestrator",
+        "provider",
+        "storage",
+        "ui",
+        "update"
       ],
       "externalPrefixes": []
     }
