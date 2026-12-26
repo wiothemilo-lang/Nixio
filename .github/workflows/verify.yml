@@ -139,6 +139,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Check module boundaries and boundary APIs
+        run: go run ./cmd/archguard check
       - uses: actions/setup-node@v7
         with:
           node-version: 24

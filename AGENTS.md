@@ -107,3 +107,11 @@ Node 22.12+, `node:test` + `node:assert/strict`; tên test là câu mô tả hà
 - [ ] `git diff --check` sạch; không có file rác hay artifact.
 - [ ] PR body có mục Kiểm chứng; CI 3/3 xanh.
 - [ ] Nêu rõ phần chưa kiểm được (native, Windows, macOS…).
+
+## 10. Ranh giới module Go
+
+- Trước khi sửa, đọc [bản đồ module](docs/architecture/module-map.md) và kiểm tra PR đang mở, kể cả phạm vi cleanup legacy của #233. Ghi owner, invariant, đường vào, consumer và ca kiểm thử âm trong kế hoạch. Mỗi thay đổi có một owner phụ trách và phạm vi tệp rõ ràng.
+- Chạy `go run ./cmd/archguard impact -base origin/main` để tìm hợp đồng và test bị ảnh hưởng. Kết quả là phạm vi kiểm tra bổ sung. CI luôn chạy đủ bộ kiểm thử.
+- Mọi package Go có khai báo chính xác trong [policy.json](docs/architecture/policy.json). Dùng facade hiện có trước khi mở cạnh mới. Một ngoại lệ cần đúng hai package, owner, lý do, điều kiện loại bỏ và hạn cụ thể. Gỡ ngoại lệ khi cạnh biến mất.
+- Engine giữ quyền ghi tài liệu duy nhất qua lệnh và CAS. Module render, storage, worker và provider nhận DTO hay dữ liệu chụp theo tác vụ. Widget chỉ thay đổi trên vòng lặp Gio. Thay đổi đi qua một hợp đồng có test với lỗi hoặc hủy, không dọn tràn sang owner khác.
+- Chạy `go run ./cmd/archguard check`, `go test -race ./internal/architecture`, test owner và consumer. Khi API chọn lọc, schema, KTR1, quyền, i18n hoặc bundle thay đổi, xem [sổ hợp đồng](docs/architecture/compatibility.md) và ghi cách di trú cùng rollback. Giữ test cũ và cập nhật fixture theo thay đổi có chủ đích.

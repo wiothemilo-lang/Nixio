@@ -1,0 +1,147 @@
+[
+  {
+    "package": "internal/document",
+    "symbol": "SaveState",
+    "signature": "SaveState struct {\n\tProjectID         string\n\tGeneration        int64\n\tRevision          int64\n\tSavedRevision     int64\n\tRecoveredRevision int64\n\tRecoveryStatus    string\n\tDirty             bool\n}"
+  },
+  {
+    "package": "internal/document",
+    "symbol": "Snapshot",
+    "signature": "Snapshot struct {\n\tProject *domain.Project\n\tState   SaveState\n\tCanUndo bool\n\tCanRedo bool\n}"
+  },
+  {
+    "package": "internal/document",
+    "symbol": "Engine.Open",
+    "signature": "func(p domain.Project) (Snapshot, error)"
+  },
+  {
+    "package": "internal/document",
+    "symbol": "Engine.ApplyAt",
+    "signature": "func(expected SaveState, cmd Command) (UndoToken, Snapshot, error)"
+  },
+  {
+    "package": "internal/document",
+    "symbol": "Engine.MarkSaved",
+    "signature": "func(projectID string, generation, revision int64) bool"
+  },
+  {
+    "package": "internal/document",
+    "symbol": "Engine.Undo",
+    "signature": "func() (Snapshot, bool)"
+  },
+  {
+    "package": "internal/appcore",
+    "symbol": "Controller.OpenFile",
+    "signature": "func(path string, force bool) (document.Snapshot, error)"
+  },
+  {
+    "package": "internal/appcore",
+    "symbol": "Controller.CloseDocument",
+    "signature": "func(force bool) (document.Snapshot, error)"
+  },
+  {
+    "package": "internal/appcore",
+    "symbol": "Controller.SaveProject",
+    "signature": "func(dest string) (storage.WriteResult, error)"
+  },
+  {
+    "package": "internal/appcore",
+    "symbol": "Controller.ExportChapterZIP",
+    "signature": "func(ctx context.Context, dest string, profile string, strict bool, onProgress func(done, total int)) (int, error)"
+  },
+  {
+    "package": "internal/appcore",
+    "symbol": "Controller.ExportPagePNG",
+    "signature": "func(pageIdx int, dest string, strict bool) (int, int, error)"
+  },
+  {
+    "package": "internal/appcore",
+    "symbol": "Controller.BeginPageWork",
+    "signature": "func(s document.Snapshot, index int, ocr bool) (PageWork, error)"
+  },
+  {
+    "package": "internal/appcore",
+    "symbol": "OCRReviewRow",
+    "signature": "OCRReviewRow struct {\n\tID            string  `json:\"id\"`\n\tPageIndex     int     `json:\"pageIndex\"`\n\tText          string  `json:\"text\"`\n\tConfidence    float64 `json:\"confidence\"`\n\tLowConfidence bool    `json:\"lowConfidence\"`\n\tBox           [4]int  `json:\"box\"`\n\tSelected      bool    `json:\"selected\"`\n\tRejected      bool    `json:\"rejected\"`\n}"
+  },
+  {
+    "package": "internal/agent",
+    "symbol": "ToolCall",
+    "signature": "ToolCall struct {\n\tCallID    string         `json:\"callId\"`\n\tName      string         `json:\"name\"`\n\tArgs      map[string]any `json:\"args\"`\n\tArgsError string         `json:\"argsError,omitempty\"`\n}"
+  },
+  {
+    "package": "internal/agent",
+    "symbol": "RunTurn",
+    "signature": "func(ctx context.Context, tr *provider.Transport, exec ToolExecutor, live *domain.Project, cfg TurnConfig) (TurnResult, error)"
+  },
+  {
+    "package": "internal/agent",
+    "symbol": "RunTranslateBoxes",
+    "signature": "func(ctx context.Context, tr *provider.Transport, prov provider.ProviderID, model, endpoint, effort, glossary string, boxes []TranslateBoxInput, ledger *provider.TokenLedger) (map[string]string, int, error)"
+  },
+  {
+    "package": "internal/agent/review",
+    "symbol": "PatchOp",
+    "signature": "PatchOp struct {\n\tOpID           string          `json:\"opId\"`\n\tKind           OpKind          `json:\"kind\"`\n\tPageID         string          `json:\"pageId,omitempty\"`\n\tPageIndex      int             `json:\"pageIndex\"`\n\tEntityID       string          `json:\"entityId\"`\n\tField          string          `json:\"field,omitempty\"`\n\tBeforeJSON     json.RawMessage `json:\"before,omitempty\"`\n\tAfterJSON      json.RawMessage `json:\"after,omitempty\"`\n\tBeforeText     string          `json:\"beforeText,omitempty\"`\n\tAfterText      string          `json:\"afterText,omitempty\"`\n\tProvenance     Provenance      `json:\"provenance\"`\n\tMergedFrom     []Provenance    `json:\"mergedFrom,omitempty\"`\n\tAccepted       bool            `json:\"accepted\"`\n\tConflicted     bool            `json:\"conflicted\"`\n\tConflictReason string          `json:\"conflictReason,omitempty\"`\n\tConflictGroup  string          `json:\"conflictGroup,omitempty\"`\n}"
+  },
+  {
+    "package": "internal/agent/review",
+    "symbol": "PatchSet",
+    "signature": "PatchSet struct {\n\tPatchRef      string          `json:\"patchRef\"`\n\tProjectID     string          `json:\"projectId\"`\n\tBaseRevision  int64           `json:\"baseRevision\"`\n\tOps           []PatchOp       `json:\"ops\"`\n\tConflicts     []ConflictGroup `json:\"conflicts,omitempty\"`\n\tCanonicalHash string          `json:\"canonicalHash\"`\n}"
+  },
+  {
+    "package": "internal/domain",
+    "symbol": "Box",
+    "signature": "Box struct {\n\tID         string        `json:\"-\"`\n\tExchangeID string        `json:\"exchangeId,omitempty\"`\n\tScript     *ScriptFields `json:\"script,omitempty\"`\n\tRect\n\tStyle\n\tText             string            `json:\"text\"`\n\tCleanup          bool              `json:\"cleanup\"`\n\tCleanupMode      string            `json:\"cleanupMode,omitempty\"`\n\tOriginalBox      *Rect             `json:\"originalBox,omitempty\"`\n\tCleanupRect      *Rect             `json:\"cleanupRect,omitempty\"`\n\tCleanupExpand    int               `json:\"cleanupExpand,omitempty\"`\n\tCleanupFeather   int               `json:\"cleanupFeather,omitempty\"`\n\tCleanupStrokes   []CleanupStroke   `json:\"cleanupStrokes,omitempty\"`\n\tTranslationStamp *TranslationStamp `json:\"translationStamp,omitempty\"`\n}"
+  },
+  {
+    "package": "internal/domain",
+    "symbol": "Page",
+    "signature": "Page struct {\n\tID                 string              `json:\"-\"`\n\tExchangeID         string              `json:\"exchangeId,omitempty\"`\n\tName               string              `json:\"name\"`\n\tType               string              `json:\"type\"`\n\tSize               int64               `json:\"size\"`\n\tComicLayout        *ComicLayout        `json:\"comicLayout,omitempty\"`\n\tBoxes              []Box               `json:\"boxes\"`\n\tUnplaced           []UnplacedLine      `json:\"unplaced\"`\n\tRetouchStrokes     []RetouchStroke     `json:\"retouchStrokes,omitempty\"`\n\tLayers             []Layer             `json:\"layers,omitempty\"`\n\tTranslationContext *TranslationContext `json:\"translationContext,omitempty\"`\n\tTranslationJob     *TranslationJob     `json:\"translationJob,omitempty\"`\n\n\tImageBytes  []byte `json:\"-\"`\n\tImageOffset int64  `json:\"-\"`\n\tWidth       int    `json:\"-\"`\n\tHeight      int    `json:\"-\"`\n}"
+  },
+  {
+    "package": "internal/domain",
+    "symbol": "ScriptRow",
+    "signature": "ScriptRow struct {\n\tID       string `json:\"id\"`\n\tPage     string `json:\"page\"`\n\tOrder    int    `json:\"order\"`\n\tSource   string `json:\"source\"`\n\tBase     string `json:\"base\"`\n\tText     string `json:\"text\"`\n\tSpeaker  string `json:\"speaker\"`\n\tStatus   string `json:\"status\"`\n\tNotes    string `json:\"notes\"`\n\tRevision string `json:\"revision\"`\n}"
+  },
+  {
+    "package": "internal/storage",
+    "symbol": "ProjectIdentity",
+    "signature": "ProjectIdentity struct {\n\tProjectID string\n\tVersion   int\n\tPageCount int\n}"
+  },
+  {
+    "package": "internal/storage",
+    "symbol": "ZipExportManifest",
+    "signature": "ZipExportManifest struct {\n\tProfile string   `json:\"profile\"`\n\tCount   int      `json:\"count\"`\n\tFiles   []string `json:\"files\"`\n}"
+  },
+  {
+    "package": "internal/storage",
+    "symbol": "ReadProject",
+    "signature": "func(r io.ReadSeeker, totalSize int64, lazyImages bool) (domain.Project, error)"
+  },
+  {
+    "package": "internal/storage",
+    "symbol": "WriteProjectAtomic",
+    "signature": "func(destPath string, p domain.Project, srcPath string, withBackup bool) (WriteResult, error)"
+  },
+  {
+    "package": "internal/imagebridge",
+    "symbol": "Reply",
+    "signature": "Reply struct {\n\tMeta map[string]any\n\tData []byte\n}"
+  },
+  {
+    "package": "internal/imagebridge",
+    "symbol": "WorkerClient.Call",
+    "signature": "func(ctx context.Context, operation string, options map[string]any, payload []byte, onProgress ProgressCallback) (Reply, error)"
+  },
+  {
+    "package": "internal/update",
+    "symbol": "SignedManifest",
+    "signature": "SignedManifest struct {\n\tFormat   string `json:\"format\"`\n\tVersion  string `json:\"version\"`\n\tPlatform string `json:\"platform\"`\n\tArch     string `json:\"arch\"`\n\tSHA256   string `json:\"sha256\"`\n\tSize     int64  `json:\"size\"`\n\tURL      string `json:\"url\"`\n}"
+  },
+  {
+    "package": "internal/update",
+    "symbol": "StageAndVerifyPackage",
+    "signature": "func(pub ed25519.PublicKey, currentVersion, hostOS, hostArch string, m SignedManifest, sigBase64 string, pkgBytes []byte, stageDir string) (string, error)"
+  }
+]
