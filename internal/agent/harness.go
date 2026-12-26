@@ -15,6 +15,7 @@ import (
 	"github.com/wiothemilo-lang/Nixio/internal/agent/session"
 	"github.com/wiothemilo-lang/Nixio/internal/document"
 	"github.com/wiothemilo-lang/Nixio/internal/domain"
+	"github.com/wiothemilo-lang/Nixio/internal/provider"
 )
 
 // RunScope carries opaque (ProjectID, RunID, AgentID) ownership across tool calls (H09).
@@ -59,9 +60,8 @@ var (
 	ErrStaleReview       = errors.New("REVIEW_STALE_CONFLICT")
 	ErrEmptyPrompt       = errors.New("ERR_EMPTY_PROMPT")
 	ErrStaleRun          = errors.New("STALE_RUN")
-	ErrStreamTruncated   = errors.New("ERR_STREAM_TRUNCATED")
+	ErrStreamTruncated   = provider.ErrStreamTruncated
 	untrustedTagEscapeRe = regexp.MustCompile(`(?i)<(/?)(system-reminder|untrusted-data|compacted-summary)\b([^>]*)>`)
-	thinkBlockRe         = regexp.MustCompile(`(?is)<think>([\s\S]*?)</think>`)
 	codeFenceRe          = regexp.MustCompile("(?s)```(?:json)?\\s*([\\s\\S]*?)```")
 )
 
@@ -346,17 +346,9 @@ func BuildLayeredSystemPrompt(cfg PromptConfig) BuiltPrompt {
 	}
 }
 
-// StripReasoning removes <think>...</think> blocks without exposing hidden reasoning in final output.
+// StripReasoning preserves the agent helper for callers that consume model text.
 func StripReasoning(raw string) (thought, answer string) {
-	var thoughts []string
-	cleaned := thinkBlockRe.ReplaceAllStringFunc(raw, func(m string) string {
-		sub := thinkBlockRe.FindStringSubmatch(m)
-		if len(sub) > 1 && strings.TrimSpace(sub[1]) != "" {
-			thoughts = append(thoughts, strings.TrimSpace(sub[1]))
-		}
-		return ""
-	})
-	return strings.Join(thoughts, "\n\n"), strings.TrimSpace(cleaned)
+	return provider.StripReasoning(raw)
 }
 
 // ExtractJSONObject strips reasoning blocks and markdown fences, returning the decoded JSON object.

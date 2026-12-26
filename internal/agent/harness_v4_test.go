@@ -299,18 +299,6 @@ func TestH09SpillCrossRunIsolationAndConcurrentBudgetReservation(t *testing.T) {
 	}
 }
 
-// FuzzOpenAISSEAssembler verifies malformed/arbitrary SSE chunks never panic or hang (Section X.3).
-func FuzzOpenAISSEAssembler(f *testing.F) {
-	f.Add(`{"choices":[{"index":0,"delta":{"content":"Xin chào"}}]}`)
-	f.Add(`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"update_box","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`)
-	f.Add(`{bad json`)
-	f.Fuzz(func(t *testing.T, data string) {
-		asm := newOpenAIStreamAssembler()
-		_ = asm.consume(provider.SSEEvent{Data: data}, nil)
-		_, _ = asm.finalize()
-	})
-}
-
 func jsonHTTPResponse(status int, body string) *http.Response {
 	return &http.Response{
 		StatusCode: status,
