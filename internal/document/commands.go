@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/wiothemilo-lang/Nixio/internal/domain"
 )
@@ -282,6 +283,9 @@ func (c RotateBoxCommand) Execute(p *domain.Project) error {
 	if err := requireUnlockedLayer(&p.Pages[pi], domain.LayerText); err != nil {
 		return err
 	}
+	if math.IsNaN(c.Rotation) || math.IsInf(c.Rotation, 0) {
+		return domain.ErrInvalidProject
+	}
 	rot := domain.Clamp(c.Rotation, -180, 180)
 	if p.Pages[pi].Boxes[bi].Rotation == rot {
 		return ErrNoOp
@@ -394,6 +398,9 @@ func (c SetLayerOpacityCommand) Execute(p *domain.Project) error {
 	}
 	if pg.Layers[c.LayerIndex].Locked {
 		return domain.ErrLayerLocked
+	}
+	if math.IsNaN(c.Opacity) || math.IsInf(c.Opacity, 0) {
+		return domain.ErrInvalidProject
 	}
 	op := domain.Clamp(c.Opacity, 0, 1)
 	if pg.Layers[c.LayerIndex].Opacity == op {

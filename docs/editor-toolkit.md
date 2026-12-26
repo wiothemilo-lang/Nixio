@@ -19,7 +19,7 @@ Bản ổn định vẫn là Electron v1.4.4. Mở bản mẫu bằng `nixio --s
 | O · OCR | Chọn ngôn ngữ từ worker và PSM 11, 3, 5 hoặc 6. Dùng ‹ và › duyệt từng dòng. Sửa nội dung, bấm nút số dòng và độ tin cậy để chọn hoặc bỏ chọn, rồi nhận nhóm. |
 | Chọn khung → Xóa chữ | KTR1 xử lý hình chữ nhật của khung. Kéo thanh so sánh ảnh gốc và ảnh xử lý trước khi áp dụng. Hủy để giữ nguyên. |
 | Kiểm tra → cảnh báo | Chọn cảnh báo có trang để chuyển tới trang và khung tương ứng. Cảnh báo tràn chữ của bảng kiểm tra vẫn dùng ước lượng. |
-| Xuất tệp | PNG theo trang hoặc ZIP ảnh PNG nguyên trang theo thứ tự chương. Chỉ hồ sơ web-default được triển khai trên đường xuất ZIP này. |
+| Xuất tệp | PNG theo trang hoặc ZIP ảnh PNG nguyên trang theo thứ tự chương. Nixio giải mã kiểm tra PNG trước khi thay tệp đích. Chỉ hồ sơ web-default được triển khai trên đường xuất ZIP này. |
 
 ## Bảo toàn dữ liệu
 

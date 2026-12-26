@@ -55,10 +55,13 @@ func ValidateSafeEntryName(name string) error {
 	return nil
 }
 
-// WriteVerifiedPNG writes a PNG atomically and verifies the committed output with image/png.DecodeConfig.
+// WriteVerifiedPNG atomically publishes a PNG only after fully decoding the staged file.
 func WriteVerifiedPNG(destPath string, pngBytes []byte) (int, int, error) {
 	cfg, err := png.DecodeConfig(bytes.NewReader(pngBytes))
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return 0, 0, ErrInvalidPNGArtifact
+	}
+	if cfg.Width > 25_000_000/cfg.Height {
 		return 0, 0, ErrInvalidPNGArtifact
 	}
 	dir := filepath.Dir(destPath)
@@ -80,7 +83,10 @@ func WriteVerifiedPNG(destPath string, pngBytes []byte) (int, int, error) {
 		_ = os.Remove(tmp)
 		return 0, 0, err
 	}
-	_ = f.Close()
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return 0, 0, err
+	}
 
 	// Independent decode verification from disk before publishing.
 	rf, err := os.Open(tmp)
@@ -88,9 +94,9 @@ func WriteVerifiedPNG(destPath string, pngBytes []byte) (int, int, error) {
 		_ = os.Remove(tmp)
 		return 0, 0, err
 	}
-	vcfg, verr := png.DecodeConfig(rf)
+	verified, verr := png.Decode(rf)
 	_ = rf.Close()
-	if verr != nil || vcfg.Width != cfg.Width || vcfg.Height != cfg.Height {
+	if verr != nil || verified.Bounds().Dx() != cfg.Width || verified.Bounds().Dy() != cfg.Height {
 		_ = os.Remove(tmp)
 		return 0, 0, ErrInvalidPNGArtifact
 	}

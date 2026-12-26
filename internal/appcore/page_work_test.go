@@ -5,6 +5,9 @@ import (
 	"context"
 	"errors"
 	"image/color"
+	"math"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/wiothemilo-lang/Nixio/internal/document"
@@ -148,5 +151,130 @@ func TestPageWorkTileEdgesAndInvalidLength(t *testing.T) {
 	c.previewWorker = testPageWorker(func([]byte) imagebridge.Reply { return imagebridge.Reply{Data: []byte{1}} })
 	if _, err := c.PreviewPageRedraw(t.Context(), 0, "redraw", region, nil); err == nil || c.CurrentRedrawPreview() != nil || c.Engine.Snapshot().State.Dirty {
 		t.Fatal("invalid reply published")
+	}
+}
+
+func TestOCRRejectsMalformedRowsAndKeepsBoundaryRows(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		field string
+		value any
+	}{
+		{"blank text", "text", " \t"},
+		{"non-string text", "text", 19.},
+		{"negative confidence", "confidence", -0.01},
+		{"confidence over 100", "confidence", 100.01},
+		{"non-finite confidence", "confidence", math.NaN()},
+		{"non-numeric confidence", "confidence", "90"},
+		{"short box", "box", []any{0., 0., 1000.}},
+		{"inverted box", "box", []any{900., 0., 800., 1000.}},
+		{"zero area", "box", []any{0., 0., 0., 1000.}},
+		{"outside page", "box", []any{0., 0., 1001., 1000.}},
+		{"negative coordinate", "box", []any{-1., 0., 1000., 1000.}},
+		{"fractional coordinate", "box", []any{1.25, 0., 1000., 1000.}},
+		{"non-finite coordinate", "box", []any{math.NaN(), 0., 1000., 1000.}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := pageFixture(t, func([]byte) imagebridge.Reply {
+				row := map[string]any{"text": "malformed", "confidence": 99., "box": []any{0., 0., 1000., 1000.}}
+				row[tc.field] = tc.value
+				atThreshold := map[string]any{"text": "accepted", "confidence": 65., "box": []any{0., 0., 1000., 1000.}}
+				belowThreshold := map[string]any{"text": "inspect", "confidence": 64.99, "box": []any{0., 0., 10., 10.}}
+				return imagebridge.Reply{Meta: map[string]any{"lines": []any{row, atThreshold, belowThreshold}}}
+			})
+			before := ctrl.Engine.Snapshot()
+			rows, err := ctrl.RunPageOCR(t.Context(), 0, "eng", 11, nil)
+			if err != nil || len(rows) != 2 || rows[0].Text != "accepted" || rows[1].Text != "inspect" {
+				t.Fatalf("unexpected review rows: %+v, %v", rows, err)
+			}
+			if rows[0].Box != [4]int{0, 0, 1000, 1000} || !rows[0].Selected || rows[0].LowConfidence || rows[1].Selected || !rows[1].LowConfidence {
+				t.Fatalf("boundary or confidence handling failed: %+v", rows)
+			}
+			if current := ctrl.Engine.Snapshot(); current.State != before.State || current.CanUndo {
+				t.Fatal("OCR preview mutated the document")
+			}
+		})
+	}
+}
+
+func TestOCRLateReplyCannotReplaceNewInbox(t *testing.T) {
+	for _, reason := range []string{"new OCR request", "manual text edit", "canceled context"} {
+		t.Run(reason, func(t *testing.T) {
+			var calls atomic.Int32
+			started, release := make(chan struct{}), make(chan struct{})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var releaseOnce sync.Once
+			finish := func() { releaseOnce.Do(func() { close(release) }) }
+			defer finish()
+			ctrl := pageFixture(t, func([]byte) imagebridge.Reply {
+				if calls.Add(1) == 1 {
+					close(started)
+					<-release
+				}
+				return lines()
+			})
+			done := make(chan error, 1)
+			go func() {
+				_, err := ctrl.RunPageOCR(ctx, 0, "eng", 11, nil)
+				done <- err
+			}()
+			<-started
+			wantErr := domain.ErrStaleRevision
+			switch reason {
+			case "new OCR request":
+				latest, err := ctrl.RunPageOCR(t.Context(), 0, "eng", 11, nil)
+				if err != nil || len(latest) != 1 || !ctrl.EditOCRRow(0, latest[0], "new inbox", true) {
+					t.Fatalf("could not publish new inbox: %v, %v", latest, err)
+				}
+			case "manual text edit":
+				item := ctrl.BuildDialogueFocusItems()[0]
+				_, _, err := ctrl.Engine.ApplyAt(ctrl.Engine.Snapshot().State, document.UpdateBoxTextCommand{PageIndex: 0, BoxID: item.BoxID, Text: "manual edit"})
+				if err != nil {
+					t.Fatal(err)
+				}
+			case "canceled context":
+				cancel()
+				wantErr = context.Canceled
+			}
+			before := ctrl.Engine.Snapshot()
+			finish()
+			if err := <-done; !errors.Is(err, wantErr) {
+				t.Fatalf("expected %v, got %v", wantErr, err)
+			}
+			inbox := ctrl.OCRInbox()
+			if reason == "new OCR request" {
+				if len(inbox) != 1 || inbox[0].Text != "new inbox" {
+					t.Fatalf("late request replaced the new row: %v", inbox)
+				}
+			} else if len(inbox) != 0 {
+				t.Fatalf("late OCR published review rows: %v", inbox)
+			}
+			if after := ctrl.Engine.Snapshot(); after.State != before.State || after.Project.Pages[0].Boxes[0].Text != before.Project.Pages[0].Boxes[0].Text {
+				t.Fatal("late OCR modified document")
+			}
+		})
+	}
+}
+
+func TestOCREditRequiresExpectedRowAndRevision(t *testing.T) {
+	ctrl := pageFixture(t, func([]byte) imagebridge.Reply { return lines() })
+	rows, err := ctrl.RunPageOCR(t.Context(), 0, "eng", 11, nil)
+	if err != nil || len(rows) != 1 || !ctrl.EditOCRRow(0, rows[0], "first edit", true) {
+		t.Fatalf("failed to edit active row: %v", err)
+	}
+	if ctrl.EditOCRRow(0, rows[0], "late edit", true) {
+		t.Fatal("overwrote a newer review edit")
+	}
+	current := ctrl.OCRInbox()[0]
+	active := ctrl.Engine.Snapshot()
+	if _, _, err = ctrl.Engine.ApplyAt(active.State, document.RotateBoxCommand{PageIndex: 0, BoxID: document.BoxKey(active.Project.Pages[0].Boxes[0]), Rotation: 12}); err != nil {
+		t.Fatal(err)
+	}
+	if ctrl.EditOCRRow(0, current, "stale edit", true) {
+		t.Fatal("accepted edit from an older revision")
+	}
+	if count, err := ctrl.AcceptSelectedOCR(); count != 0 || !errors.Is(err, domain.ErrStaleRevision) {
+		t.Fatalf("accepted stale inbox: %d, %v", count, err)
 	}
 }

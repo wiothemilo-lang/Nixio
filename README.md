@@ -20,7 +20,7 @@ Xem chi tiết cài đặt, SmartScreen/Gatekeeper và bật OCR cục bộ tạ
 |---|---|---|
 | Dàn thoại, bong bóng v6, khoá lớp, Undo/Redo | Shipped | E2E verified (Home gọn, 5 bước hướng dẫn, Bảng lệnh `Ctrl+K`) |
 | `.khungthoai` v1–v6, ghi atomic + `.bak`, phục hồi | Shipped | E2E verified (sample tách biệt, không ghi đè tệp cũ) |
-| Xuất PNG & ZIP tất định (`1980-01-01`) đã ghép chữ | Shipped | E2E verified (`internal/render` ghép bong bóng/chữ/lớp ở độ phân giải gốc) |
+| Xuất PNG & ZIP tất định (`1980-01-01`) đã ghép chữ | Shipped | Ghép ở độ phân giải gốc và giải mã kiểm tra trước khi thay tệp đích |
 | Xuất PSD có lớp chữ chỉnh sửa được (`ag-psd`) | Shipped | **Bị chặn tường minh** (`ErrPSDNotSupportedYet`, không rasterize ngầm) |
 | Xoá chữ (Redraw/Tone/Clean Raw) & OCR cục bộ | Shipped | E2E verified (gọi worker C# KTR1 thật + Hộp duyệt OCR, 1 Undo) |
 | QA chương, Proof di động, Thẻ kiểu chữ, Kịch bản CSV/JSON, Focus Mode | Shipped / main | E2E verified (QA, Proof, Style Cards, trình nhập 3-way CSV/JSON & chế độ Duyệt thoại tập trung) |

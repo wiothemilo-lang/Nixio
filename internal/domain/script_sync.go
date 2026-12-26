@@ -244,6 +244,8 @@ func ParseCSVStrict(text string, maxCols, maxRows, maxCellLen int) ([][]string, 
 	var row []string
 	var cell strings.Builder
 	inQuotes := false
+	closedQuote := false
+	padding := 0
 	fieldStart := true
 
 	finishCell := func() error {
@@ -252,6 +254,8 @@ func ParseCSVStrict(text string, maxCols, maxRows, maxCellLen int) ([][]string, 
 		}
 		row = append(row, cell.String())
 		cell.Reset()
+		closedQuote = false
+		padding = 0
 		fieldStart = true
 		if len(row) > maxCols {
 			return ErrInvalidScript
@@ -280,11 +284,25 @@ func ParseCSVStrict(text string, maxCols, maxRows, maxCellLen int) ([][]string, 
 					i++
 				} else {
 					inQuotes = false
+					closedQuote = true
 				}
 			} else {
 				cell.WriteByte(ch)
 			}
 			continue
+		}
+		if closedQuote {
+			switch ch {
+			case ' ', '\t':
+				padding++
+				if padding > maxCellLen {
+					return nil, ErrInvalidScript
+				}
+				continue
+			case ',', '\r', '\n':
+			default:
+				return nil, ErrInvalidScript
+			}
 		}
 		if fieldStart && ch == '"' {
 			inQuotes = true

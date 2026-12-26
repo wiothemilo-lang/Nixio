@@ -42,6 +42,15 @@ Ngày 26/12/2026 theo giờ Việt Nam. Mốc đối chiếu là `e7b30b0fe5a8ad
 - Linux amd64, Go 1.24.3, Gio 0.10.3, .NET SDK 10.0.404, Tesseract có eng, vie và jpn_vert. Gói tar.gz qua kiểm tra SHA256 và chạy Xvfb với hai trang mẫu, KTR1 thật, Undo/Redo, lưu và mở lại, xuất PNG/ZIP. Một lần chạy ghi nhận khung đầu 517,833 ms và RSS tiến trình Go tại lúc lấy mẫu 204,8 MiB. Chưa đo đỉnh toàn cây tiến trình. Có cảnh báo XDG_RUNTIME_DIR nhưng smoke hoàn tất.
 - Ảnh Gio thật từ chế độ --sample --screenshot trên Linux, chụp khung đầu khi trạng thái worker có thể còn đang kiểm tra. [900×600 VI tối 100%](editor-evidence/900x600-vi.png) · [1366×768 EN sáng 125%](editor-evidence/1366x768-en.png) · [1920×1080 JA tối 150%](editor-evidence/1920x1080-ja.png). Chưa thử toàn bộ tích tổ hợp DPI, ngôn ngữ, IME, trình đọc màn hình và trình cài đặt Windows/macOS.
 
+## Kiểm thử bổ sung cho PR #231
+
+- `TestApplyAtRejectsStaleScopes` và `TestApplyAtConcurrentWriters` kiểm tra hai tác vụ dùng cùng revision và việc mở lại cùng ID. Lệnh bị từ chối không đổi trạng thái hoặc lịch sử.
+- `TestEditorRejectsInvalidGeometryAndOpacity` và `TestPageMoveKeepsActivePageAndContent` kiểm tra tọa độ lỗi, số không hữu hạn, giữ trang đang xem khi đổi thứ tự, Undo và Redo.
+- `TestScriptCSVQuotedFields` và `TestDialogueExchangePreservesTextAndMetadata` kiểm tra BOM, CRLF, trường được trích dẫn, dữ liệu nhiều ngôn ngữ, giới hạn và bảo toàn metadata. Phần đệm sau dấu đóng ngoặc kép được bỏ như trên Electron. Dữ liệu thừa sau dấu đóng bị từ chối.
+- `TestWriteVerifiedPNGRejectsInvalidArtifacts` tái hiện PNG thiếu IEND, lỗi checksum và IDAT bị cắt. Xác minh bằng cách giải mã toàn bộ bản ghi tạm. Các test ZIP bổ sung kiểm tra tương thích tên tệp, lỗi giữa nhiều trang, thứ tự manifest và tính tất định.
+- `TestOCRRejectsMalformedRowsAndKeepsBoundaryRows`, `TestOCRLateReplyCannotReplaceNewInbox` và `TestOCREditRequiresExpectedRowAndRevision` kiểm tra tọa độ, ngưỡng tin cậy, tác vụ trễ và sửa dòng từ bản cũ.
+- `TestStrokeRasterMatchesSegmentDistance` đối chiếu alpha từng pixel cho nét chạm, nét sát biên, nét chéo, nét lặp và nét tự cắt.
+
 ## Đo xuất chương
 
 [10 mẫu gốc](editor-evidence/zip.json) từ BenchmarkChapterZip50, Linux amd64, hai luồng Go, 50 ảnh khác nhau 192 × 256, mỗi trang có khung và nét. Chạy xen kẽ năm lần mỗi bản, mỗi lần trong tiến trình mới. Bản đối chiếu thay riêng ExportChapterZIP và storage/export.go bằng mã e7b30b0 qua go test -overlay, cùng renderer và dữ liệu. Thời gian đo phần xuất. RSS lấy từ wait4 cho cả tiến trình kiểm thử, bao gồm tạo ảnh.
