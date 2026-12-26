@@ -271,6 +271,13 @@ test("E14: provider-diagnostics blocks unavailable models across all routes and 
   })
   assert.equal(emptyProbe.ok, false)
   assert.equal(emptyProbe.code, "EMPTY_PROBE_RESULT")
+  const emptyObjectProbe = await runApprovedConnectionTest({
+    diagnostics: ready,
+    userApproved: true,
+    executeProbe: async () => { probed++; return {} },
+  })
+  assert.equal(emptyObjectProbe.ok, false)
+  assert.equal(emptyObjectProbe.code, "EMPTY_PROBE_RESULT")
 })
 
 test("E15: handoff-reconcile inspects font-free ZIP offline, warns on full project, preserves manual decisions, and isolates sessions", async () => {

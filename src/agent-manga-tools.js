@@ -297,6 +297,7 @@ export function specializedMangaTools({
   qaReview,
   translationMemory,
   pixelCache = null,
+  getProjectRevision = () => 0,
   getReviewState,
   draft = false,
   drawPageFn = drawPage,
@@ -1237,6 +1238,7 @@ export function specializedMangaTools({
                 ? {
                     projectId: state.projectId ?? "",
                     pageId: page.id,
+                    revision: getProjectRevision(),
                     kind: "qa",
                     paramsHash: `${cleanupCanvas.width}x${cleanupCanvas.height}:${rois.map((r) => `${r.id}:${r.x.toFixed(3)},${r.y.toFixed(3)},${r.w.toFixed(3)},${r.h.toFixed(3)}`).join("|")}`,
                   }
@@ -1359,10 +1361,12 @@ export function specializedMangaTools({
       async run(args) {
         const review = getReviewState?.()
         const changes = review?.changes ?? []
-        const target = args?.pageIndex ? resolvePage(args.pageIndex) : null
+        const hasPageIndex = args?.pageIndex !== undefined && args?.pageIndex !== null
+        const target = hasPageIndex ? resolvePage(args.pageIndex) : null
         // An explicit pageIndex that resolves to no page must not silently fall back to
         // returning every staged change (wrong-page data); fail like the sibling tools do.
-        if (args?.pageIndex && !target?.page) throw new Error("Không tìm thấy trang để xem trước thay đổi.")
+        // Explicit null/undefined check so pageIndex: 0 cannot slip through truthiness.
+        if (hasPageIndex && !target?.page) throw new Error("Không tìm thấy trang để xem trước thay đổi.")
         const filtered = target?.page
           ? changes.filter((change) => change.pageId === target.page.id)
           : changes

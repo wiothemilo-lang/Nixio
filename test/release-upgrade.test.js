@@ -33,6 +33,8 @@ test("boolFlag treats explicit false strings as false instead of truthy", () => 
   assert.equal(boolFlag({ "require-signed": "0" }, "require-signed"), false)
   assert.equal(boolFlag({ "require-signed": "no" }, "require-signed"), false)
   assert.equal(boolFlag({ "require-signed": "yes" }, "require-signed"), true)
+  assert.equal(boolFlag({ "require-signed": "" }, "require-signed"), false)
+  assert.equal(boolFlag({ "require-signed": "  " }, "require-signed"), false)
 })
 
 test("selectPreviousStableRelease picks the highest stable release strictly below candidate", () => {

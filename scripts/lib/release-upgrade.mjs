@@ -34,7 +34,10 @@ export function boolFlag(flags, name) {
   const value = flags?.[name]
   if (value === undefined || value === null) return false
   if (typeof value === "boolean") return value
-  return !/^(false|0|no|off)$/i.test(String(value).trim())
+  const text = String(value).trim()
+  // An explicitly empty value ("--flag=") keeps the old Boolean("") = false behavior.
+  if (!text) return false
+  return !/^(false|0|no|off)$/i.test(text)
 }
 
 export function selectPreviousStableRelease(releases, candidateVersion) {

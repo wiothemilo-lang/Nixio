@@ -290,6 +290,9 @@ test("preview_changes with an unresolvable pageIndex fails instead of returning 
   const outOfRange = await tools.execute("preview_changes", { pageIndex: 99 })
   assert.equal(outOfRange.ok, false)
   assert.match(outOfRange.error, /Không tìm thấy trang/)
+  const zeroIndex = await tools.execute("preview_changes", { pageIndex: 0 })
+  assert.equal(zeroIndex.ok, false)
+  assert.match(zeroIndex.error, /Không tìm thấy trang/)
 
   const valid = await tools.execute("preview_changes", { pageIndex: 1 })
   assert.equal(valid.ok, true)

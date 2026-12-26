@@ -1991,6 +1991,7 @@ export function createAgentTools({
       textOverflows: textOverflowsFn,
       qaReview,
       translationMemory,
+      getProjectRevision,
       pixelCache,
       getReviewState: () => ({
         active: Boolean(reviewSession),

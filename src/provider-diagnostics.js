@@ -168,7 +168,7 @@ export async function runApprovedConnectionTest({
   const start = performance.now()
   try {
     const res = await executeProbe({ signal })
-    if (!res || typeof res !== "object") {
+    if (!res || typeof res !== "object" || Object.keys(res).length === 0) {
       // An empty probe resolution is a failed probe, not a success with a default status 200.
       return {
         ok: false,

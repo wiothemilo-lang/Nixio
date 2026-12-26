@@ -6,6 +6,8 @@ const person = { canonical: "雪", aliases: "Yuki", preferred: "Tuyết", pronou
 const item = { version: 1, id: crypto.randomUUID(), title: "Winter", source: "Japanese", target: "Vietnamese", direction: "rtl",
   glossary: "森 = rừng", typography: "", summary: "", notes: "", characters: [person] }
 
+// Guards the shared memo's correctness (stale-serve prevention); the memo hit itself is
+// structural — one reader closure per module instead of one per call.
 test("linkedSeries memo re-validates when the stored profile text changes", () => {
   const project = crypto.randomUUID()
   const data = new Map([[linkKey + project, item.id], [seriesKey + item.id, JSON.stringify(item)]])
