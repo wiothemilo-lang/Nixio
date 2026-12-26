@@ -3,6 +3,9 @@ package storage
 import (
 	"archive/zip"
 	"bytes"
+
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,10 +55,13 @@ func ValidateSafeEntryName(name string) error {
 	return nil
 }
 
-// WriteVerifiedPNG writes a PNG atomically and verifies the committed output with image/png.DecodeConfig.
+// WriteVerifiedPNG atomically publishes a PNG only after fully decoding the staged file.
 func WriteVerifiedPNG(destPath string, pngBytes []byte) (int, int, error) {
 	cfg, err := png.DecodeConfig(bytes.NewReader(pngBytes))
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return 0, 0, ErrInvalidPNGArtifact
+	}
+	if cfg.Width > 25_000_000/cfg.Height {
 		return 0, 0, ErrInvalidPNGArtifact
 	}
 	dir := filepath.Dir(destPath)
@@ -77,7 +83,10 @@ func WriteVerifiedPNG(destPath string, pngBytes []byte) (int, int, error) {
 		_ = os.Remove(tmp)
 		return 0, 0, err
 	}
-	_ = f.Close()
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return 0, 0, err
+	}
 
 	// Independent decode verification from disk before publishing.
 	rf, err := os.Open(tmp)
@@ -85,9 +94,9 @@ func WriteVerifiedPNG(destPath string, pngBytes []byte) (int, int, error) {
 		_ = os.Remove(tmp)
 		return 0, 0, err
 	}
-	vcfg, verr := png.DecodeConfig(rf)
+	verified, verr := png.Decode(rf)
 	_ = rf.Close()
-	if verr != nil || vcfg.Width != cfg.Width || vcfg.Height != cfg.Height {
+	if verr != nil || verified.Bounds().Dx() != cfg.Width || verified.Bounds().Dy() != cfg.Height {
 		_ = os.Remove(tmp)
 		return 0, 0, ErrInvalidPNGArtifact
 	}
@@ -101,22 +110,66 @@ func WriteVerifiedPNG(destPath string, pngBytes []byte) (int, int, error) {
 // WriteDeterministicZip writes a deterministic ZIP (1980-01-01 timestamps, optional manifest.json),
 // verifies the resulting archive with archive/zip.OpenReader, and atomically renames it into place.
 func WriteDeterministicZip(destPath string, entries []ZipExportEntry, profile string, includeManifest bool) error {
-	if len(entries) == 0 || len(entries) > MaxZipEntries {
+	names := make([]string, len(entries))
+	for i, entry := range entries {
+		names[i] = entry.Name
+	}
+	return WriteZipStream(context.Background(), destPath, names, profile, includeManifest, func(i int, w io.Writer) error {
+		_, err := w.Write(entries[i].Data)
+		return err
+	})
+}
+
+// zipEntryWriter checks cancellation between chunks even for producers that
+// hand us an entire large image in a single Write.
+type zipEntryWriter struct {
+	ctx       context.Context
+	dst       io.Writer
+	remaining int
+}
+
+func (w *zipEntryWriter) Write(p []byte) (int, error) {
+	if len(p) > w.remaining {
+		return 0, ErrZipLimitExceeded
+	}
+	written := 0
+	for len(p) > 0 {
+		if err := w.ctx.Err(); err != nil {
+			return written, err
+		}
+		chunk := p[:min(32*1024, len(p))]
+		n, err := w.dst.Write(chunk)
+		written += n
+		w.remaining -= n
+		if err != nil {
+			return written, err
+		}
+		if n != len(chunk) {
+			return written, io.ErrShortWrite
+		}
+		p = p[n:]
+	}
+	return written, nil
+}
+
+// WriteZipStream requests one entry at a time. The producer must finish
+// writing before returning. Only names and digests survive between entries.
+func WriteZipStream(ctx context.Context, destPath string, names []string, profile string, includeManifest bool, produce func(int, io.Writer) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(names) == 0 || len(names) > MaxZipEntries {
 		return ErrZipLimitExceeded
 	}
-	seen := make(map[string]bool, len(entries))
-	names := make([]string, 0, len(entries))
-	for _, e := range entries {
-		if err := ValidateSafeEntryName(e.Name); err != nil {
-			return err
-		}
-		if e.Name == "manifest.json" || seen[e.Name] {
+	names = append([]string(nil), names...)
+	seen := map[string]bool{"manifest.json": true}
+	for _, name := range names {
+		key := strings.ToLower(name)
+		if ValidateSafeEntryName(name) != nil || seen[key] {
 			return ErrUnsafeZipEntry
 		}
-		seen[e.Name] = true
-		names = append(names, e.Name)
+		seen[key] = true
 	}
-
 	dir := filepath.Dir(destPath)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
@@ -133,46 +186,42 @@ func WriteDeterministicZip(destPath string, entries []ZipExportEntry, profile st
 		}
 	}()
 
+	defer f.Close()
 	zw := zip.NewWriter(f)
-	writeEntry := func(name string, payload []byte) error {
-		hdr := &zip.FileHeader{
-			Name:     name,
-			Method:   zip.Deflate,
-			Modified: FixedDOSEpoch,
+	digests := make([][]byte, 0, len(names)+1)
+	writeEntry := func(name string, emit func(io.Writer) error) error {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		w, err := zw.CreateHeader(hdr)
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Deflate, Modified: FixedDOSEpoch})
 		if err != nil {
 			return err
 		}
-		_, err = w.Write(payload)
-		return err
+		hash := sha256.New()
+		if err := emit(&zipEntryWriter{ctx, io.MultiWriter(w, hash), MaxUncompressedEntryCap}); err != nil {
+			return err
+		}
+		digests = append(digests, hash.Sum(nil))
+		return ctx.Err()
 	}
-	for _, e := range entries {
-		if err := writeEntry(e.Name, e.Data); err != nil {
-			_ = zw.Close()
-			_ = f.Close()
+	for i, name := range names {
+		if err := writeEntry(name, func(w io.Writer) error { return produce(i, w) }); err != nil {
 			return err
 		}
 	}
 	if includeManifest {
-		mfBytes, err := json.MarshalIndent(ZipExportManifest{
-			Profile: profile,
-			Count:   len(names),
-			Files:   names,
-		}, "", "  ")
-		if err != nil {
-			_ = zw.Close()
-			_ = f.Close()
+		if err := writeEntry("manifest.json", func(w io.Writer) error {
+			data, err := json.MarshalIndent(ZipExportManifest{Profile: profile, Count: len(names), Files: names}, "", "  ")
+			if err != nil {
+				return err
+			}
+			_, err = w.Write(data)
 			return err
-		}
-		if err := writeEntry("manifest.json", mfBytes); err != nil {
-			_ = zw.Close()
-			_ = f.Close()
+		}); err != nil {
 			return err
 		}
 	}
 	if err := zw.Close(); err != nil {
-		_ = f.Close()
 		return err
 	}
 	if err := f.Sync(); err != nil {
@@ -184,7 +233,10 @@ func WriteDeterministicZip(destPath string, entries []ZipExportEntry, profile st
 	}
 
 	// Independent ZIP verification before atomic commit.
-	if err := VerifyZipArchive(tmp, names, includeManifest); err != nil {
+	if err := verifyZip(ctx, tmp, names, includeManifest, digests); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, destPath); err != nil {
@@ -196,60 +248,103 @@ func WriteDeterministicZip(destPath string, entries []ZipExportEntry, profile st
 
 // VerifyZipArchive independently opens a ZIP and checks entry names, order, and manifest consistency.
 func VerifyZipArchive(zipPath string, expectedNames []string, expectManifest bool) error {
-	zr, err := zip.OpenReader(zipPath)
+	return verifyZip(context.Background(), zipPath, expectedNames, expectManifest, nil)
+}
+
+type zipContextReader struct {
+	ctx context.Context
+	src io.Reader
+}
+
+func (r zipContextReader) Read(buf []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.src.Read(buf)
+}
+
+func verifyZip(ctx context.Context, path string, names []string, manifest bool, digests [][]byte) error {
+	zr, err := zip.OpenReader(path)
 	if err != nil {
 		return err
 	}
 	defer zr.Close()
-	wantCount := len(expectedNames)
-	if expectManifest {
-		wantCount++
+	count := len(names)
+	if manifest {
+		count++
 	}
-	if len(zr.File) != wantCount {
+	if len(zr.File) != count {
 		return ErrManifestMismatch
 	}
-	for i, want := range expectedNames {
-		zf := zr.File[i]
-		if zf.Name != want {
+	for i, file := range zr.File {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		isManifest := i == len(names)
+		want := "manifest.json"
+		if !isManifest {
+			want = names[i]
+		}
+		if file.Name != want {
 			return ErrManifestMismatch
 		}
-		if strings.HasSuffix(strings.ToLower(want), ".png") {
-			rc, err := zf.Open()
-			if err != nil {
-				return err
-			}
-			cfg, derr := png.DecodeConfig(io.LimitReader(rc, MaxUncompressedEntryCap))
-			_ = rc.Close()
-			if derr != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-				return ErrInvalidPNGArtifact
-			}
+		if file.UncompressedSize64 > MaxUncompressedEntryCap {
+			return ErrZipLimitExceeded
 		}
-	}
-	if expectManifest {
-		mfFile := zr.File[len(expectedNames)]
-		if mfFile.Name != "manifest.json" {
-			return ErrManifestMismatch
-		}
-		rc, err := mfFile.Open()
+		rc, err := file.Open()
 		if err != nil {
 			return err
 		}
-		data, err := io.ReadAll(io.LimitReader(rc, 16*1024*1024+1))
-		_ = rc.Close()
-		if err != nil || len(data) > 16*1024*1024 {
+		hash := sha256.New()
+		reader := io.TeeReader(zipContextReader{ctx, rc}, hash)
+		err = verifyEntry(reader, want, names, isManifest)
+		rc.Close()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			return err
+		}
+		if digests != nil && !bytes.Equal(hash.Sum(nil), digests[i]) {
 			return ErrManifestMismatch
 		}
+	}
+	return ctx.Err()
+}
+
+func verifyEntry(r io.Reader, name string, names []string, manifest bool) error {
+	if manifest {
+		data, err := io.ReadAll(io.LimitReader(r, 16*1024*1024+1))
 		var mf ZipExportManifest
-		if err := json.Unmarshal(data, &mf); err != nil || mf.Count != len(expectedNames) || len(mf.Files) != len(expectedNames) {
+		if err != nil || len(data) > 16*1024*1024 || json.Unmarshal(data, &mf) != nil || mf.Count != len(names) || len(mf.Files) != len(names) {
 			return ErrManifestMismatch
 		}
-		for i, want := range expectedNames {
+		for i, want := range names {
 			if mf.Files[i] != want {
 				return ErrManifestMismatch
 			}
 		}
+		return nil
 	}
-	return nil
+	if strings.HasSuffix(strings.ToLower(name), ".png") {
+		// Reject oversized rasters before allocating, matching src/webtoon.js.
+		// Reopen the buffered header for a full decode including IEND.
+		var header bytes.Buffer
+		cfg, err := png.DecodeConfig(io.TeeReader(io.LimitReader(r, 1<<20), &header))
+		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+			return ErrInvalidPNGArtifact
+		}
+		if cfg.Width > 16384 || cfg.Height > 16384 || cfg.Width > 25_000_000/cfg.Height {
+			return ErrZipLimitExceeded
+		}
+		r = io.MultiReader(&header, r)
+		if _, err := png.Decode(r); err != nil {
+			return ErrInvalidPNGArtifact
+		}
+	}
+	// Read to EOF to exercise the ZIP checksum, even after a successful decode.
+	_, err := io.Copy(io.Discard, r)
+	return err
 }
 
 // SafeReadZipEntry reads a ZIP entry with path-traversal and decompression-bomb guards.

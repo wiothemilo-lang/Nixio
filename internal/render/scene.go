@@ -15,6 +15,7 @@ import (
 	"sync"
 	"unicode"
 
+	"github.com/go-text/typesetting/segmenter"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/gofont/gobold"
 	"golang.org/x/image/font/gofont/goregular"
@@ -49,6 +50,7 @@ type SceneBox struct {
 	Opacity  float64
 	FontUsed string
 	Fallback bool
+	Overflow bool
 }
 
 // PageScene is the deterministic layout snapshot derived from a domain.Page.
@@ -278,68 +280,70 @@ func effectiveLayerState(page *domain.Page, kind domain.LayerKind) (visible bool
 
 // WrapTextLines breaks dialogue text into pixel-accurate lines for a given font.Face and max width.
 func WrapTextLines(text string, face font.Face, maxWidthPx int) []string {
-	if strings.TrimSpace(text) == "" {
+	if text == "" {
 		return nil
 	}
-	if maxWidthPx < 8 {
-		maxWidthPx = 8
-	}
+	maxWidthPx = max(8, maxWidthPx)
 	measure := func(s string) int {
 		if face == nil {
 			return len([]rune(s)) * 8
 		}
 		return font.MeasureString(face, s).Ceil()
 	}
-
 	var out []string
 	for _, para := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
-		if strings.TrimSpace(para) == "" {
-			out = append(out, "")
-			continue
-		}
-		// Tokenize preserving CJK character wrap points and Latin word boundaries.
-		words := strings.Fields(para)
-		if len(words) == 0 {
-			continue
-		}
+		var seg segmenter.Segmenter
+		seg.Init([]rune(para))
+		it := seg.LineIterator()
 		cur := ""
-		flushCur := func() {
-			if cur != "" {
+		for it.Next() {
+			word := string(it.Line().Text)
+			if cur != "" && measure(cur+word) > maxWidthPx {
 				out = append(out, cur)
 				cur = ""
 			}
-		}
-		for _, w := range words {
-			cand := w
-			if cur != "" {
-				cand = cur + " " + w
-			}
-			if measure(cand) <= maxWidthPx {
-				cur = cand
+			if measure(word) <= maxWidthPx {
+				cur += word
 				continue
 			}
-			if cur != "" {
-				flushCur()
-			}
-			if measure(w) <= maxWidthPx {
-				cur = w
-				continue
-			}
-			// Hard-wrap long words or CJK runs by rune.
-			runes := []rune(w)
-			var chunk []rune
-			for _, r := range runes {
-				try := string(append(chunk, r))
-				if len(chunk) > 0 && measure(try) > maxWidthPx {
-					out = append(out, string(chunk))
-					chunk = []rune{r}
-				} else {
-					chunk = append(chunk, r)
+			for _, cluster := range clusters(word) {
+				if cur != "" && measure(cur+cluster) > maxWidthPx {
+					out = append(out, cur)
+					cur = ""
 				}
+				cur += cluster
 			}
-			cur = string(chunk)
 		}
-		flushCur()
+		out = append(out, cur)
+	}
+	return out
+}
+
+func clusters(text string) []string {
+	var seg segmenter.Segmenter
+	seg.Init([]rune(text))
+	it := seg.GraphemeIterator()
+	var out []string
+	for it.Next() {
+		out = append(out, string(it.Grapheme().Text))
+	}
+	return out
+}
+
+func verticalColumns(text string, bh int, bx domain.Box) []string {
+	if text == "" {
+		return nil
+	}
+	step := max(1, int(math.Round(bx.Size*1.08)))
+	capacity := max(1, int(float64(bh)*domain.BalloonTextScale(bx.FillShape))/step)
+	var out []string
+	for _, para := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		g := clusters(para)
+		for len(g) > capacity {
+			out = append(out, strings.Join(g[:capacity], ""))
+			g = g[capacity:]
+		}
+		out = append(out, strings.Join(g, ""))
 	}
 	return out
 }
@@ -409,7 +413,13 @@ func BuildPageScene(page *domain.Page, opts RenderOptions) (PageScene, error) {
 			if maxW < 8 {
 				maxW = bw
 			}
-			lines := WrapTextLines(displayText, face, maxW)
+			var lines []string
+			if bx.Vertical {
+				lines = verticalColumns(displayText, bh, bx)
+			} else {
+				lines = WrapTextLines(displayText, face, maxW)
+			}
+			overflow := face == nil || overflows(bx, face, lines, bw, bh)
 			if face != nil {
 				_ = face.Close()
 			}
@@ -424,7 +434,7 @@ func BuildPageScene(page *domain.Page, opts RenderOptions) (PageScene, error) {
 				Lines:    lines,
 				Opacity:  txtOp,
 				FontUsed: fontUsed,
-				Fallback: fb,
+				Fallback: fb, Overflow: overflow,
 			})
 		}
 	}
@@ -440,6 +450,13 @@ func BuildPageScene(page *domain.Page, opts RenderOptions) (PageScene, error) {
 func RenderPageImage(page *domain.Page, opts RenderOptions) (*image.NRGBA, error) {
 	if page == nil || len(page.ImageBytes) == 0 {
 		return nil, ErrEmptyPageImage
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(page.ImageBytes))
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 25000000/cfg.Height {
+		return nil, errors.New("IMAGE_LIMIT")
 	}
 	src, _, err := image.Decode(bytes.NewReader(page.ImageBytes))
 	if err != nil {
@@ -482,34 +499,18 @@ func RenderPageImage(page *domain.Page, opts RenderOptions) (*image.NRGBA, error
 			if rs.Hidden || len(rs.Points) == 0 {
 				continue
 			}
-			strokeOp := 1.0
-			if rs.Opacity != nil {
-				strokeOp = *rs.Opacity
-			}
-			alpha := uint8(math.Round(domain.Clamp(scene.RetouchOpacity*strokeOp, 0, 1) * 255))
-			col := ParseHexColor(rs.Color, alpha)
-			if rs.Mode == "inpaint" {
-				col = color.NRGBA{R: 255, G: 255, B: 255, A: alpha}
-			}
-			rPx := math.Max(1.5, rs.Size*math.Min(float64(w), float64(h))/2.0)
-			for _, pt := range rs.Points {
-				cx := pt.X * float64(w)
-				cy := pt.Y * float64(h)
-				if rs.Mode == "erase" {
-					eraseCircle(retouchBuf, cx, cy, rPx)
-				} else {
-					fillCircle(retouchBuf, cx, cy, rPx, col)
-				}
-			}
+			paintStroke(retouchBuf, rs)
 		}
-		blendOverClipped(dst, retouchBuf, clipRect, 1.0)
+		blendOverClipped(dst, retouchBuf, clipRect, scene.RetouchOpacity)
 	}
 
 	// 2. Text & balloon layer
 	if scene.TextVisible && len(scene.Boxes) > 0 {
 		textLayer := image.NewNRGBA(image.Rect(0, 0, w, h))
 		for _, sb := range scene.Boxes {
-			renderBoxOnto(textLayer, sb, opts.ExtraFontPaths)
+			if err := renderBoxOnto(textLayer, sb, opts.ExtraFontPaths); err != nil {
+				return nil, err
+			}
 		}
 		blendOverClipped(dst, textLayer, clipRect, scene.TextOpacity)
 	}
@@ -531,18 +532,21 @@ func CompositePagePNG(page *domain.Page, opts RenderOptions) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func renderBoxOnto(dst *image.NRGBA, sb SceneBox, extraFonts []string) {
+func renderBoxOnto(dst *image.NRGBA, sb SceneBox, extraFonts []string) error {
 	bx := sb.Box
 	r := sb.Rect
 	bw, bh := r.Dx(), r.Dy()
 	if bw < 2 || bh < 2 {
-		return
+		return nil
 	}
 
 	// Render into a padded local buffer so tails, strokes, and rotation never clip awkwardly.
 	pad := int(math.Max(24, math.Max(float64(bw), float64(bh))*0.65))
 	localW := bw + pad*2
 	localH := bh + pad*2
+	if localH <= 0 || localW <= 0 || localW > 32000000/localH {
+		return errors.New("BOX_RENDER_LIMIT")
+	}
 	local := image.NewNRGBA(image.Rect(0, 0, localW, localH))
 	localRect := image.Rect(pad, pad, pad+bw, pad+bh)
 
@@ -578,10 +582,11 @@ func renderBoxOnto(dst *image.NRGBA, sb SceneBox, extraFonts []string) {
 		ox := r.Min.X - pad
 		oy := r.Min.Y - pad
 		blendBufferAt(dst, rotated, ox, oy)
-		return
+		return nil
 	}
 
 	blendBufferAt(dst, local, r.Min.X-pad, r.Min.Y-pad)
+	return nil
 }
 
 func drawBalloonTail(dst *image.NRGBA, r image.Rectangle, bx domain.Box, fillCol, inkCol color.NRGBA, borderW float64) {
@@ -646,16 +651,7 @@ func drawBoxText(dst *image.NRGBA, r image.Rectangle, bx domain.Box, lines []str
 	}
 	metrics := face.Metrics()
 	ascent := metrics.Ascent.Ceil()
-	descent := metrics.Descent.Ceil()
-	lhMult := domain.DefaultLineHeight
-	if bx.LineHeight != nil {
-		lhMult = *bx.LineHeight
-	}
-	lineH := int(math.Round(math.Max(float64(ascent+descent), bx.Size) * lhMult))
-	if lineH < 8 {
-		lineH = 8
-	}
-
+	lineH := lineAdvance(bx, face)
 	textCol := ParseHexColor(bx.Color, 255)
 	strokeCol := ParseHexColor(bx.StrokeColor, 255)
 	shadowCol := ParseHexColor(bx.ShadowColor, 180)
@@ -668,13 +664,13 @@ func drawBoxText(dst *image.NRGBA, r image.Rectangle, bx domain.Box, lines []str
 		totalW := len(cols) * colW
 		startX := r.Min.X + (bw+totalW)/2 - colW
 		for ci, colStr := range cols {
-			runes := []rune(colStr)
+			runes := clusters(colStr)
 			stepY := int(math.Round(bx.Size * 1.08))
 			totalH := len(runes) * stepY
 			startY := r.Min.Y + (bh-totalH)/2 + ascent
 			x := startX - ci*colW
 			for ri, ch := range runes {
-				s := string(ch)
+				s := ch
 				adv := font.MeasureString(face, s).Ceil()
 				dx := x + (colW-adv)/2
 				dy := startY + ri*stepY

@@ -23,6 +23,7 @@ import (
 	"github.com/wiothemilo-lang/Nixio/internal/agent/review"
 	"github.com/wiothemilo-lang/Nixio/internal/document"
 	"github.com/wiothemilo-lang/Nixio/internal/domain"
+	"github.com/wiothemilo-lang/Nixio/internal/imagebridge"
 	"github.com/wiothemilo-lang/Nixio/internal/render"
 	"github.com/wiothemilo-lang/Nixio/internal/storage"
 )
@@ -239,8 +240,8 @@ func BuildProjectFromImport(plan SmartImportPlan, direction string, reverseOrder
 	}
 	pages := make([]domain.Page, len(items))
 	for i, it := range items {
-		pages[i] = domain.Page{
-			ID:         fmt.Sprintf("page-%03d", i+1),
+		id := document.NewPageID()
+		pages[i] = domain.Page{ID: id, ExchangeID: id,
 			Name:       it.Name,
 			Type:       it.MIME,
 			Size:       int64(len(it.Bytes)),
@@ -259,6 +260,13 @@ func BuildProjectFromImport(plan SmartImportPlan, direction string, reverseOrder
 // ---- P1-A7 & D04: Real OCR Review Inbox via C# KTR1 Worker ----
 
 func decodeImageToNRGBA(raw []byte) (*image.NRGBA, int, int, error) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 25000000/cfg.Height {
+		return nil, 0, 0, errors.New("IMAGE_LIMIT")
+	}
 	src, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
 		return nil, 0, 0, err
@@ -272,12 +280,20 @@ func decodeImageToNRGBA(raw []byte) (*image.NRGBA, int, int, error) {
 
 // RunPageOCR executes real KTR1 "ocr" on the specified page and stages results in OCRInbox without overwriting existing text.
 func (c *Controller) RunPageOCR(ctx context.Context, pageIdx int, language string, psm int, onProgress func(float64, string)) ([]OCRReviewRow, error) {
-	if !c.Worker.Available() {
-		return nil, ErrWorkerUnavailable
+	ticket, err := c.BeginPageWork(c.Engine.Snapshot(), pageIdx, true)
+	if err != nil {
+		return nil, err
 	}
-	snap := c.Engine.Snapshot()
-	if snap.Project == nil || pageIdx < 0 || pageIdx >= len(snap.Project.Pages) {
-		return nil, ErrNoActivePage
+	return c.RunPageOCRWork(ctx, ticket, language, psm, onProgress)
+}
+func (c *Controller) RunPageOCRWork(ctx context.Context, ticket PageWork, language string, psm int, onProgress func(float64, string)) ([]OCRReviewRow, error) {
+	pg, err := c.workPage(ctx, ticket, true)
+	if err != nil {
+		return nil, err
+	}
+	pageIdx := ticket.index
+	if (c.previewWorker == nil && c.Worker == nil) || !c.pageWorker().Available() {
+		return nil, ErrWorkerUnavailable
 	}
 	if language == "" {
 		language = "eng"
@@ -285,12 +301,12 @@ func (c *Controller) RunPageOCR(ctx context.Context, pageIdx int, language strin
 	if psm != 3 && psm != 5 && psm != 6 && psm != 11 {
 		psm = 11
 	}
-	pg := snap.Project.Pages[pageIdx]
+
 	nrgba, w, h, err := decodeImageToNRGBA(pg.ImageBytes)
 	if err != nil {
 		return nil, fmt.Errorf("decode page for OCR: %w", err)
 	}
-	reply, err := c.Worker.Call(ctx, "ocr", map[string]any{
+	reply, err := c.pageWorker().Call(ctx, "ocr", map[string]any{
 		"width":    w,
 		"height":   h,
 		"language": language,
@@ -301,7 +317,11 @@ func (c *Controller) RunPageOCR(ctx context.Context, pageIdx int, language strin
 	if err != nil {
 		return nil, err
 	}
-	rawLines, _ := reply.Meta["lines"].([]any)
+	rawLines, ok := reply.Meta["lines"].([]any)
+	if !ok {
+		return nil, errors.New("INVALID_OCR_LINES")
+	}
+	seen := map[string]bool{}
 	rows := make([]OCRReviewRow, 0, len(rawLines))
 	for i, item := range rawLines {
 		m, ok := item.(map[string]any)
@@ -312,19 +332,31 @@ func (c *Controller) RunPageOCR(ctx context.Context, pageIdx int, language strin
 		if strings.TrimSpace(txt) == "" {
 			continue
 		}
-		conf, _ := m["confidence"].(float64)
+		conf, valid := m["confidence"].(float64)
+		arr, ok := m["box"].([]any)
+		if !valid || math.IsNaN(conf) || conf < 0 || conf > 100 || !ok || len(arr) != 4 {
+			continue
+		}
 		var box [4]int
-		if arr, ok := m["box"].([]any); ok && len(arr) == 4 {
-			for k := 0; k < 4; k++ {
-				if v, ok := arr[k].(float64); ok {
-					box[k] = int(math.Round(v))
-				}
+		for k, val := range arr {
+			v, ok := val.(float64)
+			if !ok || v < 0 || v > 1000 || math.Trunc(v) != v {
+				valid = false
+				break
 			}
+			box[k] = int(v)
+		}
+		if !valid || box[0] >= box[2] || box[1] >= box[3] {
+			continue
 		}
 		id, _ := m["id"].(string)
 		if id == "" {
 			id = fmt.Sprintf("ocr-%d-%d", pageIdx+1, i+1)
 		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
 		rows = append(rows, OCRReviewRow{
 			ID:            id,
 			PageIndex:     pageIdx,
@@ -336,7 +368,15 @@ func (c *Controller) RunPageOCR(ctx context.Context, pageIdx int, language strin
 		})
 	}
 	c.mu.Lock()
-	c.ocrInbox = rows
+	if err := ctx.Err(); err != nil {
+		c.mu.Unlock()
+		return nil, err
+	}
+	if !c.currentLocked(ticket) || !ticket.matches(c.Engine.Snapshot()) {
+		c.mu.Unlock()
+		return nil, domain.ErrStaleRevision
+	}
+	c.ocrInbox = append([]OCRReviewRow(nil), rows...)
 	c.mu.Unlock()
 	return rows, nil
 }
@@ -345,6 +385,7 @@ func (c *Controller) RunPageOCR(ctx context.Context, pageIdx int, language strin
 // while preserving all existing boxes and respecting text layer locks (D04).
 func (c *Controller) AcceptSelectedOCR() (int, error) {
 	c.mu.RLock()
+	ticket := c.ocrWork
 	rows := append([]OCRReviewRow(nil), c.ocrInbox...)
 	c.mu.RUnlock()
 	var accepted []OCRReviewRow
@@ -356,9 +397,9 @@ func (c *Controller) AcceptSelectedOCR() (int, error) {
 	if len(accepted) == 0 {
 		return 0, nil
 	}
-	snap := c.Engine.Snapshot()
-	pageIdx := accepted[0].PageIndex
-	_, _, err := c.Engine.Apply(snap.State.Revision, document.FuncCommand{
+	count := 0
+	pageIdx := ticket.index
+	_, _, err := c.Engine.ApplyAt(ticket.base, ticket.guard(document.FuncCommand{
 		ActionMeta: document.HistoryMeta{Label: "Chấp nhận kết quả OCR", Kind: "ocr"},
 		Fn: func(p *domain.Project) error {
 			if pageIdx < 0 || pageIdx >= len(p.Pages) {
@@ -368,32 +409,50 @@ func (c *Controller) AcceptSelectedOCR() (int, error) {
 			if domain.IsLayerKindLocked(pg, domain.LayerText) {
 				return domain.ErrLayerLocked
 			}
+			existing := make(map[domain.Rect]bool)
+			for _, b := range pg.Boxes {
+				if b.Script != nil {
+					existing[b.Rect] = true
+				}
+			}
 			for _, r := range accepted {
-				x := domain.Clamp(float64(r.Box[0])/1000.0, 0, 0.95)
+				x := domain.Clamp(float64(r.Box[0])/1000.0, 0, 0.92)
 				y := domain.Clamp(float64(r.Box[1])/1000.0, 0, 0.95)
 				w := domain.Clamp(float64(r.Box[2]-r.Box[0])/1000.0, 0.08, 1-x)
 				h := domain.Clamp(float64(r.Box[3]-r.Box[1])/1000.0, 0.05, 1-y)
-				pg.Boxes = append(pg.Boxes, domain.Box{
-					ID:   "ocr-" + r.ID,
-					Rect: domain.Rect{X: x, Y: y, W: w, H: h},
+				rect := domain.Rect{X: x, Y: y, W: w, H: h}
+				if existing[rect] {
+					continue
+				}
+				existing[rect] = true
+				cmd := document.AddBoxCommand{PageIndex: pageIdx, Box: domain.Box{Rect: rect,
 					Style: domain.Style{
 						Size: 20, Font: domain.DefaultFontFamily, Color: "#171717", Align: "center",
 						Fill: true, FillShape: "speech",
 					},
 					Text:   r.Text,
 					Script: &domain.ScriptFields{Source: r.Text, Status: "ocr"},
-				})
+				}}
+				if err := cmd.Execute(p); err != nil {
+					return err
+				}
+				count++
+			}
+			if count == 0 {
+				return document.ErrNoOp
 			}
 			return nil
 		},
-	})
+	}))
 	if err != nil {
 		return 0, err
 	}
 	c.mu.Lock()
-	c.ocrInbox = nil
+	if c.ocrWork == ticket {
+		c.ocrInbox = nil
+	}
 	c.mu.Unlock()
-	return len(accepted), nil
+	return count, nil
 }
 
 // ---- P1-A7 & D06: Real Clean Page Studio (C# KTR1 Redraw / Tone / Clean Raw) ----
@@ -401,14 +460,26 @@ func (c *Controller) AcceptSelectedOCR() (int, error) {
 // PreviewPageRedraw runs an actual C# KTR1 image operation ("redraw" on selected region, "tone", or "clean_raw")
 // on real page pixels, verifying output dimensions & pixel diff while preserving original page bytes untouched.
 func (c *Controller) PreviewPageRedraw(ctx context.Context, pageIdx int, mode string, region *domain.Rect, onProgress func(float64, string)) (*RedrawPreview, error) {
-	if !c.Worker.Available() {
+	ticket, err := c.BeginPageWork(c.Engine.Snapshot(), pageIdx, false)
+	if err != nil {
+		return nil, err
+	}
+	return c.PreviewPageRedrawWork(ctx, ticket, mode, region, onProgress)
+}
+func (c *Controller) PreviewPageRedrawWork(ctx context.Context, ticket PageWork, mode string, region *domain.Rect, onProgress func(float64, string)) (*RedrawPreview, error) {
+	pg, err := c.workPage(ctx, ticket, false)
+	if err != nil {
+		return nil, err
+	}
+	pageIdx := ticket.index
+	if (c.previewWorker == nil && c.Worker == nil) || !c.pageWorker().Available() {
 		return nil, ErrWorkerUnavailable
 	}
-	snap := c.Engine.Snapshot()
-	if snap.Project == nil || pageIdx < 0 || pageIdx >= len(snap.Project.Pages) {
-		return nil, ErrNoActivePage
+	if region != nil {
+		r := *region
+		region = &r
 	}
-	pg := snap.Project.Pages[pageIdx]
+
 	nrgba, w, h, err := decodeImageToNRGBA(pg.ImageBytes)
 	if err != nil {
 		return nil, err
@@ -417,78 +488,75 @@ func (c *Controller) PreviewPageRedraw(ctx context.Context, pageIdx int, mode st
 	var outPix []byte
 	switch mode {
 	case "redraw":
-		var left, top, right, bottom int
-		if region != nil {
-			left = int(math.Floor(region.X * float64(w)))
-			top = int(math.Floor(region.Y * float64(h)))
-			right = int(math.Ceil((region.X + region.W) * float64(w)))
-			bottom = int(math.Ceil((region.Y + region.H) * float64(h)))
-		} else {
-			left, top, right, bottom = w/4, h/4, (w*3)/4, (h*3)/4
-		}
-		if left < 0 {
-			left = 0
-		}
-		if top < 0 {
-			top = 0
-		}
-		if right > w {
-			right = w
-		}
-		if bottom > h {
-			bottom = h
-		}
-		if right-left < 2 || bottom-top < 2 {
+		if region == nil {
 			return nil, errors.New("INVALID_REDRAW_REGION")
 		}
-		// Crop working window if page exceeds KTR1 redraw's 1.6MP direct limit so large manga pages succeed cleanly.
-		pad := 32
-		wx0 := maxInt(0, left-pad)
-		wy0 := maxInt(0, top-pad)
-		wx1 := minInt(w, right+pad)
-		wy1 := minInt(h, bottom+pad)
-		ww, wh := wx1-wx0, wy1-wy0
-		crop := image.NewNRGBA(image.Rect(0, 0, ww, wh))
-		draw.Draw(crop, crop.Bounds(), nrgba, image.Pt(wx0, wy0), draw.Src)
-		reply, err := c.Worker.Call(ctx, "redraw", map[string]any{
-			"width":  ww,
-			"height": wh,
-			"inner": map[string]any{
-				"left":   left - wx0,
-				"top":    top - wy0,
-				"right":  right - wx0,
-				"bottom": bottom - wy0,
-			},
-		}, crop.Pix, onProgress)
-		if err != nil {
+		if _, err := domain.ValidateRect(*region); err != nil {
 			return nil, err
 		}
-		if len(reply.Data) == 0 {
-			return nil, errors.New("REDRAW_RETURNED_EMPTY")
+		roi := image.Rect(int(math.Floor(region.X*float64(w))), int(math.Floor(region.Y*float64(h))), int(math.Ceil((region.X+region.W)*float64(w))), int(math.Ceil((region.Y+region.H)*float64(h)))).Intersect(nrgba.Bounds())
+		if roi.Dx() < 2 || roi.Dy() < 2 {
+			return nil, errors.New("INVALID_REDRAW_REGION")
 		}
-		// Stitch recovered region back into full page copy
-		outImg := image.NewNRGBA(image.Rect(0, 0, w, h))
-		copy(outImg.Pix, nrgba.Pix)
-		rw, rh := right-left, bottom-top
-		if len(reply.Data) == rw*rh*4 {
-			for y := 0; y < rh; y++ {
-				srcOff := y * rw * 4
-				dstOff := ((top+y)*w + left) * 4
-				copy(outImg.Pix[dstOff:dstOff+rw*4], reply.Data[srcOff:srcOff+rw*4])
+		outPix = bytes.Clone(nrgba.Pix)
+		// Equal partitions avoid a one-pixel final tile. Read every halo from
+		// the immutable source, never from tiles already written.
+		nx, ny := (roi.Dx()+1023)/1024, (roi.Dy()+1023)/1024
+		for ty := 0; ty < ny; ty++ {
+			top, bottom := roi.Min.Y+ty*roi.Dy()/ny, roi.Min.Y+(ty+1)*roi.Dy()/ny
+			for tx := 0; tx < nx; tx++ {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				if !c.PageWorkCurrent(ticket) {
+					return nil, domain.ErrStaleRevision
+				}
+				left, right := roi.Min.X+tx*roi.Dx()/nx, roi.Min.X+(tx+1)*roi.Dx()/nx
+				pad := 32
+				wx0 := maxInt(0, left-pad)
+				wy0 := maxInt(0, top-pad)
+				wx1 := minInt(w, right+pad)
+				wy1 := minInt(h, bottom+pad)
+				ww, wh := wx1-wx0, wy1-wy0
+				crop := image.NewNRGBA(image.Rect(0, 0, ww, wh))
+				draw.Draw(crop, crop.Bounds(), nrgba, image.Pt(wx0, wy0), draw.Src)
+				reply, err := c.pageWorker().Call(ctx, "redraw", map[string]any{
+					"width":  ww,
+					"height": wh,
+					"inner": map[string]any{
+						"left":   left - wx0,
+						"top":    top - wy0,
+						"right":  right - wx0,
+						"bottom": bottom - wy0,
+					},
+				}, crop.Pix, onProgress)
+				if err != nil {
+					return nil, err
+				}
+				if len(reply.Data) == 0 {
+					return nil, errors.New("REDRAW_RETURNED_EMPTY")
+				}
+				rw, rh := right-left, bottom-top
+				if len(reply.Data) == rw*rh*4 {
+					for y := 0; y < rh; y++ {
+						srcOff := y * rw * 4
+						dstOff := ((top+y)*w + left) * 4
+						copy(outPix[dstOff:dstOff+rw*4], reply.Data[srcOff:srcOff+rw*4])
+					}
+				} else if len(reply.Data) == ww*wh*4 {
+					for y := 0; y < rh; y++ {
+						srcOff := ((top-wy0+y)*ww + left - wx0) * 4
+						dstOff := ((top+y)*w + left) * 4
+						copy(outPix[dstOff:dstOff+rw*4], reply.Data[srcOff:srcOff+rw*4])
+					}
+				} else {
+					return nil, fmt.Errorf("UNEXPECTED_REDRAW_BUFFER_SIZE: %d", len(reply.Data))
+				}
 			}
-		} else if len(reply.Data) == ww*wh*4 {
-			for y := 0; y < wh; y++ {
-				srcOff := y * ww * 4
-				dstOff := ((wy0+y)*w + wx0) * 4
-				copy(outImg.Pix[dstOff:dstOff+ww*4], reply.Data[srcOff:srcOff+ww*4])
-			}
-		} else {
-			return nil, fmt.Errorf("UNEXPECTED_REDRAW_BUFFER_SIZE: %d", len(reply.Data))
 		}
-		outPix = outImg.Pix
 
 	case "tone":
-		reply, err := c.Worker.Call(ctx, "tone", map[string]any{
+		reply, err := c.pageWorker().Call(ctx, "tone", map[string]any{
 			"width":  w,
 			"height": h,
 			"mode":   "auto-threshold",
@@ -502,7 +570,7 @@ func (c *Controller) PreviewPageRedraw(ctx context.Context, pageIdx int, mode st
 		outPix = reply.Data
 
 	case "clean_raw":
-		reply, err := c.Worker.Call(ctx, "clean_raw", map[string]any{
+		reply, err := c.pageWorker().Call(ctx, "clean_raw", map[string]any{
 			"width":  w,
 			"height": h,
 		}, nrgba.Pix, onProgress)
@@ -520,13 +588,15 @@ func (c *Controller) PreviewPageRedraw(ctx context.Context, pageIdx int, mode st
 
 	changed := 0
 	for i := 0; i < len(outPix); i += 4 {
-		if outPix[i] != nrgba.Pix[i] || outPix[i+1] != nrgba.Pix[i+1] || outPix[i+2] != nrgba.Pix[i+2] {
+		if outPix[i] != nrgba.Pix[i] || outPix[i+1] != nrgba.Pix[i+1] || outPix[i+2] != nrgba.Pix[i+2] || outPix[i+3] != nrgba.Pix[i+3] {
 			changed++
 		}
 	}
 	resImg := &image.NRGBA{Pix: outPix, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, resImg); err != nil {
+	if changed == 0 {
+		buf.Write(pg.ImageBytes)
+	} else if err := png.Encode(&buf, resImg); err != nil {
 		return nil, err
 	}
 	prev := &RedrawPreview{
@@ -540,7 +610,17 @@ func (c *Controller) PreviewPageRedraw(ctx context.Context, pageIdx int, mode st
 		Region:      region,
 	}
 	c.mu.Lock()
-	c.redrawPreview = prev
+	if err := ctx.Err(); err != nil {
+		c.mu.Unlock()
+		return nil, err
+	}
+	if !c.currentLocked(ticket) || !ticket.matches(c.Engine.Snapshot()) {
+		c.mu.Unlock()
+		return nil, domain.ErrStaleRevision
+	}
+	staged := *prev
+	staged.PreviewPNG = bytes.Clone(prev.PreviewPNG)
+	c.redrawPreview = &staged
 	c.mu.Unlock()
 	return prev, nil
 }
@@ -548,24 +628,26 @@ func (c *Controller) PreviewPageRedraw(ctx context.Context, pageIdx int, mode st
 // CommitRedrawPreview applies the staged KTR1 preview to the active document with copy-on-write Undo (D06).
 func (c *Controller) CommitRedrawPreview() (document.Snapshot, error) {
 	c.mu.RLock()
+	ticket := c.redrawWork
 	prev := c.redrawPreview
 	c.mu.RUnlock()
 	if prev == nil || len(prev.PreviewPNG) == 0 {
 		return document.Snapshot{}, ErrNoRedrawPreview
 	}
-	snap := c.Engine.Snapshot()
-	_, next, err := c.Engine.Apply(snap.State.Revision, document.ReplacePageImageCommand{
+	_, next, err := c.Engine.ApplyAt(ticket.base, ticket.guard(document.ReplacePageImageCommand{
 		PageIndex: prev.PageIndex,
 		NewBytes:  prev.PreviewPNG,
 		NewWidth:  prev.Width,
 		NewHeight: prev.Height,
 		Label:     "Áp dụng xử lý ảnh (" + prev.Operation + ")",
-	})
+	}))
 	if err != nil {
 		return document.Snapshot{}, err
 	}
 	c.mu.Lock()
-	c.redrawPreview = nil
+	if c.redrawWork == ticket {
+		c.redrawPreview = nil
+	}
 	c.mu.Unlock()
 	return next, nil
 }
@@ -686,24 +768,36 @@ func (c *Controller) SendAIMessage(ctx context.Context, userPrompt string, selec
 // ---- D05: Dialogue Import Wizard ----
 
 func (c *Controller) PreviewScriptImport(rawText string, isCSV bool) ([]domain.ScriptChange, error) {
-	doc, err := domain.ParseScript(rawText, isCSV)
-	if err != nil {
-		return nil, err
-	}
-	snap := c.Engine.Snapshot()
-	if snap.Project == nil {
-		return nil, domain.ErrInvalidProject
-	}
-	return domain.CompareScript(snap.Project, doc)
+	return previewScriptAt(c.Engine.Snapshot(), rawText, isCSV)
 }
 
 func (c *Controller) ApplyScriptImport(changes []domain.ScriptChange) (int, error) {
-	snap := c.Engine.Snapshot()
+	state := c.Engine.Snapshot().State
+	expected := domain.ScriptPreview{ProjectID: state.ProjectID, Generation: state.Generation, Revision: state.Revision}
+	selected := make([]domain.ScriptChange, 0, len(changes))
+	for _, ch := range changes {
+		if ch.Resolution == nil {
+			continue
+		}
+		if ch.Preview != expected {
+			return 0, domain.ErrStaleRevision
+		}
+		// Explicitly accepting an identical row must not materialize empty metadata or push Undo.
+		if here := ch.Here; here != nil && ch.Kind != domain.DiffAmbiguous && ch.Kind != domain.DiffMissing &&
+			*ch.Resolution == here.Text && ch.Row.Notes == here.Notes && ch.Row.Source == here.Source &&
+			ch.Row.Status == here.Status && ch.Row.Speaker == here.Speaker {
+			continue
+		}
+		selected = append(selected, ch)
+	}
+	if len(selected) == 0 {
+		return 0, nil
+	}
 	applied := 0
-	_, _, err := c.Engine.Apply(snap.State.Revision, document.FuncCommand{
+	_, _, err := c.Engine.ApplyAt(state, document.FuncCommand{
 		ActionMeta: document.HistoryMeta{Label: "Nhập kịch bản hội thoại", Kind: "script"},
 		Fn: func(p *domain.Project) error {
-			n, merr := domain.MergeScript(p, changes)
+			n, merr := domain.MergeScript(p, selected)
 			if merr != nil {
 				return merr
 			}
@@ -714,7 +808,10 @@ func (c *Controller) ApplyScriptImport(changes []domain.ScriptChange) (int, erro
 			return nil
 		},
 	})
-	return applied, err
+	if err != nil {
+		return 0, err
+	}
+	return applied, nil
 }
 
 // ---- D09: Quick Chapter QA ----
@@ -735,13 +832,16 @@ func (c *Controller) CaptureStyleCard(name string, pageIdx int, boxID string) er
 	if snap.Project == nil || pageIdx < 0 || pageIdx >= len(snap.Project.Pages) {
 		return ErrNoActivePage
 	}
-	_, bi, err := document.FindBoxByID(snap.Project, boxID)
+	pi, bi, err := document.FindBoxByID(snap.Project, boxID)
 	if err != nil {
 		return err
 	}
+	if pi != pageIdx {
+		return document.ErrBoxNotFound
+	}
 	st := snap.Project.Pages[pageIdx].Boxes[bi].Style
 	st.Rotation = 0 // Style card captures visual style only, never box geometry/rotation/text!
-	_, _, err = c.Engine.Apply(snap.State.Revision, document.FuncCommand{
+	_, _, err = c.Engine.ApplyAt(snap.State, document.FuncCommand{
 		ActionMeta: document.HistoryMeta{Label: "Lưu thẻ kiểu chữ", Kind: "style"},
 		Fn: func(p *domain.Project) error {
 			for i := range p.Presets {
@@ -764,7 +864,7 @@ func (c *Controller) ApplyStyleCard(name string, pageIdx int, boxID string) erro
 	}
 	for _, pr := range snap.Project.Presets {
 		if strings.EqualFold(pr.Name, name) {
-			_, _, err := c.Engine.Apply(snap.State.Revision, document.ApplyStyleSubsetCommand{
+			_, _, err := c.Engine.ApplyAt(snap.State, document.ApplyStyleSubsetCommand{
 				PageIndex: pageIdx,
 				BoxID:     boxID,
 				Style:     pr.Style,
@@ -859,4 +959,16 @@ func maxInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+type pageWorker interface {
+	Available() bool
+	Call(context.Context, string, map[string]any, []byte, imagebridge.ProgressCallback) (imagebridge.Reply, error)
+}
+
+func (c *Controller) pageWorker() pageWorker {
+	if c.previewWorker != nil {
+		return c.previewWorker
+	}
+	return c.Worker
 }

@@ -1,5 +1,7 @@
 # Trạng thái tính năng và bằng chứng (Feature Status)
 
+[Công cụ biên tập Gio](editor-toolkit.md) và [phạm vi kiểm thử](editor-workbench-evidence.md) cập nhật các đường thao tác thủ công. ZIP hiện chỉ xuất PNG nguyên trang theo web-default.
+
 Tài liệu này phân biệt rõ năm trạng thái trong kho mã **Nixio** (cập nhật sau PR #227 đã hợp nhất vào `main` ngày 25/12/2026):
 
 - **shipped (`v1.4.4`)**: có trong bản phát hành ổn định công khai mới nhất ([v1.4.4](https://github.com/wiothemilo-lang/Nixio/releases/tag/v1.4.4), Electron + worker C#/.NET 10).

@@ -230,6 +230,7 @@ type EditHistory struct {
 	revision  int64
 	sessionID int64
 	actionSeq int64
+	baseID    string
 	openGroup string
 	now       func() int64
 }
@@ -302,6 +303,8 @@ func (h *EditHistory) Record(before *domain.Project, meta HistoryMeta) UndoToken
 	entry := h.makeEntry(before, meta, "")
 	h.past = append(h.past, entry)
 	if len(h.past) > h.limit {
+		h.baseID = h.past[0].ID
+		h.past[0] = historyEntry{}
 		h.past = h.past[1:]
 	}
 	h.future = nil
@@ -500,4 +503,13 @@ func CheckUndoToken(h *EditHistory, tok UndoToken, busy, gesturing, pending bool
 		return UndoCheckResult{OK: false, Reason: "rewound", Message: "Lịch sử đã thay đổi sau thao tác này."}
 	}
 	return UndoCheckResult{OK: true}
+}
+
+// boundaryID is stable across Undo/Redo and unique across divergent branches.
+// Evicting the oldest edit moves the start of the retained timeline.
+func (h *EditHistory) boundaryID() string {
+	if len(h.past) == 0 {
+		return h.baseID
+	}
+	return h.past[len(h.past)-1].ID
 }

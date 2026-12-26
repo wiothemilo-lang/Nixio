@@ -1,0 +1,88 @@
+{
+  "benchmark": "BenchmarkChapterZip50",
+  "platform": "Linux amd64",
+  "GOMAXPROCS": 2,
+  "baselineZip": "e7b30b0",
+  "samples": [
+    {
+      "version": "before",
+      "sample": 1,
+      "elapsedNs": 745106310,
+      "bytesAllocated": 118337592,
+      "allocations": 6324,
+      "maxRssKiB": 43896
+    },
+    {
+      "version": "after",
+      "sample": 1,
+      "elapsedNs": 947102567,
+      "bytesAllocated": 118137296,
+      "allocations": 8079,
+      "maxRssKiB": 35908
+    },
+    {
+      "version": "before",
+      "sample": 2,
+      "elapsedNs": 733695932,
+      "bytesAllocated": 118337608,
+      "allocations": 6323,
+      "maxRssKiB": 44144
+    },
+    {
+      "version": "after",
+      "sample": 2,
+      "elapsedNs": 790690215,
+      "bytesAllocated": 118131560,
+      "allocations": 8071,
+      "maxRssKiB": 35660
+    },
+    {
+      "version": "before",
+      "sample": 3,
+      "elapsedNs": 736072505,
+      "bytesAllocated": 118337704,
+      "allocations": 6325,
+      "maxRssKiB": 45072
+    },
+    {
+      "version": "after",
+      "sample": 3,
+      "elapsedNs": 820942566,
+      "bytesAllocated": 118131600,
+      "allocations": 8070,
+      "maxRssKiB": 34988
+    },
+    {
+      "version": "before",
+      "sample": 4,
+      "elapsedNs": 756942658,
+      "bytesAllocated": 118337384,
+      "allocations": 6321,
+      "maxRssKiB": 45408
+    },
+    {
+      "version": "after",
+      "sample": 4,
+      "elapsedNs": 823775395,
+      "bytesAllocated": 118136824,
+      "allocations": 8073,
+      "maxRssKiB": 35708
+    },
+    {
+      "version": "before",
+      "sample": 5,
+      "elapsedNs": 801695036,
+      "bytesAllocated": 118337192,
+      "allocations": 6318,
+      "maxRssKiB": 44704
+    },
+    {
+      "version": "after",
+      "sample": 5,
+      "elapsedNs": 863807530,
+      "bytesAllocated": 118137680,
+      "allocations": 8083,
+      "maxRssKiB": 35328
+    }
+  ]
+}

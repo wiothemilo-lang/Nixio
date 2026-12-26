@@ -3,110 +3,227 @@ package ui
 import (
 	"bytes"
 	"container/list"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"image"
-	"image/color"
+	"image/draw"
 	_ "image/jpeg"
 	_ "image/png"
 	"math"
+	"time"
 
 	"gioui.org/f32"
 	"gioui.org/io/event"
+	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
-	"gioui.org/text"
 	"gioui.org/unit"
 	"gioui.org/widget/material"
 
+	"github.com/wiothemilo-lang/Nixio/internal/document"
 	"github.com/wiothemilo-lang/Nixio/internal/domain"
+	"github.com/wiothemilo-lang/Nixio/internal/render"
 )
 
+const canvasBudget = 256 << 20 // one CPU RGBA + estimated GPU texture per entry
+
 type cachedPageImage struct {
-	key    string
-	img    image.Image
-	op     paint.ImageOp
-	width  int
-	height int
+	before        *cachedPageImage
+	key           string
+	img           *image.RGBA
+	op            paint.ImageOp
+	width, height int
 }
 
-// PageImageCache is a bounded LRU cache of decoded page bitmaps + GPU textures so
-// 50-page chapters stay within tight RAM budgets.
+func (p *cachedPageImage) cost() int {
+	cost := p.width * p.height * 8
+	if p.before != nil {
+		cost += p.before.cost()
+	}
+	return cost
+}
+
 type PageImageCache struct {
-	maxEntries int
-	ll         *list.List
-	items      map[string]*list.Element
+	maxEntries, used, budget int
+	ll                       *list.List
+	items                    map[string]*list.Element
 }
 
 func NewPageImageCache(maxEntries int) *PageImageCache {
 	if maxEntries <= 0 {
 		maxEntries = 8
 	}
-	return &PageImageCache{
-		maxEntries: maxEntries,
-		ll:         list.New(),
-		items:      make(map[string]*list.Element),
+	return &PageImageCache{maxEntries: maxEntries, budget: canvasBudget, ll: list.New(), items: make(map[string]*list.Element)}
+}
+
+func (c *PageImageCache) lookup(key string) *cachedPageImage {
+	if el := c.items[key]; el != nil {
+		c.ll.MoveToFront(el)
+		return el.Value.(*cachedPageImage)
 	}
+	return nil
+}
+
+func (c *PageImageCache) add(p *cachedPageImage) {
+	if p == nil || c.lookup(p.key) != nil || p.cost() > c.budget {
+		return
+	}
+	c.used += p.cost()
+	c.items[p.key] = c.ll.PushFront(p)
+	for c.ll.Len() > c.maxEntries || c.used > c.budget {
+		el := c.ll.Back()
+		old := el.Value.(*cachedPageImage)
+		delete(c.items, old.key)
+		c.ll.Remove(el)
+		c.used -= old.cost()
+	}
+}
+
+func (c *PageImageCache) Clear() { c.ll.Init(); clear(c.items); c.used = 0 }
+
+func rasterPage(key string, page *domain.Page, opts render.RenderOptions, budget int) *cachedPageImage {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(page.ImageBytes))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > budget/8/cfg.Height {
+		return nil
+	}
+	src, err := render.RenderPageImage(page, opts)
+	if err != nil {
+		return nil
+	}
+	// Keep the same premultiplied buffer as Gio's ImageOp, not a second NRGBA copy.
+	rgba := image.NewRGBA(src.Bounds())
+	draw.Draw(rgba, rgba.Bounds(), src, image.Point{}, draw.Src)
+	return &cachedPageImage{key: key, img: rgba, op: paint.NewImageOp(rgba), width: rgba.Bounds().Dx(), height: rgba.Bounds().Dy()}
 }
 
 func (c *PageImageCache) GetOrDecode(key string, raw []byte) (*cachedPageImage, bool) {
-	if el, ok := c.items[key]; ok {
-		c.ll.MoveToFront(el)
-		return el.Value.(*cachedPageImage), true
+	key = fmt.Sprintf("source:%s:%x", key, sha256.Sum256(raw))
+	if p := c.lookup(key); p != nil {
+		return p, true
 	}
-	if len(raw) == 0 {
-		return nil, false
-	}
-	img, _, err := image.Decode(bytes.NewReader(raw))
-	if err != nil {
-		return nil, false
-	}
-	b := img.Bounds()
-	entry := &cachedPageImage{
-		key:    key,
-		img:    img,
-		op:     paint.NewImageOp(img),
-		width:  b.Dx(),
-		height: b.Dy(),
-	}
-	el := c.ll.PushFront(entry)
-	c.items[key] = el
-	for c.ll.Len() > c.maxEntries {
-		back := c.ll.Back()
-		if back != nil {
-			old := back.Value.(*cachedPageImage)
-			delete(c.items, old.key)
-			c.ll.Remove(back)
-		}
-	}
-	return entry, true
+	p := rasterPage(key, &domain.Page{ImageBytes: raw}, render.RenderOptions{SourceOnly: true}, c.budget)
+	c.add(p)
+	return p, p != nil
 }
 
-func (c *PageImageCache) Clear() {
-	c.ll.Init()
-	c.items = make(map[string]*list.Element)
+type pageResult struct {
+	key   string
+	image *cachedPageImage
+}
+
+// Only the active page can schedule a render. A buffered result allows the worker
+// to exit even if the window closes. All cache and Gio state stays on the UI thread.
+func (cv *CanvasView) artwork(gtx layout.Context, page *domain.Page) (*cachedPageImage, bool) {
+	opts := render.RenderOptions{StrictUnsupported: true, CompareOriginal: cv.CompareOriginal, SplitRatio: float64(cv.SplitRatio)}
+	before := cv.beforeCleanup
+	if len(before) > 0 {
+		opts = render.RenderOptions{SourceOnly: true}
+	}
+	key := cv.lastKey
+	// A bound Engine snapshot is immutable for this generation, page and
+	// revision. During zoom/pan or drag, avoid hashing the whole scan per frame.
+	if cv.ws == nil || key == "" || cv.lastCompare != opts.CompareOriginal || cv.lastSplit != opts.SplitRatio {
+		h := sha256.New()
+		h.Write(page.ImageBytes)
+		h.Write(before)
+		enc := json.NewEncoder(h)
+		if enc.Encode(opts) != nil || enc.Encode(page.Boxes) != nil || enc.Encode(page.Layers) != nil || enc.Encode(page.RetouchStrokes) != nil {
+			return nil, false
+		}
+		key = fmt.Sprintf("%s:%d:%s:%x", cv.state.ProjectID, cv.state.Generation, page.ExchangeID, h.Sum(nil))
+		cv.lastKey, cv.lastCompare, cv.lastSplit = key, opts.CompareOriginal, opts.SplitRatio
+	}
+	if cv.pending != nil {
+		select {
+		case result := <-cv.pending:
+			cv.pending = nil
+			if result.key == key {
+				if result.image == nil {
+					cv.failed = key
+				}
+				cv.Cache.add(result.image)
+			}
+		default:
+		}
+	}
+	if p := cv.Cache.lookup(key); p != nil {
+		return p, false
+	}
+	if key == cv.failed {
+		return nil, false
+	}
+	budget := cv.Cache.budget
+	build := func() *cachedPageImage {
+		if len(before) == 0 {
+			return rasterPage(key, page, opts, budget)
+		}
+		p := rasterPage(key, page, opts, budget/2)
+		if p == nil {
+			return nil
+		}
+		p.before = rasterPage("", &domain.Page{ImageBytes: before}, opts, budget/2)
+		if p.before == nil || p.before.width != p.width || p.before.height != p.height {
+			return nil
+		}
+		return p
+	}
+	if !cv.async {
+		p := build()
+		cv.Cache.add(p)
+		return p, false
+	}
+	if cv.pending == nil {
+		out := make(chan pageResult, 1)
+		cv.pending = out
+		// page comes from an immutable Engine snapshot; image bytes are copy-on-write.
+		go func() { out <- pageResult{key, build()} }()
+	}
+	gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(16 * time.Millisecond)})
+	return nil, true
 }
 
 // CanvasView manages interactive GPU viewport state (zoom-to-cursor, pan, box selection, compare split).
 type CanvasView struct {
-	Cache           *PageImageCache
-	Zoom            float32
-	PanX            float32
-	PanY            float32
-	Fit             bool
-	CompareOriginal bool
-	SplitRatio      float32
-	SelectedBoxIdx  int
-	dragging        bool
-	dragStart       f32.Point
-	panStartX       float32
-	panStartY       float32
-	pointerTag      int
+	activeFit               *sizeDraft
+	beforeCleanup           []byte
+	cleanupSplit            float32
+	Tool                    string
+	BrushSize, BrushOpacity float64
+	BrushColor              string
+	drawing                 *drawGesture
+	lastKey                 string
+	lastCompare             bool
+	lastSplit               float64
+	Cache                   *PageImageCache
+	Zoom                    float32
+	PanX                    float32
+	PanY                    float32
+	Fit                     bool
+	CompareOriginal         bool
+	SplitRatio              float32
+	SelectedBoxIdx          int
+	dragging                bool
+	dragStart               f32.Point
+	panStartX               float32
+	panStartY               float32
+	pointerTag              int
+	active                  pointer.ID
+	ws                      *Workstation
+	state                   document.SaveState
+	pageIndex               int
+	gesture                 *boxDrag
+	pending                 <-chan pageResult
+	failed                  string
+	async                   bool
 }
 
 func NewCanvasView() *CanvasView {
 	return &CanvasView{
+		BrushSize: 24, BrushOpacity: 1, BrushColor: "#ffffff",
 		Cache:          NewPageImageCache(8),
 		Zoom:           1.0,
 		Fit:            true,
@@ -133,43 +250,245 @@ func (cv *CanvasView) ResetFit() {
 	cv.PanY = 0
 }
 
-func parseHexNRGBA(hexStr string, alpha uint8) color.NRGBA {
-	if len(hexStr) != 7 || hexStr[0] != '#' {
-		return color.NRGBA{R: 255, G: 255, B: 255, A: alpha}
+func (cv *CanvasView) bind(ws *Workstation, snap document.Snapshot) {
+	if cv.state.Generation != snap.State.Generation || cv.state.ProjectID != snap.State.ProjectID {
+		cv.Cache.Clear()
+		cv.lastKey = ""
+		cv.cancelGesture()
 	}
-	hexByte := func(h, l byte) uint8 {
-		val := func(c byte) uint8 {
-			switch {
-			case c >= '0' && c <= '9':
-				return c - '0'
-			case c >= 'a' && c <= 'f':
-				return c - 'a' + 10
-			case c >= 'A' && c <= 'F':
-				return c - 'A' + 10
-			default:
-				return 0
-			}
+	if cv.state.Revision != snap.State.Revision || cv.pageIndex != snap.Project.CurrentPage {
+		cv.lastKey = ""
+		cv.cancelGesture()
+	}
+	cv.ws, cv.state, cv.pageIndex = ws, snap.State, snap.Project.CurrentPage
+}
+
+func (cv *CanvasView) cancelGesture() { cv.dragging = false; cv.gesture = nil; cv.drawing = nil }
+
+type drawGesture struct {
+	tool   string
+	start  f32.Point
+	box    domain.Rect
+	stroke domain.RetouchStroke
+}
+
+func visibleLayer(page *domain.Page, kind domain.LayerKind) bool {
+	for _, l := range domain.EffectiveLayers(page) {
+		if l.Kind == kind && l.Visible && l.Opacity > 0 {
+			return true
 		}
-		return (val(h) << 4) | val(l)
 	}
-	return color.NRGBA{
-		R: hexByte(hexStr[1], hexStr[2]),
-		G: hexByte(hexStr[3], hexStr[4]),
-		B: hexByte(hexStr[5], hexStr[6]),
-		A: alpha,
+	return false
+}
+
+func (cv *CanvasView) beginDraw(page *domain.Page, p, size f32.Point) {
+	if cv.ws == nil || p.X < 0 || p.X >= size.X || p.Y < 0 || p.Y >= size.Y {
+		return
+	}
+	d := &drawGesture{tool: cv.Tool, start: p}
+	switch cv.Tool {
+	case "text":
+		if !visibleLayer(page, domain.LayerText) || domain.IsLayerKindLocked(page, domain.LayerText) {
+			return
+		}
+	case "paint", "erase":
+		if !visibleLayer(page, domain.LayerRetouch) || domain.IsLayerKindLocked(page, domain.LayerRetouch) {
+			return
+		}
+		opacity := cv.BrushOpacity
+		d.stroke = domain.RetouchStroke{Mode: cv.Tool, Size: cv.BrushSize / float64(min(size.X, size.Y)), Color: cv.BrushColor, Opacity: &opacity}
+	default:
+		return
+	}
+	d.update(p, size)
+	cv.drawing = d
+}
+
+func (d *drawGesture) update(p, size f32.Point) {
+	x := domain.Clamp(float64(p.X)/float64(size.X), 0, 1)
+	y := domain.Clamp(float64(p.Y)/float64(size.Y), 0, 1)
+	if d.tool == "text" {
+		x0, y0 := float64(d.start.X)/float64(size.X), float64(d.start.Y)/float64(size.Y)
+		w, h := math.Abs(x0-x), math.Abs(y0-y)
+		if w*float64(size.X) < 4 && h*float64(size.Y) < 4 {
+			d.box = domain.Rect{X: domain.Clamp(x0-0.15, 0, 0.7), Y: domain.Clamp(y0-0.07, 0, 0.86), W: 0.3, H: 0.14}
+		} else if w*float64(size.X) >= 4 && h*float64(size.Y) >= 4 {
+			d.box = domain.Rect{X: min(x0, x), Y: min(y0, y), W: w, H: h}
+		} else {
+			d.box = domain.Rect{}
+		}
+		return
+	}
+	pt := domain.Point2D{X: x, Y: y}
+	pts := d.stroke.Points
+	if len(pts) == 0 || pts[len(pts)-1] != pt {
+		d.stroke.Points = append(pts, pt)
 	}
 }
 
-func layerVisibility(page *domain.Page, kind domain.LayerKind) (visible bool, opacity float64) {
-	layers := domain.EffectiveLayers(page)
-	for _, l := range layers {
-		if l.Kind == kind {
-			if l.Visible {
-				return true, l.Opacity
+func (cv *CanvasView) finishDraw(gtx layout.Context) {
+	d := cv.drawing
+	var cmd document.Command
+	if d.tool == "text" {
+		if _, err := domain.ValidateRect(d.box); err != nil {
+			return
+		}
+		cmd = document.AddBoxCommand{PageIndex: cv.pageIndex, Box: domain.Box{
+			Rect: d.box, Style: domain.Style{Size: 22, Font: domain.DefaultFontFamily, Color: "#171717", Align: "center", Fill: true, FillShape: "speech"},
+		}}
+	} else {
+		cmd = document.AddRetouchStrokeCommand{PageIndex: cv.pageIndex, Stroke: d.stroke}
+	}
+	_, next, err := cv.ws.ctrl.Engine.ApplyAt(cv.state, cmd)
+	if err != nil {
+		cv.ws.statusMsg = cv.ws.t("work.stale")
+		return
+	}
+	if d.tool == "text" {
+		cv.SelectedBoxIdx = len(next.Project.Pages[cv.pageIndex].Boxes) - 1
+		cv.ws.syncedBox = ""
+		cv.Tool = ""
+		gtx.Execute(key.FocusCmd{Tag: &cv.ws.boxEditor})
+	}
+}
+
+func (cv *CanvasView) drawPreview(gtx layout.Context, pal Palette, size f32.Point) {
+	d := cv.drawing
+	defer clip.Rect(image.Rect(0, 0, int(size.X), int(size.Y))).Push(gtx.Ops).Pop()
+	if d.tool == "text" {
+		if d.box.W <= 0 {
+			return
+		}
+		r, _ := boxFrame(domain.Box{Rect: d.box}, size)
+		paint.FillShape(gtx.Ops, pal.Accent, clip.Stroke{Path: clip.Rect(r).Path(), Width: 2 / cv.Zoom}.Op())
+		return
+	}
+	// The eraser's highlighted footprint is a guide, not white paint.
+	col := render.ParseHexColor(d.stroke.Color, uint8(math.Round(*d.stroke.Opacity*255)))
+	if d.tool == "erase" {
+		col = pal.Warning
+		col.A = 128
+	}
+	width := float32(d.stroke.Size) * min(size.X, size.Y)
+	var path clip.Path
+	path.Begin(gtx.Ops)
+	var pos f32.Point
+	for i, pt := range d.stroke.Points {
+		pos = f32.Pt(float32(pt.X)*size.X, float32(pt.Y)*size.Y)
+		if i == 0 {
+			path.MoveTo(pos)
+		} else {
+			path.LineTo(pos)
+		}
+	}
+	spec := path.End()
+	if len(d.stroke.Points) > 1 {
+		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: spec, Width: width}.Op())
+	}
+	r := max(1, int(math.Round(float64(width/2))))
+	cursor := clip.Ellipse(image.Rect(-r, -r, r, r).Add(pos.Round()))
+	if len(d.stroke.Points) == 1 {
+		paint.FillShape(gtx.Ops, col, cursor.Op(gtx.Ops))
+	}
+	paint.FillShape(gtx.Ops, pal.Accent, clip.Stroke{Path: cursor.Path(gtx.Ops), Width: 1 / cv.Zoom}.Op())
+}
+
+type boxDrag struct {
+	guideX, guideY    float64
+	original, preview domain.Box
+	start             f32.Point
+	handle            int // 0 body, 1..4 corners, 5 rotation
+}
+
+func boxFrame(b domain.Box, size f32.Point) (image.Rectangle, f32.Affine2D) {
+	x, y := int(math.Round(b.X*float64(size.X))), int(math.Round(b.Y*float64(size.Y)))
+	w, h := int(math.Round(b.W*float64(size.X))), int(math.Round(b.H*float64(size.Y)))
+	center := f32.Pt(float32(x)+float32(w)/2, float32(y)+float32(h)/2)
+	return image.Rect(x, y, x+w, y+h), f32.Affine2D{}.Rotate(center, float32(b.Rotation*math.Pi/180))
+}
+
+func handlePositions(r image.Rectangle, radius int) [5]image.Point {
+	return [5]image.Point{r.Min, {X: r.Max.X, Y: r.Min.Y}, {X: r.Min.X, Y: r.Max.Y}, r.Max, {X: (r.Min.X + r.Max.X) / 2, Y: r.Min.Y - radius*4}}
+}
+
+func hitBox(page *domain.Page, p, size f32.Point, selected, radius int, editable bool) (int, int) {
+	if editable && selected >= 0 && selected < len(page.Boxes) {
+		r, tr := boxFrame(page.Boxes[selected], size)
+		q := tr.Invert().Transform(p)
+		for i, pt := range handlePositions(r, radius) {
+			if math.Abs(float64(q.X)-float64(pt.X)) <= float64(radius) && math.Abs(float64(q.Y)-float64(pt.Y)) <= float64(radius) {
+				return selected, i + 1
 			}
 		}
 	}
-	return false, 0
+	for i := len(page.Boxes) - 1; i >= 0; i-- {
+		r, tr := boxFrame(page.Boxes[i], size)
+		q := tr.Invert().Transform(p)
+		if q.X >= float32(r.Min.X) && q.X < float32(r.Max.X) && q.Y >= float32(r.Min.Y) && q.Y < float32(r.Max.Y) {
+			return i, 0
+		}
+	}
+	return -1, 0
+}
+
+func (d *boxDrag) update(p, size f32.Point) {
+	b := d.original
+	w, h := float64(size.X), float64(size.Y)
+	dx, dy := float64(p.X-d.start.X), float64(p.Y-d.start.Y)
+	if dx == 0 && dy == 0 {
+		d.preview = b
+		return
+	}
+	switch d.handle {
+	case 0:
+		b.X = domain.Clamp(b.X+dx/w, 0, 1-b.W)
+		b.Y = domain.Clamp(b.Y+dy/h, 0, 1-b.H)
+	case 5:
+		cx, cy := (b.X+b.W/2)*w, (b.Y+b.H/2)*h
+		angle := func(q f32.Point) float64 { return math.Atan2(float64(q.Y)-cy, float64(q.X)-cx) }
+		b.Rotation = math.Remainder(b.Rotation+(angle(p)-angle(d.start))*180/math.Pi, 360)
+	default:
+		// Project onto original local axes. Moving the center by half the drag
+		// keeps the diagonally opposite corner stationary at every rotation.
+		s, c := math.Sincos(b.Rotation * math.Pi / 180)
+		dw, dh := dx*c+dy*s, dy*c-dx*s
+		if d.handle == 1 || d.handle == 3 {
+			dw = -dw
+		}
+		if d.handle <= 2 {
+			dh = -dh
+		}
+		b.X += (dx - dw) / (2 * w)
+		b.Y += (dy - dh) / (2 * h)
+		b.W += dw / w
+		b.H += dh / h
+		if b.W*w < 2 || b.H*h < 2 {
+			return
+		}
+	}
+	if _, err := domain.ValidateRect(b.Rect); err == nil && !math.IsNaN(b.Rotation) {
+		d.preview = b
+	}
+}
+
+func (cv *CanvasView) commit() {
+	d := cv.gesture
+	if d == nil || cv.ws == nil {
+		return
+	}
+	id := document.BoxKey(d.original)
+	if id == "" {
+		return
+	}
+	var cmd document.Command
+	if d.handle == 5 {
+		cmd = document.RotateBoxCommand{PageIndex: cv.pageIndex, BoxID: id, Rotation: d.preview.Rotation}
+	} else {
+		cmd = document.MoveResizeBoxCommand{PageIndex: cv.pageIndex, BoxID: id, Rect: d.preview.Rect}
+	}
+	if _, _, err := cv.ws.ctrl.Engine.ApplyAt(cv.state, cmd); err != nil {
+		cv.ws.statusMsg = cv.ws.t("work.stale")
+	}
 }
 
 // Layout draws the interactive GPU manga canvas and handles pointer zoom/pan/box selection.
@@ -181,12 +500,16 @@ func (cv *CanvasView) Layout(gtx layout.Context, th *material.Theme, pal Palette
 	if page == nil {
 		return layout.Dimensions{Size: size}
 	}
-	cacheKey := page.ExchangeID
-	if cacheKey == "" {
-		cacheKey = page.ID + ":" + page.Name
-	}
-	decoded, ok := cv.Cache.GetOrDecode(cacheKey, page.ImageBytes)
-	if !ok {
+	decoded, loading := cv.artwork(gtx, page)
+	if decoded == nil {
+		cv.cancelGesture()
+		if cv.ws != nil && th != nil {
+			msg := "canvas.failed"
+			if loading {
+				msg = "canvas.loading"
+			}
+			layout.Center.Layout(gtx, material.Body1(th, cv.ws.t(msg)).Layout)
+		}
 		return layout.Dimensions{Size: size}
 	}
 	imgW, imgH := float32(decoded.width), float32(decoded.height)
@@ -196,7 +519,7 @@ func (cv *CanvasView) Layout(gtx layout.Context, th *material.Theme, pal Palette
 		sx := float32(size.X-36) / imgW
 		sy := float32(size.Y-36) / imgH
 		cv.Zoom = float32(math.Min(float64(sx), float64(sy)))
-		if cv.Zoom <= 0.05 {
+		if cv.Zoom <= 0 {
 			cv.Zoom = 0.5
 		}
 		cv.PanX = (float32(size.X) - imgW*cv.Zoom) / 2
@@ -204,11 +527,18 @@ func (cv *CanvasView) Layout(gtx layout.Context, th *material.Theme, pal Palette
 	}
 
 	// Register pointer handler for zoom-to-cursor, pan, and click-to-select box
+	dimensions := f32.Pt(imgW, imgH)
+	if (cv.drawing != nil && cv.Tool != cv.drawing.tool) || (cv.gesture != nil && cv.Tool != "") {
+		cv.cancelGesture()
+	}
+	visible := visibleLayer(page, domain.LayerText)
+	editable := visible && cv.ws != nil && !domain.IsLayerKindLocked(page, domain.LayerText)
+	radius := max(1, int(math.Round(float64(gtx.Dp(unit.Dp(6)))/float64(cv.Zoom))))
 	event.Op(gtx.Ops, &cv.pointerTag)
 	for {
 		ev, ok := gtx.Event(pointer.Filter{
 			Target:  &cv.pointerTag,
-			Kinds:   pointer.Press | pointer.Drag | pointer.Release | pointer.Scroll,
+			Kinds:   pointer.Press | pointer.Drag | pointer.Release | pointer.Cancel | pointer.Scroll,
 			ScrollY: pointer.ScrollRange{Min: -120, Max: 120},
 		})
 		if !ok {
@@ -218,6 +548,14 @@ func (cv *CanvasView) Layout(gtx layout.Context, th *material.Theme, pal Palette
 		if !ok {
 			continue
 		}
+		if pe.Kind == pointer.Cancel {
+			cv.cancelGesture()
+			continue
+		}
+		if (cv.dragging || cv.gesture != nil || cv.drawing != nil) && (pe.PointerID != cv.active || pe.Kind == pointer.Press || pe.Kind == pointer.Scroll) {
+			continue
+		}
+		pos := pe.Position.Sub(f32.Pt(cv.PanX, cv.PanY)).Mul(1 / cv.Zoom)
 		switch pe.Kind {
 		case pointer.Scroll:
 			oldZoom := cv.Zoom
@@ -231,215 +569,186 @@ func (cv *CanvasView) Layout(gtx layout.Context, th *material.Theme, pal Palette
 			cv.PanX = pe.Position.X - (pe.Position.X-cv.PanX)*ratio
 			cv.PanY = pe.Position.Y - (pe.Position.Y-cv.PanY)*ratio
 		case pointer.Press:
-			// Check hit test against boxes in page coordinates
-			px := (pe.Position.X - cv.PanX) / cv.Zoom
-			py := (pe.Position.Y - cv.PanY) / cv.Zoom
-			hit := -1
-			for i := len(page.Boxes) - 1; i >= 0; i-- {
-				b := page.Boxes[i]
-				bx, by := float32(b.X)*imgW, float32(b.Y)*imgH
-				bw, bh := float32(b.W)*imgW, float32(b.H)*imgH
-				if px >= bx && px <= bx+bw && py >= by && py <= by+bh {
-					hit = i
-					break
-				}
+			cv.active = pe.PointerID
+			hit, handle := -1, 0
+			primary := decoded.before == nil && (pe.Source == pointer.Touch || pe.Buttons.Contain(pointer.ButtonPrimary)) && (!cv.CompareOriginal || pos.X >= imgW*cv.SplitRatio)
+			if primary && cv.Tool != "" {
+				cv.beginDraw(page, pos, dimensions)
+				continue
+			}
+			if visible && primary {
+				hit, handle = hitBox(page, pos, dimensions, cv.SelectedBoxIdx, radius, editable)
 			}
 			if hit >= 0 {
+				changed := cv.SelectedBoxIdx != hit
 				cv.SelectedBoxIdx = hit
-				if onSelectBox != nil {
+				if changed && onSelectBox != nil {
 					onSelectBox(hit)
+				}
+				if editable && document.BoxKey(page.Boxes[hit]) != "" {
+					b := page.Boxes[hit]
+					cv.gesture = &boxDrag{original: b, preview: b, start: pos, handle: handle, guideX: -1, guideY: -1}
 				}
 			} else {
 				cv.dragging = true
 				cv.dragStart = pe.Position
-				cv.panStartX = cv.PanX
-				cv.panStartY = cv.PanY
+				cv.panStartX, cv.panStartY = cv.PanX, cv.PanY
 			}
-		case pointer.Drag:
-			if cv.dragging {
+		case pointer.Drag, pointer.Release:
+			if cv.drawing != nil {
+				cv.drawing.update(pos, dimensions)
+				if pe.Kind == pointer.Release {
+					cv.finishDraw(gtx)
+					gtx.Execute(op.InvalidateCmd{})
+				}
+			} else if cv.gesture != nil {
+				d := cv.gesture
+				d.guideX, d.guideY = -1, -1
+				if d.handle == 0 && pe.Modifiers.Contain(key.ModShift) {
+					if math.Abs(float64(pos.X-d.start.X)) > math.Abs(float64(pos.Y-d.start.Y)) {
+						pos.Y = d.start.Y
+					} else {
+						pos.X = d.start.X
+					}
+				}
+				d.update(pos, dimensions)
+				if d.handle == 0 && pos != d.start && !pe.Modifiers.Contain(key.ModAlt) && !pe.Modifiers.Contain(key.ModShift) {
+					threshold := float64(gtx.Dp(4)) / float64(cv.Zoom)
+					d.preview.X, d.guideX = snapAxis(d.preview.X, d.preview.W, threshold/float64(imgW), page.Boxes, cv.SelectedBoxIdx, false)
+					d.preview.Y, d.guideY = snapAxis(d.preview.Y, d.preview.H, threshold/float64(imgH), page.Boxes, cv.SelectedBoxIdx, true)
+				}
+				if pe.Kind == pointer.Release {
+					cv.commit()
+					gtx.Execute(op.InvalidateCmd{})
+				}
+			} else if cv.dragging && pe.Kind == pointer.Drag {
 				cv.Fit = false
-				cv.PanX = cv.panStartX + (pe.Position.X - cv.dragStart.X)
-				cv.PanY = cv.panStartY + (pe.Position.Y - cv.dragStart.Y)
+				cv.PanX = cv.panStartX + pe.Position.X - cv.dragStart.X
+				cv.PanY = cv.panStartY + pe.Position.Y - cv.dragStart.Y
 			}
-		case pointer.Release:
-			cv.dragging = false
+			if pe.Kind == pointer.Release {
+				cv.cancelGesture()
+			}
 		}
 	}
 
-	// Render page image + layers inside transformed GPU coordinate space
-	tr := f32.Affine2D{}.Scale(f32.Pt(0, 0), f32.Pt(cv.Zoom, cv.Zoom)).Offset(f32.Pt(cv.PanX, cv.PanY))
-	stack := op.Affine(tr).Push(gtx.Ops)
-
-	// Draw base scan
+	tr := f32.Affine2D{}.Scale(f32.Point{}, f32.Pt(cv.Zoom, cv.Zoom)).Offset(f32.Pt(cv.PanX, cv.PanY))
+	defer op.Affine(tr).Push(gtx.Ops).Pop()
+	if decoded.before != nil {
+		split := int(math.Round(float64(imgW * cv.cleanupSplit)))
+		left := clip.Rect(image.Rect(0, 0, split, decoded.height)).Push(gtx.Ops)
+		decoded.before.op.Add(gtx.Ops)
+		paint.PaintOp{}.Add(gtx.Ops)
+		left.Pop()
+		right := clip.Rect(image.Rect(split, 0, decoded.width, decoded.height)).Push(gtx.Ops)
+		decoded.op.Add(gtx.Ops)
+		paint.PaintOp{}.Add(gtx.Ops)
+		right.Pop()
+		paint.FillShape(gtx.Ops, pal.Warning, clip.Rect(image.Rect(split-1, 0, split+1, decoded.height)).Op())
+		return layout.Dimensions{Size: size}
+	}
 	decoded.op.Add(gtx.Ops)
 	paint.PaintOp{}.Add(gtx.Ops)
-
-	// Optional Before/After split compare clips edited layers to the right half
-	var compareClip *clip.Stack
 	if cv.CompareOriginal {
-		splitX := int(imgW * cv.SplitRatio)
-		st := clip.Rect{Min: image.Pt(splitX, 0), Max: image.Pt(int(imgW), int(imgH))}.Push(gtx.Ops)
-		compareClip = &st
+		sx := int(math.Round(float64(imgW * cv.SplitRatio)))
+		paint.FillShape(gtx.Ops, pal.Warning, clip.Rect(image.Rect(sx-2, 0, sx+2, int(imgH))).Op())
+		defer clip.Rect(image.Rect(sx, 0, int(imgW), int(imgH))).Push(gtx.Ops).Pop()
 	}
-
-	// Retouch layer strokes
-	if retouchVis, retouchOp := layerVisibility(page, domain.LayerRetouch); retouchVis && len(page.RetouchStrokes) > 0 {
-		for _, rs := range page.RetouchStrokes {
-			if rs.Hidden || len(rs.Points) == 0 {
-				continue
+	// Selection and drag ghost are viewport chrome only.
+	if cv.drawing != nil {
+		cv.drawPreview(gtx, pal, dimensions)
+	} else if cv.Tool == "" && visible && cv.SelectedBoxIdx >= 0 && cv.SelectedBoxIdx < len(page.Boxes) {
+		b := page.Boxes[cv.SelectedBoxIdx]
+		if cv.gesture != nil {
+			b = cv.gesture.preview
+			if cv.gesture.guideX >= 0 {
+				x := int(math.Round(cv.gesture.guideX * float64(imgW)))
+				paint.FillShape(gtx.Ops, pal.Accent, clip.Rect(image.Rect(x, 0, x+max(1, int(1/cv.Zoom)), int(imgH))).Op())
 			}
-			alpha := uint8(math.Round(retouchOp * 255))
-			col := parseHexNRGBA(rs.Color, alpha)
-			if rs.Mode == "inpaint" {
-				col = color.NRGBA{R: 255, G: 255, B: 255, A: alpha}
-			}
-			rPx := int(math.Max(2, rs.Size*float64(math.Min(float64(imgW), float64(imgH)))/2))
-			for _, pt := range rs.Points {
-				cx, cy := int(pt.X*float64(imgW)), int(pt.Y*float64(imgH))
-				rect := image.Rect(cx-rPx, cy-rPx, cx+rPx, cy+rPx)
-				paint.FillShape(gtx.Ops, col, clip.Ellipse{Min: rect.Min, Max: rect.Max}.Op(gtx.Ops))
+			if cv.gesture.guideY >= 0 {
+				y := int(math.Round(cv.gesture.guideY * float64(imgH)))
+				paint.FillShape(gtx.Ops, pal.Accent, clip.Rect(image.Rect(0, y, int(imgW), y+max(1, int(1/cv.Zoom)))).Op())
 			}
 		}
-	}
-
-	// Text & balloon layer
-	if textVis, textOp := layerVisibility(page, domain.LayerText); textVis {
-		alpha := uint8(math.Round(textOp * 255))
-		for i, bx := range page.Boxes {
-			x0 := int(math.Round(bx.X * float64(imgW)))
-			y0 := int(math.Round(bx.Y * float64(imgH)))
-			w := int(math.Round(bx.W * float64(imgW)))
-			h := int(math.Round(bx.H * float64(imgH)))
-			if w < 4 || h < 4 {
-				continue
-			}
-			boxRect := image.Rect(x0, y0, x0+w, y0+h)
-
-			// Fill shape & v6 balloon outlines
-			if bx.Fill {
-				fillHex := bx.FillColor
-				if fillHex == "" {
-					fillHex = "#ffffff"
-				}
-				fillCol := parseHexNRGBA(fillHex, alpha)
-				var shapeOp clip.Op
-				switch domain.BalloonShape(bx.FillShape) {
-				case domain.ShapeEllipse, domain.ShapeSpeech, domain.ShapeThought:
-					shapeOp = clip.Ellipse{Min: boxRect.Min, Max: boxRect.Max}.Op(gtx.Ops)
-				case domain.ShapeRounded:
-					rad := int(math.Min(float64(w), float64(h)) * 0.2)
-					shapeOp = clip.RRect{Rect: boxRect, NE: rad, NW: rad, SE: rad, SW: rad}.Op(gtx.Ops)
-				case domain.ShapeShout:
-					// Draw spiky star polygon for shout balloon
-					var p clip.Path
-					p.Begin(gtx.Ops)
-					cx, cy := float32(x0)+float32(w)/2, float32(y0)+float32(h)/2
-					rx, ry := float32(w)/2, float32(h)/2
-					spikes := 16
-					for s := 0; s < spikes*2; s++ {
-						ang := float64(s) * math.Pi / float64(spikes)
-						rMul := float32(1.0)
-						if s%2 == 1 {
-							rMul = 0.78
-						}
-						pt := f32.Pt(cx+rx*rMul*float32(math.Cos(ang)), cy+ry*rMul*float32(math.Sin(ang)))
-						if s == 0 {
-							p.MoveTo(pt)
-						} else {
-							p.LineTo(pt)
-						}
-					}
-					p.Close()
-					shapeOp = clip.Outline{Path: p.End()}.Op()
-				default:
-					shapeOp = clip.Rect(boxRect).Op()
-				}
-				// Draw balloon tail behind the ellipse fill so the neck merges cleanly
-				if domain.HasBalloonTail(bx.FillShape) {
-					ink := color.NRGBA{R: 23, G: 23, B: 23, A: alpha}
-					bw := float32(domain.BalloonBorderWidth(float64(w), float64(h)))
-					tip := domain.TailPoint(bx.FillShape, bx.TailX, bx.TailY, float64(w), float64(h))
-					cx, cy := float32(x0)+float32(w)/2, float32(y0)+float32(h)/2
-					var tp clip.Path
-					tp.Begin(gtx.Ops)
-					tp.MoveTo(f32.Pt(cx-float32(w)*0.09, cy+float32(h)*0.30))
-					tp.LineTo(f32.Pt(cx+float32(tip.X), cy+float32(tip.Y)))
-					tp.LineTo(f32.Pt(cx+float32(w)*0.09, cy+float32(h)*0.30))
-					tp.Close()
-					tailSpec := tp.End()
-					paint.FillShape(gtx.Ops, fillCol, clip.Outline{Path: tailSpec}.Op())
-					paint.FillShape(gtx.Ops, ink, clip.Stroke{Path: tailSpec, Width: bw}.Op())
-				}
-
-				paint.FillShape(gtx.Ops, fillCol, shapeOp)
-
-				// Balloon ink border
-				if domain.IsBalloonShape(bx.FillShape) {
-					ink := color.NRGBA{R: 23, G: 23, B: 23, A: alpha}
-					bw := float32(domain.BalloonBorderWidth(float64(w), float64(h)))
-					if domain.BalloonShape(bx.FillShape) != domain.ShapeShout {
-						borderRRect := clip.RRect{Rect: boxRect, NE: h / 2, NW: h / 2, SE: h / 2, SW: h / 2}
-						paint.FillShape(gtx.Ops, ink, clip.Stroke{Path: borderRRect.Path(gtx.Ops), Width: bw}.Op())
-					}
-				}
-			}
-
-			// Render lettering text centered horizontally and vertically inside box bounds
-			padX := int(float64(w) * (1.0 - domain.BalloonTextScale(bx.FillShape)) * 0.5)
-			if padX < 10 {
-				padX = 10
-			}
-			off := op.Offset(image.Pt(x0+padX, y0+8)).Push(gtx.Ops)
-			textGtx := gtx
-			textGtx.Constraints = layout.Exact(image.Pt(maxInt(1, w-padX*2), maxInt(1, h-16)))
-			layout.Center.Layout(textGtx, func(gtx layout.Context) layout.Dimensions {
-				lbl := material.Body1(th, bx.Text)
-				lbl.TextSize = unit.Sp(bx.Size)
-				lbl.Color = parseHexNRGBA(bx.Color, alpha)
-				lbl.Alignment = text.Middle
-				if bx.Align == "left" {
-					lbl.Alignment = text.Start
-				} else if bx.Align == "right" {
-					lbl.Alignment = text.End
-				}
-				return lbl.Layout(gtx)
-			})
-			off.Pop()
-
-			// Selection outline & corner handles for active box
-			if i == cv.SelectedBoxIdx {
-				selCol := pal.Accent
-				strokeOp := clip.Stroke{
-					Path:  clip.Rect(boxRect).Path(),
-					Width: 2.5 / cv.Zoom,
-				}.Op()
-				paint.FillShape(gtx.Ops, selCol, strokeOp)
-				hs := int(math.Max(4, float64(6/cv.Zoom)))
-				for _, corner := range []image.Point{
-					{x0, y0}, {x0 + w, y0}, {x0, y0 + h}, {x0 + w, y0 + h},
-				} {
-					hr := image.Rect(corner.X-hs, corner.Y-hs, corner.X+hs, corner.Y+hs)
-					paint.FillShape(gtx.Ops, selCol, clip.Rect(hr).Op())
+		r, rotation := boxFrame(b, dimensions)
+		defer op.Affine(rotation).Push(gtx.Ops).Pop()
+		paint.FillShape(gtx.Ops, pal.Accent, clip.Stroke{Path: clip.Rect(r).Path(), Width: 2.5 / cv.Zoom}.Op())
+		if editable && document.BoxKey(b) != "" {
+			for i, pt := range handlePositions(r, radius) {
+				hr := image.Rect(-radius, -radius, radius, radius).Add(pt)
+				if i == 4 {
+					paint.FillShape(gtx.Ops, pal.Accent, clip.Ellipse(hr).Op(gtx.Ops))
+				} else {
+					paint.FillShape(gtx.Ops, pal.Accent, clip.Rect(hr).Op())
 				}
 			}
 		}
 	}
-
-	if compareClip != nil {
-		compareClip.Pop()
-		// Draw split compare divider line
-		sx := int(imgW * cv.SplitRatio)
-		div := image.Rect(sx-2, 0, sx+2, int(imgH))
-		paint.FillShape(gtx.Ops, pal.Warning, clip.Rect(div).Op())
-	}
-
-	stack.Pop()
 	return layout.Dimensions{Size: size}
 }
 
-func maxInt(a, b int) int {
-	if a > b {
-		return a
+// snapAxis compares normalized layout anchors. Page anchors win exact ties,
+// followed by boxes in document order. A negative guide means no snap.
+func snapAxis(pos, span, threshold float64, boxes []domain.Box, selected int, vertical bool) (float64, float64) {
+	result, guide := pos, -1.
+	consider := func(target float64) {
+		for _, offset := range []float64{0, span / 2, span} {
+			candidate := target - offset
+			distance := math.Abs(candidate - pos)
+			if distance < threshold && candidate >= 0 && candidate+span <= 1 {
+				threshold = distance
+				result = candidate
+				guide = target
+			}
+		}
 	}
-	return b
+	consider(0)
+	consider(.5)
+	consider(1)
+	for i, b := range boxes {
+		if i == selected {
+			continue
+		}
+		lo, length := b.X, b.W
+		if vertical {
+			lo, length = b.Y, b.H
+		}
+		consider(lo)
+		consider(lo + length/2)
+		consider(lo + length)
+	}
+	return result, guide
+}
+
+func (ws *Workstation) nudge(e key.Event) {
+	cv := ws.canvas
+	if cv.Tool != "" || cv.gesture != nil || cv.dragging || len(cv.beforeCleanup) != 0 {
+		return
+	}
+	s := ws.ctrl.Engine.Snapshot()
+	pg := ws.currentPage(s)
+	if pg == nil || pg.Width <= 0 || pg.Height <= 0 || !visibleLayer(pg, domain.LayerText) || domain.IsLayerKindLocked(pg, domain.LayerText) || ws.selectedBoxID(s) == "" {
+		return
+	}
+	b := pg.Boxes[cv.SelectedBoxIdx]
+	step := 1.
+	if e.Modifiers.Contain(key.ModShift) {
+		step = 10
+	}
+	switch e.Name {
+	case key.NameLeftArrow:
+		b.X -= step / float64(pg.Width)
+	case key.NameRightArrow:
+		b.X += step / float64(pg.Width)
+	case key.NameUpArrow:
+		b.Y -= step / float64(pg.Height)
+	case key.NameDownArrow:
+		b.Y += step / float64(pg.Height)
+	}
+	b.X = domain.Clamp(b.X, 0, 1-b.W)
+	b.Y = domain.Clamp(b.Y, 0, 1-b.H)
+	_, _, err := ws.ctrl.Engine.ApplyAt(s.State, document.MoveResizeBoxCommand{PageIndex: s.Project.CurrentPage, BoxID: document.BoxKey(b), Rect: b.Rect})
+	if err != nil {
+		ws.statusMsg = ws.t("work.stale")
+	}
 }

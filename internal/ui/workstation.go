@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gioui.org/app"
@@ -50,6 +51,7 @@ type Config struct {
 
 // Workstation is the slim Gio shell composer delegating all domain/IO/worker/AI logic to appcore.Controller.
 type Workstation struct {
+	controls    toolControls
 	cfg         Config
 	ctrl        *appcore.Controller
 	canvas      *CanvasView
@@ -74,7 +76,7 @@ type Workstation struct {
 	showCloseDlg  bool
 	allowClose    bool
 	exitRequested bool
-	win           *app.Window
+	win           atomic.Pointer[app.Window]
 	chatLog       []string
 
 	// D05 Script Import Wizard state
@@ -189,6 +191,8 @@ type Workstation struct {
 	asyncMu          sync.Mutex
 	pendingChatLines []string
 	pendingStatusMsg string
+	pageEvents       []pageEvent
+	latestPageJob    string
 	runCtx           context.Context
 	runCancel        context.CancelFunc
 }
@@ -207,22 +211,23 @@ func NewWorkstation(cfg Config) *Workstation {
 	}
 	runCtx, runCancel := context.WithCancel(context.Background())
 	ws := &Workstation{
-		cfg:         cfg,
-		canvas:      NewCanvasView(),
-		shaper:      shaper,
-		fontsLoaded: fcnt,
-		palette:     pal,
-		theme:       NewTheme(pal, shaper),
-		locale:      cfg.Locale,
-		showChat:    false, // Beginner-first: AI dock closed by default on first run (C02)
-		proMode:     false,
-		flowStep:    2,
-		leftList:    widget.List{List: layout.List{Axis: layout.Vertical}},
-		chatList:    widget.List{List: layout.List{Axis: layout.Vertical}},
-		paletteList: widget.List{List: layout.List{Axis: layout.Vertical}},
-		scriptList:  widget.List{List: layout.List{Axis: layout.Vertical}},
-		runCtx:      runCtx,
-		runCancel:   runCancel,
+		cfg:           cfg,
+		canvas:        NewCanvasView(),
+		shaper:        shaper,
+		fontsLoaded:   fcnt,
+		palette:       pal,
+		theme:         NewTheme(pal, shaper),
+		locale:        cfg.Locale,
+		showChat:      false, // Beginner-first: AI dock closed by default on first run (C02)
+		proMode:       false,
+		flowStep:      2,
+		leftCollapsed: cfg.Width < 1050,
+		leftList:      widget.List{List: layout.List{Axis: layout.Vertical}},
+		chatList:      widget.List{List: layout.List{Axis: layout.Vertical}},
+		paletteList:   widget.List{List: layout.List{Axis: layout.Vertical}},
+		scriptList:    widget.List{List: layout.List{Axis: layout.Vertical}},
+		runCtx:        runCtx,
+		runCancel:     runCancel,
 	}
 	vault := cfg.Vault
 	if vault == nil {
@@ -233,14 +238,19 @@ func NewWorkstation(cfg Config) *Workstation {
 		WorkerPath:  cfg.WorkerPath,
 		Vault:       vault,
 		OnReset: func() {
+			ws.latestPageJob = ""
+			ws.controls.running = false
+			ws.controls.loaded = appcore.OCRReviewRow{}
+			ws.controls.fitDraft = nil
+			ws.controls.preview = nil
 			ws.canvas.Cache.Clear()
 			ws.canvas.ResetFit()
 			ws.selectFirstBoxIfAny()
 			ws.syncedBox = ""
 		},
 		OnJobUpdate: func(u jobs.ProgressUpdate) {
-			if ws.win != nil {
-				ws.win.Invalidate()
+			if win := ws.win.Load(); win != nil {
+				win.Invalidate()
 			}
 		},
 		OnAgentUpdate: func(ev orchestrator.RunEvent) {
@@ -261,8 +271,8 @@ func NewWorkstation(cfg Config) *Workstation {
 			case "approval":
 				ws.pushAsyncChatLine("⚠ "+ev.Summary, ws.t("chat.approval_title"))
 			default:
-				if ws.win != nil {
-					ws.win.Invalidate()
+				if win := ws.win.Load(); win != nil {
+					win.Invalidate()
 				}
 			}
 		},
@@ -306,6 +316,7 @@ func (ws *Workstation) runContext() context.Context {
 
 // Close shuts down active AI runs, background scheduler, and C# worker cleanly (P1-A8/M01).
 func (ws *Workstation) Close() {
+	ws.win.Store(nil)
 	if ws.runCancel != nil {
 		ws.runCancel()
 	}
@@ -359,7 +370,7 @@ func (ws *Workstation) syncInspectorFromSelection(snap document.Snapshot) {
 		return
 	}
 	bx := pg.Boxes[ws.canvas.SelectedBoxIdx]
-	sig := fmt.Sprintf("%d:%d:%d:%s", snap.State.Revision, snap.Project.CurrentPage, ws.canvas.SelectedBoxIdx, bx.Text)
+	sig := fmt.Sprintf("%d:%d:%s:%s", snap.State.Generation, snap.Project.CurrentPage, document.BoxKey(bx), bx.Text)
 	if ws.syncedBox != sig {
 		ws.boxEditor.SetText(bx.Text)
 		ws.syncedBox = sig
@@ -489,7 +500,7 @@ func (ws *Workstation) actionAddBox() {
 	if ws.currentPage(snap) == nil {
 		return
 	}
-	_, next, err := ws.ctrl.Engine.Apply(snap.State.Revision, document.AddBoxCommand{
+	_, next, err := ws.ctrl.Engine.ApplyAt(snap.State, document.AddBoxCommand{
 		PageIndex: snap.Project.CurrentPage,
 		Box: domain.Box{
 			Rect:  domain.Rect{X: 0.25, Y: 0.35, W: 0.35, H: 0.14},
@@ -511,7 +522,7 @@ func (ws *Workstation) actionApplyBoxText() {
 	if bid == "" {
 		return
 	}
-	_, _, err := ws.ctrl.Engine.Apply(snap.State.Revision, document.UpdateBoxTextCommand{
+	_, _, err := ws.ctrl.Engine.ApplyAt(snap.State, document.UpdateBoxTextCommand{
 		PageIndex: snap.Project.CurrentPage, BoxID: bid, Text: ws.boxEditor.Text(),
 	})
 	if err != nil {
@@ -525,7 +536,7 @@ func (ws *Workstation) actionDeleteBox() {
 	if bid == "" {
 		return
 	}
-	_, next, err := ws.ctrl.Engine.Apply(snap.State.Revision, document.DeleteBoxCommand{
+	_, next, err := ws.ctrl.Engine.ApplyAt(snap.State, document.DeleteBoxCommand{
 		PageIndex: snap.Project.CurrentPage, BoxID: bid,
 	})
 	if err != nil {
@@ -548,7 +559,7 @@ func (ws *Workstation) actionAdjustFont(delta float64) {
 	if bid == "" {
 		return
 	}
-	_, _, err := ws.ctrl.Engine.Apply(snap.State.Revision, document.AdjustFontSizeCommand{
+	_, _, err := ws.ctrl.Engine.ApplyAt(snap.State, document.AdjustFontSizeCommand{
 		PageIndex: snap.Project.CurrentPage, BoxID: bid, Delta: delta,
 	})
 	if err != nil {
@@ -562,7 +573,7 @@ func (ws *Workstation) actionCycleShape() {
 	if bid == "" {
 		return
 	}
-	_, _, err := ws.ctrl.Engine.Apply(snap.State.Revision, document.CycleBalloonShapeCommand{
+	_, _, err := ws.ctrl.Engine.ApplyAt(snap.State, document.CycleBalloonShapeCommand{
 		PageIndex: snap.Project.CurrentPage, BoxID: bid,
 	})
 	if err != nil {
@@ -570,56 +581,99 @@ func (ws *Workstation) actionCycleShape() {
 	}
 }
 
-func (ws *Workstation) actionRunOCR() {
-	snap := ws.ctrl.Engine.Snapshot()
-	if ws.currentPage(snap) == nil {
-		return
-	}
-	pageIdx := snap.Project.CurrentPage
-	ws.statusMsg = "Running local OCR via C# KTR1..."
-	_, _ = ws.ctrl.Scheduler.Submit(context.Background(), jobs.Request{
-		ID: fmt.Sprintf("ocr-%d", time.Now().UnixNano()), Operation: "ocr", Priority: jobs.PriorityInteractive,
-		Work: func(ctx context.Context, report func(int, string)) error {
-			rows, err := ws.ctrl.RunPageOCR(ctx, pageIdx, "eng", 11, func(p float64, st string) {
-				report(int(p), st)
-			})
-			if err != nil {
-				ws.statusMsg = "OCR error: " + err.Error()
-				return err
-			}
-			ws.statusMsg = fmt.Sprintf("OCR staged %d line(s) in Review Inbox", len(rows))
-			return nil
-		},
-	})
+type pageEvent struct {
+	id, operation string
+	ticket        appcore.PageWork
+	count         int
+	err           error
 }
 
-func (ws *Workstation) actionPreviewRedraw(mode string) {
+func (ws *Workstation) actionRunOCR()                   { ws.submitPageJob("ocr") }
+func (ws *Workstation) actionPreviewRedraw(mode string) { ws.submitPageJob(mode) }
+
+func (ws *Workstation) submitPageJob(mode string) {
 	snap := ws.ctrl.Engine.Snapshot()
 	pg := ws.currentPage(snap)
 	if pg == nil {
 		return
 	}
 	var region *domain.Rect
-	if ws.canvas.SelectedBoxIdx >= 0 && ws.canvas.SelectedBoxIdx < len(pg.Boxes) {
-		r := pg.Boxes[ws.canvas.SelectedBoxIdx].Rect
+	if mode == "redraw" {
+		idx := ws.canvas.SelectedBoxIdx
+		if idx < 0 || idx >= len(pg.Boxes) {
+			ws.statusMsg = ws.t("work.region")
+			return
+		}
+		r := pg.Boxes[idx].Rect
 		region = &r
 	}
-	pageIdx := snap.Project.CurrentPage
-	ws.statusMsg = "Running C# KTR1 " + mode + "..."
-	_, _ = ws.ctrl.Scheduler.Submit(context.Background(), jobs.Request{
-		ID: fmt.Sprintf("redraw-%d", time.Now().UnixNano()), Operation: mode, Priority: jobs.PriorityInteractive,
+	lang, psm := ws.ocrOptions()
+	if mode == "ocr" && lang == "" {
+		ws.statusMsg = ws.t("work.unavailable")
+		return
+	}
+	ticket, err := ws.ctrl.BeginPageWork(snap, snap.Project.CurrentPage, mode == "ocr")
+	if err != nil {
+		ws.statusMsg = ws.t("work.stale")
+		return
+	}
+	id := fmt.Sprintf("page-%d", time.Now().UnixNano())
+	ws.latestPageJob = id
+	ws.controls.running = false
+	win := ws.win.Load()
+	count := 0
+	done, err := ws.ctrl.Scheduler.Submit(ws.runContext(), jobs.Request{
+		ID: id, Operation: mode, Priority: jobs.PriorityInteractive,
 		Work: func(ctx context.Context, report func(int, string)) error {
-			prev, err := ws.ctrl.PreviewPageRedraw(ctx, pageIdx, mode, region, func(p float64, st string) {
-				report(int(p), st)
-			})
-			if err != nil {
-				ws.statusMsg = "Redraw error: " + err.Error()
+			progress := func(p float64, stage string) { report(int(p), stage) }
+			if mode == "ocr" {
+				rows, err := ws.ctrl.RunPageOCRWork(ctx, ticket, lang, psm, progress)
+				count = len(rows)
 				return err
 			}
-			ws.statusMsg = fmt.Sprintf("Redraw preview ready (%d px changed)", prev.ChangedPx)
-			return nil
+			prev, err := ws.ctrl.PreviewPageRedrawWork(ctx, ticket, mode, region, progress)
+			if err == nil {
+				count = prev.ChangedPx
+			}
+			return err
 		},
 	})
+	if err != nil {
+		ws.statusMsg = fmt.Sprintf(ws.t("work.failed"), mode, err)
+		return
+	}
+	ws.controls.running = true
+	ws.statusMsg = fmt.Sprintf(ws.t("work.running"), mode)
+	go func() {
+		err := <-done
+		ws.asyncMu.Lock()
+		ws.pageEvents = append(ws.pageEvents, pageEvent{id, mode, ticket, count, err})
+		ws.asyncMu.Unlock()
+		if win != nil {
+			win.Invalidate()
+		}
+	}()
+}
+
+func (ws *Workstation) finishPageJob(e pageEvent) {
+	if e.id != ws.latestPageJob {
+		return
+	}
+	ws.controls.running = false
+	switch {
+	case !ws.ctrl.PageWorkCurrent(e.ticket):
+		ws.statusMsg = ws.t("work.stale")
+	case errors.Is(e.err, context.Canceled):
+		ws.statusMsg = ws.t("work.cancelled")
+	case e.err != nil:
+		ws.statusMsg = fmt.Sprintf(ws.t("work.failed"), e.operation, ws.t("work.unavailable"))
+	case e.operation == "ocr" && e.count == 0:
+		ws.statusMsg = ws.t("work.empty")
+	case e.operation == "ocr":
+		ws.statusMsg = fmt.Sprintf(ws.t("work.ocr"), e.count)
+	default:
+		ws.statusMsg = fmt.Sprintf(ws.t("work.redraw"), e.count)
+	}
 }
 
 func (ws *Workstation) actionSendChat() {
@@ -633,7 +687,7 @@ func (ws *Workstation) Run() {
 		defer ws.Close()
 
 		w := new(app.Window)
-		ws.win = w
+		ws.win.Store(w)
 		w.Option(
 			app.Title(ws.t("app.title")),
 			app.Size(unit.Dp(ws.cfg.Width), unit.Dp(ws.cfg.Height)),
@@ -689,7 +743,7 @@ func (ws *Workstation) Run() {
 }
 
 func (ws *Workstation) handleShortcuts(gtx layout.Context, w *app.Window) {
-	if gtx.Focused(&ws.boxEditor) || gtx.Focused(&ws.chatEditor) || gtx.Focused(&ws.pathEditor) || gtx.Focused(&ws.paletteEditor) ||
+	if gtx.Focused(&ws.controls.editor) || gtx.Focused(&ws.boxEditor) || gtx.Focused(&ws.chatEditor) || gtx.Focused(&ws.pathEditor) || gtx.Focused(&ws.paletteEditor) ||
 		gtx.Focused(&ws.scriptPathEd) || gtx.Focused(&ws.scriptBodyEd) || gtx.Focused(&ws.focusTextEd) || gtx.Focused(&ws.focusNoteEd) {
 		return
 	}
@@ -701,6 +755,9 @@ func (ws *Workstation) handleShortcuts(gtx layout.Context, w *app.Window) {
 			key.Filter{Name: "E", Required: key.ModShortcut},
 			key.Filter{Name: "K", Required: key.ModShortcut},
 			key.Filter{Name: "P", Required: key.ModShortcut | key.ModShift},
+			key.Filter{Name: "V"}, key.Filter{Name: "T"}, key.Filter{Name: "P"}, key.Filter{Name: "E"}, key.Filter{Name: "O"},
+			key.Filter{Name: key.NameLeftArrow, Optional: key.ModShift}, key.Filter{Name: key.NameRightArrow, Optional: key.ModShift},
+			key.Filter{Name: key.NameUpArrow, Optional: key.ModShift}, key.Filter{Name: key.NameDownArrow, Optional: key.ModShift},
 			key.Filter{Name: "C"},
 			key.Filter{Name: key.NameEscape},
 		)
@@ -722,9 +779,25 @@ func (ws *Workstation) handleShortcuts(gtx layout.Context, w *app.Window) {
 			ws.ExecuteCommandByID("file.export")
 		case (ke.Name == "K" && ke.Modifiers.Contain(key.ModShortcut)) || (ke.Name == "P" && ke.Modifiers.Contain(key.ModShortcut|key.ModShift)):
 			ws.showPalette = !ws.showPalette
+		case ke.Name != key.NameEscape && (ws.showPalette || ws.showExportDlg || ws.showScriptDlg || ws.showFocusDlg || ws.showHealthDlg):
+			continue
+		case ke.Name == "V":
+			ws.ExecuteCommandByID("tool.select")
+		case ke.Name == "T":
+			ws.ExecuteCommandByID("tool.text")
+		case ke.Name == "P":
+			ws.ExecuteCommandByID("tool.paint")
+		case ke.Name == "E":
+			ws.ExecuteCommandByID("tool.erase")
+		case ke.Name == "O":
+			ws.ExecuteCommandByID("worker.ocr")
+		case ke.Name == key.NameLeftArrow || ke.Name == key.NameRightArrow || ke.Name == key.NameUpArrow || ke.Name == key.NameDownArrow:
+			ws.nudge(ke)
 		case ke.Name == "C" && ke.Modifiers == 0:
 			ws.ExecuteCommandByID("view.compare")
 		case ke.Name == key.NameEscape:
+			ws.canvas.cancelGesture()
+			ws.controls.fitDraft = nil
 			ws.showPalette = false
 			ws.showExportDlg = false
 			ws.showHealthDlg = false
@@ -772,6 +845,39 @@ func (ws *Workstation) layoutRoot(gtx layout.Context, w *app.Window) layout.Dime
 							layout.Rigid(ws.hairlineH),
 							layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 								pg := ws.currentPage(snap)
+								ws.canvas.bind(ws, snap)
+								ws.canvas.async = w != nil
+								draft := ws.controls.fitDraft
+								if draft != nil && (draft.base != snap.State || draft.page != snap.Project.CurrentPage || draft.id != ws.selectedBoxID(snap)) {
+									ws.controls.fitDraft = nil
+									draft = nil
+								}
+								if ws.canvas.activeFit != draft {
+									ws.canvas.lastKey = ""
+									ws.canvas.activeFit = draft
+								}
+								if draft != nil {
+									copyPage := *pg
+									copyPage.Boxes = append([]domain.Box(nil), pg.Boxes...)
+									copyPage.Boxes[ws.canvas.SelectedBoxIdx].Size = float64(draft.size)
+									pg = &copyPage
+								}
+								var preview *byte
+								ws.canvas.beforeCleanup = nil
+								if prev := ws.ctrl.CurrentRedrawPreview(); prev != nil && prev.PageIndex == snap.Project.CurrentPage && len(prev.PreviewPNG) > 0 {
+									ws.canvas.beforeCleanup = pg.ImageBytes
+									copyPage := *pg
+									copyPage.ImageBytes = prev.PreviewPNG
+									pg = &copyPage
+									preview = &prev.PreviewPNG[0]
+								}
+								if ws.controls.preview != preview {
+									ws.controls.split.Value = .5
+									ws.canvas.cancelGesture()
+									ws.controls.preview = preview
+									ws.canvas.lastKey = ""
+								}
+								ws.canvas.cleanupSplit = ws.controls.split.Value
 								return ws.canvas.Layout(gtx, ws.theme, ws.palette, pg, func(idx int) {
 									ws.syncedBox = ""
 								})
@@ -779,9 +885,9 @@ func (ws *Workstation) layoutRoot(gtx layout.Context, w *app.Window) layout.Dime
 						)
 					}),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						width := 280
+						width := min(gtx.Dp(280), gtx.Constraints.Max.X/3)
 						if ws.showChat {
-							width = 320
+							width = min(gtx.Dp(320), gtx.Constraints.Max.X/2)
 						}
 						gtx.Constraints.Min.X = width
 						gtx.Constraints.Max.X = width
@@ -915,6 +1021,9 @@ func (ws *Workstation) processClicks(gtx layout.Context, w *app.Window, snap doc
 	if ws.btnTabReady.Clicked(gtx) {
 		ws.leftTab = 2
 	}
+	if ws.controls.timeline.Clicked(gtx) {
+		ws.leftTab = 4
+	}
 	if ws.btnTabCreative.Clicked(gtx) {
 		ws.leftTab = 3
 	}
@@ -958,10 +1067,15 @@ func (ws *Workstation) processClicks(gtx layout.Context, w *app.Window, snap doc
 		ws.actionRunOCR()
 	}
 	if ws.btnOCRAccept.Clicked(gtx) {
+		ws.flushOCR()
 		if n, err := ws.ctrl.AcceptSelectedOCR(); err != nil {
 			ws.statusMsg = err.Error()
 		} else {
-			ws.statusMsg = fmt.Sprintf("Accepted %d OCR box(es) (1 Undo)", n)
+			if n == 0 {
+				ws.statusMsg = ws.t("work.noop")
+			} else {
+				ws.statusMsg = fmt.Sprintf(ws.t("work.accepted"), n)
+			}
 		}
 	}
 	if ws.btnOCRClear.Clicked(gtx) {
@@ -971,11 +1085,15 @@ func (ws *Workstation) processClicks(gtx layout.Context, w *app.Window, snap doc
 		ws.actionPreviewRedraw("redraw")
 	}
 	if ws.btnRedrawApply.Clicked(gtx) {
-		if _, err := ws.ctrl.CommitRedrawPreview(); err != nil {
+		if next, err := ws.ctrl.CommitRedrawPreview(); err != nil {
 			ws.statusMsg = err.Error()
 		} else {
 			ws.canvas.Cache.Clear()
-			ws.statusMsg = "Applied KTR1 redraw (1 Undo)"
+			if next.State.Revision == snap.State.Revision {
+				ws.statusMsg = ws.t("work.noop")
+			} else {
+				ws.statusMsg = ws.t("redraw.apply")
+			}
 		}
 	}
 	if ws.btnRedrawCancel.Clicked(gtx) {
@@ -1153,7 +1271,7 @@ func (ws *Workstation) executeNativeE2ESmoke(firstFrameMs float64) (E2ESmokeRepo
 
 	// 2. Edit text via guarded command & verify Undo/Redo
 	bid := document.BoxKey(snap.Project.Pages[0].Boxes[0])
-	_, _, err = ws.ctrl.Engine.Apply(snap.State.Revision, document.UpdateBoxTextCommand{
+	_, _, err = ws.ctrl.Engine.ApplyAt(snap.State, document.UpdateBoxTextCommand{
 		PageIndex: 0, BoxID: bid, Text: "E2E Edited Line (Tiếng Việt & 日本語)",
 	})
 	if err != nil {
