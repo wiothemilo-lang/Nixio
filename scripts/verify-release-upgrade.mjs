@@ -31,6 +31,7 @@ import {
   SAMPLE_DIALOGUE_TEXT,
   SAMPLE_PREFERENCE_KEY,
   SAMPLE_PREFERENCE_VALUE,
+  boolFlag,
   buildGitHubReleasePayload,
   buildSampleProjectBytes,
   checkInstalledLinuxPermissions,
@@ -1179,7 +1180,7 @@ async function main() {
   if (command === "verify-assets") {
     const assetsDir = requiredFlag(flags, "assets-dir")
     const version = typeof flags.version === "string" ? normalizeVersion(flags.version) : null
-    const requireSigned = Boolean(flags["require-signed"])
+    const requireSigned = boolFlag(flags, "require-signed")
     const result = await verifyAllCoreAssets(assetsDir, { expectedVersion: version, requireSigned })
     const report = {
       checkMode: CHECK_MODES.finalArtifact,
@@ -1235,7 +1236,7 @@ async function main() {
       expectedProjectId: typeof flags["expected-project-id"] === "string" ? flags["expected-project-id"] : "",
       expectedInstallKind: typeof flags["expected-install-kind"] === "string" ? flags["expected-install-kind"] : "",
       expectedPackageKind: typeof flags["expected-package-kind"] === "string" ? flags["expected-package-kind"] : "",
-      requireNonRoot: Boolean(flags["require-non-root"]),
+      requireNonRoot: boolFlag(flags, "require-non-root"),
       dialogueText: typeof flags["dialogue-text"] === "string" ? flags["dialogue-text"] : SAMPLE_DIALOGUE_TEXT,
     })
     await writeReport(typeof flags.output === "string" ? flags.output : "", result)
@@ -1251,7 +1252,7 @@ async function main() {
       previousTag: typeof flags["previous-tag"] === "string" ? flags["previous-tag"] : "",
       previousTar: typeof flags["previous-tar"] === "string" ? flags["previous-tar"] : "",
       repo: typeof flags.repo === "string" ? flags.repo : REPO_SLUG,
-      requireSigned: Boolean(flags["require-signed"]),
+      requireSigned: boolFlag(flags, "require-signed"),
       reportPath: typeof flags.report === "string" ? flags.report : "",
     })
     console.log(JSON.stringify(result, null, 2))

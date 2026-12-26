@@ -328,14 +328,20 @@ export function creativeLabView(ui) {
     const regionAnalysisByPageId = new Map()
     for (const p of pages.slice(0, 8)) {
       if (!p?.image?.naturalWidth || !p?.image?.naturalHeight) continue
-      const key = `${p.id}:region:${p.image.naturalWidth}x${p.image.naturalHeight}`
-      let region = pixelCache?.get?.(key) ?? null
+      const descriptor = {
+        projectId: state.projectId ?? "",
+        pageId: p.id,
+        revision: getProjectRevision(),
+        kind: "region",
+        paramsHash: `${p.image.naturalWidth}x${p.image.naturalHeight}`,
+      }
+      let region = pixelCache?.get?.(descriptor) ?? null
       if (!region) {
         const sampled = samplePageRgba(p, 512)
         if (sampled) {
           try {
             region = await analyzeImageRegionsAsync(sampled.data, sampled.width, sampled.height, { stride: 2 })
-            pixelCache?.set?.(key, region, { projectId: state.projectId ?? null, byteSize: 4096 })
+            pixelCache?.set?.(descriptor, region, 4096)
           } catch { region = null }
         }
       }

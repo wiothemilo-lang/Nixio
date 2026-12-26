@@ -67,6 +67,23 @@ test("pixel-cache enforces LRU per-project & global budgets and invalidates on r
   assert.equal(cache.set({ projectId: "p2", pageId: "pg2", revision: 1, kind: "qa" }, { huge: true }, 900), false)
 })
 
+test("pixel-cache rejects string keys and keeps production-shaped descriptors isolated per page", () => {
+  const cache = createPixelAnalysisCache()
+  // Regression guard for the string-key call-site bug: a string descriptor used to collapse
+  // every page into one shared slot (cross-page poisoning) instead of failing loudly.
+  assert.throws(() => cache.get("pg1:cleanliness:0:3"), /descriptor object/)
+  assert.throws(() => cache.set("pg1:qa:800x600", { score: 1 }, 100), /descriptor object/)
+  const descriptor = (pageId, kind) => ({ projectId: "p1", pageId, revision: 1, kind, paramsHash: "800x600" })
+  assert.equal(cache.set(descriptor("pg1", "cleanliness"), { regions: ["a"] }, 100), true)
+  assert.equal(cache.set(descriptor("pg2", "cleanliness"), { regions: ["b"] }, 100), true)
+  assert.deepEqual(cache.get(descriptor("pg1", "cleanliness")), { regions: ["a"] })
+  assert.deepEqual(cache.get(descriptor("pg2", "cleanliness")), { regions: ["b"] })
+  assert.equal(cache.get(descriptor("pg1", "qa")), undefined)
+  assert.equal(cache.invalidatePage("p1", "pg1"), 1)
+  assert.equal(cache.get(descriptor("pg1", "cleanliness")), undefined)
+  assert.deepEqual(cache.get(descriptor("pg2", "cleanliness")), { regions: ["b"] })
+})
+
 test("resource-budget scheduler enforces priority ordering, low-spec concurrency, cancel, and confirmed cache clear", async () => {
   const order = []
   const scheduler = createPriorityScheduler({ concurrency: 1 })

@@ -15,7 +15,6 @@ import {
   normalizeTreeTimestamps,
   packageRelease,
   resolveSourceDateEpoch,
-  sha256File,
 } from "../scripts/package-release.mjs"
 
 const root = fileURLToPath(new URL("..", import.meta.url))
@@ -42,7 +41,7 @@ test("resolveSourceDateEpoch prefers SOURCE_DATE_EPOCH and falls back to git HEA
 
 test("normalizeTreeTimestamps pins every file, directory and symlink to the epoch", { skip: gnuTools }, (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), "nixio-mtime-"))
-  t.after(() => spawnSync("rm", ["-rf", dir]))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
   mkdirSync(path.join(dir, "sub", "deep"), { recursive: true })
   writeFileSync(path.join(dir, "sub", "deep", "a.bin"), "alpha")
   writeFileSync(path.join(dir, "b.txt"), "beta")
@@ -83,7 +82,7 @@ function packTarball(stageDir, folderName, epoch) {
 
 test("two tar.gz builds from identical trees with different mtimes are byte-identical", { skip: gnuTools }, (t) => {
   const base = mkdtempSync(path.join(tmpdir(), "nixio-tar-"))
-  t.after(() => spawnSync("rm", ["-rf", base]))
+  t.after(() => rmSync(base, { recursive: true, force: true }))
   const digests = []
   for (const run of ["a", "b"]) {
     const payload = path.join(base, run, "payload")
@@ -112,7 +111,7 @@ function sha256FileSync(file) {
 
 test("buildInputManifest records sorted input digests, builders and epoch", async (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), "nixio-manifest-"))
-  t.after(() => spawnSync("rm", ["-rf", dir]))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
   mkdirSync(path.join(dir, "native"), { recursive: true })
   mkdirSync(path.join(dir, "scripts"), { recursive: true })
   writeFileSync(path.join(dir, "package.json"), '{"name":"fixture","version":"9.9.9"}')

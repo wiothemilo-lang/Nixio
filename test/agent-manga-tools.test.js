@@ -5,7 +5,7 @@ import { createAgentTools } from "../src/agent-tools.js"
 import { registerFontName, resetFontTrackingForTests } from "../src/fonts.js"
 import { defaultLayers } from "../src/layers.js"
 import { createQaReviewStore } from "../src/qa-review.js"
-import { createToolRegistry, validateToolArgs } from "../src/tool-registry.js"
+import { validateToolArgs } from "../src/tool-registry.js"
 import { createTranslationMemoryStore, translationMemoryScope } from "../src/translation-memory.js"
 
 function makeCanvasStub() {
@@ -275,6 +275,28 @@ test("P0 inspection tools: detect_layout_collisions, inspect_fonts, inspect_qa_f
     assert.match(missingOrig.error, /ảnh gốc/)
   })
   resetFontTrackingForTests()
+})
+
+test("preview_changes with an unresolvable pageIndex fails instead of returning every change", async () => {
+  const page = makePage("p1", "01.png", [
+    makeBox("b1", { x: 0.5, y: 0.1, w: 0.25, h: 0.12, text: "Câu đầu", cleanup: true }),
+    makeBox("b2", { x: 0.15, y: 0.12, w: 0.25, h: 0.12, text: "Câu hai" }),
+  ])
+  const { tools } = harness({ pages: [page], translationMemory: createTranslationMemoryStore() })
+  const session = createReviewSession({ projectId: "proj-test", pages: [page] })
+  tools.beginReview(session)
+  await tools.execute("merge_boxes", { boxIds: ["b1", "b2"], order: "reading" }, { confirmBulkEdits: true })
+
+  const outOfRange = await tools.execute("preview_changes", { pageIndex: 99 })
+  assert.equal(outOfRange.ok, false)
+  assert.match(outOfRange.error, /Không tìm thấy trang/)
+  const zeroIndex = await tools.execute("preview_changes", { pageIndex: 0 })
+  assert.equal(zeroIndex.ok, false)
+  assert.match(zeroIndex.error, /Không tìm thấy trang/)
+
+  const valid = await tools.execute("preview_changes", { pageIndex: 1 })
+  assert.equal(valid.ok, true)
+  assert.ok(valid.data.totalChanges > 0)
 })
 
 test("P1 tools: merge_boxes, split_box, search_translation_memory, update_unplaced_dialogue, compare_page_versions, inspect_cleanup_quality, preview_changes", async () => {

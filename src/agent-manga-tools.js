@@ -6,12 +6,12 @@
 
 import { orderBubbleRectangles } from "./bubble.js"
 import { BALLOON_SHAPES, BALLOON_TAIL_DEFAULTS, hasBalloonTail, isBalloonShape } from "./balloon.js"
-import { clamp, drawLetteringPreview, drawPage, scanSourceImage } from "./canvas.js"
+import { clamp, drawLetteringPreview, drawPage } from "./canvas.js"
 import { cleanupRectangle } from "./cleanup.js"
 import { allFonts, auditPagesFonts, fontStatus } from "./fonts.js"
 import { inspectFontCompatibility, rehearseFontSubstitution } from "./font-rehearsal.js"
 import { computeQaPixelMetricsAsync } from "./image-processing.js"
-import { layerLocked, layerOpacity, layerVisible, pageLayers } from "./layers.js"
+import { layerLocked, layerVisible, pageLayers } from "./layers.js"
 import { lintChapter } from "./linter.js"
 import { overlapScore, toCoordinates, toRectangle } from "./placement.js"
 import { cleanupExpandLimit, cleanupFeatherLimit } from "./project.js"
@@ -297,6 +297,7 @@ export function specializedMangaTools({
   qaReview,
   translationMemory,
   pixelCache = null,
+  getProjectRevision = () => 0,
   getReviewState,
   draft = false,
   drawPageFn = drawPage,
@@ -1233,13 +1234,19 @@ export function specializedMangaTools({
                 const r = b.cleanupRect ?? cleanupRectangle(b)
                 return { id: b.id, x: r.x, y: r.y, w: r.w, h: r.h, space: "normalized" }
               })
-              const cacheKey = pixelCache
-                ? `${page.id}:qa:${cleanupCanvas.width}x${cleanupCanvas.height}:${rois.map((r) => `${r.id}:${r.x.toFixed(3)},${r.y.toFixed(3)},${r.w.toFixed(3)},${r.h.toFixed(3)}`).join("|")}`
+              const cacheDescriptor = pixelCache
+                ? {
+                    projectId: state.projectId ?? "",
+                    pageId: page.id,
+                    revision: getProjectRevision(),
+                    kind: "qa",
+                    paramsHash: `${cleanupCanvas.width}x${cleanupCanvas.height}:${rois.map((r) => `${r.id}:${r.x.toFixed(3)},${r.y.toFixed(3)},${r.w.toFixed(3)},${r.h.toFixed(3)}`).join("|")}`,
+                  }
                 : null
-              let qa = cacheKey ? pixelCache.get(cacheKey) : null
+              let qa = cacheDescriptor ? pixelCache.get(cacheDescriptor) : null
               if (!qa) {
                 qa = await computeQaPixelMetricsAsync(imageData.data, cleanupCanvas.width, cleanupCanvas.height, rois)
-                if (cacheKey) pixelCache.set(cacheKey, qa, { projectId: state.projectId ?? null, byteSize: rois.length * 192 })
+                if (cacheDescriptor) pixelCache.set(cacheDescriptor, qa, rois.length * 192)
               }
               batchMetricsById = new Map(qa.metrics.map((m) => [m.id, m]))
               incompleteCleanup = incompleteCleanup || qa.aggregate.incompleteRois > 0
@@ -1354,7 +1361,12 @@ export function specializedMangaTools({
       async run(args) {
         const review = getReviewState?.()
         const changes = review?.changes ?? []
-        const target = args?.pageIndex ? resolvePage(args.pageIndex) : null
+        const hasPageIndex = args?.pageIndex !== undefined && args?.pageIndex !== null
+        const target = hasPageIndex ? resolvePage(args.pageIndex) : null
+        // An explicit pageIndex that resolves to no page must not silently fall back to
+        // returning every staged change (wrong-page data); fail like the sibling tools do.
+        // Explicit null/undefined check so pageIndex: 0 cannot slip through truthiness.
+        if (hasPageIndex && !target?.page) throw new Error("Không tìm thấy trang để xem trước thay đổi.")
         const filtered = target?.page
           ? changes.filter((change) => change.pageId === target.page.id)
           : changes

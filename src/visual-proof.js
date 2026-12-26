@@ -90,16 +90,22 @@ export async function inspectCleanupMetricsBatch(sampleCanvas, page, options = {
     return { id: box.id || `box-${index}`, x: rect.x, y: rect.y, w: rect.w, h: rect.h, space: "normalized" }
   })
   const { pixelCache = null, projectId = null, revision = 0, ...metricOptions } = options
-  const cacheKey = pixelCache
-    ? `${page.id}:proof:${revision}:${sampleCanvas.width}x${sampleCanvas.height}:${rois.map((r) => `${r.id}:${r.x.toFixed(3)},${r.y.toFixed(3)},${r.w.toFixed(3)},${r.h.toFixed(3)}`).join("|")}`
+  const cacheDescriptor = pixelCache
+    ? {
+        projectId: projectId ?? "",
+        pageId: page.id,
+        revision,
+        kind: "proof",
+        paramsHash: `${sampleCanvas.width}x${sampleCanvas.height}:${rois.map((r) => `${r.id}:${r.x.toFixed(3)},${r.y.toFixed(3)},${r.w.toFixed(3)},${r.h.toFixed(3)}`).join("|")}`,
+      }
     : null
-  const cached = cacheKey ? pixelCache.get(cacheKey) : null
+  const cached = cacheDescriptor ? pixelCache.get(cacheDescriptor) : null
   if (cached) return cached
   const imageData = sampleCanvas.getContext("2d").getImageData(0, 0, sampleCanvas.width, sampleCanvas.height)
   const report = await computeQaPixelMetricsAsync(imageData.data, sampleCanvas.width, sampleCanvas.height, rois, metricOptions)
   const result = { ...report, incomplete: truncated || report.aggregate.incompleteRois > 0 }
-  if (cacheKey) {
-    pixelCache.set(cacheKey, result, { projectId, byteSize: rois.length * 192 })
+  if (cacheDescriptor) {
+    pixelCache.set(cacheDescriptor, result, rois.length * 192)
   }
   return result
 }

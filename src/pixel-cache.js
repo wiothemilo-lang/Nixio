@@ -25,7 +25,13 @@ function estimateEntryBytes(value) {
   return 64
 }
 
-function keyOf({ projectId, pageId, revision, kind, paramsHash = "" } = {}) {
+function keyOf(descriptor = {}) {
+  // Call sites must pass the descriptor object itself: destructuring a string key would
+  // silently collapse every page into one shared slot (cross-page cache poisoning).
+  if (typeof descriptor === "string") {
+    throw new Error("pixel-cache: pass a descriptor object, not a string key")
+  }
+  const { projectId, pageId, revision, kind, paramsHash = "" } = descriptor
   return JSON.stringify([
     String(projectId ?? ""),
     String(pageId ?? ""),

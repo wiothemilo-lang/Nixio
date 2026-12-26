@@ -4,7 +4,6 @@ import { readFile } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import {
-  CANONICAL_FAMILIES,
   FONT_CONFIG_FILE,
   cssFontStack,
   formatFamilies,

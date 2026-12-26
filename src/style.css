@@ -206,14 +206,12 @@
   --status-h: 24px;
   --tabs-h: 32px;
   --toolbar-h: 34px;
-  --subbar-h: 34px;
   --rail-w: 40px;
   --pane-header-h: 26px;
   --sidebar-w: 264px;
   --agent-w: 380px;
   --bottom-h: 220px;
   --properties-h: 300px;
-  --inspector-w: 304px;
 
   /* Spacing scale (4 / 6 / 8 / 12 / 16) */
   --space-1: 4px;
@@ -225,8 +223,6 @@
   /* Control sizes */
   --control-h-sm: 22px;
   --control-h: 26px;
-  --control-h-lg: 28px;
-  --icon-sm: 14px;
   --icon: 16px;
 
   /* Typography: UI type is independent of the typesetting fonts the canvas uses. */
@@ -273,7 +269,6 @@
   /* Focus & selection accent. --accent is for rings, handles and indicators; text uses the
      contrast-safe --accent-text. */
   --accent: #3b82f6;
-  --accent-hover: #2563eb;
   --accent-text: #1d4ed8;
   --accent-soft: #e5edfb;
   --accent-ring: rgba(59, 130, 246, 0.28);
@@ -282,18 +277,14 @@
   /* Semantic status */
   --success: #15803d;
   --success-bg: #ecfdf3;
-  --success-border: #bbf7d0;
   --warn: #92400e;
   --warn-dot: #d97706;
   --warn-bg: #fffbeb;
   --warn-border: #fde68a;
   --danger: #b91c1c;
-  --danger-hover: #991b1b;
   --danger-bg: #fef2f2;
   --danger-border: #fecaca;
   --info: #1d4ed8;
-  --info-bg: #eff6ff;
-  --info-border: #bfdbfe;
 
   /* Radii: 4px controls, 6px containers; full only for dots and counters */
   --radius-2xs: 2px;
@@ -362,25 +353,20 @@
   --action-primary-active: #1d4ed8;
   --action-primary-ink: #ffffff;
   --accent: #60a5fa;
-  --accent-hover: #93c5fd;
   --accent-text: var(--accent);
   --accent-soft: #1e2a3d;
   --accent-ring: rgba(96, 165, 250, 0.32);
   --selection-multi: #38bdf8;
   --success: #4ade80;
   --success-bg: rgba(74, 222, 128, 0.1);
-  --success-border: rgba(74, 222, 128, 0.26);
   --warn: #fbbf24;
   --warn-dot: #fbbf24;
   --warn-bg: rgba(251, 191, 36, 0.1);
   --warn-border: rgba(251, 191, 36, 0.26);
   --danger: #f87171;
-  --danger-hover: #fca5a5;
   --danger-bg: rgba(248, 113, 113, 0.1);
   --danger-border: rgba(248, 113, 113, 0.28);
   --info: #60a5fa;
-  --info-bg: rgba(96, 165, 250, 0.1);
-  --info-border: rgba(96, 165, 250, 0.26);
   --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.4);
   --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.45);
   --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.5);
@@ -2568,8 +2554,7 @@ details.tree-node[open] > summary .icon:first-child {
   color: var(--accent-text);
 }
 
-.rail-divider,
-.rail-sep {
+.rail-divider {
   width: 18px;
   height: 1px;
   margin: var(--space-1) 0;
@@ -2794,8 +2779,7 @@ details.tree-node[open] > summary .icon:first-child {
   z-index: 5;
 }
 
-.outline.cleanup-region,
-.cleanup-rect {
+.outline.cleanup-region {
   border: 1.5px dashed var(--warn);
   background: var(--warn-wash);
   pointer-events: none;
@@ -2803,8 +2787,7 @@ details.tree-node[open] > summary .icon:first-child {
 }
 
 /* Precision 8-Point Resize Handles & Rotate Handle */
-.resize-handle,
-.handle {
+.resize-handle {
   position: absolute;
   width: 9px;
   height: 9px;
@@ -2816,22 +2799,14 @@ details.tree-node[open] > summary .icon:first-child {
   transform: translate(-50%, -50%);
 }
 
-.resize-handle[data-handle="nw"],
-.handle[data-handle="nw"] { left: 0; top: 0; cursor: nwse-resize; }
-.resize-handle[data-handle="n"],
-.handle[data-handle="n"] { left: 50%; top: 0; cursor: ns-resize; }
-.resize-handle[data-handle="ne"],
-.handle[data-handle="ne"] { left: 100%; top: 0; cursor: nesw-resize; }
-.resize-handle[data-handle="e"],
-.handle[data-handle="e"] { left: 100%; top: 50%; cursor: ew-resize; }
-.resize-handle[data-handle="se"],
-.handle[data-handle="se"] { left: 100%; top: 100%; cursor: nwse-resize; }
-.resize-handle[data-handle="s"],
-.handle[data-handle="s"] { left: 50%; top: 100%; cursor: ns-resize; }
-.resize-handle[data-handle="sw"],
-.handle[data-handle="sw"] { left: 0; top: 100%; cursor: nesw-resize; }
-.resize-handle[data-handle="w"],
-.handle[data-handle="w"] { left: 0; top: 50%; cursor: ew-resize; }
+.resize-handle[data-handle="nw"] { left: 0; top: 0; cursor: nwse-resize; }
+.resize-handle[data-handle="n"] { left: 50%; top: 0; cursor: ns-resize; }
+.resize-handle[data-handle="ne"] { left: 100%; top: 0; cursor: nesw-resize; }
+.resize-handle[data-handle="e"] { left: 100%; top: 50%; cursor: ew-resize; }
+.resize-handle[data-handle="se"] { left: 100%; top: 100%; cursor: nwse-resize; }
+.resize-handle[data-handle="s"] { left: 50%; top: 100%; cursor: ns-resize; }
+.resize-handle[data-handle="sw"] { left: 0; top: 100%; cursor: nesw-resize; }
+.resize-handle[data-handle="w"] { left: 0; top: 50%; cursor: ew-resize; }
 
 .rotate-handle {
   position: absolute;
@@ -3908,13 +3883,6 @@ button.status-item:hover {
   margin-top: 2px;
 }
 
-.layer-empty {
-  padding: 10px;
-  text-align: center;
-  font-size: var(--fs-xs);
-  color: var(--muted);
-}
-
 /* Export Footer */
 .export-format-grid {
   display: grid;
@@ -4026,8 +3994,7 @@ button.status-item:hover {
   gap: 6px;
 }
 
-.usage-model,
-.usage-model-row {
+.usage-model {
   padding: 7px 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -4045,8 +4012,7 @@ button.status-item:hover {
   word-break: break-all;
 }
 
-.usage-model-prices,
-.usage-price-inputs {
+.usage-model-prices {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
@@ -4220,13 +4186,8 @@ button.status-item:hover {
   box-shadow: var(--shadow-sm);
 }
 
-@keyframes nixio-blink {
-  50% { opacity: 0; }
-}
-
 /* Reasoning Disclosure */
-.chat-thought,
-.chat-thinking {
+.chat-thought {
   padding: 5px 9px;
   border-left: 2px solid var(--border-strong);
   background: var(--surface-2);
@@ -4235,8 +4196,7 @@ button.status-item:hover {
   color: var(--muted);
 }
 
-.chat-thought > summary,
-.chat-thinking > summary {
+.chat-thought > summary {
   padding: 2px 0;
   font-size: var(--fs-xs);
   font-weight: 500;
@@ -4802,16 +4762,14 @@ dialog .form-actions:last-child {
   background: var(--danger-bg);
 }
 
-.qa-finding-controls,
-.qa-controls {
+.qa-finding-controls {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
 }
 
-.qa-finding-controls .button,
-.qa-controls .button {
+.qa-finding-controls .button {
   height: 25px;
   padding: 0 8px;
   font-size: var(--fs-xs);
@@ -5291,14 +5249,10 @@ dialog .form-actions:last-child {
     border-right: none;
     border-bottom: 1px solid var(--border);
   }
-  .rail-divider,
-  .rail-sep {
+  .rail-divider {
     width: 1px;
     height: 18px;
     margin: 0 3px;
-  }
-  .toolbar-sep {
-    display: none;
   }
   .cleanup-quick-actions {
     margin-left: 0;
