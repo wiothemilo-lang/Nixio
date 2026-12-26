@@ -45,6 +45,30 @@ Khảo sát tối thiểu trước khi viết dòng đầu tiên:
 - Controller nhận dependency qua một object (`setupChat({...})`), không import `src/main.js`, không giữ state ngoài `shared`.
 - Chuỗi cho người dùng cuối (kể cả thông báo lỗi hiển thị) đi qua catalogue; log kỹ thuật bằng tiếng Anh.
 
+### 3.1 Cẩn thận — không chỉ cần chạy được
+
+Không chấp nhận mã chỉ thỏa điều kiện "chạy được với ca đang thử". Trước khi viết hoặc sửa mã, phải nghĩ tới **cục diện tương lai**: tính năng sẽ mở rộng, thêm ngôn ngữ, thêm nhà cung cấp, thêm nền tảng/runtime, dữ liệu lớn hơn, nhiều người dùng hơn, và mã sẽ bị chính bạn hoặc agent khác đọc lại sau nhiều tháng. Một thay đổi thiếu suy nghĩ về các hướng đó sẽ bị coi là cẩu thả, kể cả khi test hiện tại xanh.
+
+**Bắt buộc cân nhắc trước khi chốt thiết kế:**
+
+1. **Khả năng mở rộng.** Giới hạn là hằng số có tên, không rải số lạ trong code; tránh giả định ngầm về số lượng trang, khung, lớp, mục, ngôn ngữ, nhà cung cấp hay định dạng. Nếu ngày mai giới hạn tăng gấp đôi hoặc thêm một loại mới, code hiện tại có gãy chỗ nào? Chỗ nào sẽ phải sửa thì tách rõ ngay khi viết.
+2. **Tương thích và di trú.** Dữ liệu đã lưu (`.khungthoai`, `model-config.json`, bộ nhớ dịch, QA, hội thoại, gói cập nhật) phải còn đọc được sau thay đổi; thêm trường thì tính tới bản cũ đọc tệp mới và bản mới đọc tệp cũ. Schema, wire format, API công khai chỉ đổi kèm version, đường di trú và rollback được ghi lại. Đổi hành vi export/redraw/autosave/recovery phải có test cũ giữ nguyên và test mới cho ca mới.
+3. **Cục diện lỗi và hủy.** Nghĩ tới đầu vào rỗng/trùng/độc hại, giới hạn biên (0, tối đa, vượt tối đa), lỗi mạng/worker chết/đĩa đầy, người dùng hủy giữa chừng, hai tab hoặc hai tác vụ chạy đồng thời. Không được để lại trạng thái nửa vời hay dữ liệu mất khi lỗi; dùng ghi atomic, kiểm generation/revision và giữ dữ liệu cũ khi hủy.
+4. **Tương lai nhiều nền tảng và ranh giới tin cậy.** Code mới phải chạy được ở cả đường Electron/Web kế thừa và đường Go-native khi thuộc phạm vi đó, hoặc ghi rõ chỗ chỉ một nền tảng hỗ trợ. Không nới allowlist IPC, không lộ path/handle/khóa sang renderer, không thêm dependency hay kênh mới khi chưa được duyệt.
+5. **Trải nghiệm và ngôn ngữ.** Mọi chuỗi đi qua ba catalogue (`vi`, `en`, `ja`), không hardcode tiếng Việt trong logic; kiểm tra bố cục/accessibility khi thêm chuỗi hoặc màn hình mới để chuỗi dài hơn về sau không làm vỡ giao diện.
+6. **Hiệu năng và chi phí.** Ước lượng chi phí với dữ liệu lớn hơn nhiều lần hiện tại (nhiều trang, chương dài, ảnh lớn, lịch sử dài); tránh vòng lặp O(n²) hoặc render lại toàn bộ chỉ để sửa một mục, tránh giữ object lớn trong bộ nhớ khi không cần.
+
+**Dấu hiệu cẩu thả — không được làm:**
+
+- `try/catch` rỗng, fallback im lặng hoặc trả giá trị giả để đi qua lỗi.
+- Copy-paste logic thay vì dùng lại hàm/hằng số chung; nhân bản công thức đã có một nơi khác.
+- Hardcode đường dẫn, tên model, số phiên bản, chuỗi tiếng Việt, kích thước hay danh sách loại trong thân hàm.
+- Sửa test, nới assertion hoặc thêm skip để mã xanh; bỏ qua cảnh báo lint/type mà không ghi lý do.
+- Bỏ ngỏ `TODO` ở đường chạy chính mà không có lý do, giới hạn và điều kiện xử lý trong PR.
+- Thay đổi lan sang module không liên quan để tiện tay, hoặc tự ý đổi hợp đồng công khai mà không cập nhật consumer và tài liệu.
+
+**Ghi lại khi thay đổi:** mỗi thay đổi phải nêu trong PR giả định đã chọn, các cục diện đã cân nhắc (mở rộng, tương thích, lỗi, nền tảng, hiệu năng, bảo mật), đánh đổi còn lại và cách kiểm chứng. Nếu buộc phải dùng giải pháp tạm, ghi rõ lý do, giới hạn và điều kiện gỡ trong PR và trong comment ngay tại chỗ.
+
 ## 4. Kiểm thử
 
 Node 22.12+, `node:test` + `node:assert/strict`; tên test là câu mô tả hành vi; mỗi module có `test/<module>.test.js`.
@@ -103,6 +127,7 @@ Node 22.12+, `node:test` + `node:assert/strict`; tên test là câu mô tả hà
 - [ ] Test mới/sửa nằm cạnh hành vi, không mock quá mức.
 - [ ] Không có secret, path hay handle lọt ra renderer hoặc log.
 - [ ] Chuỗi UI đi qua catalogue đủ ba ngôn ngữ.
+- [ ] Đã cân nhắc cục diện tương lai (mở rộng, tương thích/di trú, lỗi/hủy, nền tảng, hiệu năng, bảo mật) và ghi giả định, đánh đổi trong PR theo §3.1.
 - [ ] README/docs liên quan đã cập nhật; số liệu đếm lại từ code.
 - [ ] `git diff --check` sạch; không có file rác hay artifact.
 - [ ] PR body có mục Kiểm chứng; CI 3/3 xanh.

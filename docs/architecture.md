@@ -7,6 +7,8 @@ Tài liệu này mô tả cả hai đường chạy đang tồn tại song song 
 
 ## 0. Kiến trúc Go-native
 
+Mọi thay đổi kiến trúc phải cẩn thận theo [AGENTS.md §3.1](../AGENTS.md): không chỉ cần chạy được, mà phải tính tới mở rộng sau này, tương thích và di trú dữ liệu cũ, lỗi/hủy, cả hai đường chạy và hiệu năng khi dữ liệu lớn. Đổi hợp đồng phải ghi cách di trú và rollback.
+
 Nixio dùng một `go.mod` và một Engine giữ quyền ghi tài liệu. Gio gửi intent đến appcore. Engine thực hiện lệnh và lịch sử qua kiểm tra generation/revision. Render nhận dữ liệu đã chụp, dùng cảnh chung cho preview và PNG. Storage xác minh và ghi tệp nguyên tử. Jobs quản lý hàng đợi, còn imagebridge quản lý tiến trình KTR1. Xem [operation KTR1](../native/README.md#protocol).
 
 Harness **v4** có Supervisor, DAG, ranh giới quyền theo vai trò và review theo patch. Agent thao tác trên bản nháp. Bản áp dụng được kiểm tra phạm vi và xung đột qua Engine. Provider giữ transport và key vault. Updater giữ trạng thái stage/rollback riêng và xác minh manifest đã ký. Xem [runtime](agent-runtime.md) và [ADR-002](adr/002-multi-agent-orchestrator-permissions.md).
@@ -171,6 +173,8 @@ Quy tắc đã kiểm chứng trong mã:
 `Program.cs` không có `--rpc` chạy chế độ cũ: mỗi frame là header 24 byte (6 × uint32 LE: `width, height, left, top, right, bottom`) + `width*height*4` byte RGBA, reply là uint32 độ dài + patch. `TextureWorker` trong [desktop/worker.cjs](../desktop/worker.cjs) là client tương ứng. Desktop hiện luôn truyền `--rpc` qua `NativeWorker` ([desktop/native-worker.cjs:58](../desktop/native-worker.cjs)) nên đường legacy chỉ còn cho chạy executable trực tiếp; `redraw` trên RPC đi qua cùng engine `RedrawEngine`.
 
 ## 3. Quy tắc phiên bản
+
+Khi thêm trường, operation hay định dạng mới, thiết kế để bản tương lai còn mở rộng tiếp được: dùng version/schema rõ ràng, giữ đường đọc bản cũ, tránh field bắt buộc phá tương thích (xem [sổ hợp đồng](architecture/compatibility.md) và §3.1 của [AGENTS.md](../AGENTS.md)).
 
 - Cả request lẫn reply đều mang `version` trong metadata JSON; magic `KTR1` định danh framing. Request khai báo dải chấp nhận `protocol: {min, max}`, reply mang `protocolVersion`, `minProtocol`, `maxProtocol`, còn `capabilities` thêm `operationVersions` để renderer phát hiện tính năng thay vì giả định (issue #58). Dải không giao nhau (worker cũ hoặc mới hơn) → một lỗi ổn định `NativeProtocolError` (`code: NATIVE_PROTOCOL_INCOMPATIBLE`) nêu cả hai dải; tiến trình **không** bị kill vì nó giữ file handle dự án, request sau lỗi ngay trên cùng lỗi đó, và renderer fallback về đường JS. Chỉ frame hỏng mới kết thúc tiến trình.
 - Đổi framing không tương thích (layout header, ngữ nghĩa field) yêu cầu bump dải protocol ở cả hai đầu ([native/NativeRpc.cs](../native/NativeRpc.cs), [src/native.js](../src/native.js), [desktop/native-worker.cjs](../desktop/native-worker.cjs)) và cập nhật `desktop/worker.cjs` nếu legacy bị ảnh hưởng.
