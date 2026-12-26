@@ -18,6 +18,7 @@ Xem chi tiết cài đặt, SmartScreen/Gatekeeper và bật OCR cục bộ tạ
 
 | Nhóm tính năng | Electron (`v1.4.4` ổn định) | Go-native (`main`, experimental) |
 |---|---|---|
+| Nhập ảnh trang PNG, JPEG, WebP | Shipped | Kiểm thử mở WebP, lưu rồi mở lại, xuất PNG giữ alpha |
 | Dàn thoại, bong bóng v6, khoá lớp, Undo/Redo | Shipped | E2E verified (Home gọn, 5 bước hướng dẫn, Bảng lệnh `Ctrl+K`) |
 | `.khungthoai` v1–v6, ghi atomic + `.bak`, phục hồi | Shipped | Kiểm thử đọc v1–v6 và phục hồi. Lần lưu thiếu dữ liệu ảnh giữ nguyên tệp đích và bản sao lưu |
 | Xuất PNG & ZIP tất định (`1980-01-01`) đã ghép chữ | Shipped | Ghép ở độ phân giải gốc và giải mã kiểm tra trước khi thay tệp đích |
