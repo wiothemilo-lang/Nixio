@@ -13,7 +13,7 @@ import (
 	"github.com/wiothemilo-lang/Nixio/internal/ui"
 )
 
-func discoverWorkerPath(explicit string) string {
+func discoverWorkerPath(explicit string, bundledOnly bool) string {
 	if explicit != "" {
 		return explicit
 	}
@@ -26,9 +26,9 @@ func discoverWorkerPath(explicit string) string {
 	exeName := "KhungThoai.Redraw" + ext
 	// Check alongside executable (packaged app) and in dev native/out directory.
 	exePath, _ := os.Executable()
-	candidates := []string{
-		filepath.Join(filepath.Dir(exePath), "native-worker", exeName),
-		filepath.Join("native", "out", plat+"-"+arch, "native-worker", exeName),
+	candidates := []string{filepath.Join(filepath.Dir(exePath), "native-worker", exeName)}
+	if !bundledOnly {
+		candidates = append(candidates, filepath.Join("native", "out", plat+"-"+arch, "native-worker", exeName))
 	}
 	for _, c := range candidates {
 		if info, err := os.Stat(c); err == nil && !info.IsDir() {
@@ -76,17 +76,22 @@ func main() {
 	}
 
 	w, h := parseWindowSize(*sizeStr)
-	ws := ui.NewWorkstation(ui.Config{
+	cfg := ui.Config{
 		InitialFile: *openFile,
 		LoadSample:  *sample,
 		Locale:      i18n.ParseLocale(*localeStr),
 		DarkTheme:   strings.ToLower(strings.TrimSpace(*themeStr)) != "light",
 		Width:       w,
 		Height:      h,
-		WorkerPath:  discoverWorkerPath(*workerPath),
+		WorkerPath:  discoverWorkerPath(*workerPath, *e2eSmoke != ""),
 		UserDataDir: *userData,
 		E2ESmokeDir: *e2eSmoke,
-	})
+	}
+	if err := isolateSmokeProfile(&cfg); err != nil {
+		fmt.Fprintf(os.Stderr, "E2E smoke setup: %v\n", err)
+		os.Exit(1)
+	}
+	ws := ui.NewWorkstation(cfg)
 	if *screenshotPath != "" {
 		err := ws.RenderScreenshotPNG(*screenshotPath, w, h, float32(*dpiScale))
 		ws.Close()
@@ -97,4 +102,24 @@ func main() {
 		os.Exit(0)
 	}
 	ws.Run()
+}
+
+// The smoke command runs after a real frame and must have no access to the
+// user's initial file or previous session journal.
+func isolateSmokeProfile(cfg *ui.Config) error {
+	if cfg.E2ESmokeDir == "" {
+		return nil
+	}
+	dir, err := os.MkdirTemp("", "nixio-smoke-profile-")
+	if err != nil {
+		return err
+	}
+	cfg.UserDataDir = dir
+	cfg.InitialFile = ""
+	cfg.AfterClose = func() {
+		if err := os.RemoveAll(dir); err != nil {
+			fmt.Fprintf(os.Stderr, "E2E smoke cleanup: %v\n", err)
+		}
+	}
+	return nil
 }

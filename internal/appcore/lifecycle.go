@@ -150,6 +150,7 @@ type Controller struct {
 }
 
 type Options struct {
+	DisableAI     bool
 	UserDataDir   string
 	WorkerPath    string
 	Vault         provider.SecretVault
@@ -163,42 +164,17 @@ func NewController(opts Options) *Controller {
 		home, _ := os.UserHomeDir()
 		opts.UserDataDir = filepath.Join(home, ".config", "nixio-go")
 	}
-	vault := opts.Vault
-	if vault == nil {
-		// Honest session-only vault (never writes plaintext to disk)
-		vault = provider.NewMemoryVault(true)
-	}
-	reg := agent.NewRegistry()
-	transport := provider.NewTransport(vault)
-	journal := session.NewJournalStore(opts.UserDataDir)
-	recoveredStartup, _ := journal.RecoverInterruptedRuns() // Mark prior unclean crashes as interrupted on startup (M11/C12).
-	sup := orchestrator.NewSupervisor(orchestrator.SupervisorOptions{
-		Transport:        transport,
-		Registry:         reg,
-		Journal:          journal,
-		GlobalConcurrent: 4,
-	})
-	orchestrator.RegisterOrchestrationTools(reg, sup)
-
 	c := &Controller{
-		Engine:          document.NewEngine(),
-		Catalog:         storage.NewRecoveryCatalog(opts.UserDataDir),
-		Worker:          imagebridge.NewWorkerClient(opts.WorkerPath, imagebridge.WorkerOptions{Isolated: true}),
-		Vault:           vault,
-		Transport:       transport,
-		Registry:        reg,
-		Ledger:          provider.NewTokenLedger(0, 0),
-		Journal:         journal,
-		Reviews:         review.NewReviewQueue(),
-		Supervisor:      sup,
-		UserDataDir:     opts.UserDataDir,
-		docKind:         DocNone,
-		recoverableRuns: recoveredStartup,
-		pinnedPaths:     make(map[string]bool),
-		viewByProject:   make(map[string]ViewState),
-		onStateReset:    opts.OnReset,
-		onJobUpdate:     opts.OnJobUpdate,
-		onAgentUpdate:   opts.OnAgentUpdate,
+		Engine:        document.NewEngine(),
+		Catalog:       storage.NewRecoveryCatalog(opts.UserDataDir),
+		Worker:        imagebridge.NewWorkerClient(opts.WorkerPath, imagebridge.WorkerOptions{Isolated: true}),
+		UserDataDir:   opts.UserDataDir,
+		docKind:       DocNone,
+		pinnedPaths:   make(map[string]bool),
+		viewByProject: make(map[string]ViewState),
+		onStateReset:  opts.OnReset,
+		onJobUpdate:   opts.OnJobUpdate,
+		onAgentUpdate: opts.OnAgentUpdate,
 		aiCfg: AIConfig{
 			Provider:      provider.ProviderGemini,
 			Model:         "gemini-3.1-flash-lite",
@@ -211,6 +187,9 @@ func NewController(opts Options) *Controller {
 			MaxAgents:     4,
 			MaxConcurrent: 2,
 		},
+	}
+	if !opts.DisableAI {
+		c.initializeAgentRuntime(opts.Vault)
 	}
 	c.Scheduler = jobs.NewScheduler(2, 32, func(u jobs.ProgressUpdate) {
 		c.mu.Lock()

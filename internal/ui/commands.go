@@ -48,7 +48,7 @@ func foldText(s string) string {
 }
 
 func hasActivePage(ws *Workstation) (bool, string) {
-	snap := ws.ctrl.Engine.Snapshot()
+	snap := ws.ctrl.Snapshot()
 	if snap.Project == nil || len(snap.Project.Pages) == 0 {
 		return false, "Chưa mở trang truyện nào — hãy tạo chương mới hoặc mở truyện mẫu."
 	}
@@ -60,7 +60,7 @@ func hasUnlockedTextLayer(ws *Workstation) (bool, string) {
 	if !ok {
 		return false, reason
 	}
-	snap := ws.ctrl.Engine.Snapshot()
+	snap := ws.ctrl.Snapshot()
 	pg := ws.currentPage(snap)
 	if pg != nil && domain.IsLayerKindLocked(pg, domain.LayerText) {
 		return false, "Lớp chữ đang bị khoá — mở khoá ở tab Lớp để chỉnh sửa."
@@ -108,7 +108,7 @@ func buildCommandRegistry() []CommandEntry {
 			ID: "edit.undo", LabelKey: "menu.undo", Shortcut: "Ctrl+Z",
 			Aliases: []string{"hoan tac", "undo"},
 			Enabled: func(ws *Workstation) (bool, string) {
-				if !ws.ctrl.Engine.Snapshot().CanUndo {
+				if !ws.ctrl.Snapshot().CanUndo {
 					return false, "Chưa có thao tác nào để hoàn tác."
 				}
 				return true, ""
@@ -119,7 +119,7 @@ func buildCommandRegistry() []CommandEntry {
 			ID: "edit.redo", LabelKey: "menu.redo", Shortcut: "Ctrl+Y",
 			Aliases: []string{"lam lai", "redo"},
 			Enabled: func(ws *Workstation) (bool, string) {
-				if !ws.ctrl.Engine.Snapshot().CanRedo {
+				if !ws.ctrl.Snapshot().CanRedo {
 					return false, "Chưa có thao tác nào để làm lại."
 				}
 				return true, ""

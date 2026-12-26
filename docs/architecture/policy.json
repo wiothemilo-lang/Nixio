@@ -281,6 +281,50 @@
         "archguard",
         "desktop"
       ],
+      "externalPrefixes": [],
+      "publicFieldLimits": {
+        "Controller": 13
+      }
+    },
+    {
+      "name": "chapterexport",
+      "root": "internal/appcore/internal/chapterexport",
+      "packages": [
+        "internal/appcore/internal/chapterexport"
+      ],
+      "owner": "Chapter export",
+      "responsibility": "Render a captured chapter and stream verified output through a writer port",
+      "dataOwner": "Per-call read-only snapshot and export progress",
+      "entrypoints": [
+        "Service.PagePNG",
+        "Service.ChapterZIP"
+      ],
+      "contracts": [
+        "Web-default ZIP, PNG, progress and cancellation"
+      ],
+      "tests": [
+        "go test -race ./internal/appcore/internal/chapterexport",
+        "go test -race ./internal/appcore"
+      ],
+      "risk": "atomic artifact replacement and source preservation",
+      "legacyOracle": "src/canvas.js and legacy export tests",
+      "allowed": [
+        "domain",
+        "render"
+      ],
+      "testOnly": [],
+      "forbiddenReach": [
+        "agent",
+        "appcore",
+        "desktop",
+        "imagebridge",
+        "jobs",
+        "orchestrator",
+        "provider",
+        "storage",
+        "ui",
+        "update"
+      ],
       "externalPrefixes": []
     },
     {
@@ -355,7 +399,16 @@
         "ui",
         "update"
       ],
-      "externalPrefixes": []
+      "externalPrefixes": [],
+      "forbiddenImports": [
+        "net",
+        "os",
+        "io",
+        "database",
+        "syscall",
+        "plugin",
+        "C"
+      ]
     },
     {
       "name": "domain",
@@ -396,7 +449,16 @@
         "ui",
         "update"
       ],
-      "externalPrefixes": []
+      "externalPrefixes": [],
+      "forbiddenImports": [
+        "net",
+        "os",
+        "io",
+        "database",
+        "syscall",
+        "plugin",
+        "C"
+      ]
     },
     {
       "name": "i18n",
@@ -434,7 +496,15 @@
         "storage",
         "ui"
       ],
-      "externalPrefixes": []
+      "externalPrefixes": [],
+      "forbiddenImports": [
+        "net",
+        "os",
+        "database",
+        "syscall",
+        "plugin",
+        "C"
+      ]
     },
     {
       "name": "imagebridge",
@@ -510,7 +580,15 @@
         "storage",
         "ui"
       ],
-      "externalPrefixes": []
+      "externalPrefixes": [],
+      "forbiddenImports": [
+        "net",
+        "os",
+        "database",
+        "syscall",
+        "plugin",
+        "C"
+      ]
     },
     {
       "name": "provider",
@@ -596,6 +674,13 @@
       "externalPrefixes": [
         "github.com/go-text/typesetting",
         "golang.org/x/image"
+      ],
+      "forbiddenImports": [
+        "net",
+        "database",
+        "os/exec",
+        "plugin",
+        "C"
       ]
     },
     {
@@ -638,7 +723,14 @@
         "ui",
         "update"
       ],
-      "externalPrefixes": []
+      "externalPrefixes": [],
+      "forbiddenImports": [
+        "net",
+        "os/exec",
+        "database",
+        "plugin",
+        "C"
+      ]
     },
     {
       "name": "ui",
@@ -665,16 +757,73 @@
         "document",
         "domain",
         "i18n",
-        "render"
+        "render",
+        "smoke"
       ],
-      "testOnly": [],
+      "testOnly": [
+        "storage"
+      ],
       "forbiddenReach": [
         "archguard",
         "desktop"
       ],
       "externalPrefixes": [
         "gioui.org"
+      ],
+      "forbiddenSelectors": [
+        "ws.ctrl.Engine",
+        "ws.ctrl.Scheduler",
+        "ws.ctrl.Worker",
+        "ws.ctrl.Vault",
+        "ws.ctrl.Transport",
+        "ws.ctrl.Registry",
+        "ws.ctrl.Ledger",
+        "ws.ctrl.Journal",
+        "ws.ctrl.Reviews",
+        "ws.ctrl.Supervisor",
+        "ws.ctrl.Catalog"
       ]
+    },
+    {
+      "name": "smoke",
+      "root": "internal/ui/internal/smoke",
+      "packages": [
+        "internal/ui/internal/smoke"
+      ],
+      "owner": "Native smoke",
+      "responsibility": "Verify explicit packaged-app smoke actions and artifacts",
+      "dataOwner": "Synthetic fixture and caller-selected smoke output only",
+      "entrypoints": [
+        "--e2e-smoke",
+        "smoke.Run"
+      ],
+      "contracts": [
+        "E2E smoke JSON report, explicit output and isolated profile"
+      ],
+      "tests": [
+        "go test -race ./internal/ui/internal/smoke",
+        "scripts/package-go-native.sh"
+      ],
+      "risk": "Output and user profile isolation",
+      "legacyOracle": "Electron desktop smoke verifier",
+      "allowed": [
+        "document",
+        "domain",
+        "storage"
+      ],
+      "testOnly": [],
+      "forbiddenReach": [
+        "agent",
+        "appcore",
+        "desktop",
+        "imagebridge",
+        "jobs",
+        "orchestrator",
+        "provider",
+        "ui",
+        "update"
+      ],
+      "externalPrefixes": []
     },
     {
       "name": "update",
@@ -713,47 +862,6 @@
         "ui"
       ],
       "externalPrefixes": []
-    },
-    {
-      "name": "chapterexport",
-      "root": "internal/appcore/internal/chapterexport",
-      "packages": [
-        "internal/appcore/internal/chapterexport"
-      ],
-      "owner": "Chapter export",
-      "responsibility": "Render a captured chapter and stream verified output through a writer port",
-      "dataOwner": "Per-call read-only snapshot and export progress",
-      "entrypoints": [
-        "Service.PagePNG",
-        "Service.ChapterZIP"
-      ],
-      "contracts": [
-        "Web-default ZIP, PNG, progress and cancellation"
-      ],
-      "tests": [
-        "go test -race ./internal/appcore/internal/chapterexport",
-        "go test -race ./internal/appcore"
-      ],
-      "risk": "atomic artifact replacement and source preservation",
-      "legacyOracle": "src/canvas.js and legacy export tests",
-      "allowed": [
-        "domain",
-        "render"
-      ],
-      "testOnly": [],
-      "forbiddenReach": [
-        "agent",
-        "appcore",
-        "desktop",
-        "imagebridge",
-        "jobs",
-        "orchestrator",
-        "provider",
-        "storage",
-        "ui",
-        "update"
-      ],
-      "externalPrefixes": []
     }
   ],
   "exceptions": [
@@ -786,14 +894,6 @@
       "owner": "Gio workstation",
       "reason": "Provider settings expose concrete provider identifiers and vault display status.",
       "exit": "Expose a focused configuration view and capability query.",
-      "expires": "2027-12-31",
-      "from": "internal/ui"
-    },
-    {
-      "to": "internal/storage",
-      "owner": "Gio workstation",
-      "reason": "Library uses catalog and project migration DTOs.",
-      "exit": "Move library/recovery views to an appcore API.",
       "expires": "2027-12-31",
       "from": "internal/ui"
     }

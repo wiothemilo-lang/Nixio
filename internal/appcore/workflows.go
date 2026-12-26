@@ -642,9 +642,12 @@ func (c *Controller) CommitRedrawPreview() (document.Snapshot, error) {
 
 // ---- P0-A3 & D12/D13: Real AI Send + Explicit Practice Demo Mode ----
 
-// SendAIMessage runs a real provider-backed Harness v3 turn (or explicit offline Demo simulation when cfg.DemoMode==true).
+// SendAIMessage runs a real provider-backed Harness v4 turn (or explicit offline Demo simulation when cfg.DemoMode==true).
 // Empty input is rejected; production mode NEVER silently falls back to dummy text!
 func (c *Controller) SendAIMessage(ctx context.Context, userPrompt string, selectedBoxID string) (agent.TurnResult, error) {
+	if c.Registry == nil {
+		return agent.TurnResult{State: agent.StateFailed, Status: "failed"}, ErrAIDisabled
+	}
 	q := strings.TrimSpace(userPrompt)
 	if q == "" {
 		return agent.TurnResult{State: agent.StateFailed, Status: "failed"}, agent.ErrEmptyPrompt

@@ -143,5 +143,100 @@
     "package": "internal/update",
     "symbol": "StageAndVerifyPackage",
     "signature": "func(pub ed25519.PublicKey, currentVersion, hostOS, hostArch string, m SignedManifest, sigBase64 string, pkgBytes []byte, stageDir string) (string, error)"
+  },
+  {
+    "package": "internal/domain",
+    "symbol": "ProjectMagic",
+    "signature": "const ProjectMagic = \"KHUNGTHOAI\\n\""
+  },
+  {
+    "package": "internal/domain",
+    "symbol": "ErrInvalidProject",
+    "signature": "var ErrInvalidProject = errors.New(\"INVALID_PROJECT\")"
+  },
+  {
+    "package": "internal/domain",
+    "symbol": "ErrStaleRevision",
+    "signature": "var ErrStaleRevision = errors.New(\"STALE_REVISION\")"
+  },
+  {
+    "package": "internal/domain",
+    "symbol": "ErrLayerLocked",
+    "signature": "var ErrLayerLocked = errors.New(\"LAYER_LOCKED\")"
+  },
+  {
+    "package": "internal/domain",
+    "symbol": "ErrInvalidScript",
+    "signature": "var ErrInvalidScript = errors.New(\"INVALID_SCRIPT\")"
+  },
+  {
+    "package": "internal/imagebridge",
+    "symbol": "KTR1Magic",
+    "signature": "const KTR1Magic = \"KTR1\""
+  },
+  {
+    "package": "internal/imagebridge",
+    "symbol": "HeaderSize",
+    "signature": "const HeaderSize = 12"
+  },
+  {
+    "package": "internal/imagebridge",
+    "symbol": "ProtocolMin",
+    "signature": "const ProtocolMin = 1"
+  },
+  {
+    "package": "internal/imagebridge",
+    "symbol": "ProtocolMax",
+    "signature": "const ProtocolMax = 1"
+  },
+  {
+    "package": "internal/imagebridge",
+    "symbol": "ProtocolIncompatibleCode",
+    "signature": "const ProtocolIncompatibleCode = \"NATIVE_PROTOCOL_INCOMPATIBLE\""
+  },
+  {
+    "package": "internal/agent/policy",
+    "symbol": "ModeAsk",
+    "signature": "const ModeAsk Mode = \"ask\""
+  },
+  {
+    "package": "internal/agent/policy",
+    "symbol": "ModePlan",
+    "signature": "const ModePlan Mode = \"plan\""
+  },
+  {
+    "package": "internal/agent/policy",
+    "symbol": "ModePropose",
+    "signature": "const ModePropose Mode = \"propose\""
+  },
+  {
+    "package": "internal/agent/policy",
+    "symbol": "ModeApply",
+    "signature": "const ModeApply Mode = \"apply\""
+  },
+  {
+    "package": "internal/agent/policy",
+    "symbol": "CodeToolUnavailable",
+    "signature": "const CodeToolUnavailable = \"ERR_TOOL_UNAVAILABLE\""
+  },
+  {
+    "package": "internal/agent/policy",
+    "symbol": "CodeApprovalExpired",
+    "signature": "const CodeApprovalExpired = \"APPROVAL_EXPIRED\""
+  },
+  {
+    "package": "internal/agent/policy",
+    "symbol": "EffectivePolicy",
+    "signature": "EffectivePolicy struct {\n\tMode               Mode            `json:\"mode\"`\n\tAllowEdits         bool            `json:\"allowEdits\"`\n\tAllowDirect        bool            `json:\"allowDirect\"`\n\tAllowWebSearch     bool            `json:\"allowWebSearch\"`\n\tAllowImageUpload   bool            `json:\"allowImageUpload\"`\n\tPlanMode           bool            `json:\"planMode\"`\n\tForceWriteApproval bool            `json:\"forceWriteApproval\"`\n\tMaxDepth           int             `json:\"maxDepth\"`\n\tCurrentDepth       int             `json:\"currentDepth\"`\n\tMaxToolCalls       int             `json:\"maxToolCalls\"`\n\tAllowedTools       map[string]bool `json:\"allowedTools,omitempty\"`\n\tDisabledTools      map[string]bool `json:\"disabledTools,omitempty\"`\n\tScopedPageIDs      map[string]bool `json:\"scopedPageIds,omitempty\"`\n}"
+  },
+  {
+    "package": "internal/storage",
+    "symbol": "ErrInvalidPNGArtifact",
+    "signature": "var ErrInvalidPNGArtifact = errors.New(\"INVALID_PNG_ARTIFACT\")"
+  },
+  {
+    "package": "internal/storage",
+    "symbol": "ErrUnsafeZipEntry",
+    "signature": "var ErrUnsafeZipEntry = errors.New(\"UNSAFE_ZIP_ENTRY\")"
   }
 ]

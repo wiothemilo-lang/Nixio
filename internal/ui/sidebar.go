@@ -48,7 +48,7 @@ func (ws *Workstation) layoutLeftSidebar(gtx layout.Context, snap document.Snaps
 				for i := range ws.controls.move {
 					if ws.controls.move[i].Clicked(gtx) {
 						to := from + 2*i - 1
-						_, _, err := ws.ctrl.Engine.ApplyAt(snap.State, document.MovePageCommand{From: from, To: to, PageID: document.PageKey(snap.Project.Pages[from])})
+						_, _, err := ws.ctrl.ApplyEdit(snap.State, document.MovePageCommand{From: from, To: to, PageID: document.PageKey(snap.Project.Pages[from])})
 						if err != nil {
 							ws.statusMsg = err.Error()
 						}
@@ -83,7 +83,7 @@ func (ws *Workstation) layoutPagesList(gtx layout.Context, snap document.Snapsho
 	}
 	return material.List(ws.theme, &ws.leftList).Layout(gtx, len(pages), func(gtx layout.Context, i int) layout.Dimensions {
 		if ws.pageClicks[i].Clicked(gtx) {
-			if _, err := ws.ctrl.Engine.SetCurrentPage(i); err == nil {
+			if _, err := ws.ctrl.SelectPage(i); err == nil {
 				ws.selectFirstBoxIfAny()
 				ws.syncedBox = ""
 			}
@@ -114,13 +114,13 @@ func (ws *Workstation) layoutLayersList(gtx layout.Context, snap document.Snapsh
 	return material.List(ws.theme, &ws.leftList).Layout(gtx, len(layers), func(gtx layout.Context, i int) layout.Dimensions {
 		l := layers[i]
 		if ws.controls.layerAlpha[i].Clicked(gtx) && l.Kind != domain.LayerCleanup {
-			_, _, err := ws.ctrl.Engine.ApplyAt(snap.State, document.SetLayerOpacityCommand{PageIndex: snap.Project.CurrentPage, LayerIndex: i, Opacity: cycle([]float64{0, .25, .5, .75, 1}, l.Opacity)})
+			_, _, err := ws.ctrl.ApplyEdit(snap.State, document.SetLayerOpacityCommand{PageIndex: snap.Project.CurrentPage, LayerIndex: i, Opacity: cycle([]float64{0, .25, .5, .75, 1}, l.Opacity)})
 			if err != nil {
 				ws.statusMsg = err.Error()
 			}
 		}
 		if ws.layerVisBtn[i].Clicked(gtx) {
-			_, _, err := ws.ctrl.Engine.ApplyAt(snap.State, document.ToggleLayerVisibilityCommand{
+			_, _, err := ws.ctrl.ApplyEdit(snap.State, document.ToggleLayerVisibilityCommand{
 				PageIndex: snap.Project.CurrentPage, LayerIndex: i,
 			})
 			if err != nil {
@@ -128,7 +128,7 @@ func (ws *Workstation) layoutLayersList(gtx layout.Context, snap document.Snapsh
 			}
 		}
 		if ws.layerLckBtn[i].Clicked(gtx) {
-			_, _, err := ws.ctrl.Engine.ApplyAt(snap.State, document.ToggleLayerLockCommand{
+			_, _, err := ws.ctrl.ApplyEdit(snap.State, document.ToggleLayerLockCommand{
 				PageIndex: snap.Project.CurrentPage, LayerIndex: i,
 			})
 			if err != nil {
@@ -188,7 +188,7 @@ func (ws *Workstation) layoutQAReadinessTab(gtx layout.Context, snap document.Sn
 			if ws.controls.qa[k].Clicked(gtx) {
 				pi := f.PageIndex - 1
 				if pi < len(snap.Project.Pages) && document.PageKey(snap.Project.Pages[pi]) == f.PageID {
-					if _, err := ws.ctrl.Engine.SetCurrentPage(pi); err == nil {
+					if _, err := ws.ctrl.SelectPage(pi); err == nil {
 						ws.canvas.SelectedBoxIdx = -1
 						boxes := snap.Project.Pages[pi].Boxes
 						if f.BoxIndex >= 0 && f.BoxIndex < len(boxes) && document.BoxKey(boxes[f.BoxIndex]) == f.BoxID {
@@ -224,7 +224,7 @@ func (ws *Workstation) layoutCreativeTab(gtx layout.Context, snap document.Snaps
 // History.Jump takes the boundary *before* an action. Rows show the
 // resulting state, so select the next action or the head for the last row.
 func (ws *Workstation) layoutTimeline(gtx layout.Context) layout.Dimensions {
-	rows := ws.ctrl.Engine.HistoryEntries("")
+	rows := ws.ctrl.HistoryEntries("")
 	for len(ws.controls.steps) <= len(rows) {
 		ws.controls.steps = append(ws.controls.steps, widget.Clickable{})
 	}
@@ -239,7 +239,7 @@ func (ws *Workstation) layoutTimeline(gtx layout.Context) layout.Dimensions {
 			if i < len(rows) {
 				target = rows[i].ID
 			}
-			if _, ok := ws.ctrl.Engine.Jump(target); ok {
+			if _, ok := ws.ctrl.JumpHistory(target); ok {
 				ws.syncedBox = ""
 				ws.selectFirstBoxIfAny()
 				ws.canvas.cancelGesture()

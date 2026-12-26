@@ -22,21 +22,24 @@ type Policy struct {
 }
 
 type Module struct {
-	Name             string   `json:"name"`
-	Root             string   `json:"root"`
-	Packages         []string `json:"packages"`
-	Owner            string   `json:"owner"`
-	Responsibility   string   `json:"responsibility"`
-	DataOwner        string   `json:"dataOwner"`
-	Entrypoints      []string `json:"entrypoints"`
-	Contracts        []string `json:"contracts"`
-	Tests            []string `json:"tests"`
-	Risk             string   `json:"risk"`
-	Oracle           string   `json:"legacyOracle"`
-	Allowed          []string `json:"allowed"`
-	TestOnly         []string `json:"testOnly"`
-	ForbiddenReach   []string `json:"forbiddenReach"`
-	ExternalPrefixes []string `json:"externalPrefixes"`
+	Name               string         `json:"name"`
+	Root               string         `json:"root"`
+	Packages           []string       `json:"packages"`
+	Owner              string         `json:"owner"`
+	Responsibility     string         `json:"responsibility"`
+	DataOwner          string         `json:"dataOwner"`
+	Entrypoints        []string       `json:"entrypoints"`
+	Contracts          []string       `json:"contracts"`
+	Tests              []string       `json:"tests"`
+	Risk               string         `json:"risk"`
+	Oracle             string         `json:"legacyOracle"`
+	Allowed            []string       `json:"allowed"`
+	TestOnly           []string       `json:"testOnly"`
+	ForbiddenReach     []string       `json:"forbiddenReach"`
+	ExternalPrefixes   []string       `json:"externalPrefixes"`
+	ForbiddenImports   []string       `json:"forbiddenImports,omitempty"`
+	ForbiddenSelectors []string       `json:"forbiddenSelectors,omitempty"`
+	PublicFieldLimits  map[string]int `json:"publicFieldLimits,omitempty"`
 }
 
 type Exception struct {
@@ -129,6 +132,7 @@ func Check(p Policy, sources []Source, now time.Time) error {
 		}
 	}
 	used := map[[2]string]bool{}
+	fieldLimitsChecked := map[[2]string]bool{}
 	graph := prodEdges(p.GoModule, sources)
 	for _, s := range sources {
 		from, ok := p.Owner(s.Package)
@@ -136,12 +140,30 @@ func Check(p Policy, sources []Source, now time.Time) error {
 			problems = append(problems, fmt.Sprintf("%s: unmapped package %s", s.Path, s.Package))
 			continue
 		}
+		for _, selector := range from.ForbiddenSelectors {
+			if line := s.Selectors[selector]; line > 0 {
+				problems = append(problems, fmt.Sprintf("%s:%d: use the application facade instead of %s", s.Path, line, selector))
+			}
+		}
+		for symbol, limit := range from.PublicFieldLimits {
+			if count, declared := s.PublicFields[symbol]; declared {
+				fieldLimitsChecked[[2]string{from.Name, symbol}] = true
+				if count > limit {
+					problems = append(problems, fmt.Sprintf("%s: %s exposes %d public fields, policy maximum is %d", s.Path, symbol, count, limit))
+				}
+			}
+		}
 		for _, e := range s.Imports {
 			label := "production"
 			if e.Test {
 				label = "test"
 			}
 			where := fmt.Sprintf("%s:%d: %s", e.File, e.Line, label)
+			if !e.Test && slices.ContainsFunc(from.ForbiddenImports, func(prefix string) bool {
+				return e.To == prefix || strings.HasPrefix(e.To, prefix+"/")
+			}) {
+				problems = append(problems, fmt.Sprintf("%s forbidden standard import %s for %s", where, e.To, from.Name))
+			}
 			if pkg, local := localImport(p.GoModule, e.To); local {
 				to, known := p.Owner(pkg)
 				if _, present := graph[pkg]; !known || !present {
@@ -164,6 +186,13 @@ func Check(p Policy, sources []Source, now time.Time) error {
 					return e.To == prefix || strings.HasPrefix(e.To, prefix+"/")
 				}) {
 				problems = append(problems, fmt.Sprintf("%s external dependency %s is not allowed for %s", where, e.To, from.Name))
+			}
+		}
+	}
+	for _, m := range p.Modules {
+		for symbol := range m.PublicFieldLimits {
+			if !fieldLimitsChecked[[2]string{m.Name, symbol}] {
+				problems = append(problems, fmt.Sprintf("%s: missing struct for public field limit %s", m.Name, symbol))
 			}
 		}
 	}

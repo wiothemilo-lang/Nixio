@@ -237,3 +237,38 @@ func TestImpactConservativelyHandlesUnknownAndGraphChanges(t *testing.T) {
 		}
 	}
 }
+
+func TestGuardRejectsDirectIOInDomainAndKeepsTestFixturesSeparate(t *testing.T) {
+	p := fixturePolicy()
+	p.Modules[0].ForbiddenImports = []string{"net", "os"}
+	nodes := fixtureSources(t, p)
+	nodes = append(nodes, source(t, "internal/domain/file_test.go", "package domain\nimport \"os\""))
+	if err := Check(p, nodes, time.Now()); err != nil {
+		t.Fatalf("fixture import was treated as a production edge: %v", err)
+	}
+	nodes = append(nodes, source(t, "internal/domain/io.go", "package domain\nimport \"net/http\""))
+	if err := Check(p, nodes, time.Now()); err == nil || !strings.Contains(err.Error(), "internal/domain/io.go:2: production forbidden standard import net/http for domain") {
+		t.Fatalf("missing leaf IO diagnostic: %v", err)
+	}
+}
+
+func TestGuardRatchetsConcreteDependenciesAndPublicFields(t *testing.T) {
+	p := fixturePolicy()
+	for i := range p.Modules {
+		switch p.Modules[i].Name {
+		case "ui":
+			p.Modules[i].ForbiddenSelectors = []string{"ws.ctrl.Engine"}
+		case "appcore":
+			p.Modules[i].PublicFieldLimits = map[string]int{"Controller": 1}
+		}
+	}
+	nodes := append(fixtureSources(t, p),
+		source(t, "internal/appcore/wiring.go", "package appcore\ntype Controller struct { Engine any; Other any; private bool }"),
+		source(t, "internal/ui/view.go", "package ui\nfunc f(){ ws.ctrl.Engine.Snapshot() }"))
+	err := Check(p, nodes, time.Now())
+	for _, want := range []string{"Controller exposes 2 public fields", "internal/ui/view.go:2: use the application facade instead of ws.ctrl.Engine"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("missing %q in %v", want, err)
+		}
+	}
+}

@@ -18,12 +18,14 @@ import (
 )
 
 type Source struct {
-	Path    string
-	Package string
-	Imports []Edge
-	API     map[string]string
-	Lines   int
-	Test    bool
+	Path         string
+	Package      string
+	Imports      []Edge
+	API          map[string]string
+	PublicFields map[string]int
+	Selectors    map[string]int
+	Lines        int
+	Test         bool
 }
 
 type Edge struct {
@@ -81,7 +83,7 @@ func parseSource(name string, raw []byte) (Source, error) {
 	if err != nil {
 		return Source{}, err
 	}
-	s := Source{Path: name, Package: path.Dir(name), Test: strings.HasSuffix(name, "_test.go"), API: map[string]string{}, Lines: fset.Position(file.End()).Line}
+	s := Source{Path: name, Package: path.Dir(name), Test: strings.HasSuffix(name, "_test.go"), API: map[string]string{}, PublicFields: map[string]int{}, Selectors: map[string]int{}, Lines: fset.Position(file.End()).Line}
 	for _, spec := range file.Imports {
 		importPath, err := strconv.Unquote(spec.Path.Value)
 		if err != nil {
@@ -103,14 +105,74 @@ func parseSource(name string, raw []byte) (Source, error) {
 				}
 			case *ast.GenDecl:
 				for _, spec := range decl.Specs {
-					if typ, ok := spec.(*ast.TypeSpec); ok && typ.Name.IsExported() {
-						s.API[typ.Name.Name] = nodeText(fset, typ)
+					switch entry := spec.(type) {
+					case *ast.TypeSpec:
+						if entry.Name.IsExported() {
+							s.API[entry.Name.Name] = nodeText(fset, entry)
+							if st, ok := entry.Type.(*ast.StructType); ok {
+								s.PublicFields[entry.Name.Name] = publicFieldCount(st)
+							}
+						}
+					case *ast.ValueSpec:
+						for _, name := range entry.Names {
+							if name.IsExported() {
+								s.API[name.Name] = decl.Tok.String() + " " + nodeText(fset, entry)
+							}
+						}
 					}
 				}
 			}
 		}
 	}
+	if !s.Test {
+		ast.Inspect(file, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok {
+				name := selectorName(sel)
+				if name != "" {
+					line := fset.Position(sel.Sel.Pos()).Line
+					if s.Selectors[name] == 0 {
+						s.Selectors[name] = line
+					}
+				}
+			}
+			return true
+		})
+	}
+
 	return s, nil
+}
+
+func selectorName(expr ast.Expr) string {
+	switch e := expr.(type) {
+	case *ast.Ident:
+		return e.Name
+	case *ast.SelectorExpr:
+		if prefix := selectorName(e.X); prefix != "" {
+			return prefix + "." + e.Sel.Name
+		}
+	}
+	return ""
+}
+
+func publicFieldCount(st *ast.StructType) int {
+	count := 0
+	for _, field := range st.Fields.List {
+		if len(field.Names) == 0 {
+			expr := field.Type
+			if ptr, ok := expr.(*ast.StarExpr); ok {
+				expr = ptr.X
+			}
+			if name := selectorName(expr); ast.IsExported(name[strings.LastIndex(name, ".")+1:]) {
+				count++
+			}
+		}
+		for _, name := range field.Names {
+			if name.IsExported() {
+				count++
+			}
+		}
+	}
+	return count
 }
 
 func nodeText(fset *token.FileSet, node ast.Node) string {

@@ -116,7 +116,14 @@ func TestChapterExportFailurePreservesDocumentAndPriorArtifact(t *testing.T) {
 
 func TestManualSaveAndExportRemainAvailableWithoutWorkerOrProvider(t *testing.T) {
 	dir := t.TempDir()
-	c := &Controller{Engine: document.NewEngine(), UserDataDir: filepath.Join(dir, "data")}
+	c := NewController(Options{DisableAI: true, UserDataDir: filepath.Join(dir, "data"), WorkerPath: filepath.Join(dir, "missing-worker")})
+	t.Cleanup(c.Shutdown)
+	if c.Supervisor != nil || c.Registry != nil || c.Transport != nil || c.Journal != nil || c.Vault != nil {
+		t.Fatal("manual composition initialized the AI runtime")
+	}
+	if _, err := c.SendAIMessageAsync(t.Context(), "test", ""); !errors.Is(err, ErrAIDisabled) {
+		t.Fatalf("disabled runtime should reject a send, got %v", err)
+	}
 	chapter := makeProjectFixture(t, "original line")
 	if _, err := c.OpenNewProject(chapter, false); err != nil {
 		t.Fatal(err)

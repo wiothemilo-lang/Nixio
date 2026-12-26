@@ -208,7 +208,7 @@ func (ws *Workstation) layoutTypeOptions(gtx layout.Context, snap document.Snaps
 			case 6:
 				s.Color = cycle([]string{"#171717", "#ffffff", "#a12332", "#15479e"}, s.Color)
 			}
-			_, _, err := ws.ctrl.Engine.ApplyAt(snap.State, document.ApplyStyleSubsetCommand{PageIndex: snap.Project.CurrentPage, BoxID: document.BoxKey(b), Style: s})
+			_, _, err := ws.ctrl.ApplyEdit(snap.State, document.ApplyStyleSubsetCommand{PageIndex: snap.Project.CurrentPage, BoxID: document.BoxKey(b), Style: s})
 			if err != nil {
 				ws.statusMsg = err.Error()
 			}
@@ -240,7 +240,7 @@ func (ws *Workstation) layoutFit(gtx layout.Context, s document.Snapshot, b doma
 	}
 	if t.fit.Clicked(gtx) && !locked {
 		if d := t.fitDraft; d != nil {
-			_, _, err := ws.ctrl.Engine.ApplyAt(d.base, document.AdjustFontSizeCommand{PageIndex: d.page, BoxID: d.id, Delta: float64(d.size) - b.Size})
+			_, _, err := ws.ctrl.ApplyEdit(d.base, document.AdjustFontSizeCommand{PageIndex: d.page, BoxID: d.id, Delta: float64(d.size) - b.Size})
 			if err != nil {
 				ws.statusMsg = ws.t("work.stale")
 			}

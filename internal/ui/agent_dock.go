@@ -42,13 +42,14 @@ func (ws *Workstation) crewPresetLabel(p orchestrator.CrewPreset) string {
 }
 
 // pushAsyncChatLine safely queues a log/status line from any background goroutine onto the Gio frame loop (H07).
-func (ws *Workstation) pushAsyncChatLine(line, status string) {
+func (ws *Workstation) pushAsyncChatLine(line, status, statusKey string) {
 	ws.asyncMu.Lock()
 	if line != "" {
 		ws.pendingChatLines = append(ws.pendingChatLines, line)
 	}
-	if status != "" {
+	if status != "" || statusKey != "" {
 		ws.pendingStatusMsg = status
+		ws.pendingStatusKey = statusKey
 	}
 	ws.asyncMu.Unlock()
 	if win := ws.win.Load(); win != nil {
@@ -63,8 +64,8 @@ func (ws *Workstation) drainAsyncEvents() {
 	ws.pageEvents = nil
 	lines := ws.pendingChatLines
 	ws.pendingChatLines = nil
-	st := ws.pendingStatusMsg
-	ws.pendingStatusMsg = ""
+	st, statusKey := ws.pendingStatusMsg, ws.pendingStatusKey
+	ws.pendingStatusMsg, ws.pendingStatusKey = "", ""
 	ws.asyncMu.Unlock()
 
 	for _, e := range events {
@@ -76,7 +77,9 @@ func (ws *Workstation) drainAsyncEvents() {
 			ws.chatLog = ws.chatLog[len(ws.chatLog)-120:]
 		}
 	}
-	if st != "" {
+	if statusKey != "" {
+		ws.statusMsg = ws.t(statusKey)
+	} else if st != "" {
 		ws.statusMsg = st
 	}
 }
@@ -118,7 +121,8 @@ func (ws *Workstation) layoutAgentDock(gtx layout.Context, snap document.Snapsho
 		// Header with real tool count and active run status pill (real task counts, never fake percentage)
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Inset{Top: Space8, Bottom: Space4}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				title := fmt.Sprintf("%s (%d/%d)", ws.t("panel.chat"), ws.ctrl.Registry.ActiveCount(), ws.ctrl.Registry.Count())
+				activeTools, allTools := ws.ctrl.ToolCounts()
+				title := fmt.Sprintf("%s (%d/%d)", ws.t("panel.chat"), activeTools, allTools)
 				if hasRun {
 					if runSnap.Metrics.TasksTotal > 0 {
 						title = fmt.Sprintf("%s · %s (%d/%d)", title, runSnap.State, runSnap.Metrics.TasksCompleted, runSnap.Metrics.TasksTotal)
@@ -132,7 +136,7 @@ func (ws *Workstation) layoutAgentDock(gtx layout.Context, snap document.Snapsho
 		// Honest key storage notice
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			vKey := "chat.vault_session"
-			if ws.ctrl.Vault.Mode() == provider.VaultModeOSKeyring {
+			if ws.ctrl.CredentialStorageMode() == string(provider.VaultModeOSKeyring) {
 				vKey = "chat.vault_keyring"
 			}
 			lbl := material.Caption(ws.theme, ws.t(vKey))
@@ -353,7 +357,7 @@ func (ws *Workstation) actionSendChatAsync() {
 	}
 	ws.chatEditor.SetText("")
 	ws.chatLog = append(ws.chatLog, "You: "+q)
-	snap := ws.ctrl.Engine.Snapshot()
+	snap := ws.ctrl.Snapshot()
 	bid := ws.selectedBoxID(snap)
 
 	runID, err := ws.ctrl.SendAIMessageAsync(ws.runContext(), q, bid)
@@ -411,12 +415,11 @@ func (ws *Workstation) actionApplyTopReviewBatch() {
 	// Backwards-compatible fallback for legacy staged ReviewChange slices
 	pending := ws.ctrl.PendingReview()
 	if len(pending) > 0 {
-		applied, conf, _, err := agent.ApplyAcceptedChanges(ws.ctrl.Engine, pending)
+		applied, conf, err := ws.ctrl.ApplyLegacyReview()
 		if err != nil {
 			ws.statusMsg = "Review apply error: " + err.Error()
 			return
 		}
-		ws.ctrl.ClearPendingReview()
 		ws.statusMsg = fmt.Sprintf("AI Review applied: %d OK, %d conflicts preserved", applied, conf)
 	}
 }
