@@ -520,7 +520,8 @@ func (a *openAIStreamAssembler) finalize() (providerStepReply, error) {
 		args := map[string]any{}
 		argsErr := ""
 		if rawArgs != "" {
-			if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+			if err := json.Unmarshal([]byte(rawArgs), &args); err != nil || args == nil {
+				args = map[string]any{}
 				argsErr = "invalid streamed tool JSON arguments"
 			}
 		}
