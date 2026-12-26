@@ -57,7 +57,15 @@ const (
 	DiffAmbiguous  ScriptDiffKind = "ambiguous"
 )
 
+// ScriptPreview identifies the document snapshot presented to the reviewer.
+// It is local state and must never be obtained from an imported script.
+type ScriptPreview struct {
+	ProjectID            string
+	Generation, Revision int64
+}
+
 type ScriptChange struct {
+	Preview    ScriptPreview `json:"-"`
 	Kind       ScriptDiffKind
 	Row        ScriptRow
 	Here       *ScriptRow

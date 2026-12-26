@@ -2,7 +2,7 @@ package appcore
 
 import (
 	"encoding/json"
-	"errors"
+
 	"fmt"
 	"os"
 	"path/filepath"
@@ -36,6 +36,7 @@ func (c *Controller) ExportScriptTemplate(isCSV bool) (string, error) {
 
 // PreviewScriptFile reads a UTF-8 CSV or JSON script file (bounded by ScriptMaxBytes) and previews 3-way merge changes.
 func (c *Controller) PreviewScriptFile(path string) ([]domain.ScriptChange, error) {
+	snap := c.Engine.Snapshot()
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return nil, domain.ErrInvalidScript
@@ -56,13 +57,35 @@ func (c *Controller) PreviewScriptFile(path string) ([]domain.ScriptChange, erro
 		trimmed := strings.TrimSpace(string(raw))
 		isCSV = !strings.HasPrefix(trimmed, "{")
 	}
-	return c.PreviewScriptImport(string(raw), isCSV)
+	return previewScriptAt(snap, string(raw), isCSV)
+}
+
+func previewScriptAt(snap document.Snapshot, rawText string, isCSV bool) ([]domain.ScriptChange, error) {
+	if snap.Project == nil {
+		return nil, domain.ErrInvalidProject
+	}
+	doc, err := domain.ParseScript(rawText, isCSV)
+	if err != nil {
+		return nil, err
+	}
+	changes, err := domain.CompareScript(snap.Project, doc)
+	if err != nil {
+		return nil, err
+	}
+	preview := domain.ScriptPreview{ProjectID: snap.State.ProjectID, Generation: snap.State.Generation, Revision: snap.State.Revision}
+	for i := range changes {
+		changes[i].Preview = preview
+	}
+	return changes, nil
 }
 
 // ---- D10: Dialogue Focus Mode (Distraction-Free Review + Glossary Hints + 1-Undo Commit) ----
 
 // FocusItem represents one dialogue entry in D10 Dialogue Focus Mode.
 type FocusItem struct {
+	projectID, pageID, originalNote string
+	generation                      int64
+
 	PageIndex    int
 	PageName     string
 	BoxID        string
@@ -149,6 +172,10 @@ func (c *Controller) BuildDialogueFocusItems() []FocusItem {
 				}
 			}
 			items = append(items, FocusItem{
+				projectID:    snap.State.ProjectID,
+				generation:   snap.State.Generation,
+				pageID:       document.PageKey(*pg),
+				originalNote: note,
 				PageIndex:    pi,
 				PageName:     pg.Name,
 				BoxID:        document.BoxKey(bx),
@@ -182,59 +209,115 @@ func NextUnresolvedFocusIndex(items []FocusItem, from int) int {
 	return -1
 }
 
-// CommitDialogueFocus commits all accepted modified FocusItems in ONE atomic revision (1 Undo),
-// preserving locked layers and existing project revision semantics (D10).
-func (c *Controller) CommitDialogueFocus(items []FocusItem) (applied int, skippedLocked int, err error) {
+// FocusResult counts rows. A conflict on one field does not block an
+// independent edit on the other field, so Applied may overlap Conflicts.
+type FocusResult struct {
+	Applied, Locked, Missing, Rejected, NoOp int
+	Conflicts                                []FocusConflict
+}
+
+type FocusConflict struct {
+	Index      int
+	Text, Note bool
+}
+
+// CommitDialogueFocus retains the compact API for callers that do not
+// display field-level review. Return the actual applied count even on conflict.
+func (c *Controller) CommitDialogueFocus(items []FocusItem) (int, int, error) {
+	r, err := c.CommitDialogueFocusDetailed(items)
+	if err == nil && (len(r.Conflicts) > 0 || r.Missing > 0) {
+		err = domain.ErrStaleRevision
+	}
+	return r.Applied, r.Locked, err
+}
+
+// CommitDialogueFocusDetailed rebases changed fields against one fresh
+// snapshot. ApplyAt fences the interval between reading and committing.
+func (c *Controller) CommitDialogueFocusDetailed(items []FocusItem) (FocusResult, error) {
+	var result FocusResult
 	snap := c.Engine.Snapshot()
 	if snap.Project == nil {
-		return 0, 0, domain.ErrInvalidProject
+		return result, domain.ErrInvalidProject
 	}
-	_, _, err = c.Engine.Apply(snap.State.Revision, document.FuncCommand{
+	for _, it := range items {
+		if it.generation != snap.State.Generation || it.projectID != snap.State.ProjectID {
+			return result, domain.ErrStaleRevision
+		}
+	}
+	_, _, err := c.Engine.ApplyAt(snap.State, document.FuncCommand{
 		ActionMeta: document.HistoryMeta{Label: "Duyệt thoại (Focus Mode)", Kind: "focus"},
 		Fn: func(p *domain.Project) error {
-			for _, it := range items {
-				if it.Status != "accepted" {
-					continue
-				}
-				if it.PageIndex < 0 || it.PageIndex >= len(p.Pages) {
-					continue
-				}
-				pg := &p.Pages[it.PageIndex]
-				if domain.IsLayerKindLocked(pg, domain.LayerText) {
-					if it.DraftText != it.CurrentText {
-						skippedLocked++
-					}
-					continue
-				}
+			type key struct{ page, box string }
+			type target struct {
+				page *domain.Page
+				box  *domain.Box
+			}
+			targets := make(map[key]target, len(items))
+			for pi := range p.Pages {
+				pg := &p.Pages[pi]
 				for bi := range pg.Boxes {
-					if document.BoxKey(pg.Boxes[bi]) != it.BoxID {
+					bx := &pg.Boxes[bi]
+					k := key{document.PageKey(*pg), document.BoxKey(*bx)}
+					if k.page == "" || k.box == "" {
 						continue
 					}
-					changed := false
-					if pg.Boxes[bi].Text != it.DraftText {
-						pg.Boxes[bi].Text = it.DraftText
-						changed = true
+					if _, ok := targets[k]; ok {
+						return document.ErrDuplicateID
 					}
-					curNote := ""
-					if pg.Boxes[bi].Script != nil {
-						curNote = pg.Boxes[bi].Script.Notes
-					}
-					if strings.TrimSpace(it.Note) != strings.TrimSpace(curNote) {
-						if pg.Boxes[bi].Script == nil {
-							pg.Boxes[bi].Script = &domain.ScriptFields{Source: it.Source, Speaker: it.Speaker}
-						}
-						pg.Boxes[bi].Script.Notes = strings.TrimSpace(it.Note)
-						pg.Boxes[bi].Script.Status = "reviewed"
-						changed = true
-					}
-					if changed {
-						applied++
-					}
-					break
+					targets[k] = target{pg, bx}
 				}
 			}
-			if applied == 0 {
-				if skippedLocked > 0 {
+			for i, it := range items {
+				if it.Status != "accepted" {
+					if it.Status == "rejected" {
+						result.Rejected++
+					}
+					continue
+				}
+				k := key{it.pageID, it.BoxID}
+				dest, ok := targets[k]
+				if !ok {
+					result.Missing++
+					continue
+				}
+				if dest.box == nil {
+					return document.ErrDuplicateID
+				}
+				targets[k] = target{}
+				b := dest.box
+				note := ""
+				if b.Script != nil {
+					note = b.Script.Notes
+				}
+				textDiff := domain.ClassifyThreeWay(it.CurrentText, b.Text, it.DraftText)
+				noteDiff := domain.ClassifyThreeWay(it.originalNote, note, it.Note)
+				conflict := FocusConflict{i, textDiff == domain.DiffConcurrent, noteDiff == domain.DiffConcurrent}
+				if conflict.Text || conflict.Note {
+					result.Conflicts = append(result.Conflicts, conflict)
+				}
+				if textDiff != domain.DiffIncoming && noteDiff != domain.DiffIncoming {
+					if !conflict.Text && !conflict.Note {
+						result.NoOp++
+					}
+					continue
+				}
+				if domain.IsLayerKindLocked(dest.page, domain.LayerText) {
+					result.Locked++
+					continue
+				}
+				if textDiff == domain.DiffIncoming {
+					b.Text = it.DraftText
+				}
+				if noteDiff == domain.DiffIncoming {
+					if b.Script == nil {
+						b.Script = &domain.ScriptFields{}
+					}
+					b.Script.Notes = it.Note
+				}
+				result.Applied++
+			}
+			if result.Applied == 0 {
+				if result.Locked > 0 {
 					return domain.ErrLayerLocked
 				}
 				return document.ErrNoOp
@@ -242,8 +325,8 @@ func (c *Controller) CommitDialogueFocus(items []FocusItem) (applied int, skippe
 			return nil
 		},
 	})
-	if errors.Is(err, document.ErrNoOp) {
-		return 0, skippedLocked, nil
+	if err != nil {
+		result.Applied = 0
 	}
-	return applied, skippedLocked, err
+	return result, err
 }

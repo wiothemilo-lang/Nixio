@@ -1,11 +1,15 @@
 package appcore
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -112,42 +116,44 @@ type RedrawPreview struct {
 // Controller is the UI-agnostic application service owning document lifecycle, storage, export,
 // KTR1 worker workflows, and real Harness v4 / multi-agent sessions.
 type Controller struct {
-	mu          sync.RWMutex
-	Engine      *document.Engine
-	Catalog     *storage.RecoveryCatalog
-	Scheduler   *jobs.Scheduler
-	Worker      *imagebridge.WorkerClient
-	Vault       provider.SecretVault
-	Transport   *provider.Transport
-	Registry    *agent.Registry
-	Ledger      *provider.TokenLedger
-	Journal     *session.JournalStore
-	Reviews     *review.ReviewQueue
-	Supervisor  *orchestrator.Supervisor
-	UserDataDir string
-	LastDir     string
+	mu            sync.RWMutex
+	Engine        *document.Engine
+	Catalog       *storage.RecoveryCatalog
+	Scheduler     *jobs.Scheduler
+	Worker        *imagebridge.WorkerClient
+	previewWorker pageWorker
+	Vault         provider.SecretVault
+	Transport     *provider.Transport
+	Registry      *agent.Registry
+	Ledger        *provider.TokenLedger
+	Journal       *session.JournalStore
+	Reviews       *review.ReviewQueue
+	Supervisor    *orchestrator.Supervisor
+	UserDataDir   string
+	LastDir       string
 
-	activePath        string
-	docKind           DocumentKind
-	pendingTransition *TransitionAction
-	workerCaps        WorkerCapabilities
-	aiCfg             AIConfig
-	pendingReview     []agent.ReviewChange
-	activeRunID       string
-	lastRunAnswer     string
-	lastRunError      string
-	recoverableRuns   []session.RunCheckpoint
-	ocrInbox          []OCRReviewRow
-	redrawPreview     *RedrawPreview
-	recentPaths       []string
-	pinnedPaths       map[string]bool
-	viewByProject     map[string]ViewState
-	jobLog            []jobs.ProgressUpdate
-	onStateReset      func()
-	onJobUpdate       func(jobs.ProgressUpdate)
-	onAgentUpdate     func(orchestrator.RunEvent)
-	runWatchWG        sync.WaitGroup
-	closed            bool
+	activePath          string
+	docKind             DocumentKind
+	pendingTransition   *TransitionAction
+	workerCaps          WorkerCapabilities
+	aiCfg               AIConfig
+	pendingReview       []agent.ReviewChange
+	activeRunID         string
+	lastRunAnswer       string
+	lastRunError        string
+	recoverableRuns     []session.RunCheckpoint
+	ocrInbox            []OCRReviewRow
+	ocrWork, redrawWork PageWork
+	redrawPreview       *RedrawPreview
+	recentPaths         []string
+	pinnedPaths         map[string]bool
+	viewByProject       map[string]ViewState
+	jobLog              []jobs.ProgressUpdate
+	onStateReset        func()
+	onJobUpdate         func(jobs.ProgressUpdate)
+	onAgentUpdate       func(orchestrator.RunEvent)
+	runWatchWG          sync.WaitGroup
+	closed              bool
 }
 
 type Options struct {
@@ -289,11 +295,15 @@ func (c *Controller) ClearPendingReview() {
 func (c *Controller) OCRInbox() []OCRReviewRow {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	if len(c.ocrInbox) == 0 || !c.ocrWork.matches(c.Engine.Snapshot()) {
+		return nil
+	}
 	return append([]OCRReviewRow(nil), c.ocrInbox...)
 }
 
 func (c *Controller) ClearOCRInbox() {
 	c.mu.Lock()
+	c.ocrWork.invalidate()
 	c.ocrInbox = nil
 	c.mu.Unlock()
 }
@@ -301,7 +311,7 @@ func (c *Controller) ClearOCRInbox() {
 func (c *Controller) CurrentRedrawPreview() *RedrawPreview {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if c.redrawPreview == nil {
+	if c.redrawPreview == nil || !c.redrawWork.matches(c.Engine.Snapshot()) {
 		return nil
 	}
 	cp := *c.redrawPreview
@@ -310,6 +320,7 @@ func (c *Controller) CurrentRedrawPreview() *RedrawPreview {
 
 func (c *Controller) ClearRedrawPreview() {
 	c.mu.Lock()
+	c.redrawWork.invalidate()
 	c.redrawPreview = nil
 	c.mu.Unlock()
 }
@@ -440,6 +451,8 @@ func (c *Controller) Shutdown() {
 		return
 	}
 	c.closed = true
+	c.ocrWork.invalidate()
+	c.redrawWork.invalidate()
 	c.mu.Unlock()
 
 	if c.Supervisor != nil {
@@ -463,7 +476,9 @@ func (c *Controller) resetSessionTransientLocked() string {
 	if c.Reviews != nil {
 		c.Reviews.Discard("")
 	}
+	c.ocrWork.invalidate()
 	c.ocrInbox = nil
+	c.redrawWork.invalidate()
 	c.redrawPreview = nil
 	c.pendingTransition = nil
 	return oldRun
@@ -713,6 +728,20 @@ func (c *Controller) SaveRecoverySnapshot() (string, error) {
 	return snapID, nil
 }
 
+var ErrExportSourceCollision = errors.New("EXPORT_SOURCE_COLLISION")
+
+// The same file may be reachable through a different hard link or path alias.
+func (c *Controller) checkExportDestination(dest string) error {
+	if src := c.ActivePath(); src != "" {
+		source, srcErr := os.Stat(src)
+		target, destErr := os.Stat(dest)
+		if filepath.Clean(src) == filepath.Clean(dest) || (srcErr == nil && destErr == nil && os.SameFile(source, target)) {
+			return ErrExportSourceCollision
+		}
+	}
+	return nil
+}
+
 // ExportPagePNG composites the page through the shared scene renderer and writes a verified PNG (P0-A2, D07).
 func (c *Controller) ExportPagePNG(pageIdx int, dest string, strict bool) (int, int, error) {
 	snap := c.Engine.Snapshot()
@@ -720,16 +749,19 @@ func (c *Controller) ExportPagePNG(pageIdx int, dest string, strict bool) (int, 
 		return 0, 0, ErrNoActivePage
 	}
 	pg := snap.Project.Pages[pageIdx]
-	pngBytes, err := render.CompositePagePNG(&pg, render.RenderOptions{StrictUnsupported: strict})
-	if err != nil {
-		return 0, 0, err
-	}
 	if dest == "" {
-		base := strings.TrimSuffix(pg.Name, filepath.Ext(pg.Name))
+		base := strings.TrimSuffix(filepath.Base(pg.Name), filepath.Ext(pg.Name))
 		if base == "" {
 			base = fmt.Sprintf("page-%02d", pageIdx+1)
 		}
 		dest = filepath.Join(c.UserDataDir, "exports", base+".png")
+	}
+	if err := c.checkExportDestination(dest); err != nil {
+		return 0, 0, err
+	}
+	pngBytes, err := render.CompositePagePNG(&pg, render.RenderOptions{StrictUnsupported: strict})
+	if err != nil {
+		return 0, 0, err
 	}
 	return storage.WriteVerifiedPNG(dest, pngBytes)
 }
@@ -751,30 +783,50 @@ func (c *Controller) ExportChapterZIP(ctx context.Context, dest string, profile 
 	if total >= 100 {
 		pad = 3
 	}
-	entries := make([]storage.ZipExportEntry, 0, total)
-	for i, pg := range snap.Project.Pages {
-		if ctx != nil && ctx.Err() != nil {
-			return 0, ctx.Err()
-		}
-		pngBytes, err := render.CompositePagePNG(&pg, render.RenderOptions{StrictUnsupported: strict})
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if profile != domain.DefaultExportProfileID {
+		return 0, errors.New("UNSUPPORTED_ZIP_PROFILE")
+	}
+	if err := c.checkExportDestination(dest); err != nil {
+		return 0, err
+	}
+	names := make([]string, total)
+	for i := range names {
+		names[i] = fmt.Sprintf("page-%0*d.png", pad, i+1)
+	}
+	err := storage.WriteZipStream(ctx, dest, names, profile, true, func(i int, w io.Writer) error {
+		pg := &snap.Project.Pages[i]
+		cfg, _, err := image.DecodeConfig(bytes.NewReader(pg.ImageBytes))
 		if err != nil {
-			return 0, fmt.Errorf("page %d (%s): %w", i+1, pg.Name, err)
+			return fmt.Errorf("page %d: %w", i+1, err)
 		}
-		entries = append(entries, storage.ZipExportEntry{
-			Name: fmt.Sprintf("page-%0*d.png", pad, i+1),
-			Data: pngBytes,
-		})
+		if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 16384 || cfg.Height > 16384 || cfg.Width > 25_000_000/cfg.Height {
+			return storage.ErrZipLimitExceeded
+		}
+		img, err := render.RenderPageImage(pg, render.RenderOptions{StrictUnsupported: strict})
+		if err != nil {
+			return fmt.Errorf("page %d (%s): %w", i+1, pg.Name, err)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := png.Encode(w, img); err != nil {
+			return err
+		}
 		if onProgress != nil {
 			onProgress(i+1, total)
 		}
-	}
-	if ctx != nil && ctx.Err() != nil {
-		return 0, ctx.Err()
-	}
-	if err := storage.WriteDeterministicZip(dest, entries, profile, true); err != nil {
+		return ctx.Err()
+	})
+	if err != nil {
 		return 0, err
 	}
-	return len(entries), nil
+	return total, nil
 }
 
 func sha256Hex(b []byte) string {

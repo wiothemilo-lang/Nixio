@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -31,6 +32,7 @@ func (ws *Workstation) openScriptWizard() {
 
 // openFocusMode builds the D10 Dialogue Focus Mode review list from the live project snapshot.
 func (ws *Workstation) openFocusMode() {
+	ws.statusMsg = ""
 	ws.focusItems = ws.ctrl.BuildDialogueFocusItems()
 	ws.focusIdx = 0
 	if next := appcore.NextUnresolvedFocusIndex(ws.focusItems, len(ws.focusItems)-1); next >= 0 {
@@ -117,19 +119,34 @@ func (ws *Workstation) actionApplyScriptSelection() (int, error) {
 
 func (ws *Workstation) actionCommitFocusMode() (int, int, error) {
 	ws.saveCurrentFocusEdits()
-	applied, skippedLocked, err := ws.ctrl.CommitDialogueFocus(ws.focusItems)
+	r, err := ws.ctrl.CommitDialogueFocusDetailed(ws.focusItems)
 	if err != nil {
-		ws.statusMsg = "Focus commit failed: " + err.Error()
-		return 0, skippedLocked, err
+		ws.statusMsg = ws.t("focus.failed")
+		if errors.Is(err, domain.ErrStaleRevision) {
+			ws.statusMsg = ws.t("work.stale")
+		}
+		if errors.Is(err, domain.ErrLayerLocked) {
+			ws.statusMsg = ws.t("inspector.locked_notice")
+		}
+		return 0, r.Locked, err
 	}
 	ws.syncedBox = ""
-	ws.showFocusDlg = false
-	if applied == 0 {
-		ws.statusMsg = "Returned to canvas (no dialogue changes)."
-	} else {
-		ws.statusMsg = fmt.Sprintf("Committed %d dialogue edits from Focus Mode (1 Undo)", applied)
+	ws.statusMsg = fmt.Sprintf(ws.t("focus.result"), r.Applied, r.Locked, r.Missing, len(r.Conflicts), r.Rejected, r.NoOp)
+	// Keep drafts accessible so the reviewer can copy or reject a conflict.
+	if len(r.Conflicts) > 0 {
+		first := r.Conflicts[0]
+		ws.focusIdx = first.Index
+		ws.syncFocusEditors()
+		if first.Text {
+			ws.statusMsg += " · " + ws.t("focus.text_conflict")
+		}
+		if first.Note {
+			ws.statusMsg += " · " + ws.t("focus.note_conflict")
+		}
+	} else if r.Locked == 0 && r.Missing == 0 {
+		ws.showFocusDlg = false
 	}
-	return applied, skippedLocked, nil
+	return r.Applied, r.Locked, nil
 }
 
 // layoutScriptModal renders the D05 Dialogue Import Wizard with CSV/JSON load, template export,
@@ -357,6 +374,12 @@ func (ws *Workstation) layoutFocusModal(gtx layout.Context) {
 					}
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 						layout.Rigid(material.H6(ws.theme, header).Layout),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							if ws.statusMsg == "" {
+								return layout.Dimensions{}
+							}
+							return material.Caption(ws.theme, ws.statusMsg).Layout(gtx)
+						}),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							lbl := material.Body2(ws.theme, srcLine)
 							lbl.Color = ws.palette.TextMuted

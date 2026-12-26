@@ -68,8 +68,13 @@ func hasUnlockedTextLayer(ws *Workstation) (bool, string) {
 	return true, ""
 }
 
+func toolCommand(id, shortcut, mode string) CommandEntry {
+	return CommandEntry{ID: "tool." + id, LabelKey: "tool." + id, Shortcut: shortcut, Enabled: hasActivePage, Run: func(ws *Workstation) { ws.canvas.cancelGesture(); ws.canvas.Tool = mode; ws.showPalette = false }}
+}
+
 func buildCommandRegistry() []CommandEntry {
 	return []CommandEntry{
+		toolCommand("select", "V", ""), toolCommand("text", "T", "text"), toolCommand("paint", "P", "paint"), toolCommand("erase", "E", "erase"),
 		{
 			ID: "file.sample", LabelKey: "menu.sample", Shortcut: "",
 			Aliases: []string{"truyen mau", "sample", "demo", "hoc thu"},
@@ -128,7 +133,7 @@ func buildCommandRegistry() []CommandEntry {
 			Run:     func(ws *Workstation) { ws.actionAddBox() },
 		},
 		{
-			ID: "worker.ocr", LabelKey: "menu.ocr", Shortcut: "",
+			ID: "worker.ocr", LabelKey: "menu.ocr", Shortcut: "O",
 			Aliases: []string{"ocr", "nhan dien chu", "quet chu", "mo anh"},
 			Enabled: func(ws *Workstation) (bool, string) {
 				if ok, why := hasActivePage(ws); !ok {

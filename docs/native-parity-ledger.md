@@ -1,5 +1,7 @@
 # Nixio Go-Native Parity & Hardening Ledger
 
+[Editor workbench audit](editor-workbench-evidence.md) tracks E01–E12, T01–T20 and P01–P12 against e7b30b0. Native editing remains experimental.
+
 - **Baseline `main` SHA:** `f5ddae8498489163b98efb9584701b97b7bdc7a2` (PR #227 merged 2026-12-25)
 - **Toolchain verified:** Go `1.24.3 linux/amd64`, Gio `v0.10.3`, .NET SDK `10.0.404` (`KhungThoai.Redraw`), Node `v22.23.5`, Tesseract `5.3.4` (`eng`, `vie`, `jpn_vert`)
 - **Scope:** Post-PR #227 Wave A–H production hardening, beginner-first native UI refactor, honest Harness v3/provider/tool parity, and live KTR1 worker integration. Legacy Electron (`v1.4.4`) remains untouched and passing (`1782/1782`).

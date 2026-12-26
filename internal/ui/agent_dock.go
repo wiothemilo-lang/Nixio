@@ -51,20 +51,25 @@ func (ws *Workstation) pushAsyncChatLine(line, status string) {
 		ws.pendingStatusMsg = status
 	}
 	ws.asyncMu.Unlock()
-	if ws.win != nil {
-		ws.win.Invalidate()
+	if win := ws.win.Load(); win != nil {
+		win.Invalidate()
 	}
 }
 
 // drainAsyncEvents merges background agent/job notifications cleanly on the Gio UI goroutine before layout.
 func (ws *Workstation) drainAsyncEvents() {
 	ws.asyncMu.Lock()
+	events := ws.pageEvents
+	ws.pageEvents = nil
 	lines := ws.pendingChatLines
 	ws.pendingChatLines = nil
 	st := ws.pendingStatusMsg
 	ws.pendingStatusMsg = ""
 	ws.asyncMu.Unlock()
 
+	for _, e := range events {
+		ws.finishPageJob(e)
+	}
 	if len(lines) > 0 {
 		ws.chatLog = append(ws.chatLog, lines...)
 		if len(ws.chatLog) > 120 {

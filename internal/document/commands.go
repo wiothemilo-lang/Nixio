@@ -1,6 +1,7 @@
 package document
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 
@@ -431,6 +432,9 @@ func (c ReplacePageImageCommand) Execute(p *domain.Project) error {
 	if len(c.NewBytes) == 0 {
 		return domain.ErrInvalidProject
 	}
+	if bytes.Equal(pg.ImageBytes, c.NewBytes) {
+		return ErrNoOp
+	}
 	// Copy-on-write: assign a fresh slice so prior history snapshots keep original bytes untouched!
 	buf := make([]byte, len(c.NewBytes))
 	copy(buf, c.NewBytes)
@@ -442,6 +446,90 @@ func (c ReplacePageImageCommand) Execute(p *domain.Project) error {
 	}
 	if c.NewHeight > 0 {
 		pg.Height = c.NewHeight
+	}
+	return nil
+}
+
+// AddRetouchStrokeCommand records a complete pointer gesture in one transaction.
+type AddRetouchStrokeCommand struct {
+	PageIndex int
+	Stroke    domain.RetouchStroke
+}
+
+func (c AddRetouchStrokeCommand) Meta() HistoryMeta {
+	return HistoryMeta{Label: c.Stroke.Mode, Kind: "retouch"}
+}
+func (c AddRetouchStrokeCommand) Execute(p *domain.Project) error {
+	if c.PageIndex < 0 || c.PageIndex >= len(p.Pages) {
+		return ErrPageNotFound
+	}
+	pg := &p.Pages[c.PageIndex]
+	if err := requireUnlockedLayer(pg, domain.LayerRetouch); err != nil {
+		return err
+	}
+	stroke, ok := domain.ValidateRetouchStroke(c.Stroke)
+	if !ok || stroke.Hidden || (stroke.Mode != "erase" && stroke.Mode != "paint") {
+		return domain.ErrInvalidProject
+	}
+	visible := false
+	for _, l := range domain.EffectiveLayers(pg) {
+		if l.Kind == domain.LayerRetouch && l.Visible && l.Opacity > 0 && (stroke.LayerID == "" || stroke.LayerID == l.ID) {
+			visible = true
+			break
+		}
+	}
+	if !visible {
+		return ErrNoOp
+	}
+	if stroke.Mode == "erase" {
+		painted := false
+		for _, s := range pg.RetouchStrokes {
+			if !s.Hidden && s.Mode != "erase" {
+				painted = true
+				break
+			}
+		}
+		if !painted {
+			return ErrNoOp
+		}
+	}
+	pg.RetouchStrokes = append(pg.RetouchStrokes, stroke)
+	return nil
+}
+
+// MovePageCommand moves the complete page, keeping assets and overlays together.
+type MovePageCommand struct {
+	From, To int
+	PageID   string
+}
+
+func (c MovePageCommand) Meta() HistoryMeta {
+	return HistoryMeta{Label: "Đổi thứ tự trang", Kind: "page"}
+}
+func (c MovePageCommand) Execute(p *domain.Project) error {
+	if c.From < 0 || c.From >= len(p.Pages) || c.To < 0 || c.To >= len(p.Pages) {
+		return ErrPageNotFound
+	}
+	pg := p.Pages[c.From]
+	if PageKey(pg) != c.PageID {
+		return domain.ErrStaleRevision
+	}
+	if c.From == c.To {
+		return ErrNoOp
+	}
+	if c.From < c.To {
+		copy(p.Pages[c.From:c.To], p.Pages[c.From+1:c.To+1])
+	} else {
+		copy(p.Pages[c.To+1:c.From+1], p.Pages[c.To:c.From])
+	}
+	p.Pages[c.To] = pg
+	switch {
+	case p.CurrentPage == c.From:
+		p.CurrentPage = c.To
+	case c.From < p.CurrentPage && p.CurrentPage <= c.To:
+		p.CurrentPage--
+	case c.To <= p.CurrentPage && p.CurrentPage < c.From:
+		p.CurrentPage++
 	}
 	return nil
 }
