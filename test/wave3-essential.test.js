@@ -64,6 +64,9 @@ test("E09: font-rehearsal inspects Vietnamese combining marks/JP/emoji, rehearse
   assert.equal(scripts.hasCombiningMarks, true)
   assert.equal(scripts.hasJapaneseOrCjk, true)
   assert.equal(scripts.hasEmoji, true)
+  // Math symbols U+00D7/U+00F7 are not Vietnamese text (regression: the Latin-1 range included them).
+  assert.equal(inspectTextScripts("2 × 3 ÷ 4").hasVietnamese, false)
+  assert.equal(inspectTextScripts("Tiếng Việt").hasVietnamese, true)
 
   const page = makePage("p1", "01.png", 800, 1200, {
     boxes: [
@@ -259,6 +262,15 @@ test("E14: provider-diagnostics blocks unavailable models across all routes and 
   })
   assert.equal(okProbe.ok, true)
   assert.equal(probed, 1)
+
+  // An empty probe resolution is a failed probe, not a success with a default status.
+  const emptyProbe = await runApprovedConnectionTest({
+    diagnostics: ready,
+    userApproved: true,
+    executeProbe: async () => { probed++; return undefined },
+  })
+  assert.equal(emptyProbe.ok, false)
+  assert.equal(emptyProbe.code, "EMPTY_PROBE_RESULT")
 })
 
 test("E15: handoff-reconcile inspects font-free ZIP offline, warns on full project, preserves manual decisions, and isolates sessions", async () => {

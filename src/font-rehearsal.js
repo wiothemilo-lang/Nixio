@@ -8,7 +8,8 @@ import { textOverflows } from "./canvas.js"
 import { allFonts, bundledFonts, builtInFonts, FONT_STATES, fontStatus, normalizeFontName } from "./fonts.js"
 import { layerLocked, pageLayers } from "./layers.js"
 
-const VIETNAMESE_RE = /[\u00C0-\u024F\u1E00-\u1EFF\u0300-\u036F]/
+// Latin-1 supplement range excludes U+00D7 (×) and U+00F7 (÷): math symbols are not Vietnamese text.
+const VIETNAMESE_RE = /[\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u024F\u1E00-\u1EFF\u0300-\u036F]/
 const JAPANESE_CJK_RE = /[\u3040-\u30FF\u4E00-\u9FFF\uFF00-\uFFEF]/
 const EMOJI_RE = /\p{Extended_Pictographic}/u
 const COMBINING_RE = /[\u0300-\u036F]/

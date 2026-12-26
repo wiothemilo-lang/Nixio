@@ -3212,8 +3212,16 @@ function renderCleanlinessOverlay() {
   const cleanupBoxes = (page.boxes ?? []).filter((b) => b.cleanup)
   if (!cleanupBoxes.length) return
   const rev = projects?.revision ?? 0
-  const cacheKey = `${page.id}:cleanliness:${rev}:${cleanupBoxes.length}`
-  const cached = pixelCache.get(cacheKey)
+  // Descriptor object, not a string key: keyOf() destructures these fields, so a string
+  // would collapse every page into one shared cache slot (cross-page poisoning).
+  const cacheDescriptor = {
+    projectId: state.projectId ?? "",
+    pageId: page.id,
+    revision: rev,
+    kind: "cleanliness",
+    paramsHash: String(cleanupBoxes.length),
+  }
+  const cached = pixelCache.get(cacheDescriptor)
   if (cached?.regions) {
     paintCleanlinessMarkers(outlines, cached.regions)
     return
@@ -3246,7 +3254,7 @@ function renderCleanlinessOverlay() {
     })
     if (token !== cleanlinessOverlayToken || !cleanlinessOverlayOn || selectedPage()?.id !== page.id) return
     if (spectrum?.ok) {
-      pixelCache.set(cacheKey, spectrum, { projectId: state.projectId ?? null, byteSize: Math.max(256, spectrum.regions.length * 192) })
+      pixelCache.set(cacheDescriptor, spectrum, Math.max(256, spectrum.regions.length * 192))
       paintCleanlinessMarkers(outlines, spectrum.regions)
     }
   }).catch(() => { /* Keep explicit unknown overlay on measurement failure. */ })
