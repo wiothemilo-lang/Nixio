@@ -22,6 +22,7 @@ import (
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/math/fixed"
 	"golang.org/x/image/vector"
+	_ "golang.org/x/image/webp"
 
 	"github.com/wiothemilo-lang/Nixio/internal/domain"
 )

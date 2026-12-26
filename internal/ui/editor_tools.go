@@ -75,7 +75,7 @@ func (ws *Workstation) layoutTools(gtx layout.Context) layout.Dimensions {
 	rows := []layout.FlexChild{row(buttons[:2]...), row(buttons[2:]...)}
 	if t.running {
 		if t.stop.Clicked(gtx) {
-			ws.ctrl.Scheduler.Cancel(ws.latestPageJob)
+			ws.ctrl.CancelPageWork(ws.latestPageJob)
 		}
 		rows = append(rows, row(ws.gapBtn(&t.stop, ws.t("redraw.cancel"), false)))
 	}

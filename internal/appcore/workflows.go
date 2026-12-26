@@ -91,17 +91,6 @@ func naturalLessRaw(a, b string) bool {
 	return len(ra) < len(rb)
 }
 
-func detectImageMIME(name string) string {
-	switch strings.ToLower(filepath.Ext(name)) {
-	case ".png":
-		return "image/png"
-	case ".jpg", ".jpeg":
-		return "image/jpeg"
-	default:
-		return ""
-	}
-}
-
 // PlanSmartImport inspects files, directories, or ZIP archives into a validated natural-sorted import plan (D01).
 // Never mutates originals; warns on invalid/oversized/unsafe entries and flags exact SHA-256 duplicates.
 func PlanSmartImport(paths []string) (SmartImportPlan, error) {
@@ -110,7 +99,7 @@ func PlanSmartImport(paths []string) (SmartImportPlan, error) {
 	seenHashes := map[string]string{}
 
 	ingestBytes := func(name, srcPath string, data []byte) {
-		mime := detectImageMIME(name)
+		mime := domain.ImportImageMIME(name, "")
 		if mime == "" {
 			plan.Warnings = append(plan.Warnings, fmt.Sprintf("Skipped unsupported file: %s", name))
 			return
@@ -124,10 +113,9 @@ func PlanSmartImport(paths []string) (SmartImportPlan, error) {
 			plan.Warnings = append(plan.Warnings, fmt.Sprintf("Skipped corrupt image: %s", name))
 			return
 		}
-		if format == "png" {
-			mime = "image/png"
-		} else if format == "jpeg" {
-			mime = "image/jpeg"
+		switch format {
+		case "png", "jpeg", "webp":
+			mime = "image/" + format
 		}
 		h := sha256Hex(data)
 		dupOf := ""
@@ -654,9 +642,12 @@ func (c *Controller) CommitRedrawPreview() (document.Snapshot, error) {
 
 // ---- P0-A3 & D12/D13: Real AI Send + Explicit Practice Demo Mode ----
 
-// SendAIMessage runs a real provider-backed Harness v3 turn (or explicit offline Demo simulation when cfg.DemoMode==true).
+// SendAIMessage runs a real provider-backed Harness v4 turn (or explicit offline Demo simulation when cfg.DemoMode==true).
 // Empty input is rejected; production mode NEVER silently falls back to dummy text!
 func (c *Controller) SendAIMessage(ctx context.Context, userPrompt string, selectedBoxID string) (agent.TurnResult, error) {
+	if c.Registry == nil {
+		return agent.TurnResult{State: agent.StateFailed, Status: "failed"}, ErrAIDisabled
+	}
 	q := strings.TrimSpace(userPrompt)
 	if q == "" {
 		return agent.TurnResult{State: agent.StateFailed, Status: "failed"}, agent.ErrEmptyPrompt

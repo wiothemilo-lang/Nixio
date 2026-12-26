@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"sync/atomic"
 
 	"github.com/wiothemilo-lang/Nixio/internal/agent/policy"
 	"github.com/wiothemilo-lang/Nixio/internal/agent/review"
@@ -323,370 +322,22 @@ func (g *RepeatToolGuard) Observe(toolName string, args map[string]any, ok bool)
 	return false, fmt.Sprintf("<system-reminder>Repeated %s detected for %s (warning %d/2). Change approach.</system-reminder>", kind, toolName, g.stallStage)
 }
 
-type providerStepReply struct {
-	Text         string
-	Thought      string
-	ToolCalls    []ToolCall
-	FinishReason string
-	Usage        provider.UsageMetrics
-	HasUsage     bool
-	RawBlocks    []map[string]any // Preserves Anthropic assistant content blocks for multi-turn tool_use
-}
-
-func decodeOpenAIStep(raw []byte) (providerStepReply, error) {
-	var resp struct {
-		Choices []struct {
-			FinishReason string `json:"finish_reason"`
-			Message      struct {
-				Role             string `json:"role"`
-				Content          any    `json:"content"`
-				ReasoningContent string `json:"reasoning_content"`
-				ToolCalls        []struct {
-					ID       string `json:"id"`
-					Type     string `json:"type"`
-					Function struct {
-						Name      string `json:"name"`
-						Arguments string `json:"arguments"`
-					} `json:"function"`
-				} `json:"tool_calls"`
-			} `json:"message"`
-		} `json:"choices"`
-		Usage *struct {
-			PromptTokens     int `json:"prompt_tokens"`
-			CompletionTokens int `json:"completion_tokens"`
-			TotalTokens      int `json:"total_tokens"`
-		} `json:"usage"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return providerStepReply{}, err
-	}
-	var out providerStepReply
-	if resp.Usage != nil {
-		out.HasUsage = true
-		out.Usage = provider.UsageMetrics{
-			PromptTokens: resp.Usage.PromptTokens,
-			OutputTokens: resp.Usage.CompletionTokens,
-			TotalTokens:  resp.Usage.TotalTokens,
-		}
-	}
-	if len(resp.Choices) == 0 {
-		return out, nil
-	}
-	out.FinishReason = resp.Choices[0].FinishReason
-	msg := resp.Choices[0].Message
-	rawContent := ""
-	switch c := msg.Content.(type) {
-	case string:
-		rawContent = c
-	}
-	th, ans := StripReasoning(rawContent)
-	out.Text = ans
-	out.Thought = strings.TrimSpace(msg.ReasoningContent + "\n" + th)
-	for i, tc := range msg.ToolCalls {
-		args := map[string]any{}
-		argsErr := ""
-		if strings.TrimSpace(tc.Function.Arguments) != "" {
-			if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
-				argsErr = "invalid tool JSON arguments"
-			}
-		}
-		id := tc.ID
-		if id == "" {
-			id = fmt.Sprintf("call_%d", i+1)
-		}
-		out.ToolCalls = append(out.ToolCalls, ToolCall{
-			CallID:    id,
-			Name:      tc.Function.Name,
-			Args:      args,
-			ArgsError: argsErr,
-		})
-	}
-	return out, nil
-}
-
-// openAIStreamAssembler reconstructs fragmented OpenAI SSE deltas including multi-index tool_calls,
-// Unicode chunks, finish_reason, terminal usage, and truncation detection (H04).
-type openAIStreamAssembler struct {
-	textBuf      strings.Builder
-	thoughtBuf   strings.Builder
-	finishReason string
-	usage        provider.UsageMetrics
-	hasUsage     bool
-	sawAnyChunk  bool
-	calls        map[int]*streamToolAccum
-}
-
-type streamToolAccum struct {
-	id   string
-	name strings.Builder
-	args strings.Builder
-}
-
-func newOpenAIStreamAssembler() *openAIStreamAssembler {
-	return &openAIStreamAssembler{calls: make(map[int]*streamToolAccum)}
-}
-
-func (a *openAIStreamAssembler) consume(ev provider.SSEEvent, onDelta func(text, thought string)) error {
-	var chunk struct {
-		Choices []struct {
-			FinishReason string `json:"finish_reason"`
-			Delta        struct {
-				Content          string `json:"content"`
-				ReasoningContent string `json:"reasoning_content"`
-				ToolCalls        []struct {
-					Index    int    `json:"index"`
-					ID       string `json:"id"`
-					Type     string `json:"type"`
-					Function struct {
-						Name      string `json:"name"`
-						Arguments string `json:"arguments"`
-					} `json:"function"`
-				} `json:"tool_calls"`
-			} `json:"delta"`
-		} `json:"choices"`
-		Usage *struct {
-			PromptTokens     int `json:"prompt_tokens"`
-			CompletionTokens int `json:"completion_tokens"`
-			TotalTokens      int `json:"total_tokens"`
-		} `json:"usage"`
-	}
-	if err := json.Unmarshal([]byte(ev.Data), &chunk); err != nil {
-		return fmt.Errorf("malformed SSE JSON chunk: %w", err)
-	}
-	a.sawAnyChunk = true
-	if chunk.Usage != nil {
-		a.hasUsage = true
-		a.usage = provider.UsageMetrics{
-			PromptTokens: chunk.Usage.PromptTokens,
-			OutputTokens: chunk.Usage.CompletionTokens,
-			TotalTokens:  chunk.Usage.TotalTokens,
-		}
-	}
-	if len(chunk.Choices) > 0 {
-		ch := chunk.Choices[0]
-		if ch.FinishReason != "" {
-			a.finishReason = ch.FinishReason
-		}
-		if ch.Delta.Content != "" {
-			a.textBuf.WriteString(ch.Delta.Content)
-		}
-		if ch.Delta.ReasoningContent != "" {
-			a.thoughtBuf.WriteString(ch.Delta.ReasoningContent)
-		}
-		if onDelta != nil && (ch.Delta.Content != "" || ch.Delta.ReasoningContent != "") {
-			onDelta(ch.Delta.Content, ch.Delta.ReasoningContent)
-		}
-		for _, tc := range ch.Delta.ToolCalls {
-			acc, ok := a.calls[tc.Index]
-			if !ok {
-				acc = &streamToolAccum{}
-				a.calls[tc.Index] = acc
-			}
-			if tc.ID != "" {
-				acc.id = tc.ID
-			}
-			if tc.Function.Name != "" {
-				acc.name.WriteString(tc.Function.Name)
-			}
-			if tc.Function.Arguments != "" {
-				acc.args.WriteString(tc.Function.Arguments)
-			}
-		}
-	}
-	return nil
-}
-
-func (a *openAIStreamAssembler) finalize() (providerStepReply, error) {
-	// If tool calls were streamed without any finish_reason (e.g. abrupt TCP disconnect), reject as truncated (H04).
-	if len(a.calls) > 0 && a.finishReason == "" {
-		return providerStepReply{}, ErrStreamTruncated
-	}
-	th, ans := StripReasoning(a.textBuf.String())
-	out := providerStepReply{
-		Text:         ans,
-		Thought:      strings.TrimSpace(a.thoughtBuf.String() + "\n" + th),
-		FinishReason: a.finishReason,
-		Usage:        a.usage,
-		HasUsage:     a.hasUsage,
-	}
-	idxs := make([]int, 0, len(a.calls))
-	for idx := range a.calls {
-		idxs = append(idxs, idx)
-	}
-	sort.Ints(idxs)
-	for _, idx := range idxs {
-		acc := a.calls[idx]
-		rawArgs := strings.TrimSpace(acc.args.String())
-		args := map[string]any{}
-		argsErr := ""
-		if rawArgs != "" {
-			if err := json.Unmarshal([]byte(rawArgs), &args); err != nil || args == nil {
-				args = map[string]any{}
-				argsErr = "invalid streamed tool JSON arguments"
-			}
-		}
-		id := acc.id
-		if id == "" {
-			id = fmt.Sprintf("stream_call_%d", idx+1)
-		}
-		out.ToolCalls = append(out.ToolCalls, ToolCall{
-			CallID:    id,
-			Name:      acc.name.String(),
-			Args:      args,
-			ArgsError: argsErr,
-		})
-	}
-	return out, nil
-}
-
-var geminiCallSeq atomic.Int64
-
-func decodeGeminiStep(raw []byte) (providerStepReply, error) {
-	var resp struct {
-		Candidates []struct {
-			FinishReason string `json:"finishReason"`
-			Content      struct {
-				Role  string `json:"role"`
-				Parts []struct {
-					Text         string `json:"text"`
-					Thought      bool   `json:"thought"`
-					FunctionCall *struct {
-						Name string         `json:"name"`
-						Args map[string]any `json:"args"`
-					} `json:"functionCall"`
-				} `json:"parts"`
-			} `json:"content"`
-		} `json:"candidates"`
-		UsageMetadata *struct {
-			PromptTokenCount     int `json:"promptTokenCount"`
-			CandidatesTokenCount int `json:"candidatesTokenCount"`
-			TotalTokenCount      int `json:"totalTokenCount"`
-		} `json:"usageMetadata"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return providerStepReply{}, err
-	}
-	var out providerStepReply
-	if resp.UsageMetadata != nil {
-		out.HasUsage = true
-		out.Usage = provider.UsageMetrics{
-			PromptTokens: resp.UsageMetadata.PromptTokenCount,
-			OutputTokens: resp.UsageMetadata.CandidatesTokenCount,
-			TotalTokens:  resp.UsageMetadata.TotalTokenCount,
-		}
-	}
-	if len(resp.Candidates) == 0 {
-		return out, nil
-	}
-	out.FinishReason = resp.Candidates[0].FinishReason
-	var texts, thoughts []string
-	for _, p := range resp.Candidates[0].Content.Parts {
-		if p.Thought && p.Text != "" {
-			thoughts = append(thoughts, p.Text)
-			continue
-		}
-		if p.Text != "" {
-			th, ans := StripReasoning(p.Text)
-			if th != "" {
-				thoughts = append(thoughts, th)
-			}
-			if ans != "" {
-				texts = append(texts, ans)
-			}
-		}
-		if p.FunctionCall != nil && p.FunctionCall.Name != "" {
-			args := p.FunctionCall.Args
-			if args == nil {
-				args = map[string]any{}
-			}
-			out.ToolCalls = append(out.ToolCalls, ToolCall{
-				CallID: fmt.Sprintf("gem_%d", geminiCallSeq.Add(1)),
-				Name:   p.FunctionCall.Name,
-				Args:   args,
-			})
-		}
-	}
-	out.Text = strings.TrimSpace(strings.Join(texts, "\n"))
-	out.Thought = strings.TrimSpace(strings.Join(thoughts, "\n"))
-	return out, nil
-}
-
-// decodeAnthropicStep decodes full Anthropic Messages API responses: text, thinking, tool_use blocks,
-// stop_reason, and input/output token usage (H05).
-func decodeAnthropicStep(raw []byte) (providerStepReply, error) {
-	var resp struct {
-		StopReason string `json:"stop_reason"`
-		Content    []struct {
-			Type     string         `json:"type"`
-			Text     string         `json:"text"`
-			Thinking string         `json:"thinking"`
-			ID       string         `json:"id"`
-			Name     string         `json:"name"`
-			Input    map[string]any `json:"input"`
-		} `json:"content"`
-		Usage *struct {
-			InputTokens  int `json:"input_tokens"`
-			OutputTokens int `json:"output_tokens"`
-		} `json:"usage"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return providerStepReply{}, err
-	}
-	var out providerStepReply
-	out.FinishReason = resp.StopReason
-	if resp.Usage != nil {
-		out.HasUsage = true
-		out.Usage = provider.UsageMetrics{
-			PromptTokens: resp.Usage.InputTokens,
-			OutputTokens: resp.Usage.OutputTokens,
-			TotalTokens:  resp.Usage.InputTokens + resp.Usage.OutputTokens,
-		}
-	}
-	var texts, thoughts []string
-	for _, blk := range resp.Content {
-		switch blk.Type {
-		case "text":
-			if blk.Text != "" {
-				th, ans := StripReasoning(blk.Text)
-				if th != "" {
-					thoughts = append(thoughts, th)
-				}
-				if ans != "" {
-					texts = append(texts, ans)
-				}
-				out.RawBlocks = append(out.RawBlocks, map[string]any{"type": "text", "text": blk.Text})
-			}
-		case "thinking":
-			if blk.Thinking != "" {
-				thoughts = append(thoughts, blk.Thinking)
-			}
-		case "tool_use":
-			in := blk.Input
-			if in == nil {
-				in = map[string]any{}
-			}
-			id := blk.ID
-			if id == "" {
-				id = fmt.Sprintf("ant_%d", geminiCallSeq.Add(1))
-			}
-			out.ToolCalls = append(out.ToolCalls, ToolCall{
-				CallID: id,
-				Name:   blk.Name,
-				Args:   in,
-			})
-			out.RawBlocks = append(out.RawBlocks, map[string]any{
-				"type": "tool_use", "id": id, "name": blk.Name, "input": in,
-			})
-		}
-	}
-	out.Text = strings.TrimSpace(strings.Join(texts, "\n"))
-	out.Thought = strings.TrimSpace(strings.Join(thoughts, "\n"))
-	return out, nil
+// stepTransport is the runner's consumer port. The provider owns each wire request and decoder.
+type stepTransport interface {
+	ExecuteStep(context.Context, provider.RequestSpec, bool, func(text, thought string)) (provider.StepReply, error)
 }
 
 // RunTurn executes a real multi-step provider-backed agent turn against a cloned project draft.
 // Live project state is NEVER mutated; proposed changes are returned as a typed review.PatchSet + ReviewDiff.
 func RunTurn(ctx context.Context, tr *provider.Transport, exec ToolExecutor, live *domain.Project, cfg TurnConfig) (TurnResult, error) {
+	var transport stepTransport
+	if tr != nil {
+		transport = tr
+	}
+	return runTurn(ctx, transport, exec, live, cfg)
+}
+
+func runTurn(ctx context.Context, tr stepTransport, exec ToolExecutor, live *domain.Project, cfg TurnConfig) (TurnResult, error) {
 	emitState := func(st TurnState) {
 		if cfg.OnState != nil {
 			cfg.OnState(st)
@@ -800,17 +451,10 @@ func RunTurn(ctx context.Context, tr *provider.Transport, exec ToolExecutor, liv
 		spillReg = re.Reg
 	}
 
-	// Build provider-specific conversation threads (OpenAI, Gemini, Anthropic — H05)
-	openAIMsgs := []map[string]any{
-		{"role": "system", "content": builtPrompt.Text},
-		{"role": "user", "content": prompt},
-	}
-	geminiContents := []map[string]any{
-		{"role": "user", "parts": []map[string]any{{"text": prompt}}},
-	}
-	anthropicMsgs := []map[string]any{
-		{"role": "user", "content": prompt},
-	}
+	thread := provider.NewConversation(provider.ConversationConfig{
+		Provider: cfg.Provider, Model: cfg.Model, Endpoint: cfg.Endpoint, Effort: cfg.Effort,
+		System: builtPrompt.Text, Prompt: prompt, Stream: cfg.Stream, Definitions: toolDefs,
+	})
 
 	seenCallIDs := map[string]bool{}
 	dispatched := 0
@@ -853,81 +497,11 @@ func RunTurn(ctx context.Context, tr *provider.Transport, exec ToolExecutor, liv
 		}
 
 		emitState(StateContacting)
-		var reply providerStepReply
-		var err error
-		switch cfg.Provider {
-		case provider.ProviderOpenAI:
-			payload := map[string]any{"messages": openAIMsgs}
-			if len(toolDefs) > 0 {
-				payload["tools"] = CompileOpenAITools(toolDefs)
-				payload["tool_choice"] = "auto"
-			}
-			if cfg.Stream {
-				payload["stream"] = true
-				payload["stream_options"] = map[string]any{"include_usage": true}
-				emitState(StateStreaming)
-				asm := newOpenAIStreamAssembler()
-				err = tr.ExecuteStream(ctx, provider.RequestSpec{
-					Provider: provider.ProviderOpenAI, Operation: "chat.completions",
-					Model: cfg.Model, Endpoint: cfg.Endpoint, Effort: cfg.Effort, Payload: payload,
-				}, func(ev provider.SSEEvent) error {
-					return asm.consume(ev, cfg.OnDelta)
-				})
-				if err == nil {
-					reply, err = asm.finalize()
-				}
-			} else {
-				raw, callErr := tr.ExecuteJSON(ctx, provider.RequestSpec{
-					Provider: provider.ProviderOpenAI, Operation: "chat.completions",
-					Model: cfg.Model, Endpoint: cfg.Endpoint, Effort: cfg.Effort, Payload: payload,
-				})
-				if callErr != nil {
-					err = callErr
-				} else {
-					reply, err = decodeOpenAIStep(raw)
-				}
-			}
-
-		case provider.ProviderGemini:
-			payload := map[string]any{
-				"systemInstruction": map[string]any{"parts": []map[string]any{{"text": builtPrompt.Text}}},
-				"contents":          geminiContents,
-			}
-			if len(toolDefs) > 0 {
-				payload["tools"] = CompileGeminiTools(toolDefs)
-			}
-			raw, callErr := tr.ExecuteJSON(ctx, provider.RequestSpec{
-				Provider: provider.ProviderGemini, Operation: "generateContent",
-				Model: cfg.Model, Effort: cfg.Effort, Payload: payload,
-			})
-			if callErr != nil {
-				err = callErr
-			} else {
-				reply, err = decodeGeminiStep(raw)
-			}
-
-		case provider.ProviderAnthropic:
-			payload := map[string]any{
-				"max_tokens": 4096,
-				"system":     builtPrompt.Text,
-				"messages":   anthropicMsgs,
-			}
-			if len(toolDefs) > 0 {
-				payload["tools"] = CompileAnthropicTools(toolDefs)
-			}
-			raw, callErr := tr.ExecuteJSON(ctx, provider.RequestSpec{
-				Provider: provider.ProviderAnthropic, Operation: "messages",
-				Model: cfg.Model, Effort: cfg.Effort, Payload: payload,
-			})
-			if callErr != nil {
-				err = callErr
-			} else {
-				reply, err = decodeAnthropicStep(raw)
-			}
-
-		default:
-			err = provider.ErrInvalidOperation
+		spec, stream := thread.Request()
+		if stream {
+			emitState(StateStreaming)
 		}
+		reply, err := tr.ExecuteStep(ctx, spec, stream, cfg.OnDelta)
 
 		if err != nil {
 			if cfg.Ledger != nil {
@@ -969,42 +543,14 @@ func RunTurn(ctx context.Context, tr *provider.Transport, exec ToolExecutor, liv
 			break
 		}
 
-		// Append assistant step to provider-specific conversation thread
-		switch cfg.Provider {
-		case provider.ProviderOpenAI:
-			var tcs []map[string]any
-			for _, tc := range reply.ToolCalls {
-				ab, _ := json.Marshal(tc.Args)
-				tcs = append(tcs, map[string]any{
-					"id": tc.CallID, "type": "function",
-					"function": map[string]any{"name": tc.Name, "arguments": string(ab)},
-				})
-			}
-			openAIMsgs = append(openAIMsgs, map[string]any{"role": "assistant", "content": reply.Text, "tool_calls": tcs})
-		case provider.ProviderGemini:
-			var parts []map[string]any
-			for _, tc := range reply.ToolCalls {
-				parts = append(parts, map[string]any{"functionCall": map[string]any{"name": tc.Name, "args": tc.Args}})
-			}
-			geminiContents = append(geminiContents, map[string]any{"role": "model", "parts": parts})
-		case provider.ProviderAnthropic:
-			blocks := reply.RawBlocks
-			if len(blocks) == 0 {
-				for _, tc := range reply.ToolCalls {
-					blocks = append(blocks, map[string]any{"type": "tool_use", "id": tc.CallID, "name": tc.Name, "input": tc.Args})
-				}
-			}
-			anthropicMsgs = append(anthropicMsgs, map[string]any{"role": "assistant", "content": blocks})
-		}
-
+		thread.AppendAssistant(reply)
 		emitState(StateExecutingTools)
-		var geminiReplies []map[string]any
-		var anthropicToolResults []map[string]any
 		var reminders []string
 		budgetHit := false
 		stalled := false
 
-		for _, tc := range reply.ToolCalls {
+		for _, call := range reply.ToolCalls {
+			tc := ToolCall{CallID: call.CallID, Name: call.Name, Args: call.Args, ArgsError: call.ArgsError}
 			// H02: Re-check staleness right before every tool call and approval!
 			if ctx.Err() != nil {
 				result.State = StateStopped
@@ -1111,42 +657,12 @@ func RunTurn(ctx context.Context, tr *provider.Transport, exec ToolExecutor, liv
 			}
 
 			result.ToolRecords = append(result.ToolRecords, rec)
-			switch cfg.Provider {
-			case provider.ProviderOpenAI:
-				openAIMsgs = append(openAIMsgs, map[string]any{"role": "tool", "tool_call_id": tc.CallID, "content": string(resPayload)})
-			case provider.ProviderGemini:
-				geminiReplies = append(geminiReplies, map[string]any{
-					"functionResponse": map[string]any{
-						"name":     tc.Name,
-						"response": map[string]any{"ok": rec.OK, "error": rec.Error, "code": rec.Code, "data": rec.Result, "spillRef": rec.SpillRef},
-					},
-				})
-			case provider.ProviderAnthropic:
-				anthropicToolResults = append(anthropicToolResults, map[string]any{
-					"type":        "tool_result",
-					"tool_use_id": tc.CallID,
-					"content":     string(resPayload),
-					"is_error":    !rec.OK,
-				})
-			}
+			thread.AppendToolResult(provider.StepToolResult{
+				CallID: tc.CallID, Name: tc.Name, Text: string(resPayload), OK: rec.OK,
+				Error: rec.Error, Code: rec.Code, Data: rec.Result, SpillRef: rec.SpillRef,
+			})
 		}
-
-		switch cfg.Provider {
-		case provider.ProviderOpenAI:
-			for _, rem := range reminders {
-				openAIMsgs = append(openAIMsgs, map[string]any{"role": "user", "content": rem})
-			}
-		case provider.ProviderGemini:
-			for _, rem := range reminders {
-				geminiReplies = append(geminiReplies, map[string]any{"text": rem})
-			}
-			geminiContents = append(geminiContents, map[string]any{"role": "user", "parts": geminiReplies})
-		case provider.ProviderAnthropic:
-			for _, rem := range reminders {
-				anthropicToolResults = append(anthropicToolResults, map[string]any{"type": "text", "text": rem})
-			}
-			anthropicMsgs = append(anthropicMsgs, map[string]any{"role": "user", "content": anthropicToolResults})
-		}
+		thread.FinishToolBatch(reminders)
 
 		if stalled {
 			result.State = StateStalled
@@ -1224,10 +740,9 @@ func RunTranslateBoxes(ctx context.Context, tr *provider.Transport, prov provide
 	const maxAttempts = 3
 	var lastErr error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		var raw []byte
-		var err error
+		var spec provider.RequestSpec
 		if prov == provider.ProviderOpenAI {
-			raw, err = tr.ExecuteJSON(ctx, provider.RequestSpec{
+			spec = provider.RequestSpec{
 				Provider: provider.ProviderOpenAI, Operation: "chat.completions",
 				Model: model, Endpoint: endpoint, Effort: effort,
 				Payload: map[string]any{
@@ -1236,27 +751,17 @@ func RunTranslateBoxes(ctx context.Context, tr *provider.Transport, prov provide
 						{"role": "user", "content": prompt},
 					},
 				},
-			})
+			}
 		} else {
-			raw, err = tr.ExecuteJSON(ctx, provider.RequestSpec{
+			spec = provider.RequestSpec{
 				Provider: provider.ProviderGemini, Operation: "generateContent",
 				Model: model, Effort: effort,
 				Payload: map[string]any{
 					"contents": []map[string]any{{"role": "user", "parts": []map[string]any{{"text": prompt}}}},
 				},
-			})
+			}
 		}
-		if err != nil {
-			lastErr = err
-			continue
-		}
-
-		var step providerStepReply
-		if prov == provider.ProviderOpenAI {
-			step, err = decodeOpenAIStep(raw)
-		} else {
-			step, err = decodeGeminiStep(raw)
-		}
+		step, err := tr.ExecuteStep(ctx, spec, false, nil)
 		if err != nil {
 			lastErr = err
 			continue

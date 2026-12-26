@@ -18,6 +18,27 @@ import (
 	"github.com/wiothemilo-lang/Nixio/internal/provider"
 )
 
+var ErrAIDisabled = errors.New("ERR_AI_DISABLED")
+
+// initializeAgentRuntime owns optional AI composition. The manual editor can
+// open, save and export chapters without creating runtime or journal services.
+func (c *Controller) initializeAgentRuntime(vault provider.SecretVault) {
+	if vault == nil {
+		vault = provider.NewMemoryVault(true)
+	}
+	c.Vault = vault
+	c.Registry = agent.NewRegistry()
+	c.Transport = provider.NewTransport(vault)
+	c.Ledger = provider.NewTokenLedger(0, 0)
+	c.Journal = session.NewJournalStore(c.UserDataDir)
+	c.recoverableRuns, _ = c.Journal.RecoverInterruptedRuns()
+	c.Reviews = review.NewReviewQueue()
+	c.Supervisor = orchestrator.NewSupervisor(orchestrator.SupervisorOptions{
+		Transport: c.Transport, Registry: c.Registry, Journal: c.Journal, GlobalConcurrent: 4,
+	})
+	orchestrator.RegisterOrchestrationTools(c.Registry, c.Supervisor)
+}
+
 // AsyncRunSummary holds the last completed/active async run text output for UI rendering without racing.
 type AsyncRunSummary struct {
 	RunID      string
@@ -88,6 +109,9 @@ func (c *Controller) configHash(cfg AIConfig) string {
 // SendAIMessageAsync starts a single-agent or opt-in Multi-Agent Crew run asynchronously via Supervisor (H07/M01).
 // Returns immediately with a RunID so the Gio UI thread NEVER freezes during provider latency.
 func (c *Controller) SendAIMessageAsync(ctx context.Context, prompt, selectedBoxID string) (string, error) {
+	if c.Supervisor == nil {
+		return "", ErrAIDisabled
+	}
 	q := strings.TrimSpace(prompt)
 	if q == "" {
 		return "", errors.New("BAD_ARGS: empty prompt")
@@ -165,6 +189,9 @@ func (c *Controller) SendAIMessageAsync(ctx context.Context, prompt, selectedBox
 
 // StartCrewAsync launches an explicit C01 Chapter Crew preset asynchronously over the selected page IDs (or full chapter).
 func (c *Controller) StartCrewAsync(ctx context.Context, preset orchestrator.CrewPreset, pageIDs []string) (string, error) {
+	if c.Supervisor == nil {
+		return "", ErrAIDisabled
+	}
 	snap := c.Engine.Snapshot()
 	if snap.Project == nil || len(snap.Project.Pages) == 0 {
 		return "", agent.ErrProjectRequired
@@ -188,6 +215,9 @@ func (c *Controller) StartCrewAsync(ctx context.Context, preset orchestrator.Cre
 // StartTranslationDuelAsync launches C02 side-by-side Translation Duel on a single page so differing variants
 // surface cleanly in a Review ConflictGroup without silently picking a winner.
 func (c *Controller) StartTranslationDuelAsync(ctx context.Context, pageIdx int, provA provider.ProviderID, modelA string, provB provider.ProviderID, modelB string) (string, error) {
+	if c.Supervisor == nil {
+		return "", ErrAIDisabled
+	}
 	snap := c.Engine.Snapshot()
 	if snap.Project == nil || pageIdx < 0 || pageIdx >= len(snap.Project.Pages) {
 		return "", ErrNoActivePage

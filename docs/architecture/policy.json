@@ -1,0 +1,901 @@
+{
+  "version": 1,
+  "goModule": "github.com/wiothemilo-lang/Nixio",
+  "modules": [
+    {
+      "name": "archguard",
+      "root": "cmd/archguard",
+      "packages": [
+        "cmd/archguard"
+      ],
+      "owner": "Build engineering",
+      "responsibility": "Architecture CLI, check and impact report",
+      "dataOwner": "No product state",
+      "entrypoints": [
+        "cmd/archguard"
+      ],
+      "contracts": [
+        "Go import and boundary API policy"
+      ],
+      "tests": [
+        "go test -race ./cmd/archguard"
+      ],
+      "risk": "boundary compatibility",
+      "legacyOracle": "none",
+      "allowed": [
+        "architecture"
+      ],
+      "testOnly": [],
+      "forbiddenReach": [
+        "desktop"
+      ],
+      "externalPrefixes": []
+    },
+    {
+      "name": "desktop",
+      "root": "cmd/nixio",
+      "packages": [
+        "cmd/nixio"
+      ],
+      "owner": "Desktop bootstrap",
+      "responsibility": "CLI flags and Gio window startup",
+      "dataOwner": "Lifetime and CLI process",
+      "entrypoints": [
+        "cmd/nixio"
+      ],
+      "contracts": [
+        "Native command flags and smoke report"
+      ],
+      "tests": [
+        "go test -race ./cmd/nixio"
+      ],
+      "risk": "boundary compatibility",
+      "legacyOracle": "desktop/main.cjs",
+      "allowed": [
+        "i18n",
+        "ui"
+      ],
+      "testOnly": [],
+      "forbiddenReach": [
+        "archguard"
+      ],
+      "externalPrefixes": []
+    },
+    {
+      "name": "agent",
+      "root": "internal/agent",
+      "packages": [
+        "internal/agent"
+      ],
+      "owner": "Agent runtime",
+      "responsibility": "Tool registry, typed turns, draft commands",
+      "dataOwner": "Proposals and tool execution",
+      "entrypoints": [
+        "internal/agent"
+      ],
+      "contracts": [
+        "Tool catalogue and proposal protocol"
+      ],
+      "tests": [
+        "go test -race ./internal/agent"
+      ],
+      "risk": "boundary compatibility",
+      "legacyOracle": "src/agent-tools.js and src/agent-harness.js",
+      "allowed": [
+        "document",
+        "domain",
+        "policy",
+        "provider",
+        "render",
+        "review",
+        "session"
+      ],
+      "testOnly": [],
+      "forbiddenReach": [
+        "appcore",
+        "archguard",
+        "desktop",
+        "ui"
+      ],
+      "externalPrefixes": []
+    },
+    {
+      "name": "orchestrator",
+      "root": "internal/agent/orchestrator",
+      "packages": [
+        "internal/agent/orchestrator"
+      ],
+      "owner": "Agent runtime",
+      "responsibility": "Child runs, DAG, approvals and cancellation",
+      "dataOwner": "Run lifetime and budget",
+      "entrypoints": [
+        "internal/agent/orchestrator"
+      ],
+      "contracts": [
+        "Harness v4 run transitions"
+      ],
+      "tests": [
+        "go test -race ./internal/agent/orchestrator"
+      ],
+      "risk": "boundary compatibility",
+      "legacyOracle": "Go golden orchestrator cases",
+      "allowed": [
+        "agent",
+        "document",
+        "domain",
+        "policy",
+        "provider",
+        "render",
+        "review",
+        "session"
+      ],
+      "testOnly": [],
+      "forbiddenReach": [
+        "appcore",
+        "archguard",
+        "desktop",
+        "ui"
+      ],
+      "externalPrefixes": []
+    },
+    {
+      "name": "policy",
+      "root": "internal/agent/policy",
+      "packages": [
+        "internal/agent/policy"
+      ],
+      "owner": "Agent permissions",
+      "responsibility": "Permission and scope intersection",
+      "dataOwner": "Approval scope",
+      "entrypoints": [
+        "internal/agent/policy"
+      ],
+      "contracts": [
+        "Permission mode and denial codes"
+      ],
+      "tests": [
+        "go test -race ./internal/agent/policy"
+      ],
+      "risk": "boundary compatibility",
+      "legacyOracle": "src/agent-harness.js",
+      "allowed": [],
+      "testOnly": [],
+      "forbiddenReach": [
+        "agent",
+        "appcore",
+        "archguard",
+        "desktop",
+        "document",
+        "domain",
+        "orchestrator",
+        "render",
+        "review",
+        "session",
+        "storage",
+        "ui"
+      ],
+      "externalPrefixes": []
+    },
+    {
+      "name": "review",
+      "root": "internal/agent/review",
+      "packages": [
+        "internal/agent/review"
+      ],
+      "owner": "Agent review",
+      "responsibility": "Conflict detection and one-Undo commit",
+      "dataOwner": "Proposal and review queue",
+      "entrypoints": [
+        "internal/agent/review"
+      ],
+      "contracts": [
+        "Patch DTO, generation and revision checks"
+      ],
+      "tests": [
+        "go test -race ./internal/agent/review"
+      ],
+      "risk": "state integrity",
+      "legacyOracle": "src/agent-review.js",
+      "allowed": [
+        "document",
+        "domain"
+      ],
+      "testOnly": [],
+      "forbiddenReach": [
+        "appcore",
+        "archguard",
+        "desktop",
+        "ui"
+      ],
+      "externalPrefixes": []
+    },
+    {
+      "name": "session",
+      "root": "internal/agent/session",
+      "packages": [
+        "internal/agent/session"
+      ],
+      "owner": "Agent persistence",
+      "responsibility": "Checkpoint journal and bounded spill",
+      "dataOwner": "Session-scoped checkpoints",
+      "entrypoints": [
+        "internal/agent/session"
+      ],
+      "contracts": [
+        "Checkpoint schema and expiry"
+      ],
+      "tests": [
+        "go test -race ./internal/agent/session"
+      ],
+      "risk": "boundary compatibility",
+      "legacyOracle": "None; Go fixture only",
+      "allowed": [
+        "review"
+      ],
+      "testOnly": [],
+      "forbiddenReach": [
+        "appcore",
+        "archguard",
+        "desktop",
+        "ui"
+      ],
+      "externalPrefixes": []
+    },
+    {
+      "name": "appcore",
+      "root": "internal/appcore",
+      "packages": [
+        "internal/appcore"
+      ],
+      "owner": "Application",
+      "responsibility": "Document lifecycle, adapters, feature workflows",
+      "dataOwner": "Active path, preview tickets and coordination",
+      "entrypoints": [
+        "internal/appcore"
+      ],
+      "contracts": [
+        "Dirty guards, preview lifecycle, export API"
+      ],
+      "tests": [
+        "go test -race ./internal/appcore"
+      ],
+      "risk": "state integrity",
+      "legacyOracle": "src/controllers and desktop/project files",
+      "allowed": [
+        "agent",
+        "chapterexport",
+        "document",
+        "domain",
+        "imagebridge",
+        "jobs",
+        "orchestrator",
+        "policy",
+        "provider",
+        "render",
+        "review",
+        "session",
+        "storage"
+      ],
+      "testOnly": [],
+      "forbiddenReach": [
+        "archguard",
+        "desktop"
+      ],
+      "externalPrefixes": [],
+      "publicFieldLimits": {
+        "Controller": 13
+      }
+    },
+    {
+      "name": "chapterexport",
+      "root": "internal/appcore/internal/chapterexport",
+      "packages": [
+        "internal/appcore/internal/chapterexport"
+      ],
+      "owner": "Chapter export",
+      "responsibility": "Render a captured chapter and stream verified output through a writer port",
+      "dataOwner": "Per-call read-only snapshot and export progress",
+      "entrypoints": [
+        "Service.PagePNG",
+        "Service.ChapterZIP"
+      ],
+      "contracts": [
+        "Web-default ZIP, PNG, progress and cancellation"
+      ],
+      "tests": [
+        "go test -race ./internal/appcore/internal/chapterexport",
+        "go test -race ./internal/appcore"
+      ],
+      "risk": "atomic artifact replacement and source preservation",
+      "legacyOracle": "src/canvas.js and legacy export tests",
+      "allowed": [
+        "domain",
+        "render"
+      ],
+      "testOnly": [],
+      "forbiddenReach": [
+        "agent",
+        "appcore",
+        "desktop",
+        "imagebridge",
+        "jobs",
+        "orchestrator",
+        "provider",
+        "storage",
+        "ui",
+        "update"
+      ],
+      "externalPrefixes": []
+    },
+    {
+      "name": "architecture",
+      "root": "internal/architecture",
+      "packages": [
+        "internal/architecture"
+      ],
+      "owner": "Build engineering",
+      "responsibility": "Static graph, repository impact, boundary signatures",
+      "dataOwner": "Policy declarations only",
+      "entrypoints": [
+        "internal/architecture"
+      ],
+      "contracts": [
+        "Policy JSON v1 and API inventory"
+      ],
+      "tests": [
+        "go test -race ./internal/architecture"
+      ],
+      "risk": "boundary compatibility",
+      "legacyOracle": "none",
+      "allowed": [],
+      "testOnly": [],
+      "forbiddenReach": [
+        "archguard",
+        "desktop",
+        "document",
+        "domain",
+        "provider",
+        "storage"
+      ],
+      "externalPrefixes": []
+    },
+    {
+      "name": "document",
+      "root": "internal/document",
+      "packages": [
+        "internal/document"
+      ],
+      "owner": "Document engine",
+      "responsibility": "CAS commands, history and snapshots",
+      "dataOwner": "Live document content",
+      "entrypoints": [
+        "internal/document"
+      ],
+      "contracts": [
+        "SaveState, COW and one Undo"
+      ],
+      "tests": [
+        "go test -race ./internal/document"
+      ],
+      "risk": "state integrity",
+      "legacyOracle": "src/history.js",
+      "allowed": [
+        "domain"
+      ],
+      "testOnly": [],
+      "forbiddenReach": [
+        "agent",
+        "appcore",
+        "archguard",
+        "desktop",
+        "imagebridge",
+        "jobs",
+        "orchestrator",
+        "provider",
+        "render",
+        "review",
+        "session",
+        "storage",
+        "ui",
+        "update"
+      ],
+      "externalPrefixes": [],
+      "forbiddenImports": [
+        "net",
+        "os",
+        "io",
+        "database",
+        "syscall",
+        "plugin",
+        "C"
+      ]
+    },
+    {
+      "name": "domain",
+      "root": "internal/domain",
+      "packages": [
+        "internal/domain"
+      ],
+      "owner": "Project model",
+      "responsibility": "Validation, geometry, layers, dialogue and QA",
+      "dataOwner": "Schema and invariants",
+      "entrypoints": [
+        "internal/domain"
+      ],
+      "contracts": [
+        "Project v1–v6 and script CSV/JSON"
+      ],
+      "tests": [
+        "go test -race ./internal/domain"
+      ],
+      "risk": "state integrity",
+      "legacyOracle": "src/project.js and src/script-sync.js",
+      "allowed": [],
+      "testOnly": [],
+      "forbiddenReach": [
+        "agent",
+        "appcore",
+        "archguard",
+        "desktop",
+        "document",
+        "imagebridge",
+        "jobs",
+        "orchestrator",
+        "provider",
+        "render",
+        "review",
+        "session",
+        "storage",
+        "ui",
+        "update"
+      ],
+      "externalPrefixes": [],
+      "forbiddenImports": [
+        "net",
+        "os",
+        "io",
+        "database",
+        "syscall",
+        "plugin",
+        "C"
+      ]
+    },
+    {
+      "name": "i18n",
+      "root": "internal/i18n",
+      "packages": [
+        "internal/i18n"
+      ],
+      "owner": "Localization",
+      "responsibility": "Locale catalogue and lookup",
+      "dataOwner": "UI string catalogue",
+      "entrypoints": [
+        "internal/i18n"
+      ],
+      "contracts": [
+        "Stable locale keys"
+      ],
+      "tests": [
+        "go test -race ./internal/i18n"
+      ],
+      "risk": "boundary compatibility",
+      "legacyOracle": "locales/",
+      "allowed": [],
+      "testOnly": [],
+      "forbiddenReach": [
+        "agent",
+        "appcore",
+        "archguard",
+        "desktop",
+        "document",
+        "domain",
+        "orchestrator",
+        "render",
+        "review",
+        "session",
+        "storage",
+        "ui"
+      ],
+      "externalPrefixes": [],
+      "forbiddenImports": [
+        "net",
+        "os",
+        "database",
+        "syscall",
+        "plugin",
+        "C"
+      ]
+    },
+    {
+      "name": "imagebridge",
+      "root": "internal/imagebridge",
+      "packages": [
+        "internal/imagebridge"
+      ],
+      "owner": "Native image runtime",
+      "responsibility": "KTR1 client and worker process",
+      "dataOwner": "Worker lifecycle",
+      "entrypoints": [
+        "internal/imagebridge"
+      ],
+      "contracts": [
+        "KTR1 v1 framing and capabilities"
+      ],
+      "tests": [
+        "go test -race ./internal/imagebridge"
+      ],
+      "risk": "boundary compatibility",
+      "legacyOracle": "native/NativeRpc.cs and src/native.js",
+      "allowed": [],
+      "testOnly": [],
+      "forbiddenReach": [
+        "agent",
+        "appcore",
+        "archguard",
+        "desktop",
+        "document",
+        "domain",
+        "orchestrator",
+        "render",
+        "review",
+        "session",
+        "storage",
+        "ui"
+      ],
+      "externalPrefixes": []
+    },
+    {
+      "name": "jobs",
+      "root": "internal/jobs",
+      "packages": [
+        "internal/jobs"
+      ],
+      "owner": "Scheduling",
+      "responsibility": "Bounded jobs, priority, progress and cancellation",
+      "dataOwner": "Queue and worker contexts",
+      "entrypoints": [
+        "internal/jobs"
+      ],
+      "contracts": [
+        "Submit, progress and shutdown"
+      ],
+      "tests": [
+        "go test -race ./internal/jobs"
+      ],
+      "risk": "boundary compatibility",
+      "legacyOracle": "src/task-queue.js",
+      "allowed": [],
+      "testOnly": [],
+      "forbiddenReach": [
+        "agent",
+        "appcore",
+        "archguard",
+        "desktop",
+        "document",
+        "domain",
+        "orchestrator",
+        "render",
+        "review",
+        "session",
+        "storage",
+        "ui"
+      ],
+      "externalPrefixes": [],
+      "forbiddenImports": [
+        "net",
+        "os",
+        "database",
+        "syscall",
+        "plugin",
+        "C"
+      ]
+    },
+    {
+      "name": "provider",
+      "root": "internal/provider",
+      "packages": [
+        "internal/provider"
+      ],
+      "owner": "Provider transport",
+      "responsibility": "Endpoint policy, HTTP and key vault",
+      "dataOwner": "Request transport and credential storage",
+      "entrypoints": [
+        "internal/provider"
+      ],
+      "contracts": [
+        "OpenAI, Gemini and Anthropic wire protocol"
+      ],
+      "tests": [
+        "go test -race ./internal/provider"
+      ],
+      "risk": "boundary compatibility",
+      "legacyOracle": "src/llm.js and desktop provider adapters",
+      "allowed": [],
+      "testOnly": [],
+      "forbiddenReach": [
+        "agent",
+        "appcore",
+        "archguard",
+        "desktop",
+        "document",
+        "domain",
+        "orchestrator",
+        "render",
+        "review",
+        "session",
+        "storage",
+        "ui"
+      ],
+      "externalPrefixes": [
+        "github.com/godbus/dbus/v5",
+        "golang.org/x/sys"
+      ]
+    },
+    {
+      "name": "render",
+      "root": "internal/render",
+      "packages": [
+        "internal/render"
+      ],
+      "owner": "Page rendering",
+      "responsibility": "Shared scene and pixels",
+      "dataOwner": "Explicit page input and render caches",
+      "entrypoints": [
+        "internal/render"
+      ],
+      "contracts": [
+        "Native artwork / PNG parity"
+      ],
+      "tests": [
+        "go test -race ./internal/render"
+      ],
+      "risk": "boundary compatibility",
+      "legacyOracle": "src/canvas.js and src/retouch.js",
+      "allowed": [
+        "domain"
+      ],
+      "testOnly": [],
+      "forbiddenReach": [
+        "agent",
+        "appcore",
+        "archguard",
+        "desktop",
+        "document",
+        "imagebridge",
+        "jobs",
+        "orchestrator",
+        "provider",
+        "review",
+        "session",
+        "storage",
+        "ui",
+        "update"
+      ],
+      "externalPrefixes": [
+        "github.com/go-text/typesetting",
+        "golang.org/x/image"
+      ],
+      "forbiddenImports": [
+        "net",
+        "database",
+        "os/exec",
+        "plugin",
+        "C"
+      ]
+    },
+    {
+      "name": "storage",
+      "root": "internal/storage",
+      "packages": [
+        "internal/storage"
+      ],
+      "owner": "Project IO",
+      "responsibility": "Atomic persistence, lazy reads and verified archives",
+      "dataOwner": "Files, backups and recovery catalog",
+      "entrypoints": [
+        "internal/storage"
+      ],
+      "contracts": [
+        "KHUNGTHOAI v1–v6 and ZIP manifest"
+      ],
+      "tests": [
+        "go test -race ./internal/storage"
+      ],
+      "risk": "state integrity",
+      "legacyOracle": "native/ProjectStorage.cs and src/project.js",
+      "allowed": [
+        "domain"
+      ],
+      "testOnly": [],
+      "forbiddenReach": [
+        "agent",
+        "appcore",
+        "archguard",
+        "desktop",
+        "document",
+        "imagebridge",
+        "jobs",
+        "orchestrator",
+        "provider",
+        "render",
+        "review",
+        "session",
+        "ui",
+        "update"
+      ],
+      "externalPrefixes": [],
+      "forbiddenImports": [
+        "net",
+        "os/exec",
+        "database",
+        "plugin",
+        "C"
+      ]
+    },
+    {
+      "name": "ui",
+      "root": "internal/ui",
+      "packages": [
+        "internal/ui"
+      ],
+      "owner": "Gio workstation",
+      "responsibility": "Widgets, intents, viewport and modal events",
+      "dataOwner": "Gio view state",
+      "entrypoints": [
+        "internal/ui"
+      ],
+      "contracts": [
+        "Input routing, editor and smoke entrypoints"
+      ],
+      "tests": [
+        "go test -race ./internal/ui"
+      ],
+      "risk": "boundary compatibility",
+      "legacyOracle": "src/controllers and legacy canvas",
+      "allowed": [
+        "appcore",
+        "document",
+        "domain",
+        "i18n",
+        "render",
+        "smoke"
+      ],
+      "testOnly": [
+        "storage"
+      ],
+      "forbiddenReach": [
+        "archguard",
+        "desktop"
+      ],
+      "externalPrefixes": [
+        "gioui.org"
+      ],
+      "forbiddenSelectors": [
+        "ws.ctrl.Engine",
+        "ws.ctrl.Scheduler",
+        "ws.ctrl.Worker",
+        "ws.ctrl.Vault",
+        "ws.ctrl.Transport",
+        "ws.ctrl.Registry",
+        "ws.ctrl.Ledger",
+        "ws.ctrl.Journal",
+        "ws.ctrl.Reviews",
+        "ws.ctrl.Supervisor",
+        "ws.ctrl.Catalog"
+      ]
+    },
+    {
+      "name": "smoke",
+      "root": "internal/ui/internal/smoke",
+      "packages": [
+        "internal/ui/internal/smoke"
+      ],
+      "owner": "Native smoke",
+      "responsibility": "Verify explicit packaged-app smoke actions and artifacts",
+      "dataOwner": "Synthetic fixture and caller-selected smoke output only",
+      "entrypoints": [
+        "--e2e-smoke",
+        "smoke.Run"
+      ],
+      "contracts": [
+        "E2E smoke JSON report, explicit output and isolated profile"
+      ],
+      "tests": [
+        "go test -race ./internal/ui/internal/smoke",
+        "scripts/package-go-native.sh"
+      ],
+      "risk": "Output and user profile isolation",
+      "legacyOracle": "Electron desktop smoke verifier",
+      "allowed": [
+        "document",
+        "domain",
+        "storage"
+      ],
+      "testOnly": [],
+      "forbiddenReach": [
+        "agent",
+        "appcore",
+        "desktop",
+        "imagebridge",
+        "jobs",
+        "orchestrator",
+        "provider",
+        "ui",
+        "update"
+      ],
+      "externalPrefixes": []
+    },
+    {
+      "name": "update",
+      "root": "internal/update",
+      "packages": [
+        "internal/update"
+      ],
+      "owner": "Desktop update",
+      "responsibility": "Manifest verify, staging and rollback",
+      "dataOwner": "Binary update files",
+      "entrypoints": [
+        "internal/update"
+      ],
+      "contracts": [
+        "Signed update and rollback format"
+      ],
+      "tests": [
+        "go test -race ./internal/update"
+      ],
+      "risk": "boundary compatibility",
+      "legacyOracle": "desktop/updater-core.mjs",
+      "allowed": [],
+      "testOnly": [],
+      "forbiddenReach": [
+        "agent",
+        "appcore",
+        "archguard",
+        "desktop",
+        "document",
+        "domain",
+        "orchestrator",
+        "render",
+        "review",
+        "session",
+        "storage",
+        "ui"
+      ],
+      "externalPrefixes": []
+    }
+  ],
+  "exceptions": [
+    {
+      "to": "internal/agent",
+      "owner": "Gio workstation",
+      "reason": "Turn and dialogue presentation still refer to agent DTOs.",
+      "exit": "Move presentation DTOs to an appcore view facade.",
+      "expires": "2027-12-31",
+      "from": "internal/ui"
+    },
+    {
+      "to": "internal/jobs",
+      "owner": "Gio workstation",
+      "reason": "Gio receives progress DTOs from an appcore callback and presents scheduler status.",
+      "exit": "Expose localized-status inputs and progress DTOs through the application facade.",
+      "expires": "2027-12-31",
+      "from": "internal/ui"
+    },
+    {
+      "to": "internal/agent/orchestrator",
+      "owner": "Gio workstation",
+      "reason": "Agent dock reads run snapshots and remote approval DTOs.",
+      "exit": "Route dock queries and intents via focused appcore ports.",
+      "expires": "2027-12-31",
+      "from": "internal/ui"
+    },
+    {
+      "to": "internal/provider",
+      "owner": "Gio workstation",
+      "reason": "Provider settings expose concrete provider identifiers and vault display status.",
+      "exit": "Expose a focused configuration view and capability query.",
+      "expires": "2027-12-31",
+      "from": "internal/ui"
+    }
+  ]
+}

@@ -1,0 +1,254 @@
+{
+  "baseline": "9cdc00afd48fd218a16b2705cd1e494f9b38495c",
+  "candidateCode": "af7f9fe3c9e787a3241976a7eeb1de107e890e97",
+  "environment": {
+    "go": "go1.24.3",
+    "toolkit": "Gio v0.10.3",
+    "osArch": "linux/amd64",
+    "gomaxprocs": 2,
+    "rssSampleIntervalMs": 35,
+    "package": "warm Go cache tar.gz with bundled KTR1",
+    "startup": "offline two-page packaged GUI under Xvfb",
+    "zip": "BenchmarkChapterZip50, distinct 192x256 pages, benchtime=1x"
+  },
+  "samples": {
+    "base": [
+      {
+        "sample": 1,
+        "packageMs": 3637.177,
+        "binaryBytes": 14094592,
+        "tarGzBytes": 12544275,
+        "smokeWallMs": 2030.178,
+        "firstFrameMs": 504.908,
+        "smokeTreePeakKiB": 278856,
+        "smokeGoHeapMiB": 93.80958557128906,
+        "zipMs": 912.74,
+        "zipTreePeakKiB": 35264,
+        "zipBytesAllocated": 118131704,
+        "zipAllocations": 8071
+      },
+      {
+        "sample": 2,
+        "packageMs": 3657.651,
+        "binaryBytes": 14094592,
+        "tarGzBytes": 12544275,
+        "smokeWallMs": 1702.293,
+        "firstFrameMs": 290.134,
+        "smokeTreePeakKiB": 271528,
+        "smokeGoHeapMiB": 95.35066986083984,
+        "zipMs": 1105.283,
+        "zipTreePeakKiB": 35528,
+        "zipBytesAllocated": 118131832,
+        "zipAllocations": 8073
+      },
+      {
+        "sample": 3,
+        "packageMs": 3412.334,
+        "binaryBytes": 14094592,
+        "tarGzBytes": 12544275,
+        "smokeWallMs": 1963.28,
+        "firstFrameMs": 547.301,
+        "smokeTreePeakKiB": 288716,
+        "smokeGoHeapMiB": 81.45767211914062,
+        "zipMs": 972.759,
+        "zipTreePeakKiB": 34784,
+        "zipBytesAllocated": 118131840,
+        "zipAllocations": 8073
+      },
+      {
+        "sample": 4,
+        "packageMs": 3549.0,
+        "binaryBytes": 14094592,
+        "tarGzBytes": 12544275,
+        "smokeWallMs": 1663.97,
+        "firstFrameMs": 430.035,
+        "smokeTreePeakKiB": 276444,
+        "smokeGoHeapMiB": 85.19593811035156,
+        "zipMs": 1007.095,
+        "zipTreePeakKiB": 35320,
+        "zipBytesAllocated": 118131568,
+        "zipAllocations": 8071
+      },
+      {
+        "sample": 5,
+        "packageMs": 3431.504,
+        "binaryBytes": 14094592,
+        "tarGzBytes": 12544275,
+        "smokeWallMs": 1707.965,
+        "firstFrameMs": 369.038,
+        "smokeTreePeakKiB": 276064,
+        "smokeGoHeapMiB": 85.1409683227539,
+        "zipMs": 1051.905,
+        "zipTreePeakKiB": 35748,
+        "zipBytesAllocated": 118131656,
+        "zipAllocations": 8071
+      }
+    ],
+    "head": [
+      {
+        "sample": 1,
+        "packageMs": 3747.777,
+        "binaryBytes": 14259904,
+        "tarGzBytes": 12620817,
+        "smokeWallMs": 2149.508,
+        "firstFrameMs": 479.373,
+        "smokeTreePeakKiB": 285328,
+        "smokeGoHeapMiB": 91.59544372558594,
+        "zipMs": 951.871,
+        "zipTreePeakKiB": 35716,
+        "zipBytesAllocated": 118137408,
+        "zipAllocations": 8082
+      },
+      {
+        "sample": 2,
+        "packageMs": 3433.859,
+        "binaryBytes": 14259904,
+        "tarGzBytes": 12620817,
+        "smokeWallMs": 1861.677,
+        "firstFrameMs": 403.89,
+        "smokeTreePeakKiB": 265372,
+        "smokeGoHeapMiB": 53.675682067871094,
+        "zipMs": 1070.578,
+        "zipTreePeakKiB": 35660,
+        "zipBytesAllocated": 118131936,
+        "zipAllocations": 8075
+      },
+      {
+        "sample": 3,
+        "packageMs": 3604.892,
+        "binaryBytes": 14259904,
+        "tarGzBytes": 12620817,
+        "smokeWallMs": 1669.27,
+        "firstFrameMs": 334.073,
+        "smokeTreePeakKiB": 285272,
+        "smokeGoHeapMiB": 99.47006225585938,
+        "zipMs": 1071.717,
+        "zipTreePeakKiB": 35456,
+        "zipBytesAllocated": 118132144,
+        "zipAllocations": 8077
+      },
+      {
+        "sample": 4,
+        "packageMs": 3531.977,
+        "binaryBytes": 14259904,
+        "tarGzBytes": 12620817,
+        "smokeWallMs": 1887.6,
+        "firstFrameMs": 278.539,
+        "smokeTreePeakKiB": 272556,
+        "smokeGoHeapMiB": 67.23120880126953,
+        "zipMs": 885.897,
+        "zipTreePeakKiB": 34744,
+        "zipBytesAllocated": 118132224,
+        "zipAllocations": 8077
+      },
+      {
+        "sample": 5,
+        "packageMs": 3730.109,
+        "binaryBytes": 14259904,
+        "tarGzBytes": 12620817,
+        "smokeWallMs": 1805.344,
+        "firstFrameMs": 351.518,
+        "smokeTreePeakKiB": 279200,
+        "smokeGoHeapMiB": 53.676025390625,
+        "zipMs": 962.563,
+        "zipTreePeakKiB": 36080,
+        "zipBytesAllocated": 118131816,
+        "zipAllocations": 8074
+      }
+    ]
+  },
+  "medianAndMax": {
+    "base": {
+      "packageMs": {
+        "median": 3549.0,
+        "max": 3657.651
+      },
+      "binaryBytes": {
+        "median": 14094592,
+        "max": 14094592
+      },
+      "tarGzBytes": {
+        "median": 12544275,
+        "max": 12544275
+      },
+      "smokeWallMs": {
+        "median": 1707.965,
+        "max": 2030.178
+      },
+      "firstFrameMs": {
+        "median": 430.035,
+        "max": 547.301
+      },
+      "smokeTreePeakKiB": {
+        "median": 276444,
+        "max": 288716
+      },
+      "smokeGoHeapMiB": {
+        "median": 85.19593811035156,
+        "max": 95.35066986083984
+      },
+      "zipMs": {
+        "median": 1007.095,
+        "max": 1105.283
+      },
+      "zipTreePeakKiB": {
+        "median": 35320,
+        "max": 35748
+      },
+      "zipBytesAllocated": {
+        "median": 118131704,
+        "max": 118131840
+      },
+      "zipAllocations": {
+        "median": 8071,
+        "max": 8073
+      }
+    },
+    "head": {
+      "packageMs": {
+        "median": 3604.892,
+        "max": 3747.777
+      },
+      "binaryBytes": {
+        "median": 14259904,
+        "max": 14259904
+      },
+      "tarGzBytes": {
+        "median": 12620817,
+        "max": 12620817
+      },
+      "smokeWallMs": {
+        "median": 1861.677,
+        "max": 2149.508
+      },
+      "firstFrameMs": {
+        "median": 351.518,
+        "max": 479.373
+      },
+      "smokeTreePeakKiB": {
+        "median": 279200,
+        "max": 285328
+      },
+      "smokeGoHeapMiB": {
+        "median": 67.23120880126953,
+        "max": 99.47006225585938
+      },
+      "zipMs": {
+        "median": 962.563,
+        "max": 1071.717
+      },
+      "zipTreePeakKiB": {
+        "median": 35660,
+        "max": 36080
+      },
+      "zipBytesAllocated": {
+        "median": 118132144,
+        "max": 118137408
+      },
+      "zipAllocations": {
+        "median": 8077,
+        "max": 8082
+      }
+    }
+  }
+}

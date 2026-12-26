@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"os"
 	"runtime"
+	"strings"
 
 	"gioui.org/app"
 	"gioui.org/layout"
@@ -94,8 +96,8 @@ func (ws *Workstation) layoutExportModal(gtx layout.Context) {
 		ws.showExportDlg = false
 	}
 
-	snap := ws.ctrl.Engine.Snapshot()
-	plan := ws.ctrl.Engine.ExportPlan("png")
+	snap := ws.ctrl.Snapshot()
+	plan := ws.ctrl.ExportPlan("png")
 	qa := ws.ctrl.RunChapterQA()
 
 	paint.Fill(gtx.Ops, color.NRGBA{A: 150})
@@ -220,8 +222,9 @@ func (ws *Workstation) layoutHealthModal(gtx layout.Context) {
 	runtime.ReadMemStats(&ms)
 	heapMiB := float64(ms.HeapAlloc) / (1024 * 1024)
 	rssMiB := readProcessRssMiB()
-	snap := ws.ctrl.Engine.Snapshot()
+	snap := ws.ctrl.Snapshot()
 	wSt := ws.ctrl.WorkerStatus()
+	activeTools, allTools := ws.ctrl.ToolCounts()
 
 	paint.Fill(gtx.Ops, color.NRGBA{A: 150})
 	layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -240,7 +243,7 @@ func (ws *Workstation) layoutHealthModal(gtx layout.Context) {
 						snap.State.RecoveryStatus, snap.State.RecoveredRevision,
 						heapMiB, rssMiB,
 						wSt.Ready, len(wSt.Operations), len(wSt.Languages),
-						ws.ctrl.Registry.ActiveCount(), ws.ctrl.Registry.Count(), ws.ctrl.Vault.Mode(),
+						activeTools, allTools, ws.ctrl.CredentialStorageMode(),
 					)
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 						layout.Rigid(material.H6(ws.theme, ws.t("menu.health")).Layout),
@@ -258,4 +261,19 @@ func (ws *Workstation) layoutHealthModal(gtx layout.Context) {
 			}),
 		)
 	})
+}
+
+func readProcessRssMiB() float64 {
+	stat, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(stat), "\n") {
+		if value, ok := strings.CutPrefix(line, "VmRSS:"); ok {
+			var kib float64
+			fmt.Sscan(value, &kib)
+			return kib / 1024
+		}
+	}
+	return 0
 }

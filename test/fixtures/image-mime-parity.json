@@ -1,0 +1,14 @@
+[
+  {"name":"01.PNG","type":"","want":"image/png"},
+  {"name":"02.JpEg","type":"","want":"image/jpeg"},
+  {"name":"folder/chapter.WEBP","type":"","want":"image/webp"},
+  {"name":"chapter.unknown","type":" IMAGE/WEBP ; charset=binary","want":"image/webp"},
+  {"name":"cover.jpg","type":"image/png","want":"image/png"},
+  {"name":"cover.webp","type":"application/octet-stream","want":"image/webp"},
+  {"name":"cover.jpg.backup","type":"","want":""},
+  {"name":"cover.webp ","type":"","want":""},
+  {"name":"cover.gif","type":"image/gif","want":""},
+  {"name":"chapter","type":"","want":""},
+  {"name":"画像.webp","type":"","want":"image/webp"},
+  {"name":"cover.jpg","type":"image/pjpeg","want":"image/jpeg"}
+]

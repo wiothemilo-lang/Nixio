@@ -142,7 +142,7 @@ func (ws *Workstation) layoutHome(gtx layout.Context) layout.Dimensions {
 		layout.Rigid(ws.hairlineH),
 		// Compact status footer on Home
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return ws.layoutStatusBar(gtx, ws.ctrl.Engine.Snapshot())
+			return ws.layoutStatusBar(gtx, ws.ctrl.Snapshot())
 		}),
 	)
 }

@@ -1,18 +1,13 @@
 package appcore
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"image"
-	"image/png"
-	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -25,7 +20,6 @@ import (
 	"github.com/wiothemilo-lang/Nixio/internal/imagebridge"
 	"github.com/wiothemilo-lang/Nixio/internal/jobs"
 	"github.com/wiothemilo-lang/Nixio/internal/provider"
-	"github.com/wiothemilo-lang/Nixio/internal/render"
 	"github.com/wiothemilo-lang/Nixio/internal/storage"
 )
 
@@ -33,7 +27,6 @@ var (
 	ErrNeedsConfirmation       = errors.New("ERR_NEEDS_UNSAVED_CONFIRMATION")
 	ErrSaveDestinationRequired = errors.New("ERR_SAVE_DESTINATION_REQUIRED")
 	ErrWorkerUnavailable       = errors.New("ERR_NATIVE_WORKER_UNAVAILABLE")
-	ErrNoActivePage            = errors.New("ERR_NO_ACTIVE_PAGE")
 	ErrNoRedrawPreview         = errors.New("ERR_NO_REDRAW_PREVIEW")
 )
 
@@ -157,6 +150,7 @@ type Controller struct {
 }
 
 type Options struct {
+	DisableAI     bool
 	UserDataDir   string
 	WorkerPath    string
 	Vault         provider.SecretVault
@@ -170,42 +164,17 @@ func NewController(opts Options) *Controller {
 		home, _ := os.UserHomeDir()
 		opts.UserDataDir = filepath.Join(home, ".config", "nixio-go")
 	}
-	vault := opts.Vault
-	if vault == nil {
-		// Honest session-only vault (never writes plaintext to disk)
-		vault = provider.NewMemoryVault(true)
-	}
-	reg := agent.NewRegistry()
-	transport := provider.NewTransport(vault)
-	journal := session.NewJournalStore(opts.UserDataDir)
-	recoveredStartup, _ := journal.RecoverInterruptedRuns() // Mark prior unclean crashes as interrupted on startup (M11/C12).
-	sup := orchestrator.NewSupervisor(orchestrator.SupervisorOptions{
-		Transport:        transport,
-		Registry:         reg,
-		Journal:          journal,
-		GlobalConcurrent: 4,
-	})
-	orchestrator.RegisterOrchestrationTools(reg, sup)
-
 	c := &Controller{
-		Engine:          document.NewEngine(),
-		Catalog:         storage.NewRecoveryCatalog(opts.UserDataDir),
-		Worker:          imagebridge.NewWorkerClient(opts.WorkerPath, imagebridge.WorkerOptions{Isolated: true}),
-		Vault:           vault,
-		Transport:       transport,
-		Registry:        reg,
-		Ledger:          provider.NewTokenLedger(0, 0),
-		Journal:         journal,
-		Reviews:         review.NewReviewQueue(),
-		Supervisor:      sup,
-		UserDataDir:     opts.UserDataDir,
-		docKind:         DocNone,
-		recoverableRuns: recoveredStartup,
-		pinnedPaths:     make(map[string]bool),
-		viewByProject:   make(map[string]ViewState),
-		onStateReset:    opts.OnReset,
-		onJobUpdate:     opts.OnJobUpdate,
-		onAgentUpdate:   opts.OnAgentUpdate,
+		Engine:        document.NewEngine(),
+		Catalog:       storage.NewRecoveryCatalog(opts.UserDataDir),
+		Worker:        imagebridge.NewWorkerClient(opts.WorkerPath, imagebridge.WorkerOptions{Isolated: true}),
+		UserDataDir:   opts.UserDataDir,
+		docKind:       DocNone,
+		pinnedPaths:   make(map[string]bool),
+		viewByProject: make(map[string]ViewState),
+		onStateReset:  opts.OnReset,
+		onJobUpdate:   opts.OnJobUpdate,
+		onAgentUpdate: opts.OnAgentUpdate,
 		aiCfg: AIConfig{
 			Provider:      provider.ProviderGemini,
 			Model:         "gemini-3.1-flash-lite",
@@ -218,6 +187,9 @@ func NewController(opts Options) *Controller {
 			MaxAgents:     4,
 			MaxConcurrent: 2,
 		},
+	}
+	if !opts.DisableAI {
+		c.initializeAgentRuntime(opts.Vault)
 	}
 	c.Scheduler = jobs.NewScheduler(2, 32, func(u jobs.ProgressUpdate) {
 		c.mu.Lock()
@@ -726,107 +698,6 @@ func (c *Controller) SaveRecoverySnapshot() (string, error) {
 	_ = c.Catalog.Committed(pid, title, c.ActivePath(), false)
 	c.Engine.MarkRecovery(pid, snap.State.Generation, snap.State.Revision, "verified")
 	return snapID, nil
-}
-
-var ErrExportSourceCollision = errors.New("EXPORT_SOURCE_COLLISION")
-
-// The same file may be reachable through a different hard link or path alias.
-func (c *Controller) checkExportDestination(dest string) error {
-	if src := c.ActivePath(); src != "" {
-		source, srcErr := os.Stat(src)
-		target, destErr := os.Stat(dest)
-		if filepath.Clean(src) == filepath.Clean(dest) || (srcErr == nil && destErr == nil && os.SameFile(source, target)) {
-			return ErrExportSourceCollision
-		}
-	}
-	return nil
-}
-
-// ExportPagePNG composites the page through the shared scene renderer and writes a verified PNG (P0-A2, D07).
-func (c *Controller) ExportPagePNG(pageIdx int, dest string, strict bool) (int, int, error) {
-	snap := c.Engine.Snapshot()
-	if snap.Project == nil || pageIdx < 0 || pageIdx >= len(snap.Project.Pages) {
-		return 0, 0, ErrNoActivePage
-	}
-	pg := snap.Project.Pages[pageIdx]
-	if dest == "" {
-		base := strings.TrimSuffix(filepath.Base(pg.Name), filepath.Ext(pg.Name))
-		if base == "" {
-			base = fmt.Sprintf("page-%02d", pageIdx+1)
-		}
-		dest = filepath.Join(c.UserDataDir, "exports", base+".png")
-	}
-	if err := c.checkExportDestination(dest); err != nil {
-		return 0, 0, err
-	}
-	pngBytes, err := render.CompositePagePNG(&pg, render.RenderOptions{StrictUnsupported: strict})
-	if err != nil {
-		return 0, 0, err
-	}
-	return storage.WriteVerifiedPNG(dest, pngBytes)
-}
-
-// ExportChapterZIP composites every page in the chapter and writes a verified deterministic ZIP (P0-A2, D07).
-func (c *Controller) ExportChapterZIP(ctx context.Context, dest string, profile string, strict bool, onProgress func(done, total int)) (int, error) {
-	snap := c.Engine.Snapshot()
-	if snap.Project == nil || len(snap.Project.Pages) == 0 {
-		return 0, ErrNoActivePage
-	}
-	if profile == "" {
-		profile = domain.DefaultExportProfileID
-	}
-	if dest == "" {
-		dest = filepath.Join(c.UserDataDir, "exports", "nixio-chapter.zip")
-	}
-	total := len(snap.Project.Pages)
-	pad := 2
-	if total >= 100 {
-		pad = 3
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return 0, err
-	}
-	if profile != domain.DefaultExportProfileID {
-		return 0, errors.New("UNSUPPORTED_ZIP_PROFILE")
-	}
-	if err := c.checkExportDestination(dest); err != nil {
-		return 0, err
-	}
-	names := make([]string, total)
-	for i := range names {
-		names[i] = fmt.Sprintf("page-%0*d.png", pad, i+1)
-	}
-	err := storage.WriteZipStream(ctx, dest, names, profile, true, func(i int, w io.Writer) error {
-		pg := &snap.Project.Pages[i]
-		cfg, _, err := image.DecodeConfig(bytes.NewReader(pg.ImageBytes))
-		if err != nil {
-			return fmt.Errorf("page %d: %w", i+1, err)
-		}
-		if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 16384 || cfg.Height > 16384 || cfg.Width > 25_000_000/cfg.Height {
-			return storage.ErrZipLimitExceeded
-		}
-		img, err := render.RenderPageImage(pg, render.RenderOptions{StrictUnsupported: strict})
-		if err != nil {
-			return fmt.Errorf("page %d (%s): %w", i+1, pg.Name, err)
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := png.Encode(w, img); err != nil {
-			return err
-		}
-		if onProgress != nil {
-			onProgress(i+1, total)
-		}
-		return ctx.Err()
-	})
-	if err != nil {
-		return 0, err
-	}
-	return total, nil
 }
 
 func sha256Hex(b []byte) string {

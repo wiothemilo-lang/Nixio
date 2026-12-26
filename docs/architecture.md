@@ -2,40 +2,24 @@
 
 Tài liệu này mô tả cả hai đường chạy đang tồn tại song song trong giai đoạn chuyển đổi:
 
-- **Đường chạy mục tiêu Go-first native (nhánh `refactor/go-native-desktop`, đang phát triển):** ứng dụng desktop Go + Gio (`cmd/nixio`, `internal/*`) nói chuyện trực tiếp với worker C#/.NET 10 (`KhungThoai.Redraw --rpc`) qua KTR1 v1 — không có Chromium, WebView, Electron hay máy chủ HTTP cục bộ. Quyết định kiến trúc chi tiết nằm ở [ADR-001](adr/001-go-native-desktop-architecture.md).
-- **Đường chạy ổn định/kế thừa Electron + Web (`v1.4.4` và parity trước cutover):** giữ nguyên ở Mục 1 trở đi cho đến khi hoàn tất toàn bộ tiêu chí cutover (xem [feature-status.md](feature-status.md)).
+- **Go-native thử nghiệm trên `main`.** `cmd/nixio` chạy Gio và gọi worker C#/.NET 10 qua KTR1 v1. Ứng dụng Go dùng cửa sổ native và worker con qua stdin/stdout.
+- **Electron và Web.** Electron v1.4.4 là bản phát hành ổn định. Các đường chạy legacy tiếp tục làm mốc đối chiếu tương thích.
 
-Phần mô tả giao thức khung chi tiết từng operation nằm ở [native/README.md](../native/README.md#protocol); hướng dẫn thêm operation mới nằm ở [Extending the worker](../native/README.md#extending-the-worker).
+## 0. Kiến trúc Go-native
 
-## 0. Kiến trúc Go-first Native Desktop (đang chuyển đổi)
+Nixio dùng một `go.mod` và một Engine giữ quyền ghi tài liệu. Gio gửi intent đến appcore. Engine thực hiện lệnh và lịch sử qua kiểm tra generation/revision. Render nhận dữ liệu đã chụp, dùng cảnh chung cho preview và PNG. Storage xác minh và ghi tệp nguyên tử. Jobs quản lý hàng đợi, còn imagebridge quản lý tiến trình KTR1. Xem [operation KTR1](../native/README.md#protocol).
 
-```mermaid
-flowchart LR
-    subgraph GoApp["Go Native Desktop (cmd/nixio — Gio v0.10.3)"]
-        UI["internal/ui<br/>Canvas, Inspector, Review, i18n"]
-        Doc["internal/document<br/>Single-writer Engine, Undo/Redo"]
-        Dom["internal/domain<br/>Schema v1–v6, Script Sync, QA, E01/N02"]
-        Store["internal/storage<br/>Atomic .khungthoai, Recovery, PNG/ZIP"]
-        Jobs["internal/jobs<br/>Bounded Priority Scheduler"]
-        AI["internal/agent + internal/provider<br/>Harness v3 (75 tools), SSRF-safe HTTP, SecretVault"]
-        Upd["internal/update<br/>Ed25519 Verifier + Rollback Marker"]
-        Bridge["internal/imagebridge<br/>KTR1 v1 Framed RPC Client"]
-    end
+Harness **v4** có Supervisor, DAG, ranh giới quyền theo vai trò và review theo patch. Agent thao tác trên bản nháp. Bản áp dụng được kiểm tra phạm vi và xung đột qua Engine. Provider giữ transport và key vault. Updater giữ trạng thái stage/rollback riêng và xác minh manifest đã ký. Xem [runtime](agent-runtime.md) và [ADR-002](adr/002-multi-agent-orchestrator-permissions.md).
 
-    subgraph Worker["Worker C#/.NET 10 (KhungThoai.Redraw --rpc)"]
-        Pix["PatchMatch, Poisson, CleanRaw, Tone,<br/>SpatialFilter, Webtoon, Bubbles, OCR"]
-    end
+Đọc [bản đồ module](architecture/module-map.md), [quyết định ranh giới Go](adr/003-native-module-boundaries.md) và [sổ hợp đồng](architecture/compatibility.md) trước khi sửa. Chạy từ gốc kho:
 
-    UI --> Doc --> Dom
-    Doc --> Store
-    UI --> Jobs --> Bridge -->|"stdin/stdout KTR1 v1"| Pix
-    UI --> AI
-    UI --> Upd
+```sh
+go run ./cmd/archguard check
+go run ./cmd/archguard graph
+go run ./cmd/archguard impact -base origin/main
 ```
 
-- **Vòng đời dữ liệu:** `internal/document.Engine` giữ quyền ghi đơn luồng (single-writer) với lịch sử Undo/Redo 40 bước dùng chung `ImageBytes` bất biến; `internal/storage` đọc lazy theo offset và ghi nguyên tử (`temp` + `fsync` + `rename` + `.bak`, từ chối symlink), quản lý danh mục phục hồi riêng (`RecoveryCatalog`) và xuất PNG/ZIP tất định (`1980-01-01`). Xuất PSD có lớp chữ trả lỗi tường minh `ErrPSDNotSupportedYet` thay vì âm thầm rasterize.
-- **Ranh giới bảo mật & quyền:** `internal/provider.SecretVault` không lưu văn bản thuần nếu thiếu kho bảo mật hệ điều hành, lọc rò rỉ khóa ở nhiều dạng mã hóa, và chỉ cho phép kết nối tới endpoint đã chuẩn hóa + kiểm tra SSRF/DNS pinning. `internal/agent` chạy Harness v3 trên bản nháp tách biệt, kiểm tra xung đột trước khi áp dụng một bước Undo duy nhất kèm `UndoToken`. `internal/update` xác minh khóa công khai `desktop/release-key.pub` (Ed25519), allowlist host GitHub và chống hạ cấp SemVer.
-- **Build & đóng gói:** `go build ./cmd/nixio` tạo nhị phân desktop liên kết thư viện đồ họa/cửa sổ hệ thống (X11/Wayland/EGL trên Linux); `scripts/package-go-native.sh` đóng gói nhị phân Go cùng `native-worker/KhungThoai.Redraw` vào gói `.tar.gz` tất định (`SOURCE_DATE_EPOCH`). Đường chạy Electron ở Mục 1 vẫn được duy trì cho bản phát hành ổn định `v1.4.4` và kiểm thử đối chiếu parity cho tới khi hoàn tất cutover.
+Đóng gói Go trên Linux bằng `scripts/package-go-native.sh`. Bản dựng gồm binary Gio và worker. Xem [trạng thái nền tảng](feature-status.md).
 
 ## 1. Sơ đồ tiến trình (Electron / Web kế thừa & v1.4.4)
 

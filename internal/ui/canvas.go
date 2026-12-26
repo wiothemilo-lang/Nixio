@@ -126,7 +126,7 @@ func (cv *CanvasView) artwork(gtx layout.Context, page *domain.Page) (*cachedPag
 	key := cv.lastKey
 	// A bound Engine snapshot is immutable for this generation, page and
 	// revision. During zoom/pan or drag, avoid hashing the whole scan per frame.
-	if cv.ws == nil || key == "" || cv.lastCompare != opts.CompareOriginal || cv.lastSplit != opts.SplitRatio {
+	if cv.edits.apply == nil || key == "" || cv.lastCompare != opts.CompareOriginal || cv.lastSplit != opts.SplitRatio {
 		h := sha256.New()
 		h.Write(page.ImageBytes)
 		h.Write(before)
@@ -187,6 +187,15 @@ func (cv *CanvasView) artwork(gtx layout.Context, page *domain.Page) (*cachedPag
 }
 
 // CanvasView manages interactive GPU viewport state (zoom-to-cursor, pan, box selection, compare split).
+// canvasEdits is the set of document and view actions used by the canvas.
+// A standalone renderer leaves it empty and cannot commit a gesture.
+type canvasEdits struct {
+	apply    func(document.SaveState, document.Command) (document.UndoToken, document.Snapshot, error)
+	rejected func()
+	added    func(layout.Context)
+	label    func(string, ...string) string
+}
+
 type CanvasView struct {
 	activeFit               *sizeDraft
 	beforeCleanup           []byte
@@ -212,7 +221,7 @@ type CanvasView struct {
 	panStartY               float32
 	pointerTag              int
 	active                  pointer.ID
-	ws                      *Workstation
+	edits                   canvasEdits
 	state                   document.SaveState
 	pageIndex               int
 	gesture                 *boxDrag
@@ -250,7 +259,7 @@ func (cv *CanvasView) ResetFit() {
 	cv.PanY = 0
 }
 
-func (cv *CanvasView) bind(ws *Workstation, snap document.Snapshot) {
+func (cv *CanvasView) bind(snap document.Snapshot) {
 	if cv.state.Generation != snap.State.Generation || cv.state.ProjectID != snap.State.ProjectID {
 		cv.Cache.Clear()
 		cv.lastKey = ""
@@ -260,7 +269,7 @@ func (cv *CanvasView) bind(ws *Workstation, snap document.Snapshot) {
 		cv.lastKey = ""
 		cv.cancelGesture()
 	}
-	cv.ws, cv.state, cv.pageIndex = ws, snap.State, snap.Project.CurrentPage
+	cv.state, cv.pageIndex = snap.State, snap.Project.CurrentPage
 }
 
 func (cv *CanvasView) cancelGesture() { cv.dragging = false; cv.gesture = nil; cv.drawing = nil }
@@ -282,7 +291,7 @@ func visibleLayer(page *domain.Page, kind domain.LayerKind) bool {
 }
 
 func (cv *CanvasView) beginDraw(page *domain.Page, p, size f32.Point) {
-	if cv.ws == nil || p.X < 0 || p.X >= size.X || p.Y < 0 || p.Y >= size.Y {
+	if cv.edits.apply == nil || p.X < 0 || p.X >= size.X || p.Y < 0 || p.Y >= size.Y {
 		return
 	}
 	d := &drawGesture{tool: cv.Tool, start: p}
@@ -339,16 +348,15 @@ func (cv *CanvasView) finishDraw(gtx layout.Context) {
 	} else {
 		cmd = document.AddRetouchStrokeCommand{PageIndex: cv.pageIndex, Stroke: d.stroke}
 	}
-	_, next, err := cv.ws.ctrl.Engine.ApplyAt(cv.state, cmd)
+	_, next, err := cv.edits.apply(cv.state, cmd)
 	if err != nil {
-		cv.ws.statusMsg = cv.ws.t("work.stale")
+		cv.edits.rejected()
 		return
 	}
 	if d.tool == "text" {
 		cv.SelectedBoxIdx = len(next.Project.Pages[cv.pageIndex].Boxes) - 1
-		cv.ws.syncedBox = ""
 		cv.Tool = ""
-		gtx.Execute(key.FocusCmd{Tag: &cv.ws.boxEditor})
+		cv.edits.added(gtx)
 	}
 }
 
@@ -473,7 +481,7 @@ func (d *boxDrag) update(p, size f32.Point) {
 
 func (cv *CanvasView) commit() {
 	d := cv.gesture
-	if d == nil || cv.ws == nil {
+	if d == nil || cv.edits.apply == nil {
 		return
 	}
 	id := document.BoxKey(d.original)
@@ -486,8 +494,8 @@ func (cv *CanvasView) commit() {
 	} else {
 		cmd = document.MoveResizeBoxCommand{PageIndex: cv.pageIndex, BoxID: id, Rect: d.preview.Rect}
 	}
-	if _, _, err := cv.ws.ctrl.Engine.ApplyAt(cv.state, cmd); err != nil {
-		cv.ws.statusMsg = cv.ws.t("work.stale")
+	if _, _, err := cv.edits.apply(cv.state, cmd); err != nil {
+		cv.edits.rejected()
 	}
 }
 
@@ -503,12 +511,12 @@ func (cv *CanvasView) Layout(gtx layout.Context, th *material.Theme, pal Palette
 	decoded, loading := cv.artwork(gtx, page)
 	if decoded == nil {
 		cv.cancelGesture()
-		if cv.ws != nil && th != nil {
+		if cv.edits.apply != nil && th != nil {
 			msg := "canvas.failed"
 			if loading {
 				msg = "canvas.loading"
 			}
-			layout.Center.Layout(gtx, material.Body1(th, cv.ws.t(msg)).Layout)
+			layout.Center.Layout(gtx, material.Body1(th, cv.edits.label(msg)).Layout)
 		}
 		return layout.Dimensions{Size: size}
 	}
@@ -532,7 +540,7 @@ func (cv *CanvasView) Layout(gtx layout.Context, th *material.Theme, pal Palette
 		cv.cancelGesture()
 	}
 	visible := visibleLayer(page, domain.LayerText)
-	editable := visible && cv.ws != nil && !domain.IsLayerKindLocked(page, domain.LayerText)
+	editable := visible && cv.edits.apply != nil && !domain.IsLayerKindLocked(page, domain.LayerText)
 	radius := max(1, int(math.Round(float64(gtx.Dp(unit.Dp(6)))/float64(cv.Zoom))))
 	event.Op(gtx.Ops, &cv.pointerTag)
 	for {
@@ -725,7 +733,7 @@ func (ws *Workstation) nudge(e key.Event) {
 	if cv.Tool != "" || cv.gesture != nil || cv.dragging || len(cv.beforeCleanup) != 0 {
 		return
 	}
-	s := ws.ctrl.Engine.Snapshot()
+	s := ws.ctrl.Snapshot()
 	pg := ws.currentPage(s)
 	if pg == nil || pg.Width <= 0 || pg.Height <= 0 || !visibleLayer(pg, domain.LayerText) || domain.IsLayerKindLocked(pg, domain.LayerText) || ws.selectedBoxID(s) == "" {
 		return
@@ -747,7 +755,7 @@ func (ws *Workstation) nudge(e key.Event) {
 	}
 	b.X = domain.Clamp(b.X, 0, 1-b.W)
 	b.Y = domain.Clamp(b.Y, 0, 1-b.H)
-	_, _, err := ws.ctrl.Engine.ApplyAt(s.State, document.MoveResizeBoxCommand{PageIndex: s.Project.CurrentPage, BoxID: document.BoxKey(b), Rect: b.Rect})
+	_, _, err := ws.ctrl.ApplyEdit(s.State, document.MoveResizeBoxCommand{PageIndex: s.Project.CurrentPage, BoxID: document.BoxKey(b), Rect: b.Rect})
 	if err != nil {
 		ws.statusMsg = ws.t("work.stale")
 	}

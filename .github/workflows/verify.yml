@@ -139,6 +139,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Check module boundaries and boundary APIs
+        run: go run ./cmd/archguard check
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -215,8 +217,16 @@ jobs:
           APP_DIR="$(find "$TMP_EXTRACT" -maxdepth 1 -mindepth 1 -type d | head -n 1)"
           (cd "$APP_DIR" && sha256sum -c SHA256SUMS.txt)
           TMP_OUT="$(mktemp -d)"
-          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1366x768x24" \
-            "$APP_DIR/nixio" --sample --e2e-smoke "$TMP_OUT"
+          (cd "$APP_DIR" && LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1366x768x24" \
+            ./nixio --sample --e2e-smoke "$TMP_OUT") > "$TMP_OUT/smoke.json"
+          cat "$TMP_OUT/smoke.json"
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs"
+            const report = JSON.parse(readFileSync(process.argv[1], "utf8"))
+            if (!report.csharpRedrawOk || !report.compositeExportPngOk || !report.compositeExportZipOk || !report.saveReopenOk) {
+              throw new Error("Packaged worker, export or reopen was not exercised")
+            }
+          ' "$TMP_OUT/smoke.json"
           rm -rf "$TMP_EXTRACT" "$TMP_OUT"
       - name: Package and verify macOS Go-native portable bundle
         if: runner.os == 'macOS'

@@ -118,7 +118,7 @@ func TestCanvasPointerGesture(t *testing.T) {
 	var router input.Router
 	frame := func() {
 		snap := eng.Snapshot()
-		cv.bind(ws, snap)
+		cv.bind(snap)
 		gtx := layout.Context{Ops: new(op.Ops), Source: router.Source(), Now: time.Now(), Constraints: layout.Exact(image.Pt(400, 500)), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
 		cv.Layout(gtx, ws.theme, ws.palette, &snap.Project.Pages[0], nil)
 		router.Frame(gtx.Ops)
