@@ -11,6 +11,7 @@ import { readProject } from "../src/project.js"
 import {
   CHECK_MODES,
   SAMPLE_DIALOGUE_TEXT,
+  boolFlag,
   buildGitHubReleasePayload,
   buildSampleProjectBytes,
   checkInstalledLinuxPermissions,
@@ -23,6 +24,16 @@ import {
   verifyAssetChecksums,
   verifySignedCoreAsset,
 } from "../scripts/lib/release-upgrade.mjs"
+
+test("boolFlag treats explicit false strings as false instead of truthy", () => {
+  assert.equal(boolFlag({}, "require-signed"), false)
+  assert.equal(boolFlag({ "require-signed": true }, "require-signed"), true)
+  assert.equal(boolFlag({ "require-signed": "true" }, "require-signed"), true)
+  assert.equal(boolFlag({ "require-signed": "false" }, "require-signed"), false)
+  assert.equal(boolFlag({ "require-signed": "0" }, "require-signed"), false)
+  assert.equal(boolFlag({ "require-signed": "no" }, "require-signed"), false)
+  assert.equal(boolFlag({ "require-signed": "yes" }, "require-signed"), true)
+})
 
 test("selectPreviousStableRelease picks the highest stable release strictly below candidate", () => {
   const releases = [

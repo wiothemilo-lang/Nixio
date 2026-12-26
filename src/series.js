@@ -47,8 +47,12 @@ export function seriesReader() {
   }
 }
 
+// One shared reader so the validated-profile memo actually hits across calls; the memo
+// re-validates whenever the stored raw text changes, so cross-store calls stay correct.
+const readLinkedSeries = seriesReader()
+
 export function linkedSeries(id, settings, store) {
-  return seriesReader()(id, settings, store)?.item ?? null
+  return readLinkedSeries(id, settings, store)?.item ?? null
 }
 
 export function reviewedTerms(memory, item) {

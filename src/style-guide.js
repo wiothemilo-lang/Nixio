@@ -84,6 +84,10 @@ function clip(text, max) {
   return clean.length > max ? clean.slice(0, max).trimEnd() + "…" : clean
 }
 
+// Bound for lint issue snippets and SFX messages, matching linter.js's clipText bound so a
+// long box text cannot flood the UI with an unbounded snippet.
+const SNIPPET_TEXT_LIMIT = 44
+
 // Canonical form: only known fields, only allowed option values, text clipped to
 // its bound. `strict` rejects malformed input instead of dropping it, which the
 // project-file reader uses so a corrupt guide fails the file like any other field.
@@ -216,7 +220,7 @@ export function lintStyleGuide(
       const trimmed = String(box.text ?? "").trim()
       if (!trimmed) continue
       boxStamp = boxTextStamp(trimmed)
-      const base = { pageIndex, boxIndex, pageName: page.name, boxId: box.id, snippet: clip(trimmed) }
+      const base = { pageIndex, boxIndex, pageName: page.name, boxId: box.id, snippet: clip(trimmed, SNIPPET_TEXT_LIMIT) }
 
       if (quoteStyle) {
         const offenders = quoteViolations(trimmed, guide.quotes)
@@ -251,8 +255,8 @@ export function lintStyleGuide(
           severity: "warning",
           ...base,
           message: sfxPolicy === "translate"
-            ? `Âm thanh/SFX "${clip(trimmed)}" cần được dịch sang tiếng Việt theo quy tắc của dự án.`
-            : `Âm thanh/SFX "${clip(trimmed)}" cần lược bỏ theo quy tắc của dự án.`,
+            ? `Âm thanh/SFX "${clip(trimmed, SNIPPET_TEXT_LIMIT)}" cần được dịch sang tiếng Việt theo quy tắc của dự án.`
+            : `Âm thanh/SFX "${clip(trimmed, SNIPPET_TEXT_LIMIT)}" cần lược bỏ theo quy tắc của dự án.`,
         })
       }
     }

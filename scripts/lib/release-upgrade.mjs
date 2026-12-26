@@ -28,6 +28,15 @@ export function isPrereleaseVersion(raw) {
   return Boolean(parsed && parsed.prerelease.length > 0)
 }
 
+// Interprets a parsed CLI flag as a boolean. "--flag=false" and "--flag false" arrive as the
+// string "false", which Boolean() would treat as true; explicit false spellings must win.
+export function boolFlag(flags, name) {
+  const value = flags?.[name]
+  if (value === undefined || value === null) return false
+  if (typeof value === "boolean") return value
+  return !/^(false|0|no|off)$/i.test(String(value).trim())
+}
+
 export function selectPreviousStableRelease(releases, candidateVersion) {
   const candidate = parseSemver(candidateVersion)
   if (!candidate) throw new Error(`Invalid candidate version: ${candidateVersion}`)

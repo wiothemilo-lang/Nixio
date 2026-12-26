@@ -118,6 +118,15 @@ test("lintStyleGuide reports quote, casing and SFX violations with page and box"
   assert.deepEqual(qa.issues.map((i) => i.boxId), ["b1", "b2", "b3"])
 })
 
+test("lintStyleGuide bounds issue snippets for very long box text", () => {
+  const long = 'Cô ấy nói "đi ngay". ' + "từ ".repeat(100)
+  const qa = lintStyleGuide(lintPages([long]), { quotes: "curly" })
+  assert.equal(qa.byType.quote_style, 1)
+  const issue = qa.issues.find((i) => i.type === "quote_style")
+  assert.ok(issue.snippet.length <= 45, `snippet length ${issue.snippet.length}`)
+  assert.ok(issue.snippet.endsWith("…"))
+})
+
 test("lintStyleGuide respects keep policy, title casing and empty guides", () => {
   const pages = lintPages(["BÙM!", "Đi nào!"])
   assert.equal(lintStyleGuide(pages, { sfx: "keep" }).total, 0)

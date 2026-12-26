@@ -6,6 +6,19 @@ const person = { canonical: "雪", aliases: "Yuki", preferred: "Tuyết", pronou
 const item = { version: 1, id: crypto.randomUUID(), title: "Winter", source: "Japanese", target: "Vietnamese", direction: "rtl",
   glossary: "森 = rừng", typography: "", summary: "", notes: "", characters: [person] }
 
+test("linkedSeries memo re-validates when the stored profile text changes", () => {
+  const project = crypto.randomUUID()
+  const data = new Map([[linkKey + project, item.id], [seriesKey + item.id, JSON.stringify(item)]])
+  const store = { getItem: key => data.get(key) ?? null }
+  assert.deepEqual(linkedSeries(project, item, store), item)
+  // Same raw text: the shared memoized reader returns the same validated profile.
+  assert.deepEqual(linkedSeries(project, item, store), item)
+  // Changed raw text: the memo must not serve the stale profile.
+  const updated = { ...item, title: "Winter 2" }
+  data.set(seriesKey + item.id, JSON.stringify(updated))
+  assert.deepEqual(linkedSeries(project, item, store), updated)
+})
+
 test("series revisions invalidate box stamps and translation signatures", async () => {
   const { recordBoxTranslation, staleBoxes } = await import("../src/incremental-translation.js")
   const { translationSignature } = await import("../src/translation.js")

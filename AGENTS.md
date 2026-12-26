@@ -60,7 +60,7 @@ Node 22.12+, `node:test` + `node:assert/strict`; tên test là câu mô tả hà
 | pipeline ảnh | `npm run benchmark` |
 
 - Không sửa test để test xanh; không thêm skip trừ khi môi trường thiếu (ví dụ thiếu `dotnet`) và phải nêu trong báo cáo.
-- Trên máy chưa build native worker (ví dụ máy không có .NET): `npm test` = 1782 test, 1735 pass, 47 skip, 0 fail (46 test native/worker và 1 fixture benchmark; không phải test bị tắt để né lỗi). Đếm lại từ output `npm test` mỗi khi thêm test.
+- Trên máy chưa build native worker (ví dụ máy không có .NET): `npm test` = 1787 test, 1740 pass, 47 skip, 0 fail (46 test native/worker và 1 fixture benchmark; không phải test bị tắt để né lỗi). Đếm lại từ output `npm test` mỗi khi thêm test.
 
 ## 5. Commit & PR
 
