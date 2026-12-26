@@ -19,11 +19,11 @@ Xem chi tiết cài đặt, SmartScreen/Gatekeeper và bật OCR cục bộ tạ
 | Nhóm tính năng | Electron (`v1.4.4` ổn định) | Go-native (`main`, experimental) |
 |---|---|---|
 | Dàn thoại, bong bóng v6, khoá lớp, Undo/Redo | Shipped | E2E verified (Home gọn, 5 bước hướng dẫn, Bảng lệnh `Ctrl+K`) |
-| `.khungthoai` v1–v6, ghi atomic + `.bak`, phục hồi | Shipped | E2E verified (sample tách biệt, không ghi đè tệp cũ) |
+| `.khungthoai` v1–v6, ghi atomic + `.bak`, phục hồi | Shipped | Kiểm thử đọc v1–v6 và phục hồi. Lần lưu thiếu dữ liệu ảnh giữ nguyên tệp đích và bản sao lưu |
 | Xuất PNG & ZIP tất định (`1980-01-01`) đã ghép chữ | Shipped | Ghép ở độ phân giải gốc và giải mã kiểm tra trước khi thay tệp đích |
 | Xuất PSD có lớp chữ chỉnh sửa được (`ag-psd`) | Shipped | **Bị chặn tường minh** (`ErrPSDNotSupportedYet`, không rasterize ngầm) |
 | Xoá chữ (Redraw/Tone/Clean Raw) & OCR cục bộ | Shipped | E2E verified (gọi worker C# KTR1 thật + Hộp duyệt OCR, 1 Undo) |
-| QA chương, Proof di động, Thẻ kiểu chữ, Kịch bản CSV/JSON, Focus Mode | Shipped / main | E2E verified (QA, Proof, Style Cards, trình nhập 3-way CSV/JSON & chế độ Duyệt thoại tập trung) |
+| QA chương, Proof di động, Thẻ kiểu chữ, Kịch bản CSV/JSON, Focus Mode | Shipped / main | Kiểm thử Proof, Style Cards, nhập 3-way CSV/JSON và Duyệt thoại tập trung. Tổng quan QA tính cả cảnh báo thuật ngữ và thoại chưa đặt |
 | Trợ lý AI Harness v4 & Nhóm AI (tùy chọn) | Shipped (OS vault) | **65/84** tool hoạt động (`56/75` canonical + `9` điều phối; **19** tool trả `ERR_TOOL_UNAVAILABLE`); chạy bất đồng bộ với Supervisor/DAG, quyền `ask`/`plan`/`propose`/`apply`, Nhóm AI opt-in (Dịch / Dàn chữ & QA / Cả chương), Review Queue 1 Hoàn tác, OS Keyring + fallback RAM phiên; chế độ mô phỏng tách riêng |
 
 ## Yêu cầu và giới hạn

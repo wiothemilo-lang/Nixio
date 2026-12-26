@@ -246,6 +246,8 @@ func (s *Supervisor) StopRun(runID string, reason string) error {
 	if mr.stopReason == "" {
 		mr.stopReason = "user_stopped"
 	}
+	// Publish cancellation to the run before a child can reach finalization.
+	mr.cancel()
 	// Deny/unblock every pending approval immediately so no goroutine hangs.
 	for id, pa := range mr.pendingAppr {
 		select {
@@ -260,7 +262,6 @@ func (s *Supervisor) StopRun(runID string, reason string) error {
 	mr.pauseCond.Broadcast()
 	mr.mu.Unlock()
 
-	mr.cancel()
 	<-mr.doneCh
 	return nil
 }

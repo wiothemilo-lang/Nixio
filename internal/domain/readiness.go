@@ -2,7 +2,9 @@ package domain
 
 import (
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -87,6 +89,7 @@ func EvaluateChapterReadiness(p *Project, knownFonts map[string]bool) ChapterRea
 		}
 		f.ID = fmt.Sprintf("ready:%s:%s:%s:%s:%d", pid, bid, f.Step, f.Code, seq)
 		report.Findings = append(report.Findings, f)
+		report.Overall = worstLevel(report.Overall, f.Level)
 		switch f.Level {
 		case LevelBlocker:
 			report.Blockers++
@@ -110,6 +113,7 @@ func EvaluateChapterReadiness(p *Project, knownFonts map[string]bool) ChapterRea
 	}
 
 	glossary := ParseGlossary(p.Settings["translation-glossary"])
+	glossaryTerms := slices.Sorted(maps.Keys(glossary))
 
 	for idx, pg := range p.Pages {
 		pIndex := idx + 1
@@ -156,6 +160,7 @@ func EvaluateChapterReadiness(p *Project, knownFonts map[string]bool) ChapterRea
 		overflowLvl := LevelReady
 		orderLvl := LevelReady
 		maskLvl := LevelReady
+		glossaryLvl := LevelReady
 
 		for bi, bx := range pg.Boxes {
 			bid := bx.ExchangeID
@@ -187,8 +192,10 @@ func EvaluateChapterReadiness(p *Project, knownFonts map[string]bool) ChapterRea
 			}
 			// Glossary compliance check
 			if bx.Script != nil && bx.Script.Source != "" {
-				for srcTerm, tgtTerm := range glossary {
+				for _, srcTerm := range glossaryTerms {
+					tgtTerm := glossary[srcTerm]
 					if strings.Contains(bx.Script.Source, srcTerm) && !strings.Contains(strings.ToLower(bx.Text), strings.ToLower(tgtTerm)) {
+						glossaryLvl = LevelWarning
 						rec(ReadinessFinding{BoxID: bid, BoxIndex: bi, Step: "export", Level: LevelWarning, Code: "glossary-mismatch", Detail: srcTerm + " -> " + tgtTerm, ActionHint: "fix-glossary"})
 					}
 				}
@@ -210,7 +217,7 @@ func EvaluateChapterReadiness(p *Project, knownFonts map[string]bool) ChapterRea
 		steps["overflow"] = overflowLvl
 		steps["order"] = orderLvl
 		steps["mask"] = maskLvl
-		steps["export"] = worstLevel(steps["source"], fontLvl, overflowLvl, maskLvl)
+		steps["export"] = worstLevel(steps["source"], fontLvl, overflowLvl, maskLvl, glossaryLvl)
 
 		pageOverall := LevelReady
 		for _, s := range ReadinessSteps {

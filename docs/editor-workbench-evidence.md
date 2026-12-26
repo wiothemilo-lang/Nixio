@@ -51,6 +51,14 @@ Ngày 26/12/2026 theo giờ Việt Nam. Mốc đối chiếu là `e7b30b0fe5a8ad
 - `TestOCRRejectsMalformedRowsAndKeepsBoundaryRows`, `TestOCRLateReplyCannotReplaceNewInbox` và `TestOCREditRequiresExpectedRowAndRevision` kiểm tra tọa độ, ngưỡng tin cậy, tác vụ trễ và sửa dòng từ bản cũ.
 - `TestStrokeRasterMatchesSegmentDistance` đối chiếu alpha từng pixel cho nét chạm, nét sát biên, nét chéo, nét lặp và nét tự cắt.
 
+## Ma trận kiểm thử hồi quy
+
+- `internal/storage/project_compatibility_test.go` dựng tệp thử độc lập với bộ ghi cho cả sáu phiên bản. Kiểm tra đọc đầy đủ và đọc lười, bao gồm vị trí ảnh trang sau artwork của panel. Khi nguồn đọc lười bị cắt, lần lưu thất bại và giữ nguyên tệp đích lẫn bản sao lưu.
+- `internal/document/history_matrix_test.go` kiểm tra nội dung và vị trí sau khi nhảy lịch sử rồi Undo/Redo từng bước, token hết hiệu lực và mốc đã lưu khi lịch sử cũ bị loại. Các ca kiểm tra snapshot sửa dữ liệu lồng nhau để xác nhận ảnh chụp không đổi tài liệu đang mở.
+- `internal/domain/readiness_regression_test.go` kiểm tra mức độ, số lượng và đích điều hướng của cảnh báo. Cảnh báo thoại chưa đặt ở cấp chương và sai thuật ngữ được tính vào trạng thái tổng hợp. Thứ tự cảnh báo thuật ngữ ổn định khi đọc lại.
+- `internal/appcore/lifecycle_matrix_test.go` chạy các quyết định Lưu, Bỏ qua và Hủy trước khi đóng hoặc chuyển chương. Mỗi ca kiểm tra phiên đang mở và bytes tệp trên đĩa. Ca phục hồi mở lại snapshot thật và xác nhận trạng thái chưa lưu của bản chính được giữ nguyên.
+- `TestStopRunCancelsParentBeforeDrainingChild` quan sát trạng thái phiên cha ngay khi xử lý hủy tác vụ con. Phiên phải nhận hủy trước khi tác vụ con có thể kết thúc và chốt trạng thái.
+
 ## Đo xuất chương
 
 [10 mẫu gốc](editor-evidence/zip.json) từ BenchmarkChapterZip50, Linux amd64, hai luồng Go, 50 ảnh khác nhau 192 × 256, mỗi trang có khung và nét. Chạy xen kẽ năm lần mỗi bản, mỗi lần trong tiến trình mới. Bản đối chiếu thay riêng ExportChapterZIP và storage/export.go bằng mã e7b30b0 qua go test -overlay, cùng renderer và dữ liệu. Thời gian đo phần xuất. RSS lấy từ wait4 cho cả tiến trình kiểm thử, bao gồm tạo ảnh.

@@ -301,7 +301,9 @@ func EncodeProjectToWriter(w io.Writer, p domain.Project, srcFile *os.File) (int
 			}
 		} else if srcFile != nil && pg.ImageOffset >= int64(domain.ProjectHeaderSize) {
 			sr := io.NewSectionReader(srcFile, pg.ImageOffset, pg.Size)
-			nc, err := io.Copy(w, sr)
+			// A source truncated after lazy open can end without an IO error.
+			// Require the manifest's entire payload before publishing the save.
+			nc, err := io.CopyN(w, sr, pg.Size)
 			written += nc
 			if err != nil {
 				return 0, written, err
