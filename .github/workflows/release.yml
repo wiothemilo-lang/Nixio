@@ -64,6 +64,13 @@ jobs:
         with:
           # setup-dotnet reads global.json by default. Keep the old channel for tags without it.
           dotnet-version: ${{ hashFiles('global.json') == '' && '10.0.x' || '' }}
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-${{ runner.arch }}-nuget-${{ hashFiles('native/packages.lock.json', 'global.json') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-nuget-
       - name: Install Linux OCR, desktop, and packaging tools
         run: |
           sudo apt-get update
@@ -99,6 +106,13 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: ${{ hashFiles('global.json') == '' && '10.0.x' || '' }}
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-${{ runner.arch }}-nuget-${{ hashFiles('native/packages.lock.json', 'global.json') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-nuget-
       - name: Install Windows OCR and Inno Setup
         shell: pwsh
         run: |
@@ -146,6 +160,13 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: ${{ hashFiles('global.json') == '' && '10.0.x' || '' }}
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-${{ runner.arch }}-nuget-${{ hashFiles('native/packages.lock.json', 'global.json') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-nuget-
       - name: Install macOS OCR
         run: brew install tesseract tesseract-lang
       - run: npm ci
@@ -204,6 +225,13 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: ${{ hashFiles('global.json') == '' && '10.0.x' || '' }}
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-${{ runner.arch }}-nuget-${{ hashFiles('native/packages.lock.json', 'global.json') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-nuget-
       - name: Install Linux packaging tools
         run: |
           sudo apt-get update
