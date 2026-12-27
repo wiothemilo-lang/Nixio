@@ -190,11 +190,59 @@ export function applyBoxTranslations(page, boxes, translated, settings, { reused
 }
 
 // Whether the resume button has anything to do: exactly the work a resume run would find, so the
-// button can never promise a page the run then skips. It is only re-read when the project or the
-// settings change, not on every render.
+// button can never promise a page the run then skips. The render path reads it through
+// createResumePendingReader below, so the walk only runs when the project or the settings change,
+// not on every render.
 export function resumePending(pages, settings) {
   const { full, delta } = resumeWork(pages, settings)
   return full.length > 0 || delta.length > 0
+}
+
+// The render path reads resumePending on every edit and selection, and a full walk costs a
+// citation check per stamped box, so the render path reads it through this memo instead. The key
+// carries everything the walk reads: the caller's revision token (project switch and every
+// checkpointed edit), the settings the fingerprints hash, and a digest of the page state a
+// translation run rewrites without bumping the revision — job states, box text and stamps. A run
+// renders mid-flight, so a revision-only key would answer the button with a stale result.
+export function createResumePendingReader() {
+  let lastKey = null
+  let lastValue = false
+  return (pages, settings, revisionToken) => {
+    const key = resumePendingKey(pages, settings, revisionToken)
+    if (key !== lastKey) {
+      lastKey = key
+      lastValue = resumePending(pages, settings)
+    }
+    return lastValue
+  }
+}
+
+function resumePendingKey(pages, settings, revisionToken) {
+  const signature = translationSignature(settings)
+  // translationSignature records the provider fields only for the providers that need them, but
+  // the box fingerprint hashes them for every provider, so they travel in the key themselves.
+  const settingsKey = [
+    signature,
+    textual(settings?.provider, "gemini"),
+    textual(settings?.baseUrl),
+    textual(settings?.llmModel),
+  ]
+  // Geometry, style and image edits always checkpoint, so the revision token covers them; the
+  // digest covers what a run writes between checkpoints. A job only compares by kind, state and
+  // whether its signature matches, so the digest records that comparison, not the signature text.
+  const pagesKey = (pages ?? []).map((page) => {
+    const job = page?.translationJob
+    return [
+      job?.kind ?? "",
+      job?.state ?? "",
+      job?.signature === signature ? 1 : 0,
+      (page?.boxes ?? []).map((box) => {
+        const stamp = boxStamp(box)
+        return [textual(box?.text), stamp?.hash ?? "", stamp?.output ?? "", stamp?.source ?? "", stamp?.terms ?? []]
+      }),
+    ]
+  })
+  return JSON.stringify([revisionToken, settingsKey, pagesKey])
 }
 
 // Which pages a resume run still has to touch, in page order. A page whose job never finished, or

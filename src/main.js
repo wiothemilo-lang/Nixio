@@ -55,7 +55,7 @@ import { createQaReviewStore } from "./qa-review.js"
 import { checkUndoToken, copyEditor, EditHistory, HISTORY_HEAD, HISTORY_START } from "./history.js"
 import { cleanupRectangle, paintCleanupMask } from "./cleanup.js"
 import { translationLabel, translationSignature } from "./translation.js"
-import { resumePending } from "./incremental-translation.js"
+import { createResumePendingReader } from "./incremental-translation.js"
 import {
   allFonts,
   auditPagesFonts,
@@ -1033,11 +1033,16 @@ let settingsModels = null
 // The settings view shell (src/controllers/settings.js): tabs, filter, About version.
 let settingsView = null
 let localAgentSettings = null
+// The resume button re-reads on every render, and a full walk costs a citation check per stamped
+// box, so both render paths share one memo. The revision token names the project generation
+// alongside the revision because a project switch resets the revision to zero.
+const readResumePending = createResumePendingReader()
+const resumeRevisionToken = () => `${projects.generation}:${projects.revision}`
 function syncTranslationActions() {
   const settings = translation.settings()
   // One glossary stringify per sync instead of one per page label.
   const signature = translationSignature(settings)
-  byId("resume-translation").disabled = projectBusy() || !resumePending(state.pages, settings)
+  byId("resume-translation").disabled = projectBusy() || !readResumePending(state.pages, settings, resumeRevisionToken())
   byId("pages").querySelectorAll(".page-job").forEach((element, index) => {
     const page = state.pages[index]
     element.dataset.state = page.translationJob?.state ?? "pending"
@@ -1135,7 +1140,7 @@ function renderPages() {
   syncToolControls()
   byId("box-form").inert = projectBusy()
   projectSettings.forEach((field) => { field.disabled = state.translating || state.openingProject })
-  byId("resume-translation").disabled = projectBusy() || !resumePending(state.pages, settings)
+  byId("resume-translation").disabled = projectBusy() || !readResumePending(state.pages, settings, resumeRevisionToken())
   byId("stop-translation").disabled = !state.translating
   renderPresets()
   byId("check-export").disabled = projectBusy()

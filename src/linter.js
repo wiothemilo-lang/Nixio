@@ -103,17 +103,39 @@ function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 
+// Compiling the whole-word pattern on every call dominated the citation check once the glossary
+// parse itself was memoized, so patterns are memoized per term form. The bound covers a large
+// Latin-script glossary's forms — the per-box citation walk touches them cyclically, and an LRU
+// smaller than the form set would miss on every box — while still capping what a session can pin.
+// Non-Latin forms never reach the cache: they match as a plain substring.
+export const citationPatternCacheLimit = 1024
+
+const citationPatterns = new Map()
+
+function citationPattern(form) {
+  const cached = citationPatterns.get(form)
+  if (cached !== undefined) {
+    // A hit moves the entry to the newest position, which is what makes the eviction an LRU.
+    citationPatterns.delete(form)
+    citationPatterns.set(form, cached)
+    return cached
+  }
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(form)}(?![\\p{L}\\p{N}_])`, "iu")
+  citationPatterns.set(form, pattern)
+  while (citationPatterns.size > citationPatternCacheLimit) citationPatterns.delete(citationPatterns.keys().next().value)
+  return pattern
+}
+
 // A one-letter term would cite every line, so the glossary check and the incremental translation
 // stamp share one definition of "this line mentions that term": Latin terms match as whole words,
 // anything else as a plain substring.
+function citesForm(line, form) {
+  if (form.length < 2 || !line) return false
+  return /^[a-z0-9 _-]+$/i.test(form) ? citationPattern(form).test(line) : line.includes(form)
+}
+
 export function citesGlossaryTerm(text, source) {
-  const term = String(source ?? "")
-  const line = String(text ?? "")
-  if (term.length < 2 || !line) return false
-  const isAscii = /^[a-z0-9 _-]+$/i.test(term)
-  return isAscii
-    ? new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(term)}(?![\\p{L}\\p{N}_])`, "iu").test(line)
-    : line.includes(term)
+  return citesForm(String(text ?? ""), String(source ?? ""))
 }
 
 // Replaces every occurrence of a listed form with its replacement: a Latin form as a whole word
@@ -183,19 +205,9 @@ function isTitleCaseTerm(target) {
   return words.length >= 2 && words.every((word) => /^\p{Lu}/u.test(word))
 }
 
-// A source form is matched as a whole word when it is written in the ASCII range, and as a
-// plain substring otherwise, which is how Han and kana terms behave in running text.
-function matchesSourceForm(text, form) {
-  if (form.length < 2) return false
-  const isAscii = /^[a-z0-9 _-]+$/i.test(form)
-  return isAscii
-    ? new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(form)}(?![\\p{L}\\p{N}_])`, "iu").test(text)
-    : text.includes(form)
-}
-
 // A variant or an alias resolves to its term, so any listed source form counts as the term.
 function sourceFormIn(text, term) {
-  return [term.source, ...term.aliases].find((form) => matchesSourceForm(text, form)) ?? ""
+  return [term.source, ...term.aliases].find((form) => citesForm(text, form)) ?? ""
 }
 
 // Casing belongs to the spelling of a declared name; for a phrase or an honorific the capital

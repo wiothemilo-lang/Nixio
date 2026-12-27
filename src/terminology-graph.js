@@ -169,6 +169,8 @@ function resolveRelations(terms, problems) {
   }
 }
 
+const graphIndexes = new WeakMap()
+
 function buildGraph(rawTerms, problems) {
   const merged = []
   const bySource = new Map()
@@ -202,10 +204,14 @@ function buildGraph(rawTerms, problems) {
   // The id index is derived once, here: a graph is an immutable value object once built, so
   // every resolver and summary reuses this map instead of rebuilding it per call.
   const byId = new Map(terms.map((term) => [term.id, term]))
-  return { terms, problems, byId }
+  // Share the private index across resolvers, but do not let callers mutate a cached graph.
+  // Keep the existing byId accessor shape for consumers that inspect the index.
+  const graph = { terms, problems, get byId() { return new Map(byId) } }
+  graphIndexes.set(graph, byId)
+  return graph
 }
 
-export function parseTerminologyGraph(glossaryText) {
+function parseGraph(glossaryText) {
   const problems = []
   const rawTerms = []
   let current = null
@@ -236,6 +242,46 @@ export function parseTerminologyGraph(glossaryText) {
     rawTerms.push(current)
   }
   return buildGraph(rawTerms, problems)
+}
+
+// The render path asks for this graph once per stamped box, and a parse walks every line and
+// resolves every relation, so the graph is memoized per glossary text. The memo is a small LRU —
+// a long session must not pin every intermediate glossary text — and the cached graph is frozen:
+// it is shared between callers, so a caller that mutated its copy would poison every later reader.
+export const terminologyGraphCacheLimit = 8
+
+const graphCache = new Map()
+let graphParseCount = 0
+let graphCacheHitCount = 0
+
+function deepFreeze(value) {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value)
+    for (const key of Object.keys(value)) deepFreeze(value[key])
+  }
+  return value
+}
+
+export function parseTerminologyGraph(glossaryText) {
+  const text = String(glossaryText ?? "")
+  const cached = graphCache.get(text)
+  if (cached !== undefined) {
+    graphCacheHitCount++
+    // A hit moves the entry to the newest position, which is what makes the eviction an LRU.
+    graphCache.delete(text)
+    graphCache.set(text, cached)
+    return cached
+  }
+  graphParseCount++
+  const graph = deepFreeze(parseGraph(text))
+  graphCache.set(text, graph)
+  while (graphCache.size > terminologyGraphCacheLimit) graphCache.delete(graphCache.keys().next().value)
+  return graph
+}
+
+// How many real parses the memo has served, for the regression tests that guard the render path.
+export function terminologyGraphCacheStats() {
+  return { parses: graphParseCount, hits: graphCacheHitCount, size: graphCache.size, limit: terminologyGraphCacheLimit }
 }
 
 export function findTerm(graph, ref) {
@@ -276,7 +322,7 @@ export function termSummary(term, graph) {
 // The id index ships with the graph (built once in buildGraph); a hand-rolled graph object
 // without it still resolves, it just pays the build per call.
 function byIdOf(graph) {
-  return graph?.byId ?? new Map((graph?.terms ?? []).map((term) => [term.id, term]))
+  return graphIndexes.get(graph) ?? graph?.byId ?? new Map((graph?.terms ?? []).map((term) => [term.id, term]))
 }
 
 // Relation ids become the source strings the prompt shows. The index comes from the graph, so
