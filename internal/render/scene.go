@@ -89,6 +89,11 @@ var defaultFonts = &fontBank{
 // is not in the built-in candidate list, such as isolated test roots.
 const fontPathEnv = "NIXIO_FONT_PATHS"
 
+// isBoldFontPath reports whether the file name marks a bold face.
+func isBoldFontPath(path string) bool {
+	return strings.Contains(strings.ToLower(filepath.Base(path)), "bold")
+}
+
 // envFontPaths resolves NIXIO_FONT_PATHS entries. Files are kept in order; directories are
 // scanned one level deep for .ttf/.otf/.ttc files sorted by name.
 func envFontPaths() []string {
@@ -158,10 +163,24 @@ func (fb *fontBank) ensureLoaded(extra []string) {
 		}
 		return nil, ""
 	}
-	envFonts := envFontPaths()
+	// Avoid rescanning font directories on every face lookup once both faces are loaded.
+	var envFonts []string
+	if fb.regular == nil || fb.bold == nil {
+		envFonts = envFontPaths()
+	}
 	if fb.regular == nil {
 		regCandidates := append([]string{}, extra...)
-		regCandidates = append(regCandidates, envFonts...)
+		// Regular env fonts win over bold ones; a bold-only env still serves as fallback.
+		for _, p := range envFonts {
+			if !isBoldFontPath(p) {
+				regCandidates = append(regCandidates, p)
+			}
+		}
+		for _, p := range envFonts {
+			if isBoldFontPath(p) {
+				regCandidates = append(regCandidates, p)
+			}
+		}
 		regCandidates = append(regCandidates,
 			"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 			"/usr/share/fonts/TTF/DejaVuSans.ttf",
@@ -185,7 +204,7 @@ func (fb *fontBank) ensureLoaded(extra []string) {
 	if fb.bold == nil {
 		var boldCandidates []string
 		for _, p := range envFonts {
-			if strings.Contains(strings.ToLower(filepath.Base(p)), "bold") {
+			if isBoldFontPath(p) {
 				boldCandidates = append(boldCandidates, p)
 			}
 		}

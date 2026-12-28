@@ -241,6 +241,7 @@ impl NixioApp {
             }
             if let Some(index) = select_page {
                 self.selected_box = None;
+                self.text_edit.clear();
                 self.send(UiCommand::SelectPage { index });
             }
             ui.separator();

@@ -58,6 +58,27 @@ func TestEnvFontPathsScansDirectoryAndIgnoresMissing(t *testing.T) {
 	}
 }
 
+func TestEnvFontPathsDirectoryPrefersRegularFaceOverBold(t *testing.T) {
+	dir := t.TempDir()
+	regular := filepath.Join(dir, "TestSans.ttf")
+	bold := filepath.Join(dir, "TestSans-Bold.ttf")
+	if err := os.WriteFile(regular, goregular.TTF, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bold, goregular.TTF, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(fontPathEnv, dir)
+	fb := newTestFontBank()
+	fb.ensureLoaded(nil)
+	if fb.regularName != regular {
+		t.Fatalf("regularName = %q, want %q", fb.regularName, regular)
+	}
+	if fb.boldName != bold {
+		t.Fatalf("boldName = %q, want %q", fb.boldName, bold)
+	}
+}
+
 func TestEnvFontPathsUsesBoldWhenNamedBold(t *testing.T) {
 	dir := t.TempDir()
 	regular := filepath.Join(dir, "TestSans.ttf")
