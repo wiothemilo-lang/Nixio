@@ -226,8 +226,8 @@ export async function runAgentTurn({
   signal,
   providers = providerRegistry,
   onEvent = () => {},
-  // Injected by the editor: `record(call)` books a paid call in the project ledger and `gate()` reads
-  // the soft budget. Absent in an offline run, where the turn still reports its own token totals.
+  // Bound by the caller to the operation's origin: `record(call)` and `gate()` use the same project
+  // throughout the run. Offline runs can omit accounting.
   accounting = null,
   // A `createTurnRecorder()` from agent-replay. It receives the same events as the panel plus every
   // model decision and tool outcome, so the run can be exported and replayed without the provider.

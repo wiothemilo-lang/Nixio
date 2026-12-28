@@ -382,9 +382,8 @@ function readStoredProjects(storage) {
 }
 
 /**
- * Project-scoped ledger with its own persistence. `projectKey` resolves the project the editor has
- * open at call time, so a request that lands after the user switched projects still bills the project
- * that made it.
+ * Project-scoped ledger with its own persistence. `projectKey` resolves the open project for UI
+ * operations. Capture accounting before asynchronous work so its calls and gates follow its origin.
  */
 export function createUsageLedger({
   storage = globalThis.localStorage,
@@ -420,12 +419,13 @@ export function createUsageLedger({
   }
 
   function snapshot({ pageId = "" } = {}) {
-    const ledger = ledgerFor(currentKey())
+    const key = currentKey()
+    const ledger = ledgerFor(key)
     const models = Object.entries(ledger.models)
       .map(([key, item]) => ({ ...item, key, price: ledger.prices[key] ?? null }))
       .sort((a, b) => b.totalTokens - a.totalTokens)
     return {
-      projectKey: currentKey(),
+      projectKey: key,
       sessionId: session,
       totals: ledger.totals,
       session: ledger.sessions[session] ?? emptyTotals(),
@@ -443,17 +443,27 @@ export function createUsageLedger({
     for (const listener of listeners) listener(state)
   }
 
+  function recordFor(key, call) {
+    const { ledger, entry } = recordCall(ledgerFor(key), { ...call, sessionId: session, at: now() })
+    setLedger(key, ledger)
+    emit()
+    return entry
+  }
+
   return {
     sessionId: session,
     projectKey: currentKey,
     snapshot,
     /** Record one paid call; the returned entry carries the price this project pays for it. */
     record(call = {}) {
+      return recordFor(currentKey(), call)
+    },
+    captureAccounting(pageId) {
       const key = currentKey()
-      const { ledger, entry } = recordCall(ledgerFor(key), { ...call, sessionId: session, at: now() })
-      setLedger(key, ledger)
-      emit()
-      return entry
+      return {
+        record: (call) => recordFor(key, { ...call, pageId }),
+        gate: () => budgetGate(ledgerFor(key)),
+      }
     },
     setPrice(provider, model, value) {
       const key = currentKey()

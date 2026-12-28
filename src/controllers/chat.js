@@ -388,15 +388,6 @@ export function setupChat({
     }
   }
 
-  // Every paid call in this panel is booked against the project ledger, so the soft budget and the
-  // per-project totals see agent steps and compaction calls alike.
-  const accounting = usageLedger
-    ? {
-      record: (call) => usageLedger.record({ ...call, pageId: selectedPage()?.id }),
-      gate: () => usageLedger.gate(),
-    }
-    : null
-
   // Main rejects a provider request whose vault entry is missing with a fixed code, so the chat keeps
   // a Vietnamese message instead of echoing main's own wording.
   function providerFailureText(error) {
@@ -2651,6 +2642,7 @@ export function setupChat({
       return
     }
     if (blockedUnavailableModel()) return
+    const accounting = usageLedger?.captureAccounting(selectedPage()?.id)
     activeController = new AbortController()
     syncBusyControls()
     setStatus(t("agent.compact.aiRunning"))
@@ -2827,6 +2819,7 @@ export function setupChat({
     let settled = { ok: false, cancelled: false }
     // The turn keeps writing to the project it starts in, whatever the user opens meanwhile.
     turnProjectId = state.projectId
+    const accounting = usageLedger?.captureAccounting(selectedPage()?.id)
     const userHistoryIndex = chatHistory.length
 
     renderUserMessage(promptText, kinds, userHistoryIndex)
@@ -3178,6 +3171,7 @@ export function setupChat({
       // does not list. The library already treats "rankingUnavailable" as "fall back to local
       // matches", so the guard reuses that code instead of inventing a new contract.
       if (blockedUnavailableModel()) throw new Error("rankingUnavailable")
+      const accounting = usageLedger?.captureAccounting(selectedPage()?.id)
       // Isolate discovery from the editing chat and pass only bounded catalogue descriptions.
       const result = await runAgentTurn({
         userMessage: [

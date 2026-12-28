@@ -311,6 +311,35 @@ test("the ledger budget warns at the configured threshold and refuses the next c
   assert.equal(ledger.snapshot().status.level, "over")
 })
 
+test("captured accounting keeps an unsaved origin and gates against its latest spend", () => {
+  const storage = fakeStorage()
+  let project = null
+  const options = { storage, projectKey: () => project, sessionId: "s1" }
+  const ledger = createUsageLedger(options)
+  ledger.setPrice("gemini", "auto", priced())
+  ledger.setBudget({ limitUsd: 0.001 })
+  const first = ledger.captureAccounting("p1")
+  const second = ledger.captureAccounting("p2")
+  assert.equal(second.gate().blocked, false)
+
+  project = "project-b"
+  ledger.setBudget({ limitUsd: 1 })
+  const seen = []
+  ledger.subscribe((snapshot) => seen.push(snapshot))
+  const entry = first.record({ provider: "gemini", model: "auto", tokens: { promptTokens: 1000 } })
+
+  assert.equal(entry.costUsd, 0.001)
+  assert.equal(second.gate().blocked, true)
+  assert.equal(ledger.gate().blocked, false)
+  assert.deepEqual(seen, [ledger.snapshot()])
+  assert.equal(seen[0].projectKey, "project-b")
+  assert.equal(seen[0].totals.calls, 0)
+  project = null
+  const reloaded = createUsageLedger(options)
+  assert.equal(reloaded.snapshot({ pageId: "p1" }).page.totalTokens, 1000)
+  assert.equal(reloaded.snapshot({ pageId: "p2" }).page.calls, 0)
+})
+
 test("reset clears the spend and keeps the price table and budget", () => {
   const ledger = createUsageLedger({ storage: fakeStorage(), projectKey: () => "p", sessionId: "s1" })
   ledger.setPrice("gemini", "auto", priced())
