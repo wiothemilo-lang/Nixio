@@ -84,7 +84,27 @@ Node 22.12+, `node:test` + `node:assert/strict`; tên test là câu mô tả hà
 | pipeline ảnh | `npm run benchmark` |
 
 - Không sửa test để test xanh; không thêm skip trừ khi môi trường thiếu (ví dụ thiếu `dotnet`) và phải nêu trong báo cáo.
-- Trên máy chưa build native worker (ví dụ máy không có .NET): `npm test` = 1854 test, 1807 pass, 47 skip, 0 fail (46 test native/worker và 1 fixture benchmark; không phải test bị tắt để né lỗi). Đếm lại từ output `npm test` mỗi khi thêm test.
+- Trên máy chưa build native worker (ví dụ máy không có .NET), một số test native/worker hoặc fixture benchmark có thể skip. Đếm từ output `npm test` ở lần chạy hiện tại và báo lý do từng nhóm skip; không dùng số liệu cũ làm bằng chứng và không coi đó là kiểm chứng native.
+
+### 4.1. Cổng xác minh bắt buộc — không tự chấm đạt
+
+**Không có bằng chứng thực thi thì không được báo PASS.** Quy tắc này áp dụng cho mọi agent, mọi ngôn ngữ (Go, Rust, JavaScript, C#) và mọi PR. Không suy diễn kết quả từ việc đọc mã, test đã từng xanh, log cũ, build thành công, lời báo của subagent hoặc CI trên SHA khác.
+
+1. **Tái hiện trước, sửa sau.** Với bản sửa lỗi, viết hoặc chạy regression test chạm đúng đường chạy bị lỗi, chứng minh FAIL (vì đúng lỗi cần sửa, không phải lỗi môi trường) trên baseline chưa sửa và PASS sau bản vá. Với tính năng mới, kiểm chứng ca thành công và ca lỗi/biên/hủy. Nếu không tái hiện được, ghi rõ phạm vi chưa xác minh; không gắn nhãn đã sửa lỗi đã xác nhận. Một PR chỉ sửa tài liệu không phải tạo test hành vi giả.
+2. **Kiểm thử thực tế.** Chạy test tập trung và toàn bộ suite bắt buộc theo §4, §10, §11 và workflow hiện hành cho phạm vi thay đổi. Kiểm tra script/command có thật và thực sự chạy test (không phải chỉ compile, dry-run, grep, hoặc echo). Thay đổi GUI phải kiểm tra tương tác qua entry point thực tế; mock DOM/IPC và screenshot chỉ là bằng chứng bổ sung. Sửa memory leak phải có repro về ownership/retention hoặc số đo trước/sau trên cùng workload và môi trường, phân biệt heap giữ lại, peak RSS và VRAM; không tuyên bố hết leak từ một lần đo.
+3. **Không lách cổng.** Cấm xóa/đổi tên test để tránh discovery, skip/only/todo hoặc dùng filter để che ca lỗi; cấm giảm coverage, nới assertion/giới hạn, thay golden/expected output để khớp lỗi, mock phần đang được kiểm chứng, nuốt lỗi, trả success giả, bỏ exit code, continue-on-error, hoặc sửa workflow/check để báo xanh giả. Thay đổi test/fixture/workflow hợp lệ chỉ khi có lý do nghiệp vụ hoặc hạ tầng rõ, giữ mức bảo vệ tương đương hoặc cao hơn và được reviewer kiểm tra riêng; không tự phê duyệt ngoại lệ của mình.
+4. **Bằng chứng gắn với bản mã.** Trong PR, mỗi tập lệnh kiểm thử phải có SHA (và ghi rõ working tree nếu test trước commit), OS/arch/runtime, lệnh thật, exit code, thời gian chạy, số pass/fail/skip (hoặc ghi không áp dụng), kết quả và link CI/log/artifact hợp lệ nếu có. Không chế, chỉnh sửa hoặc sao chép log từ lần chạy khác. Xóa bí mật và dữ liệu dự án riêng tư khỏi báo cáo; không biến việc redact thành che failure. Sau khi commit/rebase/cherry-pick làm đổi nội dung/HEAD, xác nhận lại các test liên quan và CI trên head cuối cùng; không dùng kết quả của SHA trước thay cho SHA mới.
+5. **Trạng thái trung thực.** Dùng PASS (thực thi thành công), FAIL (test lỗi), BLOCKED (thiếu công cụ/quyền/hạ tầng), NOT VERIFIED (chưa chạy), hoặc N/A (không áp dụng, nêu lý do). Timeout/cancel, thiếu log, không chạy test hoặc skip không phải PASS. Nếu thiếu công cụ, kiểm tra khả năng cài và xin phép khi cần; tiếp tục phần có thể kiểm chứng. Không tự tuyên bố production-ready nếu còn gate bắt buộc BLOCKED/NOT VERIFIED. Không mở PR ready-to-merge khi gate bắt buộc đỏ/chưa chạy; nếu cần bàn giao để review thì chỉ mở draft, nêu rõ blocker.
+6. **Kiểm chứng độc lập và quyền merge.** Người/reviewer khác với người viết patch kiểm tra diff, bao gồm mọi sửa đổi test/fixture/workflow, và chạy lại các test trọng yếu trên đúng SHA. Khi có subagent, giao vai trò reviewer độc lập thay vì để writer tự chấm đạt. Nếu chưa có reviewer khả dụng, nói thật là chưa review độc lập, không giả mạo approval. CI phải chạy trên mã cuối cùng, không cấp agent quyền tự bypass bảo vệ nhánh. Khuyến nghị maintainer giữ required checks, quyền merge và kiểm duyệt thay đổi workflow ngoài quyền của coding agent; tệp này không tự cấu hình branch protection.
+7. **Cổng merge thực tế.** Xem danh sách job và kết luận của từng job, không chỉ badge/tổng kết workflow. Với ma trận hiện tại: Verify desktop và Verify Go Native trên Linux/Windows/macOS cùng Verify experimental Rust desktop contract (7 job). Nếu workflow thay đổi hợp lệ, đối chiếu tất cả required checks/ma trận mới, không hardcode số job cũ để bỏ qua check mới. Mọi check bắt buộc phải xanh trên head hiện hành; không merge nếu pending, cancelled, failed, missing, conflict hoặc review yêu cầu sửa. Không tự rerun liên tục để tìm lần xanh; điều tra nguyên nhân và nêu rõ lỗi code so với lỗi runner. Sau merge theo dõi CI main; nếu phát sinh lỗi, báo và xử lý theo PR riêng.
+
+Mẫu mục **Kiểm chứng** (điền kết quả thật, không dùng như giấy chứng nhận mẫu):
+
+| SHA / môi trường | Lệnh đã chạy | Exit code | Pass / fail / skip | Trạng thái / bằng chứng |
+|---|---|---:|---|---|
+| <SHA; OS; runtime> | <command> | <exit code hoặc N/A> | <số thật hoặc N/A> | <PASS/FAIL/BLOCKED/NOT VERIFIED/N/A; log/link/lý do> |
+
+Nêu riêng: regression trước/sau, những gì chưa được kiểm thử, reviewer độc lập (nếu có), head SHA được CI xác nhận. Bất kỳ kết quả nào không chứng minh được đều phải ghi là chưa xác minh.
 
 ## 5. Commit & PR
 
@@ -93,7 +113,7 @@ Node 22.12+, `node:test` + `node:assert/strict`; tên test là câu mô tả hà
 - Commit subject tiếng Anh, thể mệnh lệnh, ≤ 72 ký tự; body nêu **vì sao** và cách kiểm chứng.
 - Không commit `node_modules/`, `dist/`, `artifacts/`, `desktop-dist/`, `release-*`, `.env*`.
 - PR mô tả thay đổi, ảnh hưởng, và mục **Kiểm chứng** chép lệnh cùng số liệu thật.
-- Chỉ merge khi CI 3/3 xanh (`ubuntu-latest`, `windows-latest`, `macos-15`), `mergeStateStatus: CLEAN`, không review nào yêu cầu sửa; squash + xoá nhánh.
+- Chỉ merge khi tất cả job/check bắt buộc trên head hiện hành xanh theo §4.1, `mergeStateStatus: CLEAN`, không review nào yêu cầu sửa; squash + xoá nhánh theo quy định repo.
 - Không tự bump version, tạo tag hay release khi chưa được yêu cầu.
 
 ## 6. Tài liệu
@@ -130,7 +150,7 @@ Node 22.12+, `node:test` + `node:assert/strict`; tên test là câu mô tả hà
 - [ ] Đã cân nhắc cục diện tương lai (mở rộng, tương thích/di trú, lỗi/hủy, nền tảng, hiệu năng, bảo mật) và ghi giả định, đánh đổi trong PR theo §3.1.
 - [ ] README/docs liên quan đã cập nhật; số liệu đếm lại từ code.
 - [ ] `git diff --check` sạch; không có file rác hay artifact.
-- [ ] PR body có mục Kiểm chứng; CI 3/3 xanh.
+- [ ] PR body có mục Kiểm chứng với SHA/lệnh/exit code/số liệu thật; toàn bộ CI bắt buộc xanh trên head hiện hành theo §4.1.
 - [ ] Nêu rõ phần chưa kiểm được (native, Windows, macOS…).
 
 ## 10. Ranh giới module Go
