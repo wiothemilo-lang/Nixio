@@ -80,12 +80,18 @@ fn run(
         ));
         return;
     };
+    let font_paths = std::env::var_os("NIXIO_FONT_PATHS").map(|v| v.to_string_lossy().to_string());
     let launch = match CoreLaunch::new(binary).map(|l| {
-        l.arg("--user-data")
+        let l = l
+            .arg("--user-data")
             .arg(profile.to_string_lossy().to_string())
             .arg("--disable-ai")
             .arg("--profile")
-            .arg("isolated")
+            .arg("isolated");
+        match font_paths {
+            Some(value) => l.env("NIXIO_FONT_PATHS", value),
+            None => l,
+        }
     }) {
         Ok(l) => l,
         Err(e) => {
@@ -198,14 +204,18 @@ fn handle_command(
                 )
                 .map_err(|e| e.to_string())?;
             *summary = Some(res.summary.clone());
-            refresh(client, latest).map(|_| ())
+            refresh(client, latest)?;
+            let _ = upd_tx.send(UiUpdate::Status("Opened offline sample.".into()));
+            Ok(())
         }
         UiCommand::NewProject => {
             let res: SelectionResult = client
                 .call_ok(Request::new("", "new_project"), CALL_TIMEOUT)
                 .map_err(|e| e.to_string())?;
             *summary = Some(res.summary.clone());
-            refresh(client, latest).map(|_| ())
+            refresh(client, latest)?;
+            let _ = upd_tx.send(UiUpdate::Status("New chapter created.".into()));
+            Ok(())
         }
         UiCommand::OpenFile { path } => {
             let res: SelectionResult = client
@@ -215,7 +225,9 @@ fn handle_command(
                 )
                 .map_err(|e| e.to_string())?;
             *summary = Some(res.summary.clone());
-            refresh(client, latest).map(|_| ())
+            refresh(client, latest)?;
+            let _ = upd_tx.send(UiUpdate::Status("Opened project file.".into()));
+            Ok(())
         }
         UiCommand::SelectPage { index } => {
             let cursor = summary.clone().ok_or("no active document")?;

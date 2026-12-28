@@ -9,7 +9,7 @@ name = "nixio-desktop"
 path = "src/main.rs"
 
 [dependencies]
-eframe = { version = "0.38.1", default-features = false, features = ["glow", "x11", "default_fonts"] }
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "wgpu", "x11", "default_fonts"] }
 egui = "0.38.1"
 nixio-protocol = { path = "../protocol" }
 nixio-core-client = { path = "../core-client" }

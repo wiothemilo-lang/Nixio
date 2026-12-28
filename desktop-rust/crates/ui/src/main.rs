@@ -27,7 +27,12 @@ fn parse_args() -> (Option<PathBuf>, Option<PathBuf>) {
 fn main() -> eframe::Result<()> {
     let (core_bin, profile_override) = parse_args();
     let profile = nixio_platform::profile_dir(profile_override.as_deref(), None);
+    let renderer = match std::env::var("NIXIO_RENDERER").as_deref() {
+        Ok("wgpu") => eframe::Renderer::Wgpu,
+        _ => eframe::Renderer::Glow,
+    };
     let options = eframe::NativeOptions {
+        renderer,
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([nixio_platform::WindowConfig::default().width, nixio_platform::WindowConfig::default().height])
             .with_min_inner_size([
