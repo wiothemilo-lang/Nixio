@@ -6,6 +6,46 @@ use nixio_protocol::{DocumentSummary, PageView};
 use std::path::PathBuf;
 use std::sync::mpsc::TryRecvError;
 
+/// Vietnamese-capable UI font paths, tried in order after NIXIO_UI_FONT.
+const UI_FONT_CANDIDATES: &[&str] = &[
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    "/Library/Fonts/Arial Unicode.ttf",
+    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+    r"C:\Windows\Fonts\segoeui.ttf",
+    r"C:\Windows\Fonts\arial.ttf",
+];
+
+/// Adds a fallback font with Vietnamese glyphs. Without one egui draws missing-glyph boxes.
+fn install_ui_font(ctx: &egui::Context) {
+    let override_path = std::env::var_os("NIXIO_UI_FONT").map(PathBuf::from);
+    let candidates = override_path
+        .into_iter()
+        .chain(UI_FONT_CANDIDATES.iter().map(PathBuf::from));
+    for path in candidates {
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert(
+            "nixio-ui-fallback".to_owned(),
+            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+        );
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            fonts
+                .families
+                .entry(family)
+                .or_default()
+                .push("nixio-ui-fallback".to_owned());
+        }
+        ctx.set_fonts(fonts);
+        return;
+    }
+}
+
 pub struct NixioApp {
     worker: WorkerHandle,
     summary: Option<DocumentSummary>,
@@ -27,6 +67,7 @@ pub struct NixioApp {
 impl NixioApp {
     pub fn new(cc: &eframe::CreationContext<'_>, core_bin: Option<PathBuf>, profile: PathBuf) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        install_ui_font(&cc.egui_ctx);
         let worker = spawn(core_bin, profile);
         Self {
             worker,
@@ -53,6 +94,13 @@ impl NixioApp {
         }
     }
 
+    /// Clears the previous status/error so a new open or new-chapter action starts clean.
+    fn send_document_action(&mut self, cmd: UiCommand) {
+        self.status.clear();
+        self.error = None;
+        self.send(cmd);
+    }
+
     fn poll_updates(&mut self, ctx: &egui::Context) {
         loop {
             match self.worker.updates.try_recv() {
@@ -73,13 +121,41 @@ impl NixioApp {
             let summary = view.summary;
             let previous = self.summary.as_ref();
             let changed_document = previous.map_or(true, |old| old.project_id != summary.project_id || old.generation != summary.generation);
+            let previous_text = self.selected_box.as_ref().and_then(|sel| {
+                self.pages
+                    .get(self.current_page)?
+                    .boxes
+                    .iter()
+                    .find(|b| &b.id == sel)
+                    .map(|b| b.text.clone())
+            });
             self.current_page = summary.current_page.max(0) as usize;
             if self.current_page >= view.pages.len() {
                 self.current_page = 0;
             }
-            if changed_document || self.selected_box.as_ref().is_some_and(|sel| !view.pages.get(self.current_page).is_some_and(|p| p.boxes.iter().any(|b| &b.id == sel))) {
+            if changed_document {
                 self.selected_box = None;
                 self.text_edit.clear();
+            } else if let Some(sel) = &self.selected_box {
+                let new_text = view
+                    .pages
+                    .get(self.current_page)
+                    .and_then(|p| p.boxes.iter().find(|b| &b.id == sel))
+                    .map(|b| b.text.clone());
+                match new_text {
+                    Some(text) => {
+                        // Resync after undo/redo/apply, but keep an unsaved draft on plain refresh.
+                        let model_changed = previous_text.as_deref() != Some(text.as_str());
+                        let draft_clean = previous_text.as_deref() == Some(self.text_edit.as_str());
+                        if model_changed || draft_clean {
+                            self.text_edit = text;
+                        }
+                    }
+                    None => {
+                        self.selected_box = None;
+                        self.text_edit.clear();
+                    }
+                }
             }
             self.summary = Some(summary);
             self.pages = view.pages;
@@ -138,10 +214,10 @@ impl NixioApp {
                     }
                 }
                 if ui.button("Sample").clicked() {
-                    self.send(UiCommand::OpenSample);
+                    self.send_document_action(UiCommand::OpenSample);
                 }
                 if ui.button("New chapter").clicked() {
-                    self.send(UiCommand::NewProject);
+                    self.send_document_action(UiCommand::NewProject);
                 }
                 if ui.button("Refresh").clicked() {
                     self.send(UiCommand::Refresh);
@@ -165,6 +241,7 @@ impl NixioApp {
             }
             if let Some(index) = select_page {
                 self.selected_box = None;
+                self.text_edit.clear();
                 self.send(UiCommand::SelectPage { index });
             }
             ui.separator();
@@ -184,52 +261,52 @@ impl NixioApp {
     fn right_panel(&mut self, ui: &mut egui::Ui) {
         egui::Panel::right("inspector").resizable(true).default_size(280.0).show(ui, |ui| {
             ui.heading("Inspector");
-            let Some(page) = self.pages.get(self.current_page).cloned() else {
+            if let Some(page) = self.pages.get(self.current_page).cloned() {
+                ui.label("Dialogue boxes");
+                for bx in &page.boxes {
+                    let selected = self.selected_box.as_deref() == Some(bx.id.as_str());
+                    let label = if bx.text.is_empty() { "(empty)" } else { bx.text.as_str() };
+                    if ui.selectable_label(selected, label).clicked() {
+                        self.selected_box = Some(bx.id.clone());
+                        self.text_edit = bx.text.clone();
+                    }
+                }
+                ui.separator();
+                if let Some(sel) = self.selected_box.clone() {
+                    if let Some(bx) = page.boxes.iter().find(|b| b.id == sel) {
+                        ui.label(format!("Font: {} · {:.0}px · {}", bx.font, bx.font_size, bx.align));
+                        ui.label("Text (vi / en / ja)");
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.text_edit)
+                                .desired_rows(5)
+                                .desired_width(f32::INFINITY),
+                        );
+                        let can_apply = self.summary.as_ref().map(|s| s.dirty || self.text_edit != bx.text).unwrap_or(false);
+                        if ui.add_enabled(can_apply, egui::Button::new("Apply text")).clicked() {
+                            self.send(UiCommand::UpdateText {
+                                page: self.current_page as i32,
+                                box_id: bx.id.clone(),
+                                text: self.text_edit.clone(),
+                            });
+                        }
+                        if let Some(src) = &bx.source {
+                            ui.separator();
+                            ui.label("Source");
+                            ui.label(src);
+                        }
+                        if let Some(speaker) = &bx.speaker {
+                            ui.label(format!("Speaker: {speaker}"));
+                        }
+                    }
+                }
+            } else {
                 ui.label("Open a chapter to edit lettering.");
-                return;
-            };
-            ui.label("Dialogue boxes");
-            for bx in &page.boxes {
-                let selected = self.selected_box.as_deref() == Some(bx.id.as_str());
-                let label = if bx.text.is_empty() { "(empty)" } else { bx.text.as_str() };
-                if ui.selectable_label(selected, label).clicked() {
-                    self.selected_box = Some(bx.id.clone());
-                    self.text_edit = bx.text.clone();
-                }
-            }
-            ui.separator();
-            if let Some(sel) = self.selected_box.clone() {
-                if let Some(bx) = page.boxes.iter().find(|b| b.id == sel) {
-                    ui.label(format!("Font: {} · {:.0}px · {}", bx.font, bx.font_size, bx.align));
-                    ui.label("Text (vi / en / ja)");
-                    ui.add(
-                        egui::TextEdit::multiline(&mut self.text_edit)
-                            .desired_rows(5)
-                            .desired_width(f32::INFINITY),
-                    );
-                    let can_apply = self.summary.as_ref().map(|s| s.dirty || self.text_edit != bx.text).unwrap_or(false);
-                    if ui.add_enabled(can_apply, egui::Button::new("Apply text")).clicked() {
-                        self.send(UiCommand::UpdateText {
-                            page: self.current_page as i32,
-                            box_id: bx.id.clone(),
-                            text: self.text_edit.clone(),
-                        });
-                    }
-                    if let Some(src) = &bx.source {
-                        ui.separator();
-                        ui.label("Source");
-                        ui.label(src);
-                    }
-                    if let Some(speaker) = &bx.speaker {
-                        ui.label(format!("Speaker: {speaker}"));
-                    }
-                }
             }
             ui.separator();
             ui.label("Open project file");
             ui.text_edit_singleline(&mut self.open_path);
             if ui.add_enabled(!self.open_path.trim().is_empty(), egui::Button::new("Open")).clicked() {
-                self.send(UiCommand::OpenFile { path: self.open_path.trim().to_string() });
+                self.send_document_action(UiCommand::OpenFile { path: self.open_path.trim().to_string() });
             }
         });
     }
@@ -243,10 +320,10 @@ impl NixioApp {
                     ui.label("Open a project, create a new chapter, or practice on the offline sample.");
                     ui.add_space(12.0);
                     if ui.button("Sample practice").clicked() {
-                        self.send(UiCommand::OpenSample);
+                        self.send_document_action(UiCommand::OpenSample);
                     }
                     if ui.button("New chapter").clicked() {
-                        self.send(UiCommand::NewProject);
+                        self.send_document_action(UiCommand::NewProject);
                     }
                     ui.add_space(12.0);
                     ui.label("Core binary path is read from --core or NIXIO_CORE_BIN (absolute only).");

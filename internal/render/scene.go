@@ -11,6 +11,8 @@ import (
 	"image/png"
 	"math"
 	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"unicode"
@@ -83,6 +85,56 @@ var defaultFonts = &fontBank{
 	knownFonts:   make(map[string]bool),
 }
 
+// fontPathEnv names extra font files/directories (path-list) for hosts whose font folder
+// is not in the built-in candidate list, such as isolated test roots.
+const fontPathEnv = "NIXIO_FONT_PATHS"
+
+// isBoldFontPath reports whether the file name marks a bold face.
+func isBoldFontPath(path string) bool {
+	return strings.Contains(strings.ToLower(filepath.Base(path)), "bold")
+}
+
+// envFontPaths resolves NIXIO_FONT_PATHS entries. Files are kept in order; directories are
+// scanned one level deep for .ttf/.otf/.ttc files sorted by name.
+func envFontPaths() []string {
+	raw := strings.TrimSpace(os.Getenv(fontPathEnv))
+	if raw == "" {
+		return nil
+	}
+	var out []string
+	for _, entry := range filepath.SplitList(raw) {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		info, err := os.Stat(entry)
+		if err != nil {
+			continue
+		}
+		if !info.IsDir() {
+			out = append(out, entry)
+			continue
+		}
+		entries, err := os.ReadDir(entry)
+		if err != nil {
+			continue
+		}
+		var dirFonts []string
+		for _, de := range entries {
+			if de.IsDir() {
+				continue
+			}
+			switch strings.ToLower(filepath.Ext(de.Name())) {
+			case ".ttf", ".otf", ".ttc":
+				dirFonts = append(dirFonts, filepath.Join(entry, de.Name()))
+			}
+		}
+		sort.Strings(dirFonts)
+		out = append(out, dirFonts...)
+	}
+	return out
+}
+
 func (fb *fontBank) ensureLoaded(extra []string) {
 	fb.mu.Lock()
 	defer fb.mu.Unlock()
@@ -111,8 +163,24 @@ func (fb *fontBank) ensureLoaded(extra []string) {
 		}
 		return nil, ""
 	}
+	// Avoid rescanning font directories on every face lookup once both faces are loaded.
+	var envFonts []string
+	if fb.regular == nil || fb.bold == nil {
+		envFonts = envFontPaths()
+	}
 	if fb.regular == nil {
 		regCandidates := append([]string{}, extra...)
+		// Regular env fonts win over bold ones; a bold-only env still serves as fallback.
+		for _, p := range envFonts {
+			if !isBoldFontPath(p) {
+				regCandidates = append(regCandidates, p)
+			}
+		}
+		for _, p := range envFonts {
+			if isBoldFontPath(p) {
+				regCandidates = append(regCandidates, p)
+			}
+		}
 		regCandidates = append(regCandidates,
 			"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 			"/usr/share/fonts/TTF/DejaVuSans.ttf",
@@ -134,13 +202,19 @@ func (fb *fontBank) ensureLoaded(extra []string) {
 		fb.knownFonts["go regular"] = true
 	}
 	if fb.bold == nil {
-		boldCandidates := []string{
+		var boldCandidates []string
+		for _, p := range envFonts {
+			if isBoldFontPath(p) {
+				boldCandidates = append(boldCandidates, p)
+			}
+		}
+		boldCandidates = append(boldCandidates,
 			"/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
 			"/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
 			"/System/Library/Fonts/Supplemental/Arial Bold.ttf",
 			`C:\Windows\Fonts\segoeuib.ttf`,
 			`C:\Windows\Fonts\arialbd.ttf`,
-		}
+		)
 		if f, name := tryLoad(boldCandidates); f != nil {
 			fb.bold = f
 			fb.boldName = name
