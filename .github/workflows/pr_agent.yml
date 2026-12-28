@@ -16,9 +16,24 @@ jobs:
       issues: write
       pull-requests: write
     name: Run PR Agent on every pull request, respond to user comments
+    env:
+      # A job-level copy lets each step pick a provider without reading secrets in `if`.
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
     steps:
-      - name: PR Agent action step
-        id: pragent
+      - name: PR Agent action step (Gemini)
+        id: pragent-gemini
+        if: ${{ env.GEMINI_API_KEY != '' }}
+        # Pinned to v0.51.0 so the workflow that receives repository secrets cannot drift.
+        uses: the-pr-agent/pr-agent@e34269a5faca6de7c5ef29b0a8eee417ee3019d0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          config.model: "gemini/gemini-3.8-flash"
+          config.fallback_models: "[]"
+          GOOGLE_AI_STUDIO.GEMINI_API_KEY: ${{ env.GEMINI_API_KEY }}
+
+      - name: PR Agent action step (OpenAI)
+        id: pragent-openai
+        if: ${{ env.GEMINI_API_KEY == '' }}
         # Pinned to v0.51.0 so the workflow that receives repository secrets cannot drift.
         uses: the-pr-agent/pr-agent@e34269a5faca6de7c5ef29b0a8eee417ee3019d0
         env:
