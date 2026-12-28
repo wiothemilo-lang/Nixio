@@ -91,6 +91,7 @@ No display, no sudo, no .NET, no Tesseract; `libxkbcommon-dev`/`libwayland-dev` 
 | `cargo test --locked -p nixio-protocol -p nixio-core-client -p nixio-platform` (follow-up, after font/UI fixes) | Pass (protocol 7, core-client 3 with real core, platform 4). |
 | `go test -race -count=1 ./internal/render ./internal/desktopapi` (follow-up) | Pass; `internal/render` includes new `NIXIO_FONT_PATHS` tests. |
 | `go test -race -count=1 ./internal/architecture` and `go run ./cmd/archguard check` (follow-up) | Pass (24 modules, 164 Go files, 48 contracts). |
+| Rebase onto main `fdb6e23` (post-rebase check) | `go run ./cmd/archguard check` pass (24 modules, 164 Go files, 48 contracts); `go test -race -count=1` pass for `internal/render`, `internal/desktopapi`, `internal/ipc`, `internal/architecture`, `internal/agent/session`, `internal/appcore`, `internal/storage`; `cargo build --locked -p nixio-ui` and `cargo test --locked` pass (protocol 7, platform 4, ui 1, core-client 3 with real core). |
 | `go test -race -count=1 -json ./...` | 488 pass, 1 fail (`TestMangaWorkflowsC01ThroughC11`, host font), 3 skip; `internal/ui`/`cmd/nixio` build fail on missing xkbcommon/wayland-client. |
 | `npm test` | 1807 pass, 0 fail, 47 skip (1854 total), exit 0. |
 
@@ -104,7 +105,7 @@ No display, no sudo, no .NET, no Tesseract; `libxkbcommon-dev`/`libwayland-dev` 
 
 ## 8. Recommendation
 
-Continue the spike, do not adopt yet. The Go headless core and stdio contract are working and testable. The Rust shell compiles and has one real end-to-end slice in the cross-language test, but it has not been seen on a real display, has no accessibility/IME/dialog/retouch/OCR/QA/AI surfaces, and has no packaging or benchmark evidence. Keep Gio as native default and Electron v1.4.4 as stable oracle. Next gate: run the Rust window on a machine with X11/Wayland + GPU drivers, complete S01–S14 interaction and benchmark checks against Gio, then decide.
+Continue the spike, do not adopt yet. The Go headless core and stdio contract are working and testable. The Rust shell compiles and has one real end-to-end slice in the cross-language test plus a software-rendered window run under Xvfb, but it has not been seen on a real GPU/display, has no accessibility/IME/dialog/retouch/OCR/QA/AI surfaces, and has no packaging or benchmark evidence. Keep Gio as native default and Electron v1.4.4 as stable oracle. Next gate: run the Rust window on a machine with X11/Wayland + GPU drivers, complete S01–S14 interaction and benchmark checks against Gio, then decide.
 
 
 ### Preview retention gate
