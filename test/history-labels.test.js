@@ -3,13 +3,16 @@ import test from "node:test"
 import { readFile, readdir } from "node:fs/promises"
 
 const main = await readFile(new URL("../src/main.js", import.meta.url), "utf8")
+// The apply-batch checkpoint moved here in the P1-5 refactor. The other src/agent-*-tools.js
+// files keep bare checkpoint() calls labeled centrally via AI_TURN_META, so they stay out on purpose.
+const reviewUi = await readFile(new URL("../src/agent-review-ui.js", import.meta.url), "utf8")
 const controllerDir = new URL("../src/controllers/", import.meta.url)
 const controllerFiles = (await readdir(controllerDir)).filter((name) => name.endsWith(".js"))
 const controllers = Object.fromEntries(await Promise.all(controllerFiles.map(async (name) => [
   `src/controllers/${name}`,
   await readFile(new URL(name, controllerDir), "utf8"),
 ])))
-const sources = { "src/main.js": main, ...controllers }
+const sources = { "src/main.js": main, "src/agent-review-ui.js": reviewUi, ...controllers }
 
 // Every checkpoint records one action, so the argument list of each call site is what the timeline
 // will show. Extracting the balanced parentheses keeps a multi-line meta object in one piece.

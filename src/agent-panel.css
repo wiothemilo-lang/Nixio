@@ -41,6 +41,10 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  /* P2-4a: the shell sizes the panel with --agent-w (300–720px, definite width), so the panel
+     itself is the query container and its children adapt to the dock's real width, not the
+     viewport. Inline-size containment is safe here because the width never depends on content. */
+  container: agent-panel / inline-size;
   background: var(--ap-bg);
   color: var(--ap-text);
   font-family: var(--font-sans, system-ui, sans-serif);
@@ -651,6 +655,13 @@
 
 #chat-panel .chat-status-row {
   overflow: hidden;
+}
+
+/* P2-4b consolidation: while the progress line is visible during a run, #chat-status is
+   hidden via the hidden attribute — this rule makes the hide explicit (the flex context
+   would otherwise override the UA [hidden] default). */
+#chat-panel .chat-status[hidden] {
+  display: none;
 }
 
 #chat-panel .chat-status-row > .chat-status {
@@ -1524,6 +1535,83 @@
 #chat-panel .chat-review-conflict { display: block; color: var(--ap-warning); }
 #chat-panel .chat-review-conflict[hidden] { display: none; }
 
+/* ---- F-7 overflow marker + persistent review strip (Phase 2 dock slice 1) -------------------- */
+
+#chat-panel .agent-review-overflow {
+  justify-self: start;
+  padding: 0 5px;
+  border: 1px solid var(--ap-border);
+  border-radius: var(--ap-r-sm);
+  background: transparent;
+  color: var(--ap-muted);
+  font-size: var(--ap-fs-small);
+  white-space: nowrap;
+}
+
+#chat-panel .agent-review-overflow[data-state="overflow"] {
+  border-color: var(--ap-warning);
+  color: var(--ap-warning);
+}
+
+#chat-panel .agent-review-overflow[data-state="fit"] {
+  border-color: var(--ap-success);
+  color: var(--ap-success);
+}
+
+#chat-panel .agent-review-overflow[hidden] { display: none; }
+
+#chat-panel .agent-review-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 8px 4px;
+  padding: 6px 10px;
+  border: 1px solid var(--ap-border);
+  border-radius: var(--ap-r-md);
+  background: var(--ap-surface);
+}
+
+#chat-panel .agent-review-strip[hidden] { display: none; }
+
+#chat-panel .agent-review-strip-summary {
+  color: var(--ap-text);
+  font-size: var(--ap-fs);
+  font-weight: 600;
+}
+
+#chat-panel .agent-review-strip-notes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+#chat-panel .agent-review-strip-note {
+  color: var(--ap-muted);
+  font-size: var(--ap-fs-small);
+}
+
+#chat-panel .agent-review-strip-note[data-state="overflow"] { color: var(--ap-warning); }
+
+#chat-panel .agent-review-strip .button {
+  height: 24px;
+  min-height: 24px;
+  margin-left: auto;
+  padding: 0 8px;
+  border: 1px solid var(--ap-border-strong);
+  border-radius: var(--ap-r-sm);
+  background: transparent;
+  color: var(--ap-text);
+  font-size: var(--ap-fs);
+  font-weight: 400;
+  box-shadow: none;
+}
+
+#chat-panel .agent-review-strip .button:hover:not(:disabled) {
+  background: var(--ap-hover);
+}
+
 /* ---- Header overflow menu -------------------------------------------------------------------- */
 
 #chat-panel .agent-more-menu {
@@ -1897,6 +1985,8 @@
 #chat-panel .agent-slash-menu,
 #chat-panel .agent-model-popover {
   position: absolute;
+  top: auto; /* the base .agent-popover rule sets top: calc(100% + 2px); without this reset the
+                over-constrained box ignores bottom and opens downward, off the panel's bottom edge */
   left: 8px;
   right: 8px;
   bottom: calc(100% + 4px);
@@ -2174,4 +2264,209 @@
   font-size: var(--fs-xs);
   line-height: 1.4;
   overflow-wrap: anywhere;
+}
+
+/* ---- P2-3 dock slice 3: progress line, composer final row, empty-state suggestions ----------- */
+
+/* The status row wraps so the expandable progress line takes its own line above the status text
+   while a run is active; idle, the row stays the single line it always was. */
+#chat-panel .chat-status-row {
+  flex-wrap: wrap;
+}
+
+#chat-panel .agent-progress {
+  flex: 1 1 100%;
+  min-width: 0;
+  border: 1px solid var(--ap-border);
+  border-radius: var(--ap-r-sm);
+  background: var(--ap-inset);
+  color: var(--ap-muted);
+  font-size: var(--ap-fs-small);
+}
+
+#chat-panel .agent-progress[hidden] {
+  display: none;
+}
+
+#chat-panel .agent-progress-summary {
+  justify-content: flex-start;
+  padding: 2px 8px;
+  color: var(--ap-muted);
+  font-size: var(--ap-fs-small);
+  font-weight: 400;
+  cursor: pointer;
+}
+
+/* The global details>summary rule makes the summary a flex row with a disclosure chevron; the
+   text span grows and ellipsizes so the chevron stays visible at the row end. */
+#chat-panel .agent-progress-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#chat-panel .agent-progress-body {
+  display: grid;
+  gap: 2px;
+  padding: 4px 8px 6px;
+  border-top: 1px solid var(--ap-border);
+}
+
+#chat-panel .agent-progress-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
+}
+
+#chat-panel .agent-progress-name {
+  color: var(--ap-text);
+}
+
+#chat-panel .agent-progress-status,
+#chat-panel .agent-progress-time {
+  color: var(--ap-muted);
+}
+
+#chat-panel .agent-progress-time,
+#chat-panel .agent-progress-params {
+  font-family: var(--ap-mono);
+  font-size: var(--fs-2xs);
+}
+
+#chat-panel .agent-progress-warn {
+  color: var(--ap-warning);
+  font-weight: 600;
+}
+
+#chat-panel .agent-progress-source,
+#chat-panel .agent-progress-params {
+  flex: 1 1 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ap-muted);
+}
+
+#chat-panel .agent-progress-cluster-head {
+  padding: 2px 0;
+  color: var(--ap-muted);
+  cursor: pointer;
+}
+
+#chat-panel .agent-progress-rows {
+  display: grid;
+  gap: 2px;
+  padding: 2px 0 2px 8px;
+}
+
+/* The composer overflow menu opens upward like the mention and model popovers; the final row
+   keeps only mode, model, effort and Send/Stop. */
+#chat-panel .agent-composer-more-menu {
+  top: auto;
+  right: 8px;
+  bottom: calc(100% + 4px);
+  left: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+}
+
+#chat-panel .agent-composer-more-menu[hidden] {
+  display: none;
+}
+
+#chat-panel .agent-suggestion-guidance {
+  margin: 0;
+  color: var(--ap-muted);
+  font-size: var(--ap-fs-small);
+  line-height: 1.5;
+}
+
+/* ---- P2-4a dock slice 4a: container queries & responsive rules -------------------------------- */
+/* The shell sizes #chat-panel with --agent-w (300–720px, border-box) and the panel keeps its 1px
+   left border, so the query container's content box is 1px narrower than the nominal panel width.
+   The breakpoints below are written against the content box: 378px = panel 379px, 718px = panel
+   719px, 719px = panel 720px — so the rules switch exactly at the 300/380/720 panel widths the
+   workbench layout clamps to (agentMin/agentDefault/agentMax). */
+
+@container agent-panel (max-width: 718px) {
+  /* Panel ≤719px: mode + model + effort + Send/Stop cannot always share one line (wide
+     Vietnamese/Japanese labels need ~545–554px), so pin Send/Stop to the bar's bottom-right
+     corner — wrapping can then never strand the primary action on its own line or push it out —
+     and reserve its column with padding so no control ever slides underneath it. Mode labels
+     ellipsize (full text stays in the title tooltip) instead of overflowing when squeezed. */
+  #chat-panel .agent-composer-bar {
+    position: relative;
+    padding-right: 30px;
+  }
+
+  #chat-panel :is(.agent-send, .agent-stop) {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+  }
+
+  #chat-panel .agent-modes {
+    min-width: 0;
+  }
+
+  #chat-panel .agent-mode {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+@container agent-panel (max-width: 378px) {
+  /* Panel 300–379px (narrow dock): hide the standalone effort select so the composer settles on
+     two lines with mode and Send/Stop prioritized. Effort stays settable in Settings and its
+     value still applies (the controller reads the select unless it carries [hidden]); relocating
+     the control into the model menu itself needs the JS slice. Shrink the model trigger and the
+     header badge so long model names ellipsize instead of pushing chrome out of the panel. */
+  #chat-panel .agent-effort-select {
+    display: none;
+  }
+
+  #chat-panel .agent-model-trigger {
+    max-width: 96px;
+  }
+
+  #chat-panel .agent-mode {
+    padding: 0 4px;
+  }
+
+  #chat-panel .chat-header .chat-badge {
+    max-width: 96px;
+  }
+}
+
+@container agent-panel (min-width: 379px) and (max-width: 718px) {
+  /* Panel 380–719px (default dock — a 1366×768 laptop sits at the 380px default): every control
+     stays visible and the pinned Send/Stop from the shared rule keeps the composer fully usable
+     while the bar wraps to two lines. Ellipsize the header title so a long model badge can never
+     push the header actions out. */
+  #chat-panel .chat-header h2 {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+@container agent-panel (min-width: 719px) {
+  /* Panel ≥720px (widest dock): the composer fits on one line in DOM order, so the pinned
+     Send/Stop above does not apply. When a review row carries two text versions (two .agent-diff
+     blocks, rendered by the JS slice), place them side by side; every other child keeps the full
+     row width. With the single inline word-diff the panel renders today, nothing changes. */
+  #chat-panel .agent-review-main:has(> .agent-diff + .agent-diff) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 12px;
+  }
+
+  #chat-panel .agent-review-main:has(> .agent-diff + .agent-diff) > :not(.agent-diff) {
+    grid-column: 1 / -1;
+  }
 }

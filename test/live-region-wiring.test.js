@@ -76,7 +76,7 @@ test("the shipped markup ships one polite and one assertive live region", () => 
 })
 
 test("the chat composer has a name instead of only a placeholder", () => {
-  const label = /<label class="sr-only" for="chat-input">([^<]+)<\/label>/.exec(markup)
+  const label = /<label class="sr-only" for="chat-input"[^>]*>([^<]+)<\/label>/.exec(markup)
   assert.ok(label, "the composer textarea needs a label element")
   assert.match(label[1].trim(), /Tin nhắn/)
   assert.match(markupTag("chat-input"), /placeholder=/, "the placeholder stays a hint, not the name")

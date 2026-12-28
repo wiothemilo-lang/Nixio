@@ -33,6 +33,7 @@ Xem chi tiết cài đặt, SmartScreen/Gatekeeper và bật OCR cục bộ tạ
 - **Chế độ thủ công & Đa tác tử (Multi-Agent):** mọi tính năng dàn thoại, lưu `.khungthoai`, xoá chữ, OCR và xuất PNG/ZIP hoạt động **hoàn toàn ngoại tuyến** không cần AI. Khi bật AI (1 tác tử mặc định hoặc Nhóm AI tùy chọn), hỗ trợ Gemini, OpenAI-compatible/Local LLM (streaming `tool_calls`), Anthropic (`tool_use`/`tool_result`) và OpenAI Responses API với giới hạn ngân sách/luồng và hộp duyệt diff 1 bước Hoàn tác — không tự ghi đè chỉnh sửa thủ công hay tự duyệt thao tác rủi ro.
 - **Phụ thuộc runtime Go-native:** thư viện đồ hoạ hệ thống (X11/Wayland + OpenGL/EGL trên Linux) và binary worker C# `KhungThoai.Redraw` đi kèm; OCR cục bộ cần cài riêng Tesseract + gói ngôn ngữ.
 - **Electron:** worker tác vụ C# được tái sử dụng giữa các job; khi hủy tác vụ đang chạy, worker isolated bị đóng và job tiếp theo dùng worker mới.
+- **Bảng Agent trên Electron/Web:** lượt chạy hiển thị model và khung đang chọn. Dải duyệt gom các đề xuất đang chờ, đánh dấu phần thoại còn tràn và mở chi tiết từng thay đổi để duyệt.
 - **Chặn cutover Go-native:** xuất PSD lớp chữ chỉnh sửa được, trợ năng screen-reader trên Gio, installer ký số Windows/macOS, 19 tool UI/KTR1/web còn lại và tệp `LICENSE` gốc.
 
 ## Dành cho lập trình viên

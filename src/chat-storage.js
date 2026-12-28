@@ -11,6 +11,28 @@ const MAX_MESSAGES = 24
 // push the origin out of quota and silently lose the chat session next to them.
 const MAX_TURN_RECORDS = 8
 const MAX_TURN_RECORD_CHARS = 512 * 1024
+// Version of the chat session and archive records written by this build. Unversioned records are
+// treated as pre-P1-7 legacy records and migrated on read; fields stay additive for rollback.
+export const CHAT_SESSION_VERSION = 1
+
+export function createConversationId(projectId) {
+  const scope = projectId ? String(projectId) : "unsaved"
+  const key = globalThis.crypto?.randomUUID?.()
+    ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  return `conv_${scope}_${key}`
+}
+
+function cleanConversationId(value) {
+  return typeof value === "string" && value.trim() ? value : null
+}
+
+function legacyProjectConversationId(projectId) {
+  return `conv_${projectId}`
+}
+
+function legacyArchiveConversationId(projectId, archiveId) {
+  return `conv_${projectId}_${archiveId}`
+}
 
 function readAll(storage = globalThis.localStorage, key = SESSIONS_KEY) {
   try {
@@ -52,10 +74,16 @@ export function loadProjectChatSession(projectId, storage = globalThis.localStor
   const entry = all[projectId]
   if (!entry || typeof entry !== "object") return { history: [], todos: [] }
   // Load applies the same caps as save: a hand-made or corrupt record cannot blow the session up.
-  return { history: cleanHistory(entry.history), todos: cleanTodos(entry.todos), updatedAt: entry.updatedAt || 0 }
+  return {
+    version: CHAT_SESSION_VERSION,
+    conversationId: cleanConversationId(entry.conversationId) ?? legacyProjectConversationId(projectId),
+    history: cleanHistory(entry.history),
+    todos: cleanTodos(entry.todos),
+    updatedAt: entry.updatedAt || 0,
+  }
 }
 
-export function saveProjectChatSession(projectId, { history = [], todos = [] } = {}, storage = globalThis.localStorage) {
+export function saveProjectChatSession(projectId, { history = [], todos = [], conversationId = null } = {}, storage = globalThis.localStorage) {
   if (!projectId) return false
   const all = readAll(storage)
   const kept = cleanHistory(history)
@@ -63,7 +91,13 @@ export function saveProjectChatSession(projectId, { history = [], todos = [] } =
   if (!kept.length && !keptTodos.length) {
     delete all[projectId]
   } else {
-    all[projectId] = { history: kept, todos: keptTodos, updatedAt: Date.now() }
+    all[projectId] = {
+      version: CHAT_SESSION_VERSION,
+      conversationId: cleanConversationId(conversationId) ?? legacyProjectConversationId(projectId),
+      history: kept,
+      todos: keptTodos,
+      updatedAt: Date.now(),
+    }
   }
   return writeAll(all, storage)
 }
@@ -161,13 +195,21 @@ function conversationTitle(history) {
   return typed.length > 60 ? `${typed.slice(0, 60)}…` : typed
 }
 
-export function archiveProjectConversation(projectId, history = [], storage = globalThis.localStorage, { now = Date.now() } = {}) {
+export function archiveProjectConversation(projectId, history = [], storage = globalThis.localStorage, { now = Date.now(), conversationId = null } = {}) {
   if (!projectId) return null
   const clean = cleanHistoryList(history)
   if (!clean.length) return null
   const all = readAll(storage, ARCHIVE_KEY)
   const previous = Array.isArray(all[projectId]?.conversations) ? all[projectId].conversations : []
-  const entry = { id: `conv-${now.toString(36)}-${previous.length}`, title: conversationTitle(clean), history: clean, updatedAt: now }
+  const id = `conv-${now.toString(36)}-${previous.length}`
+  const entry = {
+    version: CHAT_SESSION_VERSION,
+    id,
+    conversationId: cleanConversationId(conversationId) ?? legacyArchiveConversationId(projectId, id),
+    title: conversationTitle(clean),
+    history: clean,
+    updatedAt: now,
+  }
   all[projectId] = { conversations: [entry, ...previous].slice(0, MAX_ARCHIVED), updatedAt: now }
   writeAll(all, storage, ARCHIVE_KEY)
   return entry.id
@@ -181,14 +223,18 @@ export function listProjectConversations(projectId, storage = globalThis.localSt
     .filter((item) => item && typeof item.id === "string" && Array.isArray(item.history))
     .map((item) => ({
       id: item.id,
+      conversationId: cleanConversationId(item.conversationId) ?? legacyArchiveConversationId(projectId, item.id),
       title: String(item.title ?? ""),
       updatedAt: Number(item.updatedAt) || 0,
       count: cleanHistoryList(item.history).length,
     }))
 }
 
-/** Removes one archived conversation and returns its history, so it can become the open one. */
-export function takeProjectConversation(projectId, id, storage = globalThis.localStorage) {
+/**
+ * Removes one archived conversation so it can become the open one. Defaults to returning its
+ * history array for legacy callers; `{ withMeta: true }` also returns its conversationId/version.
+ */
+export function takeProjectConversation(projectId, id, storage = globalThis.localStorage, { withMeta = false } = {}) {
   if (!projectId || !id) return null
   const all = readAll(storage, ARCHIVE_KEY)
   const list = Array.isArray(all[projectId]?.conversations) ? all[projectId].conversations : []
@@ -198,7 +244,13 @@ export function takeProjectConversation(projectId, id, storage = globalThis.loca
   if (rest.length) all[projectId] = { conversations: rest, updatedAt: Date.now() }
   else delete all[projectId]
   writeAll(all, storage, ARCHIVE_KEY)
-  return cleanHistoryList(found.history)
+  const history = cleanHistoryList(found.history)
+  if (!withMeta) return history
+  return {
+    version: CHAT_SESSION_VERSION,
+    conversationId: cleanConversationId(found.conversationId) ?? legacyArchiveConversationId(projectId, found.id),
+    history,
+  }
 }
 
 // Changes the user rejected. Kept apart from the chat session so clearing the transcript does not

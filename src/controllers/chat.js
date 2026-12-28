@@ -12,22 +12,18 @@ import {
   mentionAvailable,
   removeMentionQuery,
   resolveMentionScope,
-  stripContextBlock,
   uniqueMentions,
 } from "../agent-mentions.js"
 import {
   applyAcceptedChanges,
   buildReviewPreview,
   changeCategory,
-  clearRejections,
   clonePagesForDraft,
   createReviewSession,
   describeChange,
   explainNoChanges,
   groupChangesByPage,
-  recordRejections,
   rejectChanges,
-  reviewActionLabel,
   reviewNeedsConfirmation,
   textChangeOf,
 } from "../agent-review.js"
@@ -35,21 +31,34 @@ import { createTimeline, finishTimeline, groupTimelineTools, reduceTimeline, res
 import { SLASH_COMMANDS, parseSlashCommand } from "../agent-commands.js"
 import { renderMarkdownInto } from "../agent-markdown.js"
 import { createTurnRecorder } from "../agent-replay.js"
-import { BUILTIN_SKILLS, getSkill, loadSkillPrefs, resolveSkillPrompt, saveSkillPrefs } from "../agent-skills.js"
+import { BUILTIN_SKILLS } from "../agent-skills.js"
 import { createAgentTools } from "../agent-tools.js"
 import { setupToolManager } from "./tool-manager.js"
+import { createAgentSession } from "../agent-session.js"
+import { createAgentTurn } from "../agent-turn.js"
+import { frameListLabel, modelLabel, selectedFrameNumbers } from "../agent-turn-target.js"
+import { agentModes, agentModeOptions, createAgentComposer, planEmptySuggestions } from "../agent-composer.js"
+import { createStreamPreview, createTailFollower, nextHistoryIndex, planEditResend, planPersistedSession, planProgressLine, planRestoredTodos } from "../agent-transcript.js"
 import {
-  archiveProjectConversation,
-  clearProjectChatSession,
-  listProjectConversations,
-  loadProjectChatSession,
-  loadProjectRejections,
-  saveProjectChatSession,
-  saveProjectRejections,
-  takeProjectConversation,
-} from "../chat-storage.js"
+  acceptAllTargetIds,
+  createAiApplyLog,
+  createAppliedBatchLog,
+  createReviewDecisionFlow,
+  initialRowCheckState,
+  isUndoableApply,
+  planAcceptIds,
+  refreshedRowDecision,
+  reviewAffordanceDecision,
+  reviewBadgeDecision,
+  reviewCardStateDecision,
+  reviewStripDecision,
+  rowOverflowDecision,
+  selectedOpenChanges,
+  stagedBoxAfterOpenChanges,
+  undoBatchRefusal,
+} from "../agent-review-ui.js"
+import { textOverflows } from "../canvas.js"
 import { pageLayers } from "../layers.js"
-import { selectedUnavailableModel } from "../model-config.js"
 import { PROVIDER_BRIDGE_CODES, providerCredentialsInMain } from "../provider-bridge.js"
 import { providerLabel, resolveProvider } from "../provider-registry.js"
 import { supportsReasoningEffort } from "../reasoning-effort.js"
@@ -59,49 +68,12 @@ import { translationMemoryScope } from "../translation-memory.js"
 import { diffWords } from "../text-diff.js"
 import { translate } from "../i18n.js"
 
-const searchStorageKey = "khung-thoai-search-config"
-const modeStorageKey = "khung-thoai-agent-mode"
-const recentModelsStorageKey = "khung-thoai-agent-recent-models"
-const favoriteModelsStorageKey = "khung-thoai-agent-favorite-models"
 const collapseResponseChars = 1400
 const collapseResponseLines = 24
 
-export const agentModes = Object.freeze(["ask", "edit", "agent", "plan"])
-
-/**
- * Harness options of each composer mode. Ask is read-only, Edit may write but only inside the
- * scope its context chips resolve to, Agent runs the full multi-step tool loop, and Plan surveys
- * read-only and proposes a plan that needs approval before anything executes.
- */
-export function agentModeOptions(mode) {
-  switch (mode) {
-    case "ask":
-      return { allowEdits: false, planMode: false, scoped: false }
-    case "edit":
-      return { allowEdits: true, planMode: false, scoped: true }
-    case "plan":
-      return { allowEdits: false, planMode: true, scoped: false }
-    default:
-      return { allowEdits: true, planMode: false, scoped: false }
-  }
-}
-
-function loadMode() {
-  try {
-    const saved = globalThis.localStorage?.getItem(modeStorageKey)
-    return agentModes.includes(saved) ? saved : "agent"
-  } catch {
-    return "agent"
-  }
-}
-
-function saveMode(mode) {
-  try {
-    globalThis.localStorage?.setItem(modeStorageKey, mode)
-  } catch {
-    // Ignore storage access errors.
-  }
-}
+// The mode vocabulary and its harness options live in the pure composer module (frozen contract §5);
+// they are re-exported here so existing consumers of the controller keep their import surface.
+export { agentModes, agentModeOptions }
 
 const now = () => globalThis.performance?.now?.() ?? Date.now()
 
@@ -147,6 +119,17 @@ function element(tag, className, text) {
   if (className) node.className = className
   if (text !== undefined) node.textContent = text
   return node
+}
+
+// Canvas 2d probe for the F-7 overflow marker. Headless/test DOMs have no 2d context —
+// getContext is missing or returns null — so measurement is unavailable there and the review row
+// must show the honest "not checked" marker instead of a fabricated fit result.
+function reviewMeasureContext() {
+  try {
+    return document.createElement("canvas").getContext?.("2d") ?? null
+  } catch {
+    return null
+  }
 }
 
 export function setupChat({
@@ -209,6 +192,13 @@ export function setupChat({
   const sendBtn = byId("chat-send")
   const stopBtn = byId("chat-stop")
   const statusEl = byId("chat-status")
+  const progressEl = byId("chat-progress")
+  const progressSummaryEl = byId("chat-progress-summary")
+  const progressBodyEl = byId("chat-progress-body")
+  const suggestionsEl = byId("chat-suggestions")
+  const composerMoreBtn = byId("chat-composer-more-btn")
+  const composerMoreMenu = byId("chat-composer-more-menu")
+  if (composerMoreMenu) composerMoreMenu.hidden = true
   const contextMeterEl = byId("chat-context-meter")
   const statsEl = byId("chat-stats")
   const attachmentsEl = byId("chat-attachments")
@@ -245,18 +235,21 @@ export function setupChat({
   const clearBtn = byId("chat-clear")
   const chipButtons = [...panel.querySelectorAll("[data-chat-prompt]")]
 
-  let chatHistory = []
-  let activeController = null
+  // Turn coordination lives in the pure module; the session store defers loadSession while a run is active.
+  const turns = createAgentTurn({ getProjectId: () => state.projectId, getSession: () => session })
+  const session = createAgentSession({
+    getProjectId: () => state.projectId,
+    isTurnActive: () => turns.isActive(),
+  })
   let activeTurnEl = null
   let activeTimeline = null
-  let mode = loadMode()
+  // Composer/picker state (mode, search config, skill prefs, model lists, effort decisions) lives in
+  // the pure module; the controller keeps only the DOM wiring around it.
+  const composer = createAgentComposer()
   // Explicit @-mention chips waiting for the next message.
   let attachedKinds = []
   // The implicit current-page chip stays dismissed only for the page it was dismissed on.
   let dismissedPageId = null
-  // Changes the user refused in this project. Staged proposals are checked against it so an
-  // identical change is flagged instead of being applied again behind their back.
-  let rejectionLog = []
 
   // Trusted mode still records every change; it only skips the wait for a click.
   const reviewEveryChange = () => (reviewInput ? Boolean(reviewInput.checked) : true)
@@ -265,8 +258,114 @@ export function setupChat({
     statusEl.textContent = text
   }
 
+  // Catalogue text that stays silent while its key is uncommitted: t() falls back to the key
+  // itself for missing entries, and a raw key must never reach the screen. The orchestrator
+  // commits the new strings right after this slice merges; until then the affected UI simply
+  // shows nothing extra instead of key strings.
+  function catalogueText(key, params) {
+    const text = t(key, params)
+    return text === key ? "" : text
+  }
+
+  // P2-3 dock slice 3: one expandable progress line in the status row while a run is active.
+  // The pure plan (headline segment counts + the consecutive-read grouping) lives in
+  // agent-transcript.js (planProgressLine, which reuses groupTimelineTools); this closure only
+  // renders it. P2-4b consolidation: while the progress line is visible during a run it replaces
+  // the plain-text #chat-status display (one line, not two) — #chat-status is hidden, not removed;
+  // setStatus keeps updating its textContent so existing pins on the exact strings still hold and
+  // the latest status reappears when the run ends. No percentage is shown: the harness emits no
+  // percent-complete signal and none is fabricated.
+  let progressModel = null
+
+  function progressRow(tool) {
+    const row = element("div", "agent-progress-row")
+    row.dataset.state = String(tool?.status ?? "")
+    const name = element("span", "agent-progress-name", toolLabel(String(tool?.name ?? "")))
+    name.title = String(tool?.name ?? "")
+    row.append(name, element("span", "agent-progress-status", stepStatusText(tool ?? {})))
+    const time = formatDuration(tool?.durationMs)
+    if (time) row.append(element("span", "agent-progress-time", time))
+    const warnings = Array.isArray(tool?.warnings) ? tool.warnings : []
+    if (warnings.length) {
+      const warn = element("span", "agent-progress-warn", "!")
+      warn.title = warnings.map(warningText).join(" · ")
+      row.append(warn)
+    }
+    const source = String(tool?.summary || tool?.error || "")
+    if (source) row.append(element("span", "agent-progress-source", compactText(source, 96)))
+    if (tool?.args && typeof tool.args === "object" && Object.keys(tool.args).length) {
+      const params = element("span", "agent-progress-params", compactText(JSON.stringify(tool.args), 96))
+      params.title = t("agent.step.args")
+      row.append(params)
+    }
+    return row
+  }
+
+  function renderProgressLine() {
+    if (!progressEl || !progressSummaryEl || !progressBodyEl) return
+    const plan = progressModel
+    if (!plan || !turns.isActive()) {
+      progressEl.hidden = true
+      // P2-4b consolidation: with no progress line to show, the plain-text status is visible.
+      if (statusEl) statusEl.hidden = false
+      return
+    }
+    const segments = []
+    // Existing catalogue keys are reused where their semantics match (read group, error count,
+    // running tool); uncommitted new keys stay silent via catalogueText instead of showing raw keys.
+    const push = (key, params) => {
+      const text = catalogueText(key, params)
+      if (text) segments.push(text)
+    }
+    if (plan.reads) push("agent.step.readGroup", { count: plan.reads })
+    if (plan.writes) push("agent.progress.writes", { count: plan.writes })
+    if (plan.errors) push("agent.timeline.errors", { count: plan.errors })
+    if (plan.questions) push("agent.progress.questions", { count: plan.questions })
+    if (plan.running) push("agent.status.tool", { tool: toolLabel(plan.running.name) })
+    // The summary text rides in its own span so the global details>summary flex rule keeps the
+    // disclosure chevron at the row end while the text ellipsizes (the .agent-step-head pattern).
+    progressSummaryEl.replaceChildren(element("span", "agent-progress-text", segments.join(" · ")))
+    // Expanded body: consecutive eligible reads cluster into one row (the same grouping the
+    // transcript timeline uses); writes, errors and questions stay individual rows with their
+    // duration, source, warnings and parameters visible.
+    const rows = []
+    for (const item of plan.items) {
+      if (item.kind === "group") {
+        const cluster = element("details", "agent-progress-cluster")
+        cluster.append(element("summary", "agent-progress-cluster-head", t("agent.step.readGroup", { count: item.tools.length })))
+        const inner = element("div", "agent-progress-rows")
+        for (const tool of item.tools) inner.append(progressRow(tool))
+        cluster.append(inner)
+        rows.push(cluster)
+      } else {
+        rows.push(progressRow(item.tool))
+      }
+    }
+    progressBodyEl.replaceChildren(...rows)
+    progressEl.hidden = !segments.length && !rows.length
+    // P2-4b consolidation: one status-row line at a time. While the progress line is visible
+    // during a run, the plain-text #chat-status is hidden — its textContent keeps updating via
+    // setStatus so the latest status shows again when the run ends and the line is reverted.
+    if (statusEl) statusEl.hidden = !progressEl.hidden
+  }
+
+  const progressLine = {
+    update(model) {
+      progressModel = planProgressLine(model?.tools ?? [])
+      renderProgressLine()
+    },
+    reset() {
+      progressModel = null
+      if (progressEl) progressEl.hidden = true
+      if (progressSummaryEl) progressSummaryEl.textContent = ""
+      if (progressBodyEl) progressBodyEl.replaceChildren()
+      // P2-4b consolidation: settlement reverts to the plain-text status display.
+      if (statusEl) statusEl.hidden = false
+    },
+  }
+
   function syncBusyControls() {
-    const busy = Boolean(activeController)
+    const busy = turns.isActive()
     panel.setAttribute("aria-busy", busy ? "true" : "false")
     input.disabled = busy
     sendBtn.disabled = busy
@@ -278,6 +377,7 @@ export function setupChat({
     if (moreBtn) moreBtn.disabled = busy
     if (modelPickerBtn) modelPickerBtn.disabled = busy
     if (composerEffort) composerEffort.disabled = busy
+    if (composerMoreBtn) composerMoreBtn.disabled = busy
     for (const chip of chipButtons) chip.disabled = busy
     stopBtn.disabled = false
     stopBtn.hidden = !busy
@@ -287,45 +387,34 @@ export function setupChat({
       closeSlashMenu()
       closeModelPopover()
       closeMoreMenu()
+      closeComposerMoreMenu()
+    } else {
+      // The progress line lives only while a run is active; settlement hides and clears it.
+      progressLine.reset()
     }
   }
 
   function reportBusy() {
-    setStatus(activeController ? t("agent.status.busyTurn") : t("agent.status.busyProject"))
+    setStatus(turns.isActive() ? t("agent.status.busyTurn") : t("agent.status.busyProject"))
   }
 
-  function loadSearchConfig() {
-    try {
-      const saved = JSON.parse(localStorage.getItem(searchStorageKey) || "null")
-      if (!saved || typeof saved !== "object") return
-      if (["auto", "tavily", "searxng"].includes(saved.provider)) providerSelect.value = saved.provider
-      if (typeof saved.searchUrl === "string") searchUrlInput.value = saved.searchUrl
-    } catch {
-      // Ignore storage access errors.
-    }
-  }
-
+  // Search/web configuration persistence lives in the pure composer module; the controller only
+  // moves values between the module and the fields.
   function saveSearchConfig() {
-    try {
-      localStorage.setItem(
-        searchStorageKey,
-        JSON.stringify({
-          provider: providerSelect.value,
-          searchUrl: searchUrlInput.value.trim(),
-        }),
-      )
-    } catch {
-      // Ignore storage access errors.
-    }
+    composer.saveSearchConfig({ provider: providerSelect.value, searchUrl: searchUrlInput.value.trim() })
   }
 
   function syncSearchFields() {
-    const searchMode = providerSelect.value
-    byId("chat-search-url-field").hidden = searchMode !== "searxng"
-    byId("chat-search-key-field").hidden = searchMode !== "tavily"
+    const fields = composer.searchFieldVisibility(providerSelect.value)
+    byId("chat-search-url-field").hidden = !fields.urlField
+    byId("chat-search-key-field").hidden = !fields.keyField
   }
 
-  loadSearchConfig()
+  const savedSearch = composer.loadSearchConfig()
+  if (savedSearch) {
+    if (savedSearch.provider) providerSelect.value = savedSearch.provider
+    if (typeof savedSearch.searchUrl === "string") searchUrlInput.value = savedSearch.searchUrl
+  }
   syncSearchFields()
   providerSelect.onchange = () => {
     syncSearchFields()
@@ -334,7 +423,7 @@ export function setupChat({
   searchUrlInput.onchange = saveSearchConfig
 
   function persistSkill() {
-    saveSkillPrefs({
+    composer.persistSkillPrefs({
       skillId: skillSelect.value,
       customInstructions: skillCustomInput?.value || "",
     })
@@ -355,37 +444,32 @@ export function setupChat({
 
   // Populate & persist genre Skills.
   if (skillSelect) {
-    const savedSkill = loadSkillPrefs()
+    const savedSkill = composer.skillPrefs()
     renderSkillOptions(savedSkill.skillId)
     if (skillCustomInput) skillCustomInput.value = savedSkill.customInstructions
     skillSelect.onchange = persistSkill
     if (skillCustomInput) skillCustomInput.onchange = persistSkill
   }
 
-  function readSkillPrompt() {
-    return resolveSkillPrompt(skillSelect?.value || "default", skillCustomInput?.value || "")
-  }
-
   function readSearchConfig() {
-    return {
+    return composer.searchConfigForRequest({
       provider: providerSelect.value,
-      searchUrl: searchUrlInput.value.trim(),
-      searchApiKey: searchKeyInput.value.trim(),
-    }
+      searchUrl: searchUrlInput.value,
+      searchApiKey: searchKeyInput.value,
+    })
   }
 
   function readAgentSettings() {
     const effortValue = composerEffort && !composerEffort.hidden ? composerEffort.value : readEffort()
-    const base = { ...readTranslationSettings(), effort: effortValue }
     // The desktop keeps the keys in the OS vault and main attaches them, so the password fields are
     // never read into a request here. A browser has no vault and uses the value on screen, in memory
     // only, which is the same shape the harness already accepts.
-    if (providerCredentialsInMain()) return base
-    return {
-      ...base,
-      key: byId("gemini-key").value.trim(),
-      apiKey: byId("llm-key").value.trim(),
-    }
+    return composer.assembleAgentSettings({
+      translationSettings: readTranslationSettings(),
+      effort: effortValue,
+      credentialsInMain: providerCredentialsInMain(),
+      readOnScreenKeys: () => ({ key: byId("gemini-key").value.trim(), apiKey: byId("llm-key").value.trim() }),
+    })
   }
 
   // Every paid call in this panel is booked against the project ledger, so the soft budget and the
@@ -405,54 +489,21 @@ export function setupChat({
   }
 
   function providerModelField() {
-    switch (readTranslationSettings()?.provider) {
-      case "gemini": return byId("gemini-model")
-      case "anthropic": return byId("anthropic-model")
-      case "chatgpt": return byId("chatgpt-model")
-      default: return null
-    }
+    const fieldId = composer.modelFieldId(readTranslationSettings()?.provider)
+    return fieldId ? byId(fieldId) : null
   }
 
   // A project opened from another machine can keep a model this catalogue does not list; the id
   // stays on the picker marked unavailable, and no paid call may leave with it until the user
   // chooses a listed model. Returns the blocked model id after reporting it, or null.
   function blockedUnavailableModel() {
-    const model = selectedUnavailableModel(providerModelField())
+    const model = composer.blockedModel(providerModelField())
     if (!model) return null
     setStatus(t("settings.model.unavailableNotice", { model }))
     return model
   }
 
-  function loadModelListPref(key) {
-    try {
-      const parsed = JSON.parse(globalThis.localStorage?.getItem(key) || "[]")
-      return Array.isArray(parsed) ? parsed.filter((item) => typeof item === "string" && item.trim()) : []
-    } catch {
-      return []
-    }
-  }
-
-  function saveModelListPref(key, list) {
-    try {
-      globalThis.localStorage?.setItem(key, JSON.stringify(list.slice(0, 12)))
-    } catch {
-      // Ignore storage quota errors.
-    }
-  }
-
-  function recordRecentModel(value) {
-    if (!value) return
-    const next = [value, ...loadModelListPref(recentModelsStorageKey).filter((item) => item !== value)].slice(0, 6)
-    saveModelListPref(recentModelsStorageKey, next)
-  }
-
-  function toggleFavoriteModel(value) {
-    if (!value) return
-    const current = loadModelListPref(favoriteModelsStorageKey)
-    const next = current.includes(value) ? current.filter((item) => item !== value) : [value, ...current]
-    saveModelListPref(favoriteModelsStorageKey, next)
-  }
-
+  // Model-list prefs (recents, favorites) are owned by the pure composer module.
   let cachedModelOptions = []
   let modelPopoverActive = 0
 
@@ -465,7 +516,7 @@ export function setupChat({
   function applySelectedModel(value) {
     if (!modelSelect) return
     modelSelect.value = value
-    recordRecentModel(value)
+    composer.recordRecentModel(value)
     const provider = readTranslationSettings()?.provider
     if (provider === "openai") {
       applyModel?.(value)
@@ -499,22 +550,16 @@ export function setupChat({
     const settings = readTranslationSettings() ?? {}
     const providerId = settings.provider || "gemini"
     const provider = resolveProvider(settings)
-    const rawModel = providerId === "openai"
-      ? (settings.llmModel || modelSelect?.value || "")
-      : (providerModelField()?.value || modelSelect?.value || "")
-    let resolvedModel = rawModel
-    if (!rawModel || rawModel === "auto") {
-      // A newly selected custom provider can be incomplete until the user enters a model.
-      // Rendering a picker must not throw the request-time validation error.
-      try { resolvedModel = provider?.models?.resolve?.(settings)?.[0] ?? rawModel }
-      catch { composerEffort.hidden = true; return }
-    }
-    const supported = supportsReasoningEffort(providerId, resolvedModel)
-    composerEffort.hidden = !supported
-    if (supported) {
-      const current = settingsEffort ? settingsEffort.value : readEffort()
-      if (composerEffort.value !== current) composerEffort.value = current || ""
-    }
+    const decision = composer.resolveComposerEffort({
+      providerId,
+      settings,
+      fieldValue: providerModelField()?.value,
+      selectValue: modelSelect?.value,
+      resolveDefaultModel: () => provider?.models?.resolve?.(settings)?.[0],
+      currentEffort: settingsEffort ? settingsEffort.value : readEffort(),
+    })
+    composerEffort.hidden = !decision.supported
+    if (decision.supported && composerEffort.value !== decision.effort) composerEffort.value = decision.effort
   }
 
   if (composerEffort) {
@@ -532,8 +577,8 @@ export function setupChat({
     const provider = resolveProvider(settings)
     const providerName = providerLabel(settings, "badge")
     const query = String(modelSearchInput?.value ?? "").trim().toLowerCase()
-    const favorites = new Set(loadModelListPref(favoriteModelsStorageKey))
-    const recent = loadModelListPref(recentModelsStorageKey)
+    const favorites = new Set(composer.favoriteModels())
+    const recent = composer.recentModels()
     const currentVal = modelSelect?.value ?? ""
 
     const matches = cachedModelOptions.filter((entry) => {
@@ -567,8 +612,8 @@ export function setupChat({
         main.type = "button"
         main.append(element("span", "agent-model-option-name", entry.label))
         const caps = element("span", "agent-model-caps")
-        if (provider.capabilities?.tools) caps.append(element("span", "agent-model-cap", "Tools"))
-        if (supportsReasoningEffort(settings.provider, entry.value)) caps.append(element("span", "agent-model-cap", "Think"))
+        if (provider.capabilities?.tools) caps.append(element("span", "agent-model-cap", t("agent.cap.tools")))
+        if (supportsReasoningEffort(settings.provider, entry.value)) caps.append(element("span", "agent-model-cap", t("agent.cap.think")))
         if (caps.children?.length || caps.childElementCount) main.append(caps)
         main.onclick = () => {
           applySelectedModel(entry.value)
@@ -583,7 +628,7 @@ export function setupChat({
         favBtn.setAttribute("aria-pressed", favorites.has(entry.value) ? "true" : "false")
         favBtn.onclick = (event) => {
           event.stopPropagation()
-          toggleFavoriteModel(entry.value)
+          composer.toggleFavoriteModel(entry.value)
           renderModelPopoverList()
         }
 
@@ -604,7 +649,7 @@ export function setupChat({
   }
 
   function openModelPopover() {
-    if (!modelPopover || !modelPickerBtn || activeController) return
+    if (!modelPopover || !modelPickerBtn || turns.isActive()) return
     closeMentionMenu()
     closeSlashMenu()
     closeHistoryMenu()
@@ -696,36 +741,33 @@ export function setupChat({
   // Nixio #91: a long answer used to drag the transcript back to the end on every delta, so reading
   // earlier messages during a turn was impossible. The tail is followed only while the reader is
   // still at the bottom, and the jump control advertises what arrived while they read further up.
-  const bottomSlackPx = 40
-  let followingTail = true
+  // The follow/jump decisions and the followingTail state live in the pure transcript module; the
+  // controller injects the scroll metrics and the two DOM writes.
+  const transcriptScroll = createTailFollower({
+    getMetrics: () => ({
+      scrollHeight: messagesEl.scrollHeight,
+      scrollTop: messagesEl.scrollTop,
+      clientHeight: messagesEl.clientHeight,
+    }),
+    scrollToBottom: () => { messagesEl.scrollTop = messagesEl.scrollHeight },
+    setJumpHidden: (hidden) => { if (jumpBtn) jumpBtn.hidden = hidden },
+  })
 
-  function atTail() {
-    return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight <= bottomSlackPx
-  }
-
-  function syncJumpControl() {
-    if (jumpBtn) jumpBtn.hidden = followingTail
-  }
-
+  // Thin wiring: call sites across the controller keep their old names.
   // An explicit jump: the newest output was asked for, so the tail is pinned again.
   function scrollToBottom() {
-    messagesEl.scrollTop = messagesEl.scrollHeight
-    followingTail = true
-    syncJumpControl()
+    transcriptScroll.jumpToLatest()
   }
 
   // Streamed output never moves a reader who scrolled away from the tail.
   function followTail() {
-    if (followingTail) messagesEl.scrollTop = messagesEl.scrollHeight
+    transcriptScroll.followTail()
   }
 
   // A jump reports a scroll as well, so the flag is recomputed from the real distance instead of
   // being assumed.
   messagesEl.addEventListener("scroll", () => {
-    const tail = atTail()
-    if (tail === followingTail) return
-    followingTail = tail
-    syncJumpControl()
+    transcriptScroll.syncFromScroll()
   })
 
   if (jumpBtn) {
@@ -734,7 +776,7 @@ export function setupChat({
       input.focus()
     }
   }
-  syncJumpControl()
+  transcriptScroll.syncJumpControl()
 
   function appendMessage(node) {
     messagesEl.append(node)
@@ -751,7 +793,7 @@ export function setupChat({
   // ---- Modes ---------------------------------------------------------------------------------
 
   function setMode(next, { persist = true } = {}) {
-    mode = agentModes.includes(next) ? next : "agent"
+    const mode = composer.setMode(next, { persist })
     for (const [key, button] of modeButtons) {
       if (!button) continue
       const active = key === mode
@@ -760,7 +802,6 @@ export function setupChat({
       button.dataset.active = active ? "true" : "false"
     }
     panel.dataset.mode = mode
-    if (persist) saveMode(mode)
     renderAttachments()
   }
 
@@ -811,19 +852,31 @@ export function setupChat({
     const labels = [pageLabel(index + 1, page.name)]
     const boxes = page.boxes ?? []
     const boxIndex = boxes.findIndex((box) => box.id === boxId || (!boxId && boxIds?.has(box.id)))
-    const count = boxIds ? boxes.filter((box) => boxIds.has(box.id)).length : 0
-    if (count > 1) labels.push(t("agent.target.frames", { count }))
+    // F-8: a multi-selection names the frames themselves instead of only counting them, so the
+    // sender sees which frames the turn acts on before sending. The numbers are 1-based page
+    // positions — the same names frameLabel and the review rows use ("Khung 1").
+    const frameNumbers = selectedFrameNumbers(boxes, boxIds)
+    if (frameNumbers.length > 1) labels.push(frameListLabel(frameNumbers, t))
     else if (boxIndex >= 0) labels.push(frameLabel(boxIndex + 1, boxes[boxIndex].text))
     const layer = layerId && pageLayers(page).find((item) => item.id === layerId)
     if (layer) labels.push(layerLabel(layer.name))
     return labels
   }
 
-  function editorTarget() {
+  function editorTarget({ withModel = false } = {}) {
     const index = currentPageIndex()
-    return contextLabels(state.pages?.[index], index, {
+    const labels = contextLabels(state.pages?.[index], index, {
       boxId: state.boxId, boxIds: state.selectedBoxIds, layerId: state.layerId,
     })
+    // F-8: the transcript turn bar also names the model that will run the turn — the same badge
+    // string refreshModelBadge shows on the composer (provider + model name only; no credential
+    // material is read for this display). The composer context bar keeps its current parts: the
+    // model already rides its own controls there.
+    if (withModel) {
+      const model = modelLabel(providerLabel(readTranslationSettings(), "badge"), t)
+      if (model) labels.push(model)
+    }
+    return labels
   }
 
   function setTarget(node, parts) {
@@ -836,6 +889,7 @@ export function setupChat({
   function refreshContext() {
     setTarget(targetEl, editorTarget())
     targetEl.setAttribute("aria-label", t("agent.target.label"))
+    renderSuggestions()
   }
 
   function toolTarget(args) {
@@ -1006,7 +1060,7 @@ export function setupChat({
         },
       }))
     }
-    if (mode === "edit") {
+    if (composer.getMode() === "edit") {
       const scope = resolveMentionScope(attachedKinds, snapshot, { implicit: implicitPageKinds(snapshot) })
       const counts = describeScope(scope)
       const hint = element("span", scope.empty ? "agent-scope empty" : "agent-scope")
@@ -1099,7 +1153,7 @@ export function setupChat({
 
   if (mentionBtn) {
     mentionBtn.onclick = () => {
-      if (activeController) return
+      if (turns.isActive()) return
       const caret = input.selectionStart ?? input.value.length
       const before = input.value.slice(0, caret)
       const glue = before && !/\s$/.test(before) ? " " : ""
@@ -1109,6 +1163,47 @@ export function setupChat({
       input.focus()
       syncMentionMenu()
     }
+  }
+
+  // ---- Composer overflow menu (P2-3 dock slice 3) ---------------------------------------------
+  // The final row keeps only mode, model, effort and Send/Stop; the detailed configuration
+  // (attach-context shortcut, fallback model select) stays behind this menu, keyboard-reachable
+  // like the header's more menu: the button toggles it, Escape closes it, and opening moves focus
+  // to the first enabled item.
+  function closeComposerMoreMenu() {
+    if (!composerMoreMenu) return
+    composerMoreMenu.hidden = true
+    composerMoreBtn?.setAttribute("aria-expanded", "false")
+  }
+
+  if (composerMoreBtn && composerMoreMenu) {
+    composerMoreBtn.onclick = () => {
+      if (turns.isActive()) {
+        reportBusy()
+        return
+      }
+      const nextOpen = composerMoreMenu.hidden
+      closeMentionMenu()
+      closeSlashMenu()
+      closeModelPopover()
+      closeMoreMenu()
+      closeHistoryMenu()
+      composerMoreMenu.hidden = !nextOpen
+      composerMoreBtn.setAttribute("aria-expanded", String(nextOpen))
+      if (nextOpen) composerMoreMenu.querySelector?.("button:not(:disabled)")?.focus()
+    }
+  }
+
+  // New-key labels resolve through the catalogue once the orchestrator has committed the strings;
+  // until then the static Vietnamese markup label stays (catalogueText stays silent for
+  // uncommitted keys rather than writing a raw key over the markup label).
+  function applyComposerMoreLabel() {
+    if (!composerMoreBtn) return
+    const label = catalogueText("agent.composer.more")
+    if (!label) return
+    composerMoreBtn.setAttribute("aria-label", label)
+    composerMoreBtn.title = label
+    composerMoreMenu?.setAttribute("aria-label", label)
   }
 
   // ---- Slash command autocomplete ------------------------------------------------------------
@@ -1292,7 +1387,7 @@ export function setupChat({
     setExecutionState("pending")
 
     execBtn.onclick = () => {
-      if (activeController) {
+      if (turns.isActive()) {
         reportBusy()
         return
       }
@@ -1300,7 +1395,7 @@ export function setupChat({
         setStatus(t("agent.plan.waitProject"))
         return
       }
-      if (!agentModeOptions(mode).allowEdits && !agentModeOptions(mode).planMode) {
+      if (!agentModeOptions(composer.getMode()).allowEdits && !agentModeOptions(composer.getMode()).planMode) {
         setStatus(t("agent.plan.needsEdits"))
         return
       }
@@ -1386,7 +1481,7 @@ export function setupChat({
         }
         sendCustom.onclick = submitCustom
         customInput.addEventListener("keydown", (e) => {
-          if (e.key === "Enter" && !e.isComposing) {
+          if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) {
             e.preventDefault()
             submitCustom()
           }
@@ -1465,34 +1560,11 @@ export function setupChat({
 
   let turnBeforeSnapshot = null
   let turnCheckpointRecorded = false
-  // Applied AI batches across review cards, newest last. The agent's undo tool goes through the same
-  // token-checked path as the card's Undo button, so it refuses once anything else was edited; once
-  // the newest batch is undone, the one applied before it becomes the next candidate.
-  const aiApplies = []
-  function rememberAiApply(entry) {
-    aiApplies.push(entry)
-  }
-  function forgetAiApply(batch) {
-    const index = aiApplies.findIndex((entry) => entry.batch === batch)
-    if (index >= 0) aiApplies.splice(index, 1)
-  }
-  function undoLatestAiApply() {
-    const latest = aiApplies.at(-1)
-    if (!latest) return { ok: false, reason: "NOTHING_TO_UNDO" }
-    if (!latest.undo()) return { ok: false, reason: "UNDO_REFUSED" }
-    forgetAiApply(latest.batch)
-    return { ok: true, count: latest.count }
-  }
-  // The project a running turn started in. A turn outlives a project switch, so its transcript has
-  // to keep landing in the project it began in instead of the one the user just opened.
-  let turnProjectId = null
-  // Set when the editor opened another project while a turn was still running.
-  let sessionSyncPending = false
-  const turnProject = () => turnProjectId ?? state.projectId
-  const saveTurnSession = (fields) => {
-    const id = turnProject()
-    if (id) saveProjectChatSession(id, fields)
-  }
+  // Applied AI batches across review cards, newest last; the list and its undo-latest decision live
+  // in the pure review-UI module (src/agent-review-ui.js). The agent's undo tool goes through the
+  // same token-checked path as the card's Undo button, so it refuses once anything else was edited;
+  // once the newest batch is undone, the one applied before it becomes the next candidate.
+  const aiApplies = createAiApplyLog()
   // One AI turn is one named action: every tool edit inside the turn lands on the same entry, so
   // the timeline shows the turn instead of one anonymous row per tool call.
   const AI_TURN_META = { label: "Chỉnh sửa từ Trợ lý AI", kind: "ai" }
@@ -1523,37 +1595,25 @@ export function setupChat({
 
   // ---- Change review -------------------------------------------------------------------------
 
-  function rememberDecisions(applied, rejected) {
-    const projectId = turnProject()
-    if (rejected.length) rejectionLog = recordRejections(rejectionLog, rejected)
-    if (applied.length) rejectionLog = clearRejections(rejectionLog, applied)
-    if ((applied.length || rejected.length) && projectId) saveProjectRejections(projectId, rejectionLog)
-  }
-
-  // Applies the changes the user picked as ONE named history action, and remembers what was
-  // refused so a later turn cannot quietly propose the same thing again.
-  function applyReviewChanges(review, ids, { rejectOthers = true } = {}) {
-    if (projectBusy?.()) {
-      reportBusy()
-      return { applied: [], rejected: [], conflicted: [] }
-    }
-    commitLiveForm?.()
-    const before = editorSnapshot?.() ?? null
-    const outcome = applyAcceptedChanges({
-      pages: state.pages,
-      session: review,
-      ids,
-      glossaryField: byId("translation-glossary"),
-      rejectOthers,
-      projectId: state.projectId,
-    })
-    if (outcome.applied.length) {
-      outcome.actionToken = checkpoint(before, { label: reviewActionLabel(outcome.applied, outcome.rejected), kind: "ai" })
-      render?.()
-    }
-    rememberDecisions(outcome.applied, outcome.rejected)
-    return outcome
-  }
+  // The accept/reject/apply decision flow — the F-9 cross-project refusal before any side effect,
+  // the busy refusal, one checkpoint per successful apply batch, and the pinned origin projectId
+  // every decision is recorded under — lives in the pure review-UI module; this wires its effects.
+  const reviewFlow = createReviewDecisionFlow({
+    getProjectId: () => state.projectId,
+    isBusy: () => projectBusy?.(),
+    onBusy: () => reportBusy(),
+    commitLiveForm: () => commitLiveForm?.(),
+    takeSnapshot: () => editorSnapshot?.() ?? null,
+    getPages: () => state.pages,
+    getGlossaryField: () => byId("translation-glossary"),
+    setStatus: (message) => setStatus(message),
+    t,
+    checkpoint,
+    render: () => render?.(),
+    recordDecisions: (applied, rejected, projectId) => session.recordDecisions(applied, rejected, projectId),
+    applyChanges: (args) => applyAcceptedChanges(args),
+    rejectChanges: (review, ids) => rejectChanges(review, ids),
+  })
 
   // Focuses the box a change belongs to, through the editor's own selection path when provided.
   function revealChange(change) {
@@ -1610,12 +1670,129 @@ export function setupChat({
     return button
   }
 
+  // --- Persistent review strip (Phase 2 dock slice 1) -------------------------------------------
+  // A compact summary wired at the chat-log/composer boundary that appears only while review work
+  // is open. "View changes" expands the full card inline in the timeline; the card remains the
+  // expanded detail view. The strip aggregates every live card with open work, counts only open
+  // dialogue-text rows for its overflow note, and never claims a fit that was not measured (F-7).
+  const reviewStrip = element("div", "agent-review-strip")
+  reviewStrip.hidden = true
+  reviewStrip.setAttribute("role", "group")
+  reviewStrip.setAttribute("aria-label", t("agent.review.strip.label"))
+  const reviewStripSummary = element("span", "agent-review-strip-summary")
+  const reviewStripNotes = element("span", "agent-review-strip-notes")
+  const reviewStripView = element("button", "button", t("agent.review.strip.view"))
+  reviewStripView.type = "button"
+  reviewStrip.append(reviewStripSummary, reviewStripNotes, reviewStripView)
+  panel.insertBefore(reviewStrip, form)
+
+  // Live review cards, oldest first. A project switch rebuilds the message log and detaches old
+  // cards; evaluation prunes anything no longer inside the log so the strip never points at a
+  // card that is off screen.
+  const reviewStripEntries = []
+
+  // Containment check that survives headless fake DOMs: some test harnesses implement neither
+  // contains() nor parentNode links, and a card that cannot be proven inside the log is pruned.
+  function cardInLog(card) {
+    if (typeof messagesEl.contains === "function") return messagesEl.contains(card)
+    for (let cursor = card; cursor; cursor = cursor.parentNode) if (cursor === messagesEl) return true
+    return false
+  }
+
+  function evaluateReviewStrip() {
+    for (let index = reviewStripEntries.length - 1; index >= 0; index--) {
+      if (!cardInLog(reviewStripEntries[index].card)) reviewStripEntries.splice(index, 1)
+    }
+    const open = reviewStripEntries.filter((entry) => entry.openCount() > 0)
+    if (!open.length) {
+      reviewStrip.hidden = true
+      return
+    }
+    const summary = { pending: 0, accepted: 0 }
+    let overflowing = 0
+    let unknown = 0
+    for (const entry of open) {
+      const counts = entry.review.summary()
+      summary.pending += counts.pending
+      summary.accepted += counts.accepted
+      overflowing += entry.overflowing
+      unknown += entry.unknown
+    }
+    const decision = reviewStripDecision(summary, { overflowing, unknown })
+    reviewStripSummary.textContent = t(decision.summaryKey, decision.summaryParams)
+    reviewStripNotes.replaceChildren(...decision.notes.map((note) => {
+      const span = element("span", "agent-review-strip-note", t(note.key, note.params))
+      span.dataset.state = note.state
+      return span
+    }))
+    reviewStrip.hidden = false
+  }
+
+  reviewStripView.onclick = () => {
+    evaluateReviewStrip()
+    if (reviewStrip.hidden) return
+    let newest = null
+    for (const entry of reviewStripEntries) {
+      if (entry.openCount() === 0) continue
+      entry.expanded = true
+      entry.card.hidden = false
+      newest = entry
+    }
+    newest?.card.scrollIntoView?.({ block: "nearest" })
+  }
+
+  // Real browsers only: when the message log is rebuilt (project switch, session restore) the
+  // detached cards are pruned on the next evaluation. Headless test DOMs have no MutationObserver
+  // and drive evaluation through render/refresh directly.
+  if (typeof globalThis.MutationObserver === "function") {
+    new globalThis.MutationObserver(() => evaluateReviewStrip()).observe(messagesEl, { childList: true })
+  }
+
   // The review surface: changes grouped per page, a word diff for text, per-row accept / reject /
   // show-on-canvas, and bulk actions. Nothing here mutates the project until a button is pressed.
   function renderReviewCard(review, container, { onRetry = null } = {}) {
     const counts = review.summary()
     if (!counts.total) return null
     const card = element("div", "chat-review-card")
+
+    // Registry entry for the persistent strip; refresh() keeps its overflow tallies current.
+    const stripEntry = {
+      review,
+      card,
+      expanded: false,
+      overflowing: 0,
+      unknown: 0,
+      openCount: () => {
+        const summary = review.summary()
+        return summary.pending + summary.accepted
+      },
+    }
+    // A card with open work hides behind the persistent strip until "View changes" expands it; a
+    // resolved card shows inline as the timeline record of what was decided.
+    const applyReviewCardVisibility = () => {
+      card.hidden = stripEntry.openCount() > 0 && !stripEntry.expanded
+    }
+
+    // F-7: one measurement pass probes canvas 2d once and measures every dialogue-text row's
+    // STAGED after-text with it (the live box overlaid with the still-open staged fields). When
+    // measurement is unavailable or the box cannot be resolved, the row shows the honest
+    // "not checked" marker — a fit result is never fabricated.
+    const overflowMeasurePass = () => {
+      const context = reviewMeasureContext()
+      return (change) => {
+        if (!context) return null
+        const page = state.pages?.find((item) => item.id === change.pageId)
+        if (!page) return null
+        try {
+          if (change.kind === "added") return Boolean(textOverflows(page, { ...(change.after ?? {}) }, context))
+          const box = page.boxes?.find((item) => item.id === change.boxId)
+          if (!box) return null
+          return Boolean(textOverflows(page, stagedBoxAfterOpenChanges(review, page, box), context))
+        } catch {
+          return null
+        }
+      }
+    }
 
     const head = element("div", "chat-plan-head")
     const title = element("strong")
@@ -1639,8 +1816,10 @@ export function setupChat({
       const [page] = clonePagesForDraft([preview.page])
       previewReview({ ...preview, page, target })
     }
-    const isOpen = (change) => change?.status === "pending" || change?.status === "accepted"
-    const selectedChanges = (changes) => changes.filter((change) => isOpen(change) && rows.get(change.id)?.checkbox.checked)
+    // Which rows a bulk action targets — the open rows the user still has ticked (pure decision in
+    // src/agent-review-ui.js); the checkbox lookup stays here with the DOM.
+    const selectedChanges = (changes) => selectedOpenChanges(changes, (change) => rows.get(change.id)?.checkbox.checked)
+    const measureChange = overflowMeasurePass()
     for (const group of groupChangesByPage(review.changes)) {
       const section = element("section", "agent-review-group")
       const groupHead = element("div", "agent-review-group-head")
@@ -1668,8 +1847,9 @@ export function setupChat({
         row.dataset.kind = change.kind
         const checkbox = element("input", "chat-review-check")
         checkbox.type = "checkbox"
-        checkbox.checked = change.status !== "rejected" && !change.blocked
-        checkbox.disabled = change.status === "applied"
+        const initialCheck = initialRowCheckState(change)
+        checkbox.checked = initialCheck.checked
+        checkbox.disabled = initialCheck.disabled
         checkbox.addEventListener("change", () => refresh())
         const changeLabel = change.queuedDialogue
           ? t("agent.review.placeDialogue", { text: compactText(change.boxText, 72) })
@@ -1686,6 +1866,14 @@ export function setupChat({
         main.append(element("span", "chat-review-label", changeLabel))
         const diff = change.queuedDialogue ? null : renderDiff(change)
         if (diff) main.append(diff)
+        // F-7 overflow marker, measured from the staged after-text; dialogue-text rows only.
+        const overflowDecision = rowOverflowDecision(change, measureChange(change))
+        const overflowEl = overflowDecision ? element("span", "agent-review-overflow") : null
+        if (overflowEl) {
+          overflowEl.dataset.state = overflowDecision.state
+          overflowEl.textContent = t(overflowDecision.key, overflowDecision.params)
+          main.append(overflowEl)
+        }
         if (change.blocked) main.append(element("small", "chat-review-note", t("agent.review.blocked")))
         const rowActions = element("div", "agent-review-row-actions")
         const revealBtn = iconButton({ name: "target", label: t("agent.review.reveal"), onClick: () => revealChange(change) })
@@ -1704,7 +1892,7 @@ export function setupChat({
         const conflictNote = element("small", "chat-review-conflict", t("agent.review.conflictNote"))
         conflictNote.hidden = true
         main.append(conflictNote)
-        rows.set(change.id, { row, checkbox, previewBtn, acceptBtn, rejectBtn, conflictNote })
+        rows.set(change.id, { row, checkbox, previewBtn, acceptBtn, rejectBtn, conflictNote, overflowEl })
         list.append(row)
       }
       section.append(groupHead, list)
@@ -1735,36 +1923,59 @@ export function setupChat({
     for (const button of [...bulkButtons, undoBtn, retryBtn]) button.type = "button"
     actions.append(acceptAllBtn, applyBtn, rejectSelectedBtn, rejectAllBtn, undoBtn, retryBtn)
 
-    // Each apply is one history entry; undo walks them back newest first.
-    const appliedBatches = []
+    // Each apply is one history entry; undo walks them back newest first. The card's own undo stack
+    // lives in the pure review-UI module.
+    const batchLog = createAppliedBatchLog()
 
     const refresh = () => {
       const focused = document.activeElement
       const next = review.summary()
       title.textContent = t("agent.review.title", { count: next.total })
-      if (card.dataset.state === "undone" && !next.applied) badge.textContent = t("agent.review.badge.undone")
-      else if (next.pending) badge.textContent = t("agent.review.badge.pending", { count: next.pending })
-      else if (next.applied && !next.rejected) badge.textContent = t("agent.review.badge.applied", { count: next.applied })
-      else badge.textContent = t("agent.review.badge.mixed", { applied: next.applied, rejected: next.rejected })
-      if (card.dataset.state !== "undone" || next.applied) {
-        card.dataset.state = next.applied && !next.pending ? "applied" : next.pending ? "pending" : "resolved"
-      }
+      // Badge text, card state, per-row actionability and the bulk/undo affordances are pure decisions
+      // in src/agent-review-ui.js; this applies them to the DOM.
+      const badgeDecision = reviewBadgeDecision(next, { undone: card.dataset.state === "undone" })
+      badge.textContent = t(badgeDecision.key, badgeDecision.params)
+      card.dataset.state = reviewCardStateDecision(next, card.dataset.state)
+      const measureChange = overflowMeasurePass()
+      let overflowing = 0
+      let unknown = 0
       for (const [id, entry] of rows) {
         const change = review.changes.find((item) => item.id === id)
-        const status = change?.status ?? "rejected"
-        const open = isOpen(change)
-        entry.row.dataset.status = status
-        entry.conflictNote.hidden = !change?.conflict
-        entry.checkbox.disabled = !open
-        if (status === "rejected") entry.checkbox.checked = false
-        if (entry.previewBtn) entry.previewBtn.disabled = !open
-        entry.acceptBtn.disabled = !open
-        entry.rejectBtn.disabled = !open
+        const decision = refreshedRowDecision(change)
+        entry.row.dataset.status = decision.status
+        entry.conflictNote.hidden = decision.conflictHidden
+        entry.checkbox.disabled = decision.checkboxDisabled
+        if (decision.uncheck) entry.checkbox.checked = false
+        if (entry.previewBtn) entry.previewBtn.disabled = decision.actionsDisabled
+        entry.acceptBtn.disabled = decision.actionsDisabled
+        entry.rejectBtn.disabled = decision.actionsDisabled
+        if (entry.overflowEl) {
+          const overflow = rowOverflowDecision(change, measureChange(change))
+          if (overflow) {
+            entry.overflowEl.hidden = false
+            entry.overflowEl.dataset.state = overflow.state
+            entry.overflowEl.textContent = t(overflow.key, overflow.params)
+          } else {
+            entry.overflowEl.hidden = true
+          }
+          // The strip counts only OPEN dialogue-text rows: decided rows no longer need review.
+          if (decision.open && overflow?.state === "overflow") overflowing++
+          else if (decision.open && overflow?.state === "unknown") unknown++
+        }
       }
+      stripEntry.overflowing = overflowing
+      stripEntry.unknown = unknown
       for (const { previewBtn, selected } of groupPreviews) previewBtn.disabled = !selected().length
-      for (const button of bulkButtons) button.disabled = !next.pending
-      applyBtn.disabled = rejectSelectedBtn.disabled = !selectedChanges(review.changes).length
-      undoBtn.hidden = !appliedBatches.length || !undoAction
+      const affordances = reviewAffordanceDecision(next, {
+        selectedCount: selectedChanges(review.changes).length,
+        appliedBatchCount: batchLog.size(),
+        hasUndoAction: Boolean(undoAction),
+      })
+      acceptAllBtn.disabled = affordances.acceptAllDisabled
+      rejectAllBtn.disabled = affordances.rejectAllDisabled
+      applyBtn.disabled = affordances.applyDisabled
+      rejectSelectedBtn.disabled = affordances.rejectSelectedDisabled
+      undoBtn.hidden = affordances.undoHidden
       if (focused && (focused.disabled || focused === confirmBtn && confirmBar.hidden || focused === undoBtn && undoBtn.hidden)
         && card.contains?.(focused)) {
         const pending = [...rows.values()].find(({ checkbox }) => !checkbox.disabled)
@@ -1776,6 +1987,8 @@ export function setupChat({
           title.focus()
         }
       }
+      applyReviewCardVisibility()
+      evaluateReviewStrip()
     }
 
     const announceApply = (outcome) => {
@@ -1797,35 +2010,34 @@ export function setupChat({
       if (outcome.conflicted.length) setStatus(t("agent.review.conflicts", { count: outcome.conflicted.length }))
     }
 
-    // Accept-all / reject-all keep the original one-shot semantics: every row is decided at once.
-    const settle = (ids) => {
-      const outcome = applyReviewChanges(review, ids)
-      if (outcome.applied.length && outcome.actionToken) {
-        appliedBatches.push(outcome)
-        rememberAiApply({ batch: outcome, undo: () => undoBatch(outcome), count: outcome.applied.length })
+    // One shared post-apply step: remember the batch for undo when it minted a token, close the
+    // confirm bar, refresh the card and announce the outcome. Accept-all / reject-all keep the
+    // original one-shot semantics via `settle`: every row is decided at once.
+    const runApply = (ids, rejectOthers) => {
+      const outcome = reviewFlow.applyReviewChanges(review, ids, { rejectOthers })
+      if (isUndoableApply(outcome)) {
+        batchLog.remember(outcome)
+        aiApplies.remember({ batch: outcome, undo: () => undoBatch(outcome), count: outcome.applied.length })
       }
       confirmBar.hidden = true
       refresh()
       announceApply(outcome)
       return outcome
     }
+    const settle = (ids) => runApply(ids, true)
 
     function acceptIds(ids, { partial = false, confirmed = false } = {}) {
-      const wanted = new Set(ids)
-      const chosen = review.changes.filter((change) => wanted.has(change.id) && change.status !== "applied" && change.status !== "rejected")
-      if (!chosen.length) {
+      // The accept plan (chosen set, confirm-threshold decision, rejectOthers flag) is pure and
+      // lives in src/agent-review-ui.js; this executes it against the card's DOM.
+      const plan = planAcceptIds(review.changes, ids, { partial, confirmed })
+      if (plan.kind === "none") {
         setStatus(t("agent.review.noneSelected"))
         return null
       }
-      const check = reviewNeedsConfirmation(chosen)
-      if (check.required && !confirmed) {
-        confirmText.textContent = t(check.removals ? "agent.review.confirmRemovals" : "agent.review.confirmMany", {
-          count: check.count,
-          pages: check.pages,
-          removals: check.removals,
-        })
+      if (plan.kind === "confirm") {
+        confirmText.textContent = t(plan.textKey, plan.textParams)
         confirmBar.hidden = false
-        confirmBtn.onclick = () => acceptIds(ids, { partial, confirmed: true })
+        confirmBtn.onclick = () => acceptIds(plan.ids, { partial: plan.partial, confirmed: true })
         cancelConfirmBtn.onclick = () => {
           confirmBar.hidden = true
           setStatus(t("agent.review.confirmCancelled"))
@@ -1833,41 +2045,33 @@ export function setupChat({
         confirmBtn.focus?.()
         return null
       }
-      if (!partial) return settle(chosen.map((change) => change.id))
-      const outcome = applyReviewChanges(review, chosen.map((change) => change.id), { rejectOthers: false })
-      if (outcome.applied.length && outcome.actionToken) {
-        appliedBatches.push(outcome)
-        rememberAiApply({ batch: outcome, undo: () => undoBatch(outcome), count: outcome.applied.length })
-      }
-      confirmBar.hidden = true
-      refresh()
-      announceApply(outcome)
-      return outcome
+      return runApply(plan.ids, plan.rejectOthers)
     }
 
     function rejectIds(ids) {
-      const rejected = rejectChanges(review, ids)
-      if (!rejected.length) {
+      const decision = reviewFlow.rejectIds(review, ids)
+      if (decision.refused) return
+      if (decision.kind === "none") {
         setStatus(t("agent.review.noneSelected"))
         return
       }
-      rememberDecisions([], rejected)
       refresh()
-      setStatus(t("agent.review.rejected", { count: rejected.length }))
+      setStatus(t("agent.review.rejected", { count: decision.count }))
     }
 
     const checkedIds = () => selectedChanges(review.changes).map((change) => change.id)
 
     // Accept-all skips the rows the user already refused once: those need an explicit tick.
-    acceptAllBtn.onclick = () => acceptIds(review.changes.filter((change) => !change.blocked).map((change) => change.id))
+    acceptAllBtn.onclick = () => acceptIds(acceptAllTargetIds(review.changes))
     applyBtn.onclick = () => acceptIds(checkedIds(), { partial: true })
     rejectSelectedBtn.onclick = () => rejectIds(checkedIds())
     rejectAllBtn.onclick = () => settle([])
     function undoBatch(batch) {
-      if (!batch || !appliedBatches.includes(batch) || review.projectId !== state.projectId) return false
+      // Undo eligibility (tracked by this card, origin project still open) is a pure decision.
+      if (undoBatchRefusal({ batch, tracked: batchLog.contains(batch), reviewProjectId: review.projectId, currentProjectId: state.projectId })) return false
       if (!undoAction?.(batch.actionToken)) return false
-      appliedBatches.splice(appliedBatches.indexOf(batch), 1)
-      forgetAiApply(batch)
+      batchLog.forget(batch)
+      aiApplies.forget(batch)
       // The undone rows are open again: re-applying sets the same proposed values.
       for (const change of batch.applied) review.setStatus(change.id, "pending")
       card.dataset.state = "undone"
@@ -1875,11 +2079,12 @@ export function setupChat({
       setStatus(t("agent.review.undone", { count: batch.applied.length }))
       return true
     }
-    undoBtn.onclick = () => undoBatch(appliedBatches.at(-1))
+    undoBtn.onclick = () => undoBatch(batchLog.latest())
     retryBtn.onclick = () => onRetry?.()
 
     card.append(head, scopeLine, groupsEl, confirmBar, actions)
     container.append(card)
+    reviewStripEntries.push(stripEntry)
     refresh()
     return { card, settle, acceptIds, needsConfirmation: (ids) => reviewNeedsConfirmation(review.changes.filter((change) => ids.includes(change.id))) }
   }
@@ -2184,11 +2389,14 @@ export function setupChat({
   // Todos restored with a project have no turn to live in, so they get a standalone block.
   let restoredTodosView = null
   function renderRestoredTodos(todos) {
-    restoredTodosView?.root.remove()
-    restoredTodosView = null
-    if (!Array.isArray(todos) || !todos.length) return
-    restoredTodosView = createTimelineView(messagesEl, mode)
-    restoredTodosView.apply({ type: "todos", todos })
+    const plan = planRestoredTodos(todos)
+    if (plan.replace) {
+      restoredTodosView?.root.remove()
+      restoredTodosView = null
+    }
+    if (!plan.todos) return
+    restoredTodosView = createTimelineView(messagesEl, composer.getMode())
+    restoredTodosView.apply({ type: "todos", todos: plan.todos })
     restoredTodosView.finish({ status: "completed" })
     if (emptyEl) emptyEl.hidden = true
   }
@@ -2209,11 +2417,11 @@ export function setupChat({
     runOcr,
     qaReview,
     translationMemory,
-    undoLastAiApply: undoAction ? undoLatestAiApply : null,
+    undoLastAiApply: undoAction ? aiApplies.undoLatest : null,
     onTodosChange: (todos) => {
       if (activeTimeline) activeTimeline.apply({ type: "todos", todos })
       else renderRestoredTodos(todos)
-      saveTurnSession({ history: chatHistory, todos })
+      session.saveTurnSession({ history: session.getHistory(), todos })
     },
     onPlanSubmit: (plan) => renderPlanCard(plan, activeTurnEl),
     onAskUser: promptInteractiveQuestion,
@@ -2256,11 +2464,66 @@ export function setupChat({
     return false
   }
 
+  // P2-3 dock slice 3: the empty state offers at most three suggestions that depend on the real
+  // selection (pure plan in agent-composer.js, planEmptySuggestions). Choosing one fills the
+  // composer — it never sends — so the user can edit before sending. With no page open or no
+  // model configured, a guidance pointer replaces suggestions that could not run.
+  function renderSuggestions() {
+    if (!suggestionsEl) return
+    const page = selectedPage?.() ?? null
+    const boxes = Array.isArray(page?.boxes) ? page.boxes : []
+    const selectedCount = boxes.filter((box) => state.selectedBoxIds?.has?.(box.id) || state.boxId === box.id).length
+    const plan = planEmptySuggestions({
+      hasPage: Boolean(page),
+      selectedCount,
+      modelCount: cachedModelOptions.length,
+    })
+    const nodes = []
+    if (plan.guidance === "settings") {
+      const missing = catalogueText("agent.empty.configMissing")
+      if (missing) nodes.push(element("p", "agent-suggestion-guidance", missing))
+      const settingsBtn = element("button", "agent-suggestion", t("agent.settings"))
+      settingsBtn.type = "button"
+      settingsBtn.onclick = () => {
+        if (turns.isActive()) return reportBusy()
+        openSettingsBtn?.click?.()
+      }
+      nodes.push(settingsBtn)
+    } else if (plan.guidance === "openPage") {
+      const openPage = catalogueText("agent.empty.openPage")
+      if (openPage) nodes.push(element("p", "agent-suggestion-guidance", openPage))
+    }
+    for (const suggestion of plan.suggestions) {
+      const label = catalogueText(suggestion.labelKey, suggestion.params)
+      // An uncommitted key stays silent rather than showing a raw key on screen.
+      if (!label) continue
+      const button = element("button", "agent-suggestion", label)
+      button.type = "button"
+      button.dataset.suggestion = suggestion.id
+      button.onclick = () => {
+        if (turns.isActive()) {
+          reportBusy()
+          return
+        }
+        const prompt = catalogueText(suggestion.promptKey, suggestion.params)
+        // Never fill (let alone send) a raw key while the catalogue entry is uncommitted.
+        if (!prompt) return
+        input.value = prompt
+        autoGrow()
+        input.focus()
+        input.setSelectionRange?.(input.value.length, input.value.length)
+      }
+      nodes.push(button)
+    }
+    suggestionsEl.replaceChildren(...nodes)
+  }
+
   function renderWelcome() {
     messagesEl.replaceChildren()
     restoredTodosView = null
     if (emptyEl) emptyEl.hidden = false
     if (emptyIntro) emptyIntro.textContent = t("agent.empty.intro")
+    renderSuggestions()
     if (statsEl) {
       statsEl.hidden = true
       statsEl.textContent = ""
@@ -2275,17 +2538,17 @@ export function setupChat({
   }
 
   function editAndResendAt(historyIndex, initialText) {
-    if (activeController) {
+    if (turns.isActive()) {
       reportBusy()
       return
     }
-    const trimmed = String(initialText ?? "").trim()
-    if (!trimmed) return
     // Clear conversation semantics: editing turn N truncates history at N and sends the revised prompt.
-    chatHistory = chatHistory.slice(0, Math.max(0, historyIndex))
-    saveTurnSession({ history: chatHistory, todos: tools.getTodos?.() ?? [] })
+    const plan = planEditResend(session.getHistory(), historyIndex, initialText)
+    if (plan.status !== "ok") return
+    session.setHistory(plan.history)
+    session.saveTurnSession({ history: session.getHistory(), todos: tools.getTodos?.() ?? [] })
     renderPersistedSession()
-    sendPrompt(trimmed)
+    sendPrompt(plan.text)
   }
 
   function renderUserMessage(text, kinds = [], historyIndex = -1) {
@@ -2299,7 +2562,7 @@ export function setupChat({
       const editBtn = element("button", "agent-msg-action", t("agent.msg.edit"))
       editBtn.type = "button"
       editBtn.onclick = () => {
-        if (activeController) return reportBusy()
+        if (turns.isActive()) return reportBusy()
         const editor = element("div", "agent-msg-editor")
         const ta = element("textarea", "agent-msg-edit-input")
         ta.rows = Math.min(6, Math.max(2, String(text).split("\n").length))
@@ -2388,46 +2651,38 @@ export function setupChat({
   }
 
   function renderPersistedSession() {
-    renderWelcome()
-    if (!chatHistory.length) return
-    chatHistory.forEach((msg, index) => {
-      if (msg.role === "user" && !msg.compacted) {
-        const { text, kinds } = stripContextBlock(msg.text)
-        renderUserMessage(text, kinds, index)
-        return
+    const plan = planPersistedSession(session.getHistory())
+    if (plan.replace) renderWelcome()
+    for (const entry of plan.entries) {
+      if (entry.kind === "user") {
+        renderUserMessage(entry.text, entry.kinds, entry.historyIndex)
+        continue
       }
-      if (msg.role === "assistant" && !msg.compacted) {
-        renderAssistantBubble(msg.text, messagesEl)
-        return
+      if (entry.kind === "assistant") {
+        renderAssistantBubble(entry.text, messagesEl)
+        continue
       }
-      const bubble = element("div", `chat-msg ${msg.compacted ? "system" : msg.role}`)
-      appendSafeTextWithLinks(bubble, msg.text)
+      const bubble = element("div", `chat-msg ${entry.roleClass}`)
+      appendSafeTextWithLinks(bubble, entry.text)
       appendMessage(bubble)
-    })
-    scrollToBottom()
+    }
+    if (plan.pinTail) scrollToBottom()
   }
 
   function syncProjectSession() {
-    if (activeController) {
-      // The turn that is running belongs to the project the user just left and keeps writing
-      // there. Adopting the new transcript now would show one project's chat under another's name
-      // and feed it into the next prompt, so the switch waits for the turn to flush.
-      sessionSyncPending = true
-      // The rows above belong to the project the turn started in. Saying so beats leaving this
-      // project's header over another project's conversation until the turn flushes.
+    const saved = session.loadSession()
+    if (!saved) {
+      // The turn keeps writing to its origin project until it flushes; say so above its rows.
       renderSystemNotice(t("agent.session.switchPending"))
       return
     }
-    sessionSyncPending = false
-    const saved = loadProjectChatSession(state.projectId)
-    chatHistory = saved.history
-    rejectionLog = loadProjectRejections(state.projectId)
     renderPersistedSession()
     tools.setTodos?.(saved.todos)
     replay?.refresh()
     closeHistoryMenu()
     renderAttachments()
-    setStatus(chatHistory.length ? t("agent.session.restored", { count: chatHistory.length }) : "")
+    const count = session.getHistory().length
+    setStatus(count ? t("agent.session.restored", { count }) : "")
   }
 
   syncProjectSession()
@@ -2452,6 +2707,7 @@ export function setupChat({
       closeModelPopover()
       closeHistoryMenu()
       closeMoreMenu()
+      closeComposerMoreMenu()
       if (panelHasFocus()) toggleBtn.focus()
     }
   }
@@ -2478,6 +2734,11 @@ export function setupChat({
       historyBtn?.focus()
       return
     }
+    if (composerMoreMenu && !composerMoreMenu.hidden) {
+      closeComposerMoreMenu()
+      composerMoreBtn?.focus()
+      return
+    }
     if (configDrawer?.open) {
       configDrawer.open = false
       return
@@ -2493,7 +2754,7 @@ export function setupChat({
 
   if (moreBtn && moreMenu) {
     moreBtn.onclick = () => {
-      if (activeController) {
+      if (turns.isActive()) {
         reportBusy()
         return
       }
@@ -2533,26 +2794,22 @@ export function setupChat({
   }
 
   function restoreConversation(id) {
-    if (activeController) {
+    if (turns.isActive()) {
       reportBusy()
       return
     }
-    const projectId = state.projectId
-    const restored = takeProjectConversation(projectId, id)
+    const restored = session.restoreConversation(id)
     closeHistoryMenu()
     if (!restored) return
-    if (chatHistory.length) archiveProjectConversation(projectId, chatHistory)
-    chatHistory = restored
     tools.resetTurnState?.()
-    saveProjectChatSession(projectId, { history: chatHistory, todos: [] })
     renderPersistedSession()
-    setStatus(t("agent.history.restored", { count: chatHistory.length }))
+    setStatus(t("agent.history.restored", { count: restored.length }))
     input.focus()
   }
 
   function openHistoryMenu() {
     if (!historyMenu) return
-    const list = listProjectConversations(state.projectId)
+    const list = session.listConversations()
     const items = []
     if (!list.length) {
       items.push(element("p", "agent-history-empty", t("agent.history.empty")))
@@ -2586,7 +2843,7 @@ export function setupChat({
 
   if (historyBtn && historyMenu) {
     historyBtn.onclick = () => {
-      if (activeController) {
+      if (turns.isActive()) {
         reportBusy()
         return
       }
@@ -2605,15 +2862,13 @@ export function setupChat({
   }
 
   function clearSession() {
-    if (activeController) {
+    if (turns.isActive()) {
       reportBusy()
       return
     }
     // "New conversation" keeps the old one in the history menu instead of discarding it.
-    if (state.projectId && chatHistory.length) archiveProjectConversation(state.projectId, chatHistory)
-    chatHistory = []
+    session.clearSession()
     tools.resetTurnState?.()
-    if (state.projectId) clearProjectChatSession(state.projectId)
     attachedKinds = []
     setStatus("")
     renderWelcome()
@@ -2622,7 +2877,7 @@ export function setupChat({
   clearBtn.onclick = clearSession
 
   async function runCompact({ useLlm = false } = {}) {
-    if (activeController) {
+    if (turns.isActive()) {
       reportBusy()
       return
     }
@@ -2630,13 +2885,13 @@ export function setupChat({
     const compactProjectId = state.projectId
     if (!useLlm) {
       try {
-        const res = compactChatHistory(chatHistory, { force: true })
+        const res = compactChatHistory(session.getHistory(), { force: true })
         if (!res.compacted) {
           setStatus(t("agent.compact.short"))
           return
         }
-        chatHistory = res.history
-        if (compactProjectId) saveProjectChatSession(compactProjectId, { history: chatHistory, todos: tools.getTodos?.() ?? [] })
+        session.setHistory(res.history)
+        session.saveSession(compactProjectId, { history: res.history, todos: tools.getTodos?.() ?? [] })
         renderPersistedSession()
         setStatus(t("agent.compact.done", { count: res.foldedMessages, chars: res.charsSaved }))
         notify?.({
@@ -2651,14 +2906,15 @@ export function setupChat({
       return
     }
     if (blockedUnavailableModel()) return
-    activeController = new AbortController()
+    const compactController = turns.acquire()
+    if (!compactController) return reportBusy()
     syncBusyControls()
     setStatus(t("agent.compact.aiRunning"))
     try {
       const res = await summarizeHistoryWithLlm({
-        history: chatHistory,
+        history: session.getHistory(),
         settings: readAgentSettings(),
-        signal: activeController.signal,
+        signal: compactController.signal,
         accounting,
       })
 
@@ -2670,8 +2926,8 @@ export function setupChat({
         setStatus(t("agent.compact.short"))
         return
       }
-      chatHistory = res.history
-      if (compactProjectId) saveProjectChatSession(compactProjectId, { history: chatHistory, todos: tools.getTodos?.() ?? [] })
+      session.setHistory(res.history)
+      session.saveSession(compactProjectId, { history: res.history, todos: tools.getTodos?.() ?? [] })
       renderPersistedSession()
       setStatus(t("agent.compact.aiDone", { count: res.foldedMessages, chars: res.charsSaved }))
       notify?.({
@@ -2681,17 +2937,17 @@ export function setupChat({
         key: "chat-compact",
       })
     } catch (error) {
-      setStatus(activeController.signal.aborted
+      setStatus(compactController.signal.aborted
         ? t("agent.compact.aiStopped")
         : t("agent.compact.aiFailed", { error: providerFailureText(error) }))
     } finally {
       const startedIn = compactProjectId
-      activeController = null
+      turns.release(compactController)
       syncBusyControls()
       // A project switch during AI compaction defers exactly like one during a turn. The summary
       // was saved under the project it started in, so the panel must now adopt the open project's
       // transcript instead of keeping the old one for the next prompt.
-      if (sessionSyncPending || (startedIn && startedIn !== state.projectId)) syncProjectSession()
+      if (session.consumeSyncPending() || (startedIn && startedIn !== state.projectId)) syncProjectSession()
     }
   }
 
@@ -2707,7 +2963,7 @@ export function setupChat({
   function sendPrompt(text, options = {}) {
     const trimmed = String(text || "").trim()
     if (!trimmed) return false
-    if (activeController) {
+    if (turns.isActive()) {
       reportBusy()
       return false
     }
@@ -2775,7 +3031,7 @@ export function setupChat({
 
     if (blockedUnavailableModel()) return false
 
-    const turnMode = options.modeOverride ?? mode
+    const turnMode = options.modeOverride ?? composer.getMode()
     const harnessOptions = agentModeOptions(turnMode)
     const attach = options.attach !== false
     const snapshot = mentionSnapshot()
@@ -2816,7 +3072,7 @@ export function setupChat({
     message = promptText,
     kinds = [],
     scope = null,
-    turnMode = mode,
+    turnMode = composer.getMode(),
     allowEdits = true,
     planMode = false,
     continuation = null,
@@ -2826,14 +3082,15 @@ export function setupChat({
   } = {}) {
     let settled = { ok: false, cancelled: false }
     // The turn keeps writing to the project it starts in, whatever the user opens meanwhile.
-    turnProjectId = state.projectId
-    const userHistoryIndex = chatHistory.length
+    const turnProjectId = turns.beginTurn()
+    const userHistoryIndex = nextHistoryIndex(session.getHistory())
 
     renderUserMessage(promptText, kinds, userHistoryIndex)
 
     const turnEl = element("div", "chat-turn")
     turnEl.dataset.mode = turnMode
-    const turnTarget = editorTarget()
+    // F-8: the turn bar names the frames and the model the turn runs with, captured at send time.
+    const turnTarget = editorTarget({ withModel: true })
     const turnTargetEl = element("div", "agent-turn-target")
     setTarget(turnTargetEl, turnTarget)
     turnEl.append(turnTargetEl)
@@ -2843,71 +3100,49 @@ export function setupChat({
     activeTimeline = timeline
     scrollToBottom()
 
+    // The streaming preview state (accumulated text/thought, the pending frame handle and the
+    // flush/drop decisions) lives in the pure transcript module; the controller only creates and
+    // updates the DOM elements from the render models it emits.
     let streamBubble = null
-    let streamText = ""
     let streamThoughtEl = null
     let streamThoughtPre = null
-    let streamThought = ""
-    let streamRaf = 0
+    const stream = createStreamPreview({
+      onFlush({ thought, text }) {
+        if (thought !== null) {
+          if (!streamThoughtEl) {
+            streamThoughtEl = element("details", "chat-thought")
+            streamThoughtEl.append(element("summary", "", t("agent.thought.streaming")))
+            streamThoughtPre = element("pre")
+            streamThoughtEl.append(streamThoughtPre)
+            turnEl.append(streamThoughtEl)
+          }
+          streamThoughtPre.textContent = thought
+        }
+        if (text !== null) {
+          if (!streamBubble) {
+            streamBubble = element("div", "chat-msg assistant streaming")
+            turnEl.append(streamBubble)
+          }
+          streamBubble.textContent = text
+        }
+        followTail()
+      },
+      onClear() {
+        streamBubble?.remove()
+        streamBubble = null
+        streamThoughtEl?.remove()
+        streamThoughtEl = null
+        streamThoughtPre = null
+      },
+    })
     // One transcript per turn. It lives outside the try so a stopped or failed turn still lands in
     // the replay panel with the steps that did run.
     const recorder = createTurnRecorder()
     const persistRecord = () => {
       const record = recorder.snapshot()
-      if (record) replay?.save(record, turnProject())
+      const originProjectId = session.resolveTurnProject()
+      if (record && originProjectId) replay?.save(record, originProjectId)
       return record
-    }
-
-    const flushStreamPreview = () => {
-      streamRaf = 0
-      if (streamThought) {
-        if (!streamThoughtEl) {
-          streamThoughtEl = element("details", "chat-thought")
-          streamThoughtEl.append(element("summary", "", t("agent.thought.streaming")))
-          streamThoughtPre = element("pre")
-          streamThoughtEl.append(streamThoughtPre)
-          turnEl.append(streamThoughtEl)
-        }
-        streamThoughtPre.textContent = streamThought
-      }
-      if (streamText) {
-        const visible = streamText
-          .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, "")
-          .replace(/<tool_call>[\s\S]*?(?:<\/tool_call>|$)/gi, "")
-          .trim()
-        if (visible) {
-          if (!streamBubble) {
-            streamBubble = element("div", "chat-msg assistant streaming")
-            turnEl.append(streamBubble)
-          }
-          streamBubble.textContent = visible
-        }
-      }
-      followTail()
-    }
-
-    const scheduleStreamPreview = () => {
-      // Coalesce bursty SSE deltas to one DOM write per animation frame on real browsers;
-      // fall back to synchronous updates in headless Node tests where rAF is absent.
-      if (typeof globalThis.requestAnimationFrame === "function") {
-        if (!streamRaf) streamRaf = globalThis.requestAnimationFrame(flushStreamPreview)
-      } else {
-        flushStreamPreview()
-      }
-    }
-
-    const clearStreamPreview = () => {
-      if (streamRaf && typeof globalThis.cancelAnimationFrame === "function") {
-        globalThis.cancelAnimationFrame(streamRaf)
-      }
-      streamRaf = 0
-      streamBubble?.remove()
-      streamBubble = null
-      streamText = ""
-      streamThoughtEl?.remove()
-      streamThoughtEl = null
-      streamThoughtPre = null
-      streamThought = ""
     }
 
     // Declared outside the try: a turn that is stopped or fails still owes the reader the changes
@@ -2916,19 +3151,19 @@ export function setupChat({
     try {
       const confirmBulkEdits = Boolean(confirmBulkInput?.checked)
       const autoApply = !reviewEveryChange()
-      const runId = `turn_${Date.now()}`
+      const runId = turns.mintRunId()
       review = createReviewSession({ turnId: runId, projectId: turnProjectId, pages: state.pages })
       commitLiveForm?.()
       turnBeforeSnapshot = editorSnapshot?.() ?? null
       turnCheckpointRecorded = false
-      tools.beginReview?.(review, { rejections: rejectionLog, scope })
-      activeController = new AbortController()
+      tools.beginReview?.(review, { rejections: session.getRejectionLog(), scope })
+      const turnController = turns.acquire()
       syncBusyControls()
       setStatus(planMode ? t("agent.status.planning") : t("agent.status.thinking"))
       onTurnStart?.()
 
       const result = await runAgentTurn({
-        history: chatHistory,
+        history: session.getHistory(),
         userMessage: message,
         settings: readAgentSettings(),
         tools,
@@ -2937,31 +3172,27 @@ export function setupChat({
         planMode,
         mode: turnMode,
         confirmBulkEdits,
-        skillPrompt: getSkill(skillSelect?.value || "default").prompt,
+        skillPrompt: composer.activeSkill(skillSelect?.value).prompt,
         customUserSkillText: skillCustomInput?.value || "",
         projectMemory: loadAgentMemory(turnProjectId),
         budgetPreset: toolManager.readBudgetPreset(),
         disabledTools: toolManager.readDisabledTools(),
-        runIdentity: {
-          runId,
-          projectId: turnProjectId,
-          conversationId: `conv_${turnProjectId || "default"}`,
-          reviewSessionId: review.turnId,
-        },
+        runIdentity: turns.captureIdentity({ runId, projectId: turnProjectId, reviewSessionId: review.turnId }),
         continuation,
         stream: true,
-        signal: activeController.signal,
+        signal: turnController.signal,
         accounting,
         recorder,
         onEvent(event) {
           timeline.apply(event)
+          // P2-3: the status-row progress line follows the same timeline model; stream deltas are
+          // skipped because they change no tool row (they would only re-render the same line).
+          if (event.type !== "delta") progressLine.update(timeline.model)
           if (event.type === "step") {
-            clearStreamPreview()
+            stream.clear()
             setStatus(t("agent.status.step", { step: event.step, max: event.maxSteps }))
           } else if (event.type === "delta") {
-            if (event.thought) streamThought += event.thought
-            if (event.text) streamText += event.text
-            if (event.thought || event.text) scheduleStreamPreview()
+            stream.handleDelta(event)
           } else if (event.type === "usage") {
             updateContextMeter(event.budget)
           } else if (event.type === "budget") {
@@ -2973,7 +3204,7 @@ export function setupChat({
               key: "usage-budget-stop",
             })
           } else if (event.type === "retry") {
-            clearStreamPreview()
+            stream.clear()
             setStatus(t("agent.notice.retry", { attempt: event.attempt, max: event.maxRetries, seconds: Math.round(event.delayMs / 100) / 10 }))
           } else if (event.type === "guard") {
             setStatus(t("agent.notice.guard", { tool: toolLabel(event.toolName), count: event.count }))
@@ -2984,7 +3215,7 @@ export function setupChat({
           } else if (event.type === "pruned") {
             setStatus(t("agent.notice.pruned", { chars: event.charsSaved }))
           } else if (event.type === "tool_start") {
-            clearStreamPreview()
+            stream.clear()
             const target = state.projectId === turnProjectId ? toolTarget(event.args) : null
             setTarget(turnTargetEl, target ?? turnTarget)
             setStatus(t("agent.status.tool", { tool: toolLabel(event.name) }))
@@ -2995,9 +3226,9 @@ export function setupChat({
         },
       })
 
-      clearStreamPreview()
-      chatHistory = result.updatedHistory
-      saveTurnSession({ history: chatHistory, todos: result.todos })
+      stream.clear()
+      session.setHistory(result.updatedHistory)
+      session.saveTurnSession({ history: session.getHistory(), todos: result.todos })
       persistRecord()
       timeline.finish({ status: resultStatus(result), elapsedMs: result.elapsedMs })
       if (result.contextBudget) updateContextMeter(result.contextBudget)
@@ -3077,8 +3308,8 @@ export function setupChat({
       }
       settled = { ok: true, cancelled: false }
     } catch (error) {
-      clearStreamPreview()
-      const stopped = activeController?.signal.aborted
+      stream.clear()
+      const stopped = turns.isAborted()
       timeline.finish({ status: stopped ? "cancelled" : "failed" })
       const errEl = element("div", "chat-msg error", stopped ? t("agent.turn.stopped") : t("agent.turn.error", { error: providerFailureText(error) }))
       if (retry) {
@@ -3115,17 +3346,15 @@ export function setupChat({
       setTarget(turnTargetEl, turnTarget)
       turnBeforeSnapshot = null
       turnCheckpointRecorded = false
-      const startedIn = turnProjectId
-      turnProjectId = null
+      const settlement = turns.endTurn()
       tools.endReview?.()
-      activeController = null
       activeTurnEl = null
       activeTimeline = null
       syncBusyControls()
-      // The user may have opened another project mid-turn. This turn's transcript is already saved
-      // under the project it started in, so the panel can pick up the one they are looking at now
-      // instead of handing it the previous project's history on the next prompt.
-      if (sessionSyncPending || (startedIn && startedIn !== state.projectId)) syncProjectSession()
+      // The user may have opened another project mid-turn (including from a falsy unsaved origin).
+      // The panel must adopt the open project's transcript so an unsaved turn's memory-only history
+      // is never carried into the next prompt under a different projectId.
+      if (settlement.shouldFlush) syncProjectSession()
       followTail()
       if (!panel.hidden && panelHasFocus()) input.focus()
       onTurnEnd?.(settled)
@@ -3146,15 +3375,15 @@ export function setupChat({
   }
 
   stopBtn.onclick = () => {
-    if (!activeController) return
+    if (!turns.isActive()) return
     setStatus(t("agent.status.stopping"))
-    activeController.abort()
+    turns.stop()
   }
 
   // Suggestions fill the composer instead of sending, so the user can add context or edit first.
   for (const button of chipButtons) {
     button.onclick = () => {
-      if (activeController) {
+      if (turns.isActive()) {
         reportBusy()
         return
       }
@@ -3167,9 +3396,10 @@ export function setupChat({
     }
   }
 
-  setMode(mode, { persist: false })
+  setMode(composer.getMode(), { persist: false })
   syncBusyControls()
   refreshContext()
+  applyComposerMoreLabel()
 
   return {
     readSearchConfig,
@@ -3206,14 +3436,15 @@ export function setupChat({
     // The empty state is the only chat copy on screen before a project has a transcript; redraw it
     // on a locale switch so a fresh session does not keep the previous language's introduction.
     refreshWelcome: () => {
-      if (!chatHistory.length) renderWelcome()
+      if (!session.getHistory().length) renderWelcome()
       refreshContext()
       renderSkillOptions(skillSelect?.value || "default")
-      setMode(mode, { persist: false })
+      setMode(composer.getMode(), { persist: false })
       syncBusyControls()
       syncComposerEffort()
+      applyComposerMoreLabel()
       toolManager.refresh()
     },
-    getActiveSkill: () => getSkill(skillSelect?.value || "default"),
+    getActiveSkill: () => composer.activeSkill(skillSelect?.value),
   }
 }

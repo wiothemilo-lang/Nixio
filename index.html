@@ -1055,7 +1055,7 @@
       </div>
     </form>
   </dialog>
-  <aside id="chat-panel" class="chat-panel" aria-label="Trợ lý AI Harness" hidden>
+  <aside id="chat-panel" class="chat-panel" aria-label="Trợ lý AI Harness" data-i18n-aria-label="agent.panel.label" hidden>
     <div class="chat-header agent-header">
       <div class="chat-title-group">
         <h2 data-i18n="agent.title">Agent</h2>
@@ -1105,15 +1105,7 @@
       <div id="chat-empty" class="agent-empty">
         <p class="agent-empty-title" data-i18n="agent.empty.title">Hỏi, sửa hoặc giao việc cho Agent</p>
         <p id="chat-empty-intro" class="agent-empty-intro" data-i18n="agent.empty.intro">Hỏi về trang đang mở, sửa đúng vùng đã chọn hoặc để Agent chạy nhiều bước. Thay đổi của AI được đưa vào khung duyệt và hoàn tác được.</p>
-        <div class="agent-suggestions" role="group" aria-label="Gợi ý" data-i18n-aria-label="agent.suggest.label">
-          <button type="button" class="agent-suggestion" data-chat-prompt="/qc"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5l1.2 1.2L6 3.4M8.5 4.5h5M2.5 10.5l1.2 1.2L6 9.4M8.5 10.5h5"/></svg><span data-i18n="agent.suggest.qc">Rà soát chương trước khi xuất</span></button>
-          <button type="button" class="agent-suggestion" data-chat-prompt="Đọc lời thoại trang hiện tại cùng Bảng thuật ngữ, kiểm tra xem xưng hô và tên nhân vật có nhất quán không." data-chat-prompt-key="agent.suggest.glossaryPrompt"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3.5h3.5A2 2 0 0 1 8 5.5v7a1.5 1.5 0 0 0-1.5-1.5h-4zM13.5 3.5H10a2 2 0 0 0-2 2v7a1.5 1.5 0 0 1 1.5-1.5h4z"/></svg><span data-i18n="agent.suggest.glossary">Kiểm tra thuật ngữ &amp; xưng hô</span></button>
-          <button type="button" class="agent-suggestion" data-chat-prompt="Kiểm tra các khung thoại bị tràn chữ." data-chat-prompt-key="learn.promptOverflow"><span data-i18n="learn.promptOverflow">Kiểm tra các khung thoại bị tràn chữ.</span></button>
-          <button type="button" class="agent-suggestion" data-chat-prompt="Rà soát tính nhất quán của tên nhân vật." data-chat-prompt-key="learn.promptNames"><span data-i18n="learn.promptNames">Rà soát tính nhất quán của tên nhân vật.</span></button>
-          <button type="button" class="agent-suggestion" data-chat-prompt="Tìm những câu thoại chưa được dịch." data-chat-prompt-key="learn.promptUntranslated"><span data-i18n="learn.promptUntranslated">Tìm những câu thoại chưa được dịch.</span></button>
-          <button type="button" class="agent-suggestion" data-chat-prompt="Đề xuất cách căn chữ cho trang hiện tại." data-chat-prompt-key="learn.promptAlignment"><span data-i18n="learn.promptAlignment">Đề xuất cách căn chữ cho trang hiện tại.</span></button>
-          <button type="button" class="agent-suggestion" data-chat-prompt="/plan Khảo sát toàn bộ dự án, tra cứu nếu cần và lập kế hoạch biên tập chi tiết từng bước." data-chat-prompt-key="agent.suggest.planPrompt"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 4h8M5.5 8h8M5.5 12h5M2.5 4h.01M2.5 8h.01M2.5 12h.01"/></svg><span data-i18n="agent.suggest.plan">Lập kế hoạch biên tập chương</span></button>
-        </div>
+        <div id="chat-suggestions" class="agent-suggestions" role="group" aria-label="Gợi ý" data-i18n-aria-label="agent.suggest.label"></div>
         <button type="button" class="button" id="chat-learning" data-i18n="learn.agentSetup">Thiết lập và tìm hiểu Agent</button>
         <p class="agent-empty-hint" data-i18n="agent.empty.hint">Gõ @ để đính kèm ngữ cảnh, / để dùng lệnh nhanh.</p>
       </div>
@@ -1121,6 +1113,10 @@
       <button type="button" id="chat-jump" class="button chat-jump" hidden><span data-i18n="agent.jump">Có tin nhắn mới</span> ↓</button>
     </div>
     <div class="chat-status-row">
+      <details id="chat-progress" class="agent-progress" hidden>
+        <summary id="chat-progress-summary" class="agent-progress-summary"></summary>
+        <div id="chat-progress-body" class="agent-progress-body"></div>
+      </details>
       <p id="chat-status" class="chat-status muted" role="status"></p>
       <span id="chat-context-meter" class="chat-context-meter" hidden></span>
       <span id="chat-usage" class="chat-usage" hidden></span>
@@ -1128,13 +1124,17 @@
     </div>
     <form id="chat-form" class="chat-composer agent-composer">
       <div id="chat-attachments" class="agent-chips" role="list" aria-label="Ngữ cảnh đính kèm" data-i18n-aria-label="agent.context.label" hidden></div>
-      <label class="sr-only" for="chat-input">Tin nhắn cho trợ lý AI</label>
+      <label class="sr-only" for="chat-input" data-i18n="agent.input.label">Tin nhắn cho trợ lý AI</label>
       <textarea id="chat-input" rows="1" placeholder="Hỏi hoặc giao việc… (@ đính kèm, / lệnh)" data-i18n-placeholder="agent.input.placeholder" aria-autocomplete="list" aria-controls="chat-mention-menu"></textarea>
       <div id="chat-mention-menu" class="agent-popover agent-mention-menu" role="listbox" aria-label="Đính kèm ngữ cảnh" data-i18n-aria-label="agent.mention.label" hidden></div>
       <div id="chat-slash-menu" class="agent-popover agent-slash-menu" role="listbox" aria-label="Lệnh nhanh" data-i18n-aria-label="agent.slash.label" hidden></div>
       <div id="chat-model-popover" class="agent-popover agent-model-popover" role="dialog" aria-label="Model" data-i18n-aria-label="agent.model.label" hidden>
         <input type="search" id="chat-model-search" class="agent-model-search" placeholder="Tìm model…" data-i18n-placeholder="agent.model.searchPlaceholder" autocomplete="off">
         <div id="chat-model-list" class="agent-model-list" role="listbox"></div>
+      </div>
+      <div id="chat-composer-more-menu" class="agent-popover agent-composer-more-menu" role="menu" aria-label="Tùy chọn soạn tin" data-i18n-aria-label="agent.composer.more" hidden>
+        <button type="button" id="chat-mention" class="agent-menu-item" role="menuitem" title="Đính kèm ngữ cảnh (@)" aria-label="Đính kèm ngữ cảnh (@)" data-i18n-title="agent.mention.button" data-i18n-aria-label="agent.mention.button"><svg class="icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="2.5"/><path d="M10.5 8v1a2 2 0 0 0 4 0V8a6.5 6.5 0 1 0-2.6 5.2"/></svg><span data-i18n="agent.mention.button">Đính kèm ngữ cảnh (@)</span></button>
+        <select id="chat-model" class="agent-model" aria-label="Model" data-i18n-aria-label="agent.model.label" hidden></select>
       </div>
       <div class="agent-composer-bar">
         <div id="chat-mode" class="agent-modes" role="radiogroup" aria-label="Chế độ Agent" data-i18n-aria-label="agent.mode.label">
@@ -1143,18 +1143,17 @@
           <button type="button" id="chat-mode-agent" class="agent-mode" role="radio" aria-checked="true" data-agent-mode="agent" title="Agent: chạy nhiều bước bằng các công cụ biên tập, mọi thay đổi chờ duyệt" data-i18n-title="agent.mode.agent.title" data-i18n="agent.mode.agent">Agent</button>
           <button type="button" id="chat-mode-plan" class="agent-mode" role="radio" aria-checked="false" data-agent-mode="plan" title="Kế hoạch: khảo sát chỉ đọc và đề xuất kế hoạch, chỉ thực thi khi bạn duyệt" data-i18n-title="agent.mode.plan.title" data-i18n="agent.mode.plan">Kế hoạch</button>
         </div>
-        <button type="button" id="chat-mention" class="agent-icon-btn" title="Đính kèm ngữ cảnh (@)" aria-label="Đính kèm ngữ cảnh (@)" data-i18n-title="agent.mention.button" data-i18n-aria-label="agent.mention.button"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="2.5"/><path d="M10.5 8v1a2 2 0 0 0 4 0V8a6.5 6.5 0 1 0-2.6 5.2"/></svg></button>
         <button type="button" id="chat-model-picker-btn" class="agent-model-trigger" aria-haspopup="listbox" aria-expanded="false" aria-controls="chat-model-popover" aria-label="Model" data-i18n-aria-label="agent.model.label" hidden></button>
-        <select id="chat-model" class="agent-model" aria-label="Model" data-i18n-aria-label="agent.model.label" hidden></select>
         <select id="chat-composer-effort" class="agent-effort-select" aria-label="Mức suy luận" data-i18n-aria-label="agent.effort.label" hidden>
           <option value="" data-i18n="agent.effort.default">Suy luận: Mặc định</option>
           <option value="low" data-i18n="agent.effort.low">Suy luận: Thấp</option>
           <option value="medium" data-i18n="agent.effort.medium">Suy luận: Vừa</option>
           <option value="high" data-i18n="agent.effort.high">Suy luận: Cao</option>
         </select>
+        <button type="button" id="chat-composer-more-btn" class="agent-icon-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="chat-composer-more-menu" aria-label="Tùy chọn soạn tin" title="Tùy chọn soạn tin" data-i18n-title="agent.composer.more" data-i18n-aria-label="agent.composer.more"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg></button>
         <span class="agent-composer-spacer"></span>
         <button type="submit" id="chat-send" class="agent-send" title="Gửi (Enter)" aria-label="Gửi (Enter)" data-i18n-title="agent.send" data-i18n-aria-label="agent.send"><svg class="icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3M4 7l4-4 4 4"/></svg></button>
-        <button type="button" id="chat-stop" class="agent-stop" title="Dừng tác vụ AI" aria-label="Dừng tác vụ AI" data-i18n-title="agent.stop" hidden><svg class="icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="4.5" y="4.5" width="7" height="7" rx="1.5" fill="currentColor"/></svg></button>
+        <button type="button" id="chat-stop" class="agent-stop" title="Dừng tác vụ AI" aria-label="Dừng tác vụ AI" data-i18n-title="agent.stop" data-i18n-aria-label="agent.stop" hidden><svg class="icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="4.5" y="4.5" width="7" height="7" rx="1.5" fill="currentColor"/></svg></button>
       </div>
     </form>
   </aside>

@@ -64,7 +64,7 @@ Nixio dùng một ứng dụng và một trạng thái dự án, không ghép ba
 | Trách nhiệm | Triển khai hiện có | Giới hạn |
 |---|---|---|
 | Trình bày và tương tác theo hướng IDE | `src/main.js`, các controller workspace/chat, explorer, tab trang, canvas, bảng lệnh và QA | Trang truyện/khung thoại/thuật ngữ là đối tượng làm việc; không đổi thành mô hình source code của Cursor. |
-| Điều phối AI | [src/agent-harness.js](../src/agent-harness.js), [src/agent-tools.js](../src/agent-tools.js), [src/agent-context.js](../src/agent-context.js) và controller chat — Harness v3 phát triển từ ý tưởng DeepSeek Harness | Catalogue, validation, scope, ngân sách, review và replay hiện có vẫn là đường chạy Agent; UI không tạo thêm engine Agent hay state dự án song song. |
+| Điều phối AI | [src/agent-harness.js](../src/agent-harness.js), [src/agent-tools.js](../src/agent-tools.js), [src/agent-context.js](../src/agent-context.js) và controller chat — Harness v3 phát triển từ ý tưởng DeepSeek Harness. Từ refactor feat/agent-workspace-refactor, state và logic của controller chat được tách thành các module thuần: [src/agent-session.js](../src/agent-session.js) (session store), [src/agent-turn.js](../src/agent-turn.js) (turn coordination), [src/agent-composer.js](../src/agent-composer.js) (composer/picker state), [src/agent-transcript.js](../src/agent-transcript.js) (transcript/streaming), [src/agent-review-ui.js](../src/agent-review-ui.js) (review decision flow), [src/agent-turn-target.js](../src/agent-turn-target.js) (scope/model labels) — xem [docs/agent-contracts.md](agent-contracts.md) cho ranh giới module và hợp đồng | Catalogue, validation, scope, ngân sách, review và replay hiện có vẫn là đường chạy Agent; UI không tạo thêm engine Agent hay state dự án song song. |
 | Render và xử lý ảnh | [src/canvas.js](../src/canvas.js), [src/redraw.js](../src/redraw.js), [src/retouch.js](../src/retouch.js), [src/mask-ops.js](../src/mask-ops.js), cùng worker JS/C# | Các triển khai clean-room PatchMatch và Poisson trong [native/PatchMatchInpaint.cs](../native/PatchMatchInpaint.cs), [native/PoissonBlend.cs](../native/PoissonBlend.cs) ghi rõ cảm hứng PhotoCraft và tài liệu thuật toán; không phải dependency PhotoCraft SDK hay toàn bộ editor PhotoCraft. Web có fallback riêng, không suy ra tương đương native. |
 
 Các thuật toán liên quan PhotoCraft đã có còn nằm trong `src/wand.js`, `src/rank-filter.js`, `src/page-tone.js`, `src/color-to-alpha.js` và hình học chữ của renderer. Chúng tiếp tục phục vụ workflow manga (mask xóa chữ, phục hồi nền, retouch và dàn thoại); không thay thế bằng một engine ảnh mới cho Agent.
@@ -343,3 +343,14 @@ Ví dụ minh họa checklist trên với một operation **không đụng files
 Kết quả mong đợi nếu triển khai thật: renderer gọi `inkBounds` → main kiểm `trusted()` + allowlist → `imageWorker.call` (hoặc `TaskQueue` nếu truyền `taskId`) → frame KTR1 → C# dispatch → reply metadata-only → JS resolve `{result:{version:1, ok:true, boxes}, data:empty}` — không chạm `ProjectFiles`, không path nào lộ ra renderer.
 
 `rank_filter` follows the operation checklist in §7. `RankFilter.Execute` validates dimensions and bounded rank options; `NativeRpc.Operations`/dispatch and the trusted renderer allowlist expose only RGBA processing. The existing raw median wrapper shares the kernel. `processImagePixels` normalizes JS options and selects native at 65,536 pixels for rank/despeckle, with preference-aware Worker fallback. Kernel parity, RPC error recovery and packaged IPC are covered by native rank tests and desktop smoke.
+
+## 9. Hoàn tác refactor Agent Harness
+
+Để hoàn tác toàn bộ refactor trên `main`, lấy SHA của squash commit từ PR #258. Tạo nhánh từ `main`
+mới nhất, dùng `git revert` với đúng SHA đó, xử lý xung đột với các thay đổi về sau nếu có, rồi chạy
+CI qua một PR hoàn tác. [PR #258](https://github.com/wiothemilo-lang/Nixio/pull/258)
+
+Hoàn tác toàn bộ cũng gỡ các bản sửa định danh hội thoại và chặn thao tác duyệt chéo dự án. Nếu sự cố
+chỉ nằm ở một phần giao diện, dùng diff của PR để sửa phần đó và giữ các kiểm tra về hội thoại, từ
+chối đề xuất và đổi dự án. Bản trước refactor vẫn đọc được dữ liệu hội thoại đã lưu theo quy tắc
+tương thích trong [hợp đồng Agent](agent-contracts.md#2-run-identity-captured-on-send-pinned-for-the-whole-run).
