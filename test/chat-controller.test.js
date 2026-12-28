@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { translate } from "../src/i18n.js"
+import { setupUsage } from "../src/controllers/usage.js"
+import { createUsageLedger } from "../src/token-accounting.js"
 
 function fakeElement(tag = "div") {
   const listeners = new Map()
@@ -92,18 +94,25 @@ function installBrowserGlobals() {
   return store
 }
 
-function geminiPayload(parts) {
+function geminiPayload(parts, usageMetadata) {
   return Promise.resolve({
     ok: true,
     status: 200,
     headers: { get: () => "application/json" },
-    json: async () => ({ candidates: [{ content: { role: "model", parts } }] }),
+    json: async () => ({ candidates: [{ content: { role: "model", parts } }], usageMetadata }),
   })
 }
 
 const geminiText = (text) => geminiPayload([{ text }])
 const geminiPlan = (plan) => geminiPayload([{ functionCall: { name: "submit_plan", args: { plan } } }])
 const geminiStatus = (status) => Promise.resolve({ ok: false, status, headers: { get: () => null } })
+const reportedUsage = { promptTokenCount: 1500, candidatesTokenCount: 500, totalTokenCount: 2000 }
+const page12 = { id: "p12", name: "Page 12", boxes: [] }
+const page13 = { id: "p13", name: "Page 13", boxes: [] }
+
+function priceGemini(ledger, price = 1) {
+  ledger.setPrice("gemini", "gemini-2.5-flash", { inputPerMTok: price, outputPerMTok: price })
+}
 
 function hangingFetch(init) {
   return new Promise((resolve, reject) => {
@@ -168,7 +177,9 @@ async function createHarness({
   const notifications = []
   const restores = []
   const selectedPages = []
-  const state = { pages, projectId: "project-1", selectedBoxIds: new Set(), boxId: null }
+  const state = { pages, pageId: pages[0]?.id, projectId: "project-1", selectedBoxIds: new Set(), boxId: null }
+  const selectedIndex = () => state.pages.findIndex((page) => page.id === state.pageId)
+  const usageLedger = createUsageLedger({ projectKey: () => state.projectId })
   const { setupChat } = await import("../src/controllers/chat.js")
   const chat = setupChat({
     state,
@@ -176,8 +187,8 @@ async function createHarness({
     checkpoint(snapshot, meta) { checkpoints.push({ snapshot, meta }); return { id: `edit-${checkpoints.length}` } },
     editorSnapshot: () => ({}),
     render() {},
-    selectedPage: () => state.pages[0] ?? null,
-    selectedIndex: () => 0,
+    selectedPage: () => state.pages[selectedIndex()] ?? null,
+    selectedIndex,
     selectPage(page) { selectedPages.push(page?.id) },
     projectBusy: () => busy,
     commitLiveForm,
@@ -198,6 +209,7 @@ async function createHarness({
     undoAction: undoAction ?? ((token) => { restores.push("undo"); return true }),
     previewReview,
     replay,
+    usageLedger,
     ...(t ? { t } : {}),
   })
 
@@ -213,6 +225,7 @@ async function createHarness({
     notifications,
     panel,
     state,
+    usageLedger,
     setBusy(value) { busy = value },
     setFetch(handler) { fetchHandler = handler },
     setMode(mode) { byId(`chat-mode-${mode}`).click() },
@@ -473,6 +486,31 @@ test("a project switch during AI compaction hands the panel back to the new proj
   )
 })
 
+test("AI compaction records usage where it started after a project switch", async () => {
+  const { saveProjectChatSession } = await import("../src/chat-storage.js")
+  const { state, usageLedger, ...harness } = await createHarness({ pages: [page12] })
+  saveProjectChatSession(state.projectId, { history: sessionHistory(), todos: [] })
+  harness.chat.syncProjectSession()
+  priceGemini(usageLedger)
+  const reply = Promise.withResolvers()
+  harness.setFetch(() => reply.promise)
+  harness.submit("/compact ai")
+  await drain()
+  assert.equal(harness.fetchCalls.length, 1)
+
+  Object.assign(state, { projectId: "project-2", pages: [page13], pageId: "p13" })
+  harness.chat.syncProjectSession()
+  reply.resolve(geminiPayload([{ text: "Tóm tắt" }], reportedUsage))
+  await drain()
+
+  assert.equal(usageLedger.snapshot().totals.calls, 0)
+  state.projectId = "project-1"
+  const origin = usageLedger.snapshot({ pageId: "p12" })
+  assert.equal(origin.page.calls, 1)
+  assert.equal(origin.page.totalTokens, 2000)
+  assert.equal(origin.page.costUsd, 0.002)
+})
+
 test("AI compaction disables the composer, releases on cancel, and reports failures", async () => {
   const harness = await createHarness({
     prepareStorage: () => {
@@ -705,12 +743,13 @@ function streamingResponse() {
   const encoder = new TextEncoder()
   let controller = null
   const body = new ReadableStream({ start(inner) { controller = inner } })
-  const send = (text) => controller.enqueue(encoder.encode(
-    "data: " + JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] }) + "\n\n",
+  const sendParts = (parts, usageMetadata) => controller.enqueue(encoder.encode(
+    "data: " + JSON.stringify({ candidates: [{ content: { parts } }], usageMetadata }) + "\n\n",
   ))
   return {
     body,
-    send,
+    send: (text, usageMetadata) => sendParts([{ text }], usageMetadata),
+    sendParts,
     close: () => controller.close(),
     response: () => Promise.resolve({ ok: true, status: 200, headers: { get: () => "text/event-stream" }, body }),
   }
@@ -963,30 +1002,137 @@ test("an Escape that belongs to a dialog leaves the panel open (#review)", async
   assert.equal(panel.hidden, true, "with no dialog open Escape closes the panel again")
 })
 
-test("a project switch during a turn keeps the transcript in the project the turn started in (#review)", async () => {
-  const { loadProjectChatSession } = await import("../src/chat-storage.js")
-  const harness = await createHarness()
+test("a project switch during a turn keeps transcript, replay and usage at the origin", async () => {
+  const { loadProjectChatSession, saveProjectChatSession } = await import("../src/chat-storage.js")
+  const saved = []
+  const harness = await createHarness({
+    pages: [page12],
+    replay: { save: (record, projectId) => saved.push({ record, projectId }), refresh() {} },
+  })
+  const { state, usageLedger, byId } = harness
+  const usageUi = setupUsage({ byId, ledger: usageLedger, pageId: () => state.pageId })
+  state.projectId = "project-2"
+  priceGemini(usageLedger, 2)
+  const otherHistory = [{ role: "user", text: "Dự án 2" }]
+  saveProjectChatSession("project-2", { history: otherHistory })
+  const otherUsage = usageLedger.snapshot({ pageId: "p13" })
+  state.projectId = "project-1"
+  priceGemini(usageLedger)
   const stream = streamingResponse()
   harness.setFetch(() => stream.response())
-  harness.submit("Đọc trang 1")
+  harness.submit("Đọc trang 12")
   await drain()
+  assert.equal(harness.fetchCalls.length, 1)
 
   // The user opens another project while the answer is still streaming.
-  harness.state.projectId = "project-2"
+  Object.assign(state, { projectId: "project-2", pages: [page13], pageId: "p13" })
   harness.chat.syncProjectSession()
+  usageUi.refresh()
   // The rows above still belong to the first project: the panel says so instead of letting the new
   // project's header sit over a conversation that belongs to the other one.
   const notice = byClass(harness.byId("chat-messages"), "chat-msg system").at(-1)
   // The notice is written as text nodes, so the collector reads them, not textContent.
   assert.match(textOf(notice), /thuộc dự án vừa rời/)
-  stream.send("Đã đọc trang 1.")
+  stream.send("Đã đọc trang 12.", reportedUsage)
   stream.close()
   await drain()
 
   const started = loadProjectChatSession("project-1").history
   assert.ok(started.length >= 2, "the turn lands in the project it started in")
-  assert.equal(started.at(-1).text, "Đã đọc trang 1.")
-  assert.deepEqual(loadProjectChatSession("project-2").history, [], "nothing leaks into the project the user opened")
+  assert.equal(started.at(-1).text, "Đã đọc trang 12.")
+  assert.deepEqual(loadProjectChatSession("project-2").history, otherHistory)
+  assert.equal(saved.length, 1)
+  assert.equal(saved[0].projectId, "project-1")
+  assert.equal(saved[0].record.usage.totalTokens, 2000)
+  assert.equal(saved[0].record.usage.costUsd, 0.002)
+  assert.equal(saved[0].record.usage.calls, 1)
+  assert.deepEqual(usageLedger.snapshot({ pageId: "p13" }), otherUsage)
+  assert.equal(byId("chat-usage").hidden, true)
+
+  Object.assign(state, { projectId: "project-1", pages: [page12], pageId: "p12" })
+  const origin = usageUi.refresh()
+  assert.equal(origin.totals.calls, 1)
+  assert.equal(origin.totals.totalTokens, 2000)
+  assert.equal(origin.totals.costUsd, 0.002)
+  assert.deepEqual(origin.page, origin.totals)
+  assert.equal(usageLedger.snapshot({ pageId: "p13" }).page.calls, 0)
+  assert.equal(byId("chat-usage").hidden, false)
+})
+
+test("a page switch within a project keeps usage on the page the turn started on", async () => {
+  const { state, usageLedger, ...harness } = await createHarness({ pages: [page12, page13] })
+  priceGemini(usageLedger)
+  const stream = streamingResponse()
+  harness.setFetch(() => stream.response())
+  harness.submit("Đọc trang 12")
+  await drain()
+  state.pageId = "p13"
+  harness.chat.refreshContext()
+  stream.send("Đã đọc trang 12.", reportedUsage)
+  stream.close()
+  await drain()
+
+  const origin = usageLedger.snapshot({ pageId: "p12" })
+  assert.equal(origin.page.calls, 1)
+  assert.equal(origin.page.totalTokens, 2000)
+  assert.equal(origin.page.costUsd, 0.002)
+  assert.equal(usageLedger.snapshot({ pageId: "p13" }).page.calls, 0)
+})
+
+const readPageCall = { functionCall: { name: "list_boxes", args: { pageIndex: 1 } } }
+
+test("after switching projects, the next agent step stops at the origin project's budget", async () => {
+  const { state, usageLedger, ...harness } = await createHarness({ pages: [page12] })
+  state.projectId = "project-2"
+  usageLedger.setBudget({ limitUsd: 1 })
+  state.projectId = "project-1"
+  priceGemini(usageLedger)
+  usageLedger.setBudget({ limitUsd: 0.001 })
+  const stream = streamingResponse()
+  harness.setFetch((index) => index === 0 ? stream.response() : geminiText("Unexpected second step"))
+  harness.setMode("agent")
+  harness.submit("Đọc trang 12")
+  await drain()
+  Object.assign(state, { projectId: "project-2", pages: [page13], pageId: "p13" })
+  harness.chat.syncProjectSession()
+  stream.sendParts([readPageCall], reportedUsage)
+  stream.close()
+  await drain()
+
+  assert.equal(harness.fetchCalls.length, 1)
+  assert.equal(usageLedger.gate().blocked, false)
+  assert.equal(usageLedger.snapshot().totals.calls, 0)
+  state.projectId = "project-1"
+  assert.equal(usageLedger.gate().blocked, true)
+  assert.equal(usageLedger.snapshot({ pageId: "p12" }).page.calls, 1)
+})
+
+test("cancelling after a project switch keeps completed spend once and drops the unfinished step", async () => {
+  const { state, usageLedger, ...harness } = await createHarness({ pages: [page12] })
+  priceGemini(usageLedger)
+  const stream = streamingResponse()
+  harness.setFetch((index, init) => index === 0 ? stream.response() : hangingFetch(init))
+  harness.setMode("agent")
+  harness.submit("Đọc trang 12")
+  await drain()
+  Object.assign(state, { projectId: "project-2", pages: [page13], pageId: "p13" })
+  harness.chat.syncProjectSession()
+  stream.sendParts([readPageCall], reportedUsage)
+  stream.close()
+  await drain()
+  assert.equal(harness.fetchCalls.length, 2)
+  harness.byId("chat-stop").click()
+  await drain()
+
+  assert.equal(harness.byId("chat-stop").hidden, true)
+  assert.equal(harness.fetchCalls[1].init.signal.aborted, true)
+  assert.equal(usageLedger.snapshot().totals.calls, 0)
+  state.projectId = "project-1"
+  const origin = usageLedger.snapshot({ pageId: "p12" })
+  assert.equal(origin.totals.calls, 1)
+  assert.equal(origin.totals.totalTokens, 2000)
+  assert.equal(origin.totals.costUsd, 0.002)
+  assert.deepEqual(origin.page, origin.totals)
 })
 
 test("a replay record of a turn stays in the project the turn started in (#review)", async () => {
@@ -1472,6 +1618,26 @@ test("comic discovery ranking dispatches no agent turn while the model is unavai
   const answer = await harness.chat.rankComics("anime", [{ id: 1, title: "One" }], new AbortController().signal)
   assert.equal(typeof answer, "string")
   assert.equal(harness.fetchCalls.length > 0, true)
+})
+
+test("comic discovery ranking records usage where it started after a project switch", async () => {
+  const { chat, state, setFetch, usageLedger } = await createHarness({ pages: [page12] })
+  priceGemini(usageLedger)
+  const reply = Promise.withResolvers()
+  setFetch(() => reply.promise)
+  const ranking = chat.rankComics("anime", [{ id: 1, title: "One" }], new AbortController().signal)
+
+  Object.assign(state, { projectId: "project-2", pages: [page13], pageId: "p13" })
+  chat.syncProjectSession()
+  reply.resolve(geminiPayload([{ text: "[1]" }], reportedUsage))
+  assert.equal(await ranking, "[1]")
+
+  assert.equal(usageLedger.snapshot().totals.calls, 0)
+  state.projectId = "project-1"
+  const origin = usageLedger.snapshot({ pageId: "p12" })
+  assert.equal(origin.page.calls, 1)
+  assert.equal(origin.page.totalTokens, 2000)
+  assert.equal(origin.page.costUsd, 0.002)
 })
 
 
