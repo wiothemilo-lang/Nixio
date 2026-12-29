@@ -7,6 +7,7 @@ Hợp đồng được thiết kế để tiếp tục mở rộng trong tương
 | Hợp đồng | Bằng chứng | Khi đổi |
 |---|---|---|
 | KHUNGTHOAI v1–v6, offset, layer mặc định và artwork | TestProjectReadsEverySupportedVersion, TestKhungThoai50PagesAtomicBackupLazyAndLegacyJSInterop, test ProjectStorage legacy | Đọc lại bản cũ bằng cả hai runtime, chỉ tăng version nếu định dạng thực sự cần. |
+| Ghi nguyên tử có backup | TestAtomicSaveRegularMetadataStagingFailurePreventsReplacement, TestAtomicSaveNonregularMetadataPreventsReplacement, TestAtomicSaveWindowsBackupSharingFailurePreservesBothFiles | Đích hiện có có metadata không thông thường bị từ chối trước thay tệp; lỗi staging giữ nguyên primary và backup. Không đổi schema hay API, không cần di trú. Revert bản sửa khôi phục nhánh bỏ qua backup không an toàn. |
 | Đổi chương, hủy, revision, dirty, Undo | TestDirtyChapterTransitionsPreserveTheChosenVersion, TestApplyAtRejectsStaleScopes, TestSavedBoundary và TestPageWorkReopen | Kiểm tra stale ticket, bản sao lưu, history và lỗi. |
 | PNG, ZIP và hồ sơ xuất | TestP0A2ExportPNGAndZIPContainCompositedLettering, TestZipCancelPreservesDestination, TestZipReproducibilityPreservesPayloadAndTimestamp | Kiểm tra profile, tên, thứ tự, kích cỡ, checksum và tệp cũ sau lỗi. |
 | KTR1 framing v1 và worker lỗi hoặc thiếu | TestProtocolNegotiationRules, TestLiveCSharpWorkerCapabilitiesFiltersRedrawAndOCR, TestP1A7LiveKTR1WorkerOCRInboxAndRedrawStudio | Phiên bản khung đổi đồng bộ cả C#, Go và JS. Kiểm tra operation thực. |

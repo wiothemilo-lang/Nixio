@@ -39,6 +39,8 @@ Các bổ sung Go-first trên nhánh `fix/go-run-lifecycle` đang được kiể
 | Thuật ngữ, bí danh, kính ngữ và bộ nhớ dịch theo ngôn ngữ | Có trong mã Electron/Web; phạm vi bản ổn định xem ledger | Bảng thuật ngữ thử nghiệm `Ctrl+Shift+G`: sửa đồ thị, xem cảnh báo và gợi ý TM, chọn từng thay đổi, một Undo; xem [phạm vi và bằng chứng](docs/go-first-terminology.md) |
 | Trợ lý AI Harness v4 & Nhóm AI (tùy chọn) | Shipped (OS vault) | **65/84** tool hoạt động (`56/75` canonical + `9` điều phối; **19** tool trả `ERR_TOOL_UNAVAILABLE`); chạy bất đồng bộ với Supervisor/DAG, quyền `ask`/`plan`/`propose`/`apply`, Nhóm AI opt-in (Dịch / Dàn chữ & QA / Cả chương), Review Queue 1 Hoàn tác, OS Keyring + fallback RAM phiên; chế độ mô phỏng tách riêng |
 
+**Lưu có bản sao lưu trong Go-native:** nếu tệp đích hiện có được hệ thống báo là tệp không thông thường, thao tác lưu dừng trước khi thay tệp. Tệp chính, bản `.bak` trước đó và chỉnh sửa chưa lưu được giữ nguyên. Lưu lần đầu vào tên mới và lưu trên tệp thông thường giữ hành vi hiện có.
+
 **Thử Agent trong Electron/Web:** khi đã có mô hình trong danh sách và chưa mở trang, chọn câu mẫu kiểm tra tràn chữ để điền vào ô soạn trống. Thao tác này giữ nguyên bản nháp đang có và không gửi yêu cầu tới nhà cung cấp.
 
 **Duyệt đề xuất AI trong Go-native:** mở **Xem đề xuất AI** ở Chat hoặc tìm **Hộp duyệt đề xuất AI** trong Bảng lệnh (`Ctrl+K` hoặc `⌘K`). Lọc theo khung, nội dung, tác vụ hoặc công đoạn, rồi chọn thay đổi và phương án xung đột. Bộ lọc giữ nguyên lựa chọn ở cả các mục đang ẩn. Chấp nhận tạo một bước Hoàn tác cho các thay đổi hợp lệ. Mục đã sửa tay hoặc bị khóa được bỏ qua. `Esc` đóng bản xem trước; **Từ chối cả đề xuất** loại đề xuất khỏi hàng đợi. Kiểm thử trang 12 dựa trên tình huống của ArturLauche (#258).

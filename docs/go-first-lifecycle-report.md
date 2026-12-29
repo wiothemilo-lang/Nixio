@@ -16,6 +16,10 @@ Sau đó `origin/main` có commit `71c3028` (PR #263) duyệt MIT và thêm work
 
 Review độc lập phát hiện hai lỗi scoped translation: tác vụ ở trang không đang mở thiếu chỉ số trang cho công cụ, và `query_terminology` được yêu cầu nhưng bị loại khỏi định nghĩa/dispatch có scope. Commit tích hợp `99d58e6` sửa mặc định trên bản nháp sau giao scope, giữ con trỏ live và cho phép riêng truy vấn thuật ngữ chung trong Settings. Bốn regression đã RED trước bản sửa; 12 test chính và 11 subtest tập trung PASS, không FAIL/SKIP. Chưa chạy race hoặc bộ consumer cho bản sửa này. Hai vấn đề UI qua đọc mã (thứ tự nhận input Handoff và khởi tạo provider khi tác vụ cũ đang hủy) đang chuẩn bị test tái hiện; chưa coi là lỗi đã kiểm chứng động hoặc đã sửa. Handoff hiện dùng hard link để xuất không ghi đè; chưa hỗ trợ đích FAT32/exFAT không có hard link.
 
+Commit tích hợp `b3f517d` sửa riêng nhánh backup bỏ qua đích có metadata không thông thường. Bảy ca âm đã RED trước guard; focused GREEN có 28 kết quả PASS, storage/architecture race có 47 kết quả PASS, lượt lặp 50 lần có 500 kết quả PASS, đều không FAIL/SKIP. Test Windows thật giữ nguyên yêu cầu lỗi 32, kết quả rỗng, hash primary/backup và đúng hai directory entry; bổ sung chẩn đoán metadata, staging, rename và file identity. Nguyên nhân CI lịch sử lỗi 5 vẫn chưa xác nhận. Lệnh race tổng hợp của owner exit 1 vì appcore/chapterexport không build trong cache mặc định offline; leader xác nhận hai module cần thiết đã có trong cache Go 1.24.3 được phép dùng. Chưa tính consumer PASS cho đến khi chạy lại bằng môi trường đó. Public API và schema giữ nguyên; không cần di trú.
+
+Review độc lập ba tệp backup tại `b3f517d` không xác nhận lỗi mới. Giới hạn: bảy loại đích dùng metadata mô phỏng trên tệp thật, test lỗi mới dùng ảnh đã nạp, còn các pha và identity của test Windows thật chỉ được log chẩn đoán. Các ca này chưa chứng minh bảo vệ trước thay đích đồng thời hoặc lỗi ở mọi thao tác copy/sync/close/cleanup.
+
 Kiểm kê review tại `artifacts/pr-review-coverage.json` đối chiếu 116 đường dẫn source production trong diff candidate đầu: 115 đường dẫn đã có review độc lập các phần thay đổi và đường gọi liên quan; một tệp dữ liệu Unicode được kiểm bằng generator ghim phiên bản, không đọc tay từng literal. Review bổ sung tại `99d58e6` không xác nhận lỗi mới ở guard Draft, đóng gói giấy phép, domain và locale. Đây là review tĩnh; các finding đang mở và bản sửa tiếp theo còn phải kiểm riêng. Không nâng thành nghiệm thu GUI hoặc rollback độc lập.
 
 ## Mốc và cách đọc
@@ -180,6 +184,8 @@ Ba thao tác phục hồi cần được tách rõ: revert lát cắt mã; quay 
 
 Audit `artifacts/slice-rollback-audit.json` áp dụng rồi đảo từng patch qua index riêng và khôi phục đúng các cặp tree/parent đã lưu; index thật giữ nguyên. Một số patch xung đột nếu đảo riêng trên integrated tip, chi tiết nằm trong JSON. Cả những patch áp dụng độc lập được về mặt văn bản cũng chưa được chứng minh build/test khi revert. Các lát bổ sung `13-history-sizeof`, `14-m09-observer-stdlib`, `15-test-waits-and-ipc-fuzz` được lưu; yêu cầu PR nhỏ có thể revert độc lập vẫn chưa hoàn tất.
 
-## Blocker còn lại
+## Blocker tại mốc kiểm chứng cục bộ trước PR
 
 PSD editable; 19 agent bridge chưa có handler; F13 steer/retry và các F ngoài phạm vi ưu tiên; IME/accessibility/picker/DPI, bố cục và bàn phím OS, installer ký số; Linux/macOS GUI/package của candidate; Rust offline dependencies; tidy thiếu cache; Tesseract `vie`; quyền tạo symlink Windows; Electron stable artifact đủ điều kiện B04; review độc lập toàn bộ diff, candidate commit/rebase/CI đúng SHA và tách PR rollback độc lập. P95 mới nhất đạt trong fixture đã đo, nhưng median text M02 tăng 32,20% và các lượt FAIL lịch sử vẫn được giữ. Giấy phép gốc chờ chủ dự án quyết định. Phần không đo được giữ trạng thái BLOCKED hoặc unmeasured; chưa đủ điều kiện cutover hoặc phát hành.
+
+Trạng thái sau khi mở PR được cập nhật ở đầu báo cáo: MIT đã được duyệt trên main, candidate đầu đã có CI và review tĩnh đã phủ các đường dẫn thay đổi. Các bản sửa mới còn chờ kiểm chứng tích hợp/CI đúng SHA; parity, nghiệm thu GUI và rollback độc lập vẫn là blocker. Các kết quả cũ phía trên giữ nguyên mốc nguồn.
