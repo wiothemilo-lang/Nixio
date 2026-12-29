@@ -1,5 +1,14 @@
 # Nixio
 
+[![Verify desktop and image quality](https://github.com/wiothemilo-lang/Nixio/actions/workflows/verify.yml/badge.svg)](https://github.com/wiothemilo-lang/Nixio/actions/workflows/verify.yml)
+[![Verify experimental Rust desktop contract](https://github.com/wiothemilo-lang/Nixio/actions/workflows/verify-rust-contract.yml/badge.svg)](https://github.com/wiothemilo-lang/Nixio/actions/workflows/verify-rust-contract.yml)
+[![Release Desktop Installers](https://github.com/wiothemilo-lang/Nixio/actions/workflows/release.yml/badge.svg)](https://github.com/wiothemilo-lang/Nixio/actions/workflows/release.yml)
+[![Latest release](https://img.shields.io/github/v/release/wiothemilo-lang/Nixio)](https://github.com/wiothemilo-lang/Nixio/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Node.js 22.12+](https://img.shields.io/badge/Node.js-%3E%3D22.12-339933?logo=node.js&logoColor=white)](package.json)
+[![Go 1.24.3+](https://img.shields.io/badge/Go-%3E%3D1.24.3-00ADD8?logo=go&logoColor=white)](go.mod)
+[![.NET 10](https://img.shields.io/badge/.NET-10-512BD4?logo=dotnet&logoColor=white)](global.json)
+
 [Hướng dẫn biên tập Gio](docs/editor-toolkit.md) · Kéo, xoay, đổi cỡ khung, vẽ và tẩy, duyệt OCR, sắp xếp trang, lưu và xuất PNG/ZIP. Đây là nhánh thử nghiệm.
 
 Workstation biên tập và dàn thoại truyện tranh/manga đa nền tảng. Bản phát hành ổn định công khai hiện tại là **[v1.4.4](https://github.com/wiothemilo-lang/Nixio/releases/latest)** (**Electron + worker ảnh C#/.NET 10**). Giao diện desktop **Go (Gio v0.10.3) + worker C# KTR1** đã hợp nhất vào `main` (từ PR #227) ở trạng thái **experimental** — chưa cutover thay thế bản ổn định (xem [trạng thái tính năng](docs/feature-status.md) và [sổ kiểm chứng Go-native](docs/native-parity-ledger.md)).
@@ -49,7 +58,7 @@ Mỗi dự án giữ tối đa 10 bản phục hồi (tổng 2 GiB) và 3 bản 
 - **Phụ thuộc runtime Go-native:** thư viện đồ hoạ hệ thống (X11/Wayland + OpenGL/EGL trên Linux) và binary worker C# `KhungThoai.Redraw` đi kèm; OCR cục bộ cần cài riêng Tesseract + gói ngôn ngữ.
 - **Electron:** worker tác vụ C# được tái sử dụng giữa các job; khi hủy tác vụ đang chạy, worker isolated bị đóng và job tiếp theo dùng worker mới.
 - **Bảng Agent trên Electron/Web:** lượt chạy hiển thị model và khung đang chọn. Dải duyệt gom các đề xuất đang chờ, đánh dấu phần thoại còn tràn và mở chi tiết từng thay đổi để duyệt.
-- **Chặn cutover Go-native:** xuất PSD lớp chữ chỉnh sửa được, trợ năng screen-reader trên Gio, installer ký số Windows/macOS, 19 tool UI/KTR1/web còn lại và tệp `LICENSE` gốc.
+- **Chặn cutover Go-native:** xuất PSD lớp chữ chỉnh sửa được, trợ năng screen-reader trên Gio, installer ký số Windows/macOS và 19 tool UI/KTR1/web còn lại.
 
 ## Dành cho lập trình viên
 
@@ -92,4 +101,4 @@ Hợp đồng: [contracts/desktop-v1/README.md](contracts/desktop-v1/README.md).
 ## Tài liệu và giấy phép
 
 - **Tài liệu:** [Bắt đầu](docs/getting-started.md) · [Cài đặt](docs/install.md) · [Trạng thái tính năng](docs/feature-status.md) · [Sổ kiểm chứng Go-native](docs/native-parity-ledger.md) · [Kiến trúc](docs/architecture.md) · [ADR-001](docs/adr/001-go-native-desktop-architecture.md) · [ADR-002](docs/adr/002-multi-agent-orchestrator-permissions.md) · [Agent Runtime](docs/agent-runtime.md) · [Ma trận công cụ AI](docs/agent-tool-matrix.md) · [Nhà cung cấp AI](docs/providers.md) · [Đa ngôn ngữ](docs/i18n.md) · [AGENTS.md](AGENTS.md).
-- **Giấy phép:** kho mã hiện **chưa có tệp `LICENSE` gốc** (cần chủ dự án quyết định trước khi phát hành bản mới); giấy phép font OFL nằm ở `src/assets/fonts/`.
+- **Giấy phép:** mã nguồn theo giấy phép [MIT](LICENSE); giấy phép font OFL nằm ở `src/assets/fonts/`.
