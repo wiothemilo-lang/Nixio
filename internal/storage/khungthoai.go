@@ -372,10 +372,29 @@ func copyFileAtomicStage(src, dst string) error {
 	return nil
 }
 
+// Keep IO per call so tests can observe backup decisions without global overrides.
+type projectAtomicIO struct {
+	stat        func(string) (os.FileInfo, error)
+	stageBackup func(string, string) error
+	rename      func(string, string) error
+}
+
+func projectAtomicFileIO() projectAtomicIO {
+	return projectAtomicIO{
+		stat:        os.Stat,
+		stageBackup: copyFileAtomicStage,
+		rename:      os.Rename,
+	}
+}
+
 // WriteProjectAtomic writes a .khungthoai file via temp + fsync + rename in the same directory,
 // optionally staging and publishing a .bak copy of the previous destination file after commit.
 // Any failure before destination replacement leaves destination and previous .bak untouched.
 func WriteProjectAtomic(destPath string, p domain.Project, srcPath string, withBackup bool) (WriteResult, error) {
+	return writeProjectAtomicWithIO(destPath, p, srcPath, withBackup, projectAtomicFileIO())
+}
+
+func writeProjectAtomicWithIO(destPath string, p domain.Project, srcPath string, withBackup bool, fileIO projectAtomicIO) (WriteResult, error) {
 	if destPath == "" {
 		return WriteResult{}, errors.New("empty destination path")
 	}
@@ -430,11 +449,15 @@ func WriteProjectAtomic(destPath string, p domain.Project, srcPath string, withB
 	backupStatus := BackupNone
 	var stagedBak string
 	if withBackup {
-		if info, err := os.Stat(destPath); err != nil && !os.IsNotExist(err) {
+		if info, err := fileIO.stat(destPath); err != nil && !os.IsNotExist(err) {
 			return WriteResult{}, err
-		} else if err == nil && info.Mode().IsRegular() {
+		} else if err == nil {
+			if !info.Mode().IsRegular() {
+				// An existing destination must never bypass backup preparation.
+				return WriteResult{}, errors.New("refusing to overwrite non-regular project destination")
+			}
 			stagedBak = fmt.Sprintf("%s.%s.bak.tmp", destPath, randomHex8())
-			if err := copyFileAtomicStage(destPath, stagedBak); err != nil {
+			if err := fileIO.stageBackup(destPath, stagedBak); err != nil {
 				// Only a post-commit publish error may yield BackupKept. The
 				// staging helper owns cleanup of files it created exclusively.
 				return WriteResult{}, fmt.Errorf("prepare project backup: %w", err)
@@ -448,7 +471,7 @@ func WriteProjectAtomic(destPath string, p domain.Project, srcPath string, withB
 		srcFile = nil
 	}
 
-	if err := os.Rename(tmpPath, destPath); err != nil {
+	if err := fileIO.rename(tmpPath, destPath); err != nil {
 		if stagedBak != "" {
 			_ = os.Remove(stagedBak)
 		}
@@ -458,9 +481,9 @@ func WriteProjectAtomic(destPath string, p domain.Project, srcPath string, withB
 
 	// Publish staged .bak only after destination replacement succeeded.
 	if stagedBak != "" {
-		if err := os.Rename(stagedBak, destPath+".bak"); err != nil {
+		if err := fileIO.rename(stagedBak, destPath+".bak"); err != nil {
 			_ = os.Remove(stagedBak)
-			if _, bakErr := os.Stat(destPath + ".bak"); bakErr == nil {
+			if _, bakErr := fileIO.stat(destPath + ".bak"); bakErr == nil {
 				backupStatus = BackupKept
 			}
 		} else {

@@ -21,6 +21,8 @@ func TestAtomicSaveWindowsBackupSharingFailurePreservesBothFiles(t *testing.T) {
 	}
 	oldPrimary := shaHex(projectFileBytes(t, primary))
 	oldBackup := shaHex(projectFileBytes(t, backup))
+	logWindowsBackupPathIdentity(t, "primary before save", primary)
+	logWindowsBackupPathIdentity(t, "backup before save", backup)
 	name, err := syscall.UTF16PtrFromString(primary)
 	if err != nil {
 		t.Fatal(err)
@@ -30,11 +32,50 @@ func TestAtomicSaveWindowsBackupSharingFailurePreservesBothFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	logWindowsBackupHandleIdentity(t, "held primary before save", h)
+	fileIO := projectAtomicFileIO()
+	stat, stageBackup, rename := fileIO.stat, fileIO.stageBackup, fileIO.rename
+	statCalls, stageAttempts, stageCompletions, renameCalls := 0, 0, 0, 0
+	fileIO.stat = func(path string) (os.FileInfo, error) {
+		statCalls++
+		info, statErr := stat(path)
+		var errno syscall.Errno
+		hasErrno := errors.As(statErr, &errno)
+		t.Logf("backup stat: path=%q err=%v errno=%d hasErrno=%t", path, statErr, errno, hasErrno)
+		if info != nil {
+			t.Logf("backup stat metadata: mode=%v modeBits=%#x raw=%#v", info.Mode(), uint32(info.Mode()), info.Sys())
+		}
+		return info, statErr
+	}
+	fileIO.stageBackup = func(src, dst string) error {
+		stageAttempts++
+		t.Logf("backup staging attempt: %q -> %q", src, dst)
+		stageErr := stageBackup(src, dst)
+		if stageErr == nil {
+			stageCompletions++
+		}
+		var errno syscall.Errno
+		hasErrno := errors.As(stageErr, &errno)
+		t.Logf("backup staging result: err=%v errno=%d hasErrno=%t", stageErr, errno, hasErrno)
+		return stageErr
+	}
+	fileIO.rename = func(src, dst string) error {
+		renameCalls++
+		renameErr := rename(src, dst)
+		var errno syscall.Errno
+		hasErrno := errors.As(renameErr, &errno)
+		t.Logf("backup rename: %q -> %q err=%v errno=%d hasErrno=%t", src, dst, renameErr, errno, hasErrno)
+		return renameErr
+	}
 	p.Pages[0].Boxes[0].Text = "new unsaved edit"
-	result, saveErr := WriteProjectAtomic(primary, p, "", true)
+	result, saveErr := writeProjectAtomicWithIO(primary, p, "", true, fileIO)
+	t.Logf("backup IO summary: stat=%d stagingAttempts=%d stagingCompletions=%d renameCalls=%d", statCalls, stageAttempts, stageCompletions, renameCalls)
+	logWindowsBackupHandleIdentity(t, "held primary after save", h)
 	if err := syscall.CloseHandle(h); err != nil {
 		t.Fatal(err)
 	}
+	logWindowsBackupPathIdentity(t, "primary after save", primary)
+	logWindowsBackupPathIdentity(t, "backup after save", backup)
 	const sharingViolation = syscall.Errno(32)
 	if !errors.Is(saveErr, sharingViolation) || result != (WriteResult{}) {
 		t.Errorf("expected staging failure, got result=%+v err=%v", result, saveErr)
@@ -45,4 +86,25 @@ func TestAtomicSaveWindowsBackupSharingFailurePreservesBothFiles(t *testing.T) {
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 2 {
 		t.Fatalf("unexpected staging files: %v, %v", entries, err)
 	}
+}
+
+func logWindowsBackupPathIdentity(t *testing.T, phase, path string) {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Logf("%s: path=%q openErr=%v", phase, path, err)
+		return
+	}
+	logWindowsBackupHandleIdentity(t, phase, syscall.Handle(f.Fd()))
+	if err := f.Close(); err != nil {
+		t.Logf("%s: path=%q closeErr=%v", phase, path, err)
+	}
+}
+
+func logWindowsBackupHandleIdentity(t *testing.T, phase string, handle syscall.Handle) {
+	t.Helper()
+	var info syscall.ByHandleFileInformation
+	err := syscall.GetFileInformationByHandle(handle, &info)
+	t.Logf("%s: volume=%#x fileIndex=%08x%08x links=%d rawAttributes=%#x err=%v", phase,
+		info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow, info.NumberOfLinks, info.FileAttributes, err)
 }
