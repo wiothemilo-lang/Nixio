@@ -6,6 +6,16 @@ Sau khi chốt báo cáo cục bộ bên dưới, người dùng yêu cầu comm
 
 Đây là Draft tích hợp các owner đã kiểm chứng, còn cần tách lát cắt và nghiệm thu rollback độc lập trước khi sẵn sàng merge. Không đổi runtime mặc định, không merge, tag hoặc release. Các blocker parity, Rust/tidy offline và GUI thật vẫn giữ nguyên đến khi có bằng chứng mới.
 
+### Theo dõi PR #265
+
+[Draft PR #265](https://github.com/wiothemilo-lang/Nixio/pull/265) được mở với candidate `f513e6984573dfd383f8e1aa838173019f3192c9`. Lượt [Verify desktop/Go](https://github.com/wiothemilo-lang/Nixio/actions/runs/52535244943) có 5/6 job PASS, Go-native Windows FAIL; [Rust contract](https://github.com/wiothemilo-lang/Nixio/actions/runs/52535245174) 1/1 PASS. Đây là bằng chứng CI của candidate đầu tiên, không thay thế nghiệm thu GUI/installer hoặc áp dụng tự động cho các commit sửa sau.
+
+Lỗi Windows xảy ra ở test thông thường trước pha fuzz: `TestAtomicSaveWindowsBackupSharingFailurePreservesBothFiles` dự kiến lỗi chia sẻ 32 khi staging backup, thực tế nhận lỗi rename 5. Lượt race đầy đủ và interop năm profile trong cùng job đã PASS. Tái hiện cục bộ test mục tiêu 50 lần và đúng lệnh fuzz đều PASS; nguyên nhân CI chưa được xác nhận. Giữ kết quả FAIL này và các assertion bảo toàn primary/backup/tệp tạm.
+
+Sau đó `origin/main` có commit `71c3028` (PR #263) duyệt MIT và thêm workflow review. Nhánh đồng bộ bằng merge để giữ lịch sử đã push. Workflow PR Agent được giới hạn tự chạy khi PR đã sẵn sàng review, tránh tự gọi nhà cung cấp có thể tính phí khi Draft; các gate kiểm thử và quality vẫn giữ nguyên. Packager Linux/Windows được bổ sung tệp MIT `LICENSE` nguyên byte, có checksum. Hai regression mới đã RED trước bản vá; 17 test CI/packaging tập trung PASS, thêm fixture GNU tar PASS với checksum giấy phép và hai archive giống nhau. Chưa build lại gói executable theo thay đổi giấy phép này; checksum portable cũ tiếp tục là kết quả lịch sử.
+
+Review độc lập tiếp tục theo từng nhóm module. Hai lỗi scoped translation đã được xác nhận: tác vụ ở trang không đang mở thiếu chỉ số trang cho công cụ, và `query_terminology` được yêu cầu nhưng bị loại khỏi định nghĩa/dispatch có scope. Bản sửa và regression đang được chuẩn bị; chưa gán PASS hoặc đóng blocker review toàn bộ diff. Handoff hiện dùng hard link để xuất không ghi đè; chưa hỗ trợ đích FAT32/exFAT không có hard link.
+
 ## Mốc và cách đọc
 
 Ngày 29/12/2026, giờ Việt Nam. Nhánh `fix/go-run-lifecycle`, HEAD `23991d6cd0f22c7d52d83942dd56b8398c93641e`; thay đổi còn ở cây làm việc, chưa có candidate commit hoặc draft PR. Mốc người dùng yêu cầu là `fdb6e231f8ddd47fa610944153b5cd8b18443ea3`. Không dùng SHA HEAD để định danh các byte chưa commit: mỗi lượt kiểm chứng mới lưu danh sách tệp và SHA-256 nguồn dưới `artifacts/`.
