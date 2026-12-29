@@ -22,8 +22,8 @@ jobs:
     env:
       # A job-level copy lets each step pick a provider without reading secrets in `if`.
       # Priority: OpenRouter (free GLM 5.3) -> Gemini -> OpenAI.
-      # Free OpenRouter models are single-provider and often return 429, so the
-      # OpenRouter step falls back to other :free models before failing.
+      # Free OpenRouter models are single-provider and can return 429 or expire,
+      # so the OpenRouter step falls back to OpenRouter's free model router.
       OPENROUTER_KEY: ${{ secrets.OPENROUTER_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
     steps:
@@ -35,7 +35,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           config.model: "openrouter/z-ai/glm-5.3:free"
-          config.fallback_models: '["openrouter/particle-ai/particle-1:free", "openrouter/nvidia/nemotron-3.5-lightning:free"]'
+          config.fallback_models: '["openrouter/free"]'
           config.custom_model_max_tokens: "131072"
           # A 429 from a free daily cap does not clear in 30 s; fall back quickly.
           config.num_retries: "1"
