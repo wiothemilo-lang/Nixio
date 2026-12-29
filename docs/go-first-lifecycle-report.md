@@ -24,6 +24,14 @@ Commit tích hợp `ebb4d69` sửa hai finding UI: Handoff nhận input editor/c
 
 Kiểm kê review tại `artifacts/pr-review-coverage.json` đối chiếu 116 đường dẫn source production trong diff candidate đầu: 115 đường dẫn đã có review độc lập các phần thay đổi và đường gọi liên quan; một tệp dữ liệu Unicode được kiểm bằng generator ghim phiên bản, không đọc tay từng literal. Review bổ sung tại `99d58e6` không xác nhận lỗi mới ở guard Draft, đóng gói giấy phép, domain và locale. Review độc lập cả ba nhóm bản sửa scope/backup/UI không xác nhận lỗi mới. Test Handoff mới kiểm input đường xuất và script/QA, chưa kiểm trực tiếp input nhận gói hoặc fonts/bundles. Đây là review tĩnh theo phần thay đổi; không nâng thành nghiệm thu GUI hoặc rollback độc lập.
 
+### Candidate CI `b6dc8cb`
+
+Candidate `b6dc8cbf089c9dc59f4f0048daf2ab9c6cd6b2c2` đã push lúc 22:30 ngày 29/12/2026 (VN); chỉ README/báo cáo khác source tích hợp `dc42798` đã kiểm bên dưới. [Verify 52552974966](https://github.com/wiothemilo-lang/Nixio/actions/runs/52552974966) kết thúc với ba job Electron và Go Linux PASS, Go Windows FAIL, Go macOS CANCELLED trước khi chạy step. [Rust contract 52552974929](https://github.com/wiothemilo-lang/Nixio/actions/runs/52552974929) PASS: tổng verification 5/7 PASS, một FAIL, một CANCELLED. Annotation macOS ghi không lấy được hosted runner sau nhiều lần thử và cảnh báo thiếu năng lực macOS arm64; chưa có kết quả test Go macOS của candidate này.
+
+Lỗi Windows mới ở `TestLiveCSharpOCRChildCancelAndClose/cancel`: observer nhận `OpenProcess` access denied cho PID được xem là tiến trình con sau khi đã lấy mẫu worker gốc. Package storage PASS ở lượt này; không quy lỗi observer mới hoặc guard metadata cho lỗi rename 5 lịch sử. Owner đang điều tra nhận diện tiến trình và quyền quan sát; chưa xác nhận nguyên nhân cụ thể, không nới assertion/deadline hoặc chấp nhận mọi lỗi access denied.
+
+[Skylos 52552974955](https://github.com/wiothemilo-lang/Nixio/actions/runs/52552974955) có Quality Gate, Done và summary PASS. Bảy cảnh báo đã nhận phản hồi theo source: sáu cảnh báo chưa xác nhận lỗi trong hợp đồng hiện tại (Win32 ABI, hai kiểu Unicode được dữ liệu sinh sử dụng, ba đường output do người chạy packager chọn). Packager không cam kết chặn symlink ở mọi thư mục cha. Một hardening được áp dụng cục bộ: oracle Go dùng `npm ci --ignore-scripts`, chỉ cần module JavaScript, không cần hook cài Electron. Regression mới FAIL trước sửa và 13 test gate tập trung PASS sau sửa; kiểm cài riêng/oracle và full npm còn chờ lượt tích hợp tiếp theo. Không tắt rule hoặc quality gate; PR Agent được SKIP đúng guard Draft.
+
 ### Kiểm chứng tích hợp lúc 22:26 ngày 29/12/2026 (VN)
 
 Source `dc4279807579e661f9215129e2efb7113c11800d`, manifest 942 tệp có digest `7a152fa700190f75121e2da9a505bfedcb522e82d3bab31a8261a3bc493e34cd`, không đổi trước/sau tám lệnh nối tiếp. Kết quả tại `artifacts/pr-integrated-summary.json`; raw log chỉ giữ cục bộ.
@@ -37,7 +45,7 @@ Source `dc4279807579e661f9215129e2efb7113c11800d`, manifest 942 tệp có digest
 | `REQUIRE_NATIVE=1 npm test -- --test-concurrency=1 --test-reporter=tap` | 2.073 tổng, 2.063 PASS/0 FAIL/10 SKIP; 144.402,5912 ms |
 | `NIXIO_PERF_BENCH=1 go test -race -count=1 -timeout=3m -json ./internal/storage -run '^TestStoragePerfBenchmark$'` | Chạy riêng sau npm: PASS, không SKIP; test 82,94 s |
 
-Tám SKIP trong lượt race gồm bảy ca quyền symlink Windows và một benchmark opt-in; benchmark đó đã PASS ở lệnh riêng, không xóa SKIP lịch sử của lượt đầy đủ. Mười SKIP npm là các fault injection cần POSIX/unlink khi worker giữ tệp và phép kiểm đóng gói/quyền GNU tar/stat/RPM chỉ dành cho Unix. Không skip mới, không nới hạn nội bộ hoặc assertion. CI của candidate kế tiếp còn chờ push; kết quả cục bộ này không thay thế CI hoặc nghiệm thu GUI.
+Tám SKIP trong lượt race gồm bảy ca quyền symlink Windows và một benchmark opt-in; benchmark đó đã PASS ở lệnh riêng, không xóa SKIP lịch sử của lượt đầy đủ. Mười SKIP npm là các fault injection cần POSIX/unlink khi worker giữ tệp và phép kiểm đóng gói/quyền GNU tar/stat/RPM chỉ dành cho Unix. Không skip mới, không nới hạn nội bộ hoặc assertion. Candidate `b6dc8cb` chỉ đổi tài liệu so với source này; kết quả CI riêng của candidate được ghi ở trên. Kết quả cục bộ không thay thế CI hoặc nghiệm thu GUI.
 
 ## Mốc và cách đọc
 
