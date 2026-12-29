@@ -46,6 +46,43 @@ Với bản ổn định trùng phiên bản nguồn, mỗi nền tảng/kiến 
 - **Native worker**: `PublishSingleFile`+`PublishTrimmed` deterministic khi cùng SDK + `ContinuousIntegrationBuild`, nhưng đổi RID hoặc SDK vẫn đổi byte (kỳ vọng đúng).
 - Gate so sánh **hai lần build trong cùng một job** (cùng toolchain resolve một lần); chưa so chéo digest giữa các job CI độc lập.
 
+## Gói thử nghiệm Go-native
+
+Gói Linux x64 và ZIP nội bộ Windows x64 dùng phiên bản trong `package.json`. Cả hai đặt 21 font WOFF2 và bốn thông báo OFL nguyên byte trong `fonts/` cạnh executable, đồng thời giữ bản sao OFL trong `licenses/`. Packager đối chiếu tên, kích thước và SHA-256 trực tiếp với bảng pin của `storage.BundledHandoffFonts`; thiếu tệp, thừa tệp hoặc đổi byte (kể cả đổi LF thành CRLF) đều làm lệnh thất bại. `SHA256SUMS.txt` trong gói liệt kê mọi tệp còn lại; tệp `.sha256` cạnh gói đối chiếu toàn bộ archive.
+
+**Linux x64:** chuẩn bị worker C# cho `linux-x64` theo [hướng dẫn cài đặt](install.md). Từ thư mục repo, dùng hai thư mục output mới với cùng toolchain, worker và `SOURCE_DATE_EPOCH`. Script build app, kiểm ELF x64, chạy `--version` và gửi yêu cầu KTR1 `capabilities` đến worker. GNU tar/gzip cố định thứ tự, quyền, UID/GID và thời gian; gzip bỏ tên nguồn và timestamp. Chạy lại cần tên staging và archive chưa tồn tại.
+
+```sh
+version=$(node scripts/package-go-native.mjs version)
+SOURCE_DATE_EPOCH=1766620800 ./scripts/package-go-native.sh artifacts/go-linux-a
+SOURCE_DATE_EPOCH=1766620800 ./scripts/package-go-native.sh artifacts/go-linux-b
+archive="nixio-go-native-$version-linux-x64.tar.gz"
+(cd artifacts/go-linux-a && sha256sum -c "$archive.sha256")
+cmp "artifacts/go-linux-a/$archive" "artifacts/go-linux-b/$archive"
+extracted=$(mktemp -d)
+tar -xzf "artifacts/go-linux-a/$archive" -C "$extracted"
+(cd "$extracted/nixio-$version-linux-x64" && sha256sum -c SHA256SUMS.txt)
+```
+
+**Windows x64:** chạy bằng Node.js x64 (22.12+) trên Windows với hai executable dựng sẵn đáng tin cậy. Dùng app Go/Gio và worker .NET self-contained dạng single-file, có thể chạy độc lập sau khi giải nén. Nếu worker publish còn phụ thuộc DLL cạnh exe, publish lại với `-p:IncludeNativeLibrariesForSelfExtract=true`. Script kiểm PE x64, `nixio.exe --version` và phản hồi KTR1 `capabilities` trên bản sao tạm của hai executable theo bố cục gói, rồi tạo ZIP STORE với thứ tự tên và ngày `1980-01-01` cố định. `verify-win-x64` kiểm lại hai executable dựng sẵn theo cùng cách, so ZIP từng byte với nội dung dự kiến từ các đầu vào đó và kiểm SHA-256 cạnh ZIP. Hai thư mục output phải chưa tồn tại và có thư mục cha sẵn. Nếu ghi bị gián đoạn, dùng thư mục output mới.
+
+```powershell
+$app = 'artifacts/nixio-native.exe'
+$worker = 'native/out/win-x64/native-worker/KhungThoai.Redraw.exe'
+node scripts/package-go-native.mjs win-x64 $app $worker 'artifacts/Go dev A'
+node scripts/package-go-native.mjs win-x64 $app $worker 'artifacts/Go dev B'
+node scripts/package-go-native.mjs verify-win-x64 $app $worker 'artifacts/Go dev A'
+node scripts/package-go-native.mjs verify-win-x64 $app $worker 'artifacts/Go dev B'
+$version = node scripts/package-go-native.mjs version
+$zip = "nixio-go-native-$version-win-x64-dev.zip"
+if ((Get-FileHash "artifacts/Go dev A/$zip").Hash -ne (Get-FileHash "artifacts/Go dev B/$zip").Hash) { throw 'ZIP SHA-256 mismatch' }
+Expand-Archive "artifacts/Go dev A/$zip" 'artifacts/Go dev extracted'
+& 'artifacts/Go dev extracted/nixio.exe' --version
+& 'artifacts/Go dev extracted/nixio.exe' --sample
+```
+
+Tính tái lập của bước đóng gói phụ thuộc vào các byte đầu vào; hai binary được build với toolchain hoặc cấu hình khác nhau có thể cho digest khác. ZIP Windows dành cho kiểm tra nội bộ, không ký, không có trình cài đặt và không đi qua pipeline phát hành. Probe xác nhận giao thức worker; vẫn cần chạy app đã giải nén để kiểm tra giao diện và các thao tác gọi worker. Kiểm tra font trong luồng Handoff cần bản tích hợp gọi `storage.BundledHandoffFonts`.
+
 ## Chữ ký gói cập nhật nhẹ
 
 Mỗi `.nxupdate` phải được ký Ed25519 trước khi publish. Khoá công khai đã commit ở `desktop/release-key.pub` (SPKI DER, base64); khoá riêng nằm ở repo secret `NXUPDATE_SIGNING_KEY` (PKCS#8 DER base64 hoặc PEM).

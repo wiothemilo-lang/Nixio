@@ -1,6 +1,7 @@
 package document
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -19,6 +20,11 @@ type SaveState struct {
 	RecoveredRevision int64
 	RecoveryStatus    string // "idle", "pending", "running", "verified", "failed"
 	Dirty             bool
+}
+
+// SameRevision excludes recovery and save indicators: neither changes the content.
+func (s SaveState) SameRevision(other SaveState) bool {
+	return s.ProjectID == other.ProjectID && s.Generation == other.Generation && s.Revision == other.Revision
 }
 
 // Snapshot is an immutable read-only view of the active document + state metadata.
@@ -55,6 +61,7 @@ type Engine struct {
 	savedBoundary     string
 	savedRevision     int64
 	recoveredRevision int64
+	recoveryAttempt   int64
 	recoveryStatus    string
 	listeners         []func(Snapshot)
 }
@@ -105,13 +112,19 @@ func NewEmptyProject() *domain.Project {
 
 func (e *Engine) saveStateLocked() SaveState {
 	rev := e.history.Revision()
+	status := e.recoveryStatus
+	// A completed or in-flight attempt describes one exact revision. Keep
+	// the last verified revision visible while newer edits await a snapshot.
+	if status != "idle" && rev != e.recoveryAttempt {
+		status = "pending"
+	}
 	return SaveState{
 		ProjectID:         e.project.ProjectID,
 		Generation:        e.generation,
 		Revision:          rev,
 		SavedRevision:     e.savedRevision,
 		RecoveredRevision: e.recoveredRevision,
-		RecoveryStatus:    e.recoveryStatus,
+		RecoveryStatus:    status,
 		Dirty:             e.history.boundaryID() != e.savedBoundary,
 	}
 }
@@ -175,6 +188,19 @@ func ProbeFromSnapshot(s Snapshot, index int) PageProbe {
 
 // Open replaces the active document, increments generation, clears history, and resets save state.
 func (e *Engine) Open(p domain.Project) (Snapshot, error) {
+	return e.open(context.Background(), nil, p)
+}
+
+// OpenAt validates off-lock, then fences a staged chapter against the exact
+// document the user agreed to replace, including intervening manual edits.
+func (e *Engine) OpenAt(ctx context.Context, expected SaveState, p domain.Project) (Snapshot, error) {
+	return e.open(ctx, &expected, p)
+}
+
+func (e *Engine) open(ctx context.Context, expected *SaveState, p domain.Project) (Snapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, err
+	}
 	valid, err := domain.ValidateProject(p, false)
 	if err != nil {
 		return Snapshot{}, err
@@ -183,12 +209,21 @@ func (e *Engine) Open(p domain.Project) (Snapshot, error) {
 		valid.ProjectID = newUUIDv4()
 	}
 	e.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		e.mu.Unlock()
+		return Snapshot{}, err
+	}
+	if expected != nil && !expected.SameRevision(e.saveStateLocked()) {
+		e.mu.Unlock()
+		return Snapshot{}, domain.ErrStaleRevision
+	}
 	e.project = &valid
 	e.history = NewEditHistory(domain.HistoryDefaultLimit)
 	e.generation++
 	e.savedRevision = e.history.Revision()
 	e.savedBoundary = e.history.boundaryID()
 	e.recoveredRevision = e.savedRevision
+	e.recoveryAttempt = e.savedRevision
 	e.recoveryStatus = "idle"
 	snap := e.snapshotLocked()
 	e.mu.Unlock()
@@ -255,7 +290,7 @@ func (e *Engine) apply(expected SaveState, scoped bool, cmd Command) (UndoToken,
 		e.mu.Unlock()
 		return UndoToken{}, Snapshot{}, err
 	}
-	tok := e.history.Record(e.project, cmd.Meta())
+	tok := e.history.record(e.project, &validated, cmd.Meta())
 	e.project = &validated
 	snap := e.snapshotLocked()
 	e.mu.Unlock()
@@ -348,9 +383,10 @@ func (e *Engine) MarkSaved(projectID string, generation, revision int64) bool {
 func (e *Engine) MarkRecovery(projectID string, generation, revision int64, status string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.project.ProjectID != projectID || e.generation != generation {
+	if e.project.ProjectID != projectID || e.generation != generation || e.history.Revision() != revision {
 		return false
 	}
+	e.recoveryAttempt = revision
 	e.recoveryStatus = status
 	if status == "verified" {
 		e.recoveredRevision = revision

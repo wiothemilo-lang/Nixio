@@ -2,6 +2,7 @@ package i18n
 
 import (
 	"regexp"
+	"slices"
 	"testing"
 )
 
@@ -25,6 +26,18 @@ func TestAllLocalesHaveIdenticalKeysAndPlaceholders(t *testing.T) {
 		for k := range other {
 			if _, ok := base[k]; !ok {
 				t.Fatalf("locale %s has extra key %q not in vi", loc, k)
+			}
+		}
+	}
+}
+
+func TestNativeMessageFormatsMatchInEveryLanguage(t *testing.T) {
+	format := regexp.MustCompile(`%([.][0-9]+)?[dfstv]|\{[a-zA-Z0-9_]+\}`)
+	for key, vi := range catalogues[LocaleVI] {
+		for _, locale := range SupportedLocales {
+			translated := catalogues[locale][key]
+			if translated == "" || !slices.Equal(format.FindAllString(vi, -1), format.FindAllString(translated, -1)) {
+				t.Errorf("format mismatch: %s %s", locale, key)
 			}
 		}
 	}

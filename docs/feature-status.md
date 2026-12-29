@@ -1,5 +1,11 @@
 # Trạng thái tính năng và bằng chứng (Feature Status)
 
+## Đợt Go-first ngày 29/12/2026
+
+Cây làm việc `fix/go-run-lifecycle` dựa trên `23991d6` bổ sung các đường Gio thử nghiệm: giám sát tài nguyên, nhập chương có duyệt, Portable Handoff, tìm/thay thế, bảng thuật ngữ, hộp duyệt AI, quản lý phiên và trung tâm phục hồi. Lượt full race cục bộ và regression chọn lọc ×20 đã PASS; chưa có candidate commit/CI hoặc artifact phát hành. [Báo cáo theo M/G/F/B](go-first-lifecycle-report.md) phân biệt từng trạng thái, bằng chứng và phần bị chặn; [kiểm kê ưu tiên](go-first-priority-inventory.md) ghi API/consumer/oracle cho tám tính năng. [G02/F11](go-first-terminology.md) ghi các khác biệt graph/TM còn lại. Quản lý phiên chưa có steer/retry; PSD chữ chỉnh sửa được tiếp tục trả lỗi tường minh. Ảnh cửa sổ Windows thật đã có ở một DPI nhưng còn vùng trắng/cắt mép; chưa nghiệm thu toàn bố cục hoặc bàn phím OS/IME/accessibility.
+
+Các bảng bên dưới giữ mốc kiểm kê lịch sử; số test và điều kiện máy trong đó không thay cho bằng chứng của cây làm việc hiện tại.
+
 [Công cụ biên tập Gio](editor-toolkit.md) và [phạm vi kiểm thử](editor-workbench-evidence.md) cập nhật các đường thao tác thủ công. ZIP hiện chỉ xuất PNG nguyên trang theo web-default.
 
 Tài liệu này phân biệt rõ năm trạng thái trong kho mã **Nixio** (cập nhật sau PR #227 đã hợp nhất vào `main` ngày 25/12/2026):

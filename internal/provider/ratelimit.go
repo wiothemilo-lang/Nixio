@@ -25,23 +25,45 @@ type ModelCapabilities struct {
 	Known             bool       `json:"known"`
 }
 
-// ResolveModelCapabilities derives honest per-model capabilities from the canonical reasoning-effort & provider matrix.
+// Additional catalogue/fixture IDs beyond ProviderCatalog defaults. Exact IDs
+// only: a brand substring in a custom name establishes no model capabilities.
+var agentModelProfiles = map[ProviderID]map[string]struct{ vision bool }{
+	ProviderGemini: {
+		"gemini-2.5-flash-lite": {vision: true},
+		"gemini-3.1-pro":        {vision: true},
+		"gemini-3.5-flash-lite": {vision: true},
+	},
+	ProviderOpenAI: {
+		"gpt-4o": {vision: true}, "gpt-4o-mini": {vision: true},
+		"gpt-5": {vision: true}, "gpt-5-mini": {vision: true},
+		"deepseek-v4-pro": {},
+	},
+	ProviderChatGPT: {"gpt-5-pro": {}},
+}
+
+// ResolveModelCapabilities reports agent capabilities, not every operation
+// supported by the raw HTTP transport. An unknown ID can still be sent to a
+// compatible endpoint. The effort dialect follows the existing wire mapping.
 func ResolveModelCapabilities(prov ProviderID, model string) ModelCapabilities {
-	m := strings.ToLower(strings.TrimSpace(model))
-	caps := ModelCapabilities{
-		Provider:          prov,
-		Model:             model,
-		SupportsTools:     true,
-		SupportsStreaming: prov == ProviderOpenAI || prov == ProviderGemini || prov == ProviderAnthropic,
-	}
-	if m == "" {
-		caps.SupportsTools = false
+	caps := ModelCapabilities{Provider: prov, Model: model}
+	if model == "" || strings.TrimSpace(model) != model {
 		return caps
+	}
+	if profile, ok := agentModelProfiles[prov][model]; ok {
+		caps.Known, caps.SupportsVision = true, profile.vision
+	}
+	for _, d := range ProviderCatalog {
+		if d.ID == prov && d.DefaultModel == model {
+			caps.Known = true
+			caps.SupportsVision = prov == ProviderGemini || prov == ProviderAnthropic
+			break
+		}
 	}
 	switch prov {
 	case ProviderGemini:
-		caps.Known = strings.HasPrefix(m, "gemini-")
-		caps.SupportsVision = caps.Known
+		if !geminiModelRe.MatchString(model) || len(model) > 64 {
+			return caps
+		}
 		if SupportsReasoningEffort(ProviderGemini, model) {
 			caps.SupportsEffort = true
 			if strings.HasPrefix(normalizedModelBase(model), "gemini-2.5-") {
@@ -51,27 +73,32 @@ func ResolveModelCapabilities(prov ProviderID, model string) ModelCapabilities {
 			}
 		}
 	case ProviderOpenAI:
-		caps.Known = strings.HasPrefix(m, "gpt-") || strings.HasPrefix(m, "o1") || strings.HasPrefix(m, "o3") || strings.HasPrefix(m, "o4") || strings.Contains(m, "deepseek")
-		caps.SupportsVision = strings.Contains(m, "gpt-4o") || strings.Contains(m, "gpt-5")
+		if len(model) > 128 {
+			return caps
+		}
 		if SupportsReasoningEffort(ProviderOpenAI, model) {
 			caps.SupportsEffort = true
 			caps.EffortKind = "reasoning_effort"
 		}
 	case ProviderAnthropic:
-		caps.Known = strings.HasPrefix(m, "claude-")
-		caps.SupportsVision = caps.Known
+		if !fixedModelRe.MatchString(model) {
+			return caps
+		}
 		if SupportsReasoningEffort(ProviderAnthropic, model) {
 			caps.SupportsEffort = true
 			caps.EffortKind = "adaptive"
 		}
 	case ProviderChatGPT:
-		caps.Known = strings.HasPrefix(m, "gpt-")
-		caps.SupportsVision = strings.Contains(m, "gpt-4o") || strings.Contains(m, "gpt-5")
+		if !fixedModelRe.MatchString(model) {
+			return caps
+		}
 		if SupportsReasoningEffort(ProviderChatGPT, model) {
 			caps.SupportsEffort = true
 			caps.EffortKind = "responses"
 		}
 	}
+	caps.SupportsTools = caps.Known && prov != ProviderChatGPT
+	caps.SupportsStreaming = caps.Known && prov == ProviderOpenAI
 	return caps
 }
 

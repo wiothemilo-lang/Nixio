@@ -231,7 +231,13 @@ func (ws *Workstation) layoutTimeline(gtx layout.Context) layout.Dimensions {
 	return material.List(ws.theme, &ws.leftList).Layout(gtx, len(rows)+1, func(gtx layout.Context, i int) layout.Dimensions {
 		label := ws.t("tool.initial")
 		if i > 0 {
-			label = fmt.Sprintf("%d · %s", i, rows[i-1].Label)
+			action := rows[i-1].Label
+			if action == "search_replace" {
+				action = ws.t("search.title")
+			} else if action == "terminology_review" {
+				action = ws.t("term.title")
+			}
+			label = fmt.Sprintf("%d · %s", i, action)
 		}
 		current := (i == 0 || rows[i-1].Applied) && (i == len(rows) || !rows[i].Applied)
 		if ws.controls.steps[i].Clicked(gtx) && !current {

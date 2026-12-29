@@ -13,6 +13,7 @@ import (
 
 	"github.com/wiothemilo-lang/Nixio/internal/appcore"
 	"github.com/wiothemilo-lang/Nixio/internal/document"
+	"github.com/wiothemilo-lang/Nixio/internal/domain"
 )
 
 // layoutHeader renders a clean, single-row C02 workspace header (no 16-button clutter)
@@ -40,7 +41,7 @@ func (ws *Workstation) layoutHeader(gtx layout.Context, snap document.Snapshot) 
 						if ws.ctrl.DocKind() == appcore.DocSamplePractice {
 							statusLabel = ws.t("status.sample_practice")
 							statusBg = ws.palette.Warning
-						} else if snap.State.Dirty {
+						} else if snap.State.Dirty || ws.ctrl.DocKind() == appcore.DocNewUnsaved {
 							statusLabel = ws.t("status.dirty")
 							statusBg = ws.palette.Warning
 						}
@@ -194,7 +195,16 @@ func (ws *Workstation) layoutStatusBar(gtx layout.Context, snap document.Snapsho
 				wStr = ws.t("status.worker_ready")
 			}
 			line := fmt.Sprintf("%s: %d/%d · Rev %d · %s",
-				ws.t("tab.pages"), len(snap.Project.Pages), 50, snap.State.Revision, wStr)
+				ws.t("tab.pages"), len(snap.Project.Pages), domain.ProjectPageLimit, snap.State.Revision, wStr)
+			if n := ws.ctrl.HistoryUsage().Trims; n > 0 {
+				line += " · " + fmt.Sprintf(ws.t("memory.trimmed"), n)
+			}
+			if ws.ctrl.DocKind() != appcore.DocNone && snap.State.RecoveryStatus != "idle" {
+				line += " · " + fmt.Sprintf(ws.t("memory.recovery"), ws.t("recovery."+snap.State.RecoveryStatus), snap.State.RecoveredRevision)
+			}
+			if ws.ctrl.CatalogWarning() {
+				line += " · " + ws.t("memory.catalog_warning")
+			}
 			if ws.statusMsg != "" {
 				line += " · " + ws.statusMsg
 			}

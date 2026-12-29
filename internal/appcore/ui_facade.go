@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/wiothemilo-lang/Nixio/internal/agent"
+	"github.com/wiothemilo-lang/Nixio/internal/agent/orchestrator"
 	"github.com/wiothemilo-lang/Nixio/internal/document"
 	"github.com/wiothemilo-lang/Nixio/internal/domain"
 	"github.com/wiothemilo-lang/Nixio/internal/jobs"
@@ -11,6 +12,9 @@ import (
 
 // Snapshot returns the active chapter view without exposing the document engine.
 func (c *Controller) Snapshot() document.Snapshot { return c.Engine.Snapshot() }
+
+// DocumentState captures a cursor without copying the chapter's editable data.
+func (c *Controller) DocumentState() document.SaveState { return c.Engine.ProbePage(-1).State }
 
 // ApplyEdit applies a command only to the captured document revision and generation.
 func (c *Controller) ApplyEdit(base document.SaveState, cmd document.Command) (document.UndoToken, document.Snapshot, error) {
@@ -43,6 +47,24 @@ func (c *Controller) JumpHistory(boundary string) (document.Snapshot, bool) {
 
 func (c *Controller) HistoryEntries(query string) []document.HistoryDescriptor {
 	return c.Engine.HistoryEntries(query)
+}
+
+func (c *Controller) HistoryUsage() document.HistoryUsage { return c.Engine.HistoryUsage() }
+
+type ResourceReport struct {
+	Document document.ResourceUsage
+	Jobs     int
+	Runs     orchestrator.RunUsage
+}
+
+// Owners take independent short locks. Monitoring never waits for a task to
+// finish and does not copy the chapter, the review queue or the event log.
+func (c *Controller) Resources() ResourceReport {
+	report := ResourceReport{Document: c.Engine.ResourceUsage(), Jobs: c.Scheduler.ActiveCount()}
+	if c.Supervisor != nil {
+		report.Runs = c.Supervisor.Usage()
+	}
+	return report
 }
 
 func (c *Controller) ExportPlan(format string) []document.ExportPlanEntry {

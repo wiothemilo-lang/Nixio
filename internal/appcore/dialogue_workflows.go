@@ -1,9 +1,9 @@
 package appcore
 
 import (
+	"context"
 	"encoding/json"
 
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -84,79 +84,48 @@ func previewScriptAt(snap document.Snapshot, rawText string, isCSV bool) ([]doma
 // FocusItem represents one dialogue entry in D10 Dialogue Focus Mode.
 type FocusItem struct {
 	projectID, pageID, originalNote string
+	style                           string
 	generation                      int64
 
-	PageIndex    int
-	PageName     string
-	BoxID        string
-	Source       string
-	CurrentText  string
-	DraftText    string
-	Speaker      string
-	Note         string
-	Status       string // "unresolved", "accepted", "rejected"
-	Locked       bool
-	GlossaryHits []string
-}
-
-func extractGlossaryPairs(p *domain.Project) [][2]string {
-	var pairs [][2]string
-	seen := map[string]bool{}
-	add := func(src, dst string) {
-		src, dst = strings.TrimSpace(src), strings.TrimSpace(dst)
-		if src == "" || dst == "" {
-			return
-		}
-		k := strings.ToLower(src)
-		if seen[k] {
-			return
-		}
-		seen[k] = true
-		pairs = append(pairs, [2]string{src, dst})
-	}
-	if p.TranslationMemory != nil {
-		for _, e := range p.TranslationMemory.Entries {
-			add(e.Source, e.Target)
-		}
-	}
-	if raw := strings.TrimSpace(p.Settings["translation-glossary"]); raw != "" {
-		for _, line := range strings.Split(raw, "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" {
-				continue
-			}
-			for _, sep := range []string{"->", "=", ":"} {
-				if idx := strings.Index(line, sep); idx > 0 {
-					add(line[:idx], line[idx+len(sep):])
-					break
-				}
-			}
-		}
-	}
-	return pairs
+	PageIndex           int
+	PageName            string
+	BoxID               string
+	Source              string
+	CurrentText         string
+	DraftText           string
+	Speaker             string
+	Note                string
+	Status              string // "unresolved", "accepted", "rejected"
+	Locked              bool
+	GlossaryHits        []string
+	GlossaryUnavailable bool
 }
 
 // BuildDialogueFocusItems constructs the full chapter review list for D10 Dialogue Focus Mode,
 // linking source, current text, glossary hints, notes, and locked-layer status without mutating the project.
 func (c *Controller) BuildDialogueFocusItems() []FocusItem {
 	snap := c.Engine.Snapshot()
+	items := dialogueFocusRows(snap)
+	if err := populateFocusHints(context.Background(), snap, items); err != nil {
+		for i := range items {
+			items[i].GlossaryUnavailable = true
+			items[i].GlossaryHits = nil
+		}
+	}
+	return items
+}
+
+func dialogueFocusRows(snap document.Snapshot) []FocusItem {
 	if snap.Project == nil {
 		return nil
 	}
-	glossary := extractGlossaryPairs(snap.Project)
 	var items []FocusItem
 	for pi := range snap.Project.Pages {
 		pg := &snap.Project.Pages[pi]
 		locked := domain.IsLayerKindLocked(pg, domain.LayerText)
 		for _, bx := range pg.Boxes {
-			src, speaker, note := "", "", ""
-			if bx.TranslationStamp != nil {
-				src = bx.TranslationStamp.Source
-			}
+			src, speaker, note := domain.RecordedSource(bx), "", ""
 			if bx.Script != nil {
-				if bx.Script.Source != "" {
-					src = bx.Script.Source
-				}
 				speaker = bx.Script.Speaker
 				note = bx.Script.Notes
 			}
@@ -164,18 +133,12 @@ func (c *Controller) BuildDialogueFocusItems() []FocusItem {
 			if strings.TrimSpace(bx.Text) == "" || (strings.TrimSpace(src) != "" && strings.TrimSpace(bx.Text) == strings.TrimSpace(src)) {
 				status = "unresolved"
 			}
-			hay := strings.ToLower(src + "\n" + bx.Text)
-			var hits []string
-			for _, gp := range glossary {
-				if strings.Contains(hay, strings.ToLower(gp[0])) {
-					hits = append(hits, fmt.Sprintf("%s -> %s", gp[0], gp[1]))
-				}
-			}
 			items = append(items, FocusItem{
 				projectID:    snap.State.ProjectID,
 				generation:   snap.State.Generation,
 				pageID:       document.PageKey(*pg),
 				originalNote: note,
+				style:        domain.TranslationStyle(bx.Style),
 				PageIndex:    pi,
 				PageName:     pg.Name,
 				BoxID:        document.BoxKey(bx),
@@ -186,7 +149,6 @@ func (c *Controller) BuildDialogueFocusItems() []FocusItem {
 				Note:         note,
 				Status:       status,
 				Locked:       locked,
-				GlossaryHits: hits,
 			})
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sync"
 )
 
@@ -52,13 +53,14 @@ var (
 )
 
 type queuedJob struct {
-	req      Request
-	ctx      context.Context
-	cancel   context.CancelFunc
-	state    State
-	progress int
-	stage    string
-	doneCh   chan error
+	req              Request
+	ctx              context.Context
+	cancel           context.CancelFunc
+	stopQueuedCancel func() bool
+	state            State
+	progress         int
+	stage            string
+	doneCh           chan error
 }
 
 // Scheduler runs bounded interactive & batch background jobs with cancellation,
@@ -131,6 +133,9 @@ func (s *Scheduler) Submit(parent context.Context, req Request) (<-chan error, e
 		doneCh: make(chan error, 1),
 	}
 	s.jobs[req.ID] = j
+	// A paused queue may never be resumed. Release a canceled ticket even
+	// without a worker, and never let an old callback cancel a reused ID.
+	j.stopQueuedCancel = context.AfterFunc(parent, func() { s.cancelQueuedOrRunning(j.req.ID, j) })
 	if req.Priority == PriorityInteractive {
 		s.interQ = append(s.interQ, j)
 	} else {
@@ -144,15 +149,21 @@ func (s *Scheduler) Submit(parent context.Context, req Request) (<-chan error, e
 }
 
 func (s *Scheduler) Cancel(id string) bool {
+	return s.cancelQueuedOrRunning(id, nil)
+}
+
+func (s *Scheduler) cancelQueuedOrRunning(id string, expected *queuedJob) bool {
 	s.mu.Lock()
 	j, ok := s.jobs[id]
-	if !ok {
+	if !ok || (expected != nil && expected != j) {
 		s.mu.Unlock()
 		return false
 	}
 	wasQueued := j.state == StateQueued
 	j.cancel()
 	if wasQueued {
+		j.stopQueuedCancel()
+		j.req.Work = nil
 		j.state = StateCancelled
 		s.removeFromQueueLocked(id)
 		delete(s.jobs, id)
@@ -170,7 +181,11 @@ func (s *Scheduler) removeFromQueueLocked(id string) {
 	filter := func(q []*queuedJob) []*queuedJob {
 		for i, item := range q {
 			if item.req.ID == id {
-				return append(q[:i], q[i+1:]...)
+				q = slices.Delete(q, i, i+1)
+				if len(q) == 0 {
+					return nil
+				}
+				return q
 			}
 		}
 		return q
@@ -211,6 +226,8 @@ func (s *Scheduler) Shutdown() {
 	for id, j := range s.jobs {
 		j.cancel()
 		if j.state == StateQueued {
+			j.stopQueuedCancel()
+			j.req.Work = nil
 			j.state = StateCancelled
 			delete(s.jobs, id)
 			canceledQueued = append(canceledQueued, j)
@@ -230,17 +247,20 @@ func (s *Scheduler) Shutdown() {
 }
 
 func (s *Scheduler) popNextLocked() *queuedJob {
-	if len(s.interQ) > 0 {
-		j := s.interQ[0]
-		s.interQ = s.interQ[1:]
-		return j
+	queue := &s.interQ
+	if len(*queue) == 0 {
+		queue = &s.batchQ
 	}
-	if len(s.batchQ) > 0 {
-		j := s.batchQ[0]
-		s.batchQ = s.batchQ[1:]
-		return j
+	if len(*queue) == 0 {
+		return nil
 	}
-	return nil
+	j := (*queue)[0]
+	(*queue)[0] = nil
+	*queue = (*queue)[1:]
+	if len(*queue) == 0 {
+		*queue = nil
+	}
+	return j
 }
 
 func (s *Scheduler) workerLoop() {
@@ -259,12 +279,19 @@ func (s *Scheduler) workerLoop() {
 			s.mu.Unlock()
 			continue
 		}
+		j.stopQueuedCancel()
+		j.stopQueuedCancel = nil
 		j.state = StateRunning
 		s.running++
 		s.mu.Unlock()
 
-		s.emit(ProgressUpdate{ID: j.req.ID, Operation: j.req.Operation, State: StateRunning, Progress: 0})
-		err := s.runJobSafely(j)
+		err := j.ctx.Err()
+		if err == nil {
+			s.emit(ProgressUpdate{ID: j.req.ID, Operation: j.req.Operation, State: StateRunning, Progress: 0})
+			if err = j.ctx.Err(); err == nil {
+				err = s.runJobSafely(j)
+			}
+		}
 
 		s.mu.Lock()
 		s.running--
@@ -280,6 +307,8 @@ func (s *Scheduler) workerLoop() {
 			j.progress = 100
 		}
 		j.state = finalState
+		// A client holding the progress callback must not pin captured page data.
+		j.req.Work = nil
 		delete(s.jobs, j.req.ID)
 		prog := j.progress
 		stage := j.stage
@@ -307,6 +336,10 @@ func (s *Scheduler) runJobSafely(j *queuedJob) (retErr error) {
 	}()
 	return j.req.Work(j.ctx, func(progress int, stage string) {
 		s.mu.Lock()
+		if j.state != StateRunning {
+			s.mu.Unlock()
+			return
+		}
 		if progress < 0 {
 			progress = 0
 		}

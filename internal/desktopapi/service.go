@@ -55,6 +55,8 @@ type Service struct {
 	profile     string
 	mu          sync.Mutex
 	attachments map[string]attachment
+	previewSlot chan struct{}
+	previewStop context.CancelFunc
 	aiEnabled   bool
 	closed      bool
 }
@@ -81,6 +83,7 @@ func New(opts Options) *Service {
 		buildSHA:    opts.BuildSHA,
 		profile:     opts.ProfileMode,
 		attachments: make(map[string]attachment),
+		previewSlot: make(chan struct{}, 1),
 		aiEnabled:   !opts.DisableAI,
 	}
 }
@@ -89,18 +92,27 @@ func New(opts Options) *Service {
 func (s *Service) Controller() *appcore.Controller { return s.ctrl }
 
 // Handle executes one IPC request. All results are JSON-safe DTOs.
-func (s *Service) Handle(ctx context.Context, req ipc.Request, emitEvent func(ipc.Event), emitBinary func(ipc.BinaryAttachment)) (any, *ipc.Error) {
+func (s *Service) Handle(ctx context.Context, req ipc.Request, emitEvent func(ipc.Event), emitBinary func(ipc.BinaryAttachment)) (result any, failure *ipc.Error) {
 	s.mu.Lock()
 	closed := s.closed
 	s.mu.Unlock()
 	if closed && req.Method != MethodShutdown {
 		return nil, fail(ipc.CodeShutdown, "native.ipc.shutting_down", false, "")
 	}
+	if ctx.Err() != nil && req.Method != MethodShutdown {
+		return nil, mapError(ctx.Err())
+	}
 	// Every successful cursor-changing request invalidates retained preview bytes.
 	defer func() {
+		if failure != nil {
+			return
+		}
 		switch req.Method {
 		case MethodOpenFile, MethodImportPaths, MethodOpenSample, MethodNewProject, MethodCloseDocument, MethodResolveTrans, MethodApplyCommand, MethodUndo, MethodRedo, MethodSelectPage:
 			s.mu.Lock()
+			if s.previewStop != nil {
+				s.previewStop()
+			}
 			clear(s.attachments)
 			s.mu.Unlock()
 		}
@@ -115,7 +127,7 @@ func (s *Service) Handle(ctx context.Context, req ipc.Request, emitEvent func(ip
 		if err := decodeArgs(req.Args, &args); err != nil || strings.TrimSpace(args.Path) == "" {
 			return nil, invalidArgs("path is required")
 		}
-		if err := s.checkCursor(req, true, false); err != nil {
+		if err := s.checkCursor(req, false); err != nil {
 			return nil, err
 		}
 		_, err := s.ctrl.OpenFile(args.Path, args.Force)
@@ -125,41 +137,38 @@ func (s *Service) Handle(ctx context.Context, req ipc.Request, emitEvent func(ip
 		if err := decodeArgs(req.Args, &args); err != nil || len(args.Paths) == 0 {
 			return nil, invalidArgs("paths are required")
 		}
-		if err := s.checkCursor(req, true, false); err != nil {
+		base := s.ctrl.DocumentState()
+		if err := validateCursor(req, base, false); err != nil {
 			return nil, err
 		}
-		plan, err := appcore.PlanSmartImport(args.Paths)
+		plan, err := appcore.PlanSmartImportContext(ctx, args.Paths)
 		if err != nil {
 			return nil, mapError(err)
 		}
-		proj, err := appcore.BuildProjectFromImport(plan, args.Direction, args.ReverseOrder)
-		if err != nil {
-			return nil, mapError(err)
-		}
-		_, err = s.ctrl.OpenNewProject(proj, req.Generation != 0)
+		_, err = s.ctrl.ImportPages(ctx, base, plan, args.Direction, args.ReverseOrder)
 		return s.mutationResult(err, "")
 	case MethodOpenSample:
 		var args forceArgs
 		if err := decodeArgs(req.Args, &args); err != nil {
 			return nil, invalidArgs("invalid args")
 		}
-		if err := s.checkCursor(req, true, false); err != nil {
+		if err := s.checkCursor(req, false); err != nil {
 			return nil, err
 		}
 		_, err := s.ctrl.OpenSample(appcore.BuildOfflineSampleProject(), args.Force)
 		return s.mutationResult(err, "")
 	case MethodNewProject:
-		if err := s.checkCursor(req, true, false); err != nil {
+		if err := s.checkCursor(req, false); err != nil {
 			return nil, err
 		}
-		_, err := s.ctrl.OpenNewProject(*document.NewEmptyProject(), req.Generation != 0)
+		_, err := s.ctrl.OpenNewProject(*document.NewEmptyProject(), false)
 		return s.mutationResult(err, "")
 	case MethodCloseDocument:
 		var args forceArgs
 		if err := decodeArgs(req.Args, &args); err != nil {
 			return nil, invalidArgs("invalid args")
 		}
-		if err := s.checkCursor(req, true, false); err != nil {
+		if err := s.checkCursor(req, false); err != nil {
 			return nil, err
 		}
 		_, err := s.ctrl.CloseDocument(args.Force)
@@ -169,14 +178,14 @@ func (s *Service) Handle(ctx context.Context, req ipc.Request, emitEvent func(ip
 		if err := decodeArgs(req.Args, &args); err != nil {
 			return nil, invalidArgs("invalid args")
 		}
-		_, err := s.ctrl.ResolveTransition(args.SaveFirst, args.SaveDest)
+		_, err := s.ctrl.ResolveTransitionContext(ctx, args.SaveFirst, args.SaveDest)
 		return s.mutationResult(err, "")
 	case MethodSaveProject:
 		var args saveProjectArgs
 		if err := decodeArgs(req.Args, &args); err != nil {
 			return nil, invalidArgs("invalid args")
 		}
-		if err := s.checkCursor(req, true, true); err != nil {
+		if err := s.checkCursor(req, true); err != nil {
 			return nil, err
 		}
 		res, err := s.ctrl.SaveProject(args.Dest)
@@ -202,7 +211,7 @@ func (s *Service) Handle(ctx context.Context, req ipc.Request, emitEvent func(ip
 		if err := decodeArgs(req.Args, &args); err != nil {
 			return nil, invalidArgs("invalid args")
 		}
-		if err := s.checkCursor(req, true, false); err != nil {
+		if err := s.checkCursor(req, false); err != nil {
 			return nil, err
 		}
 		if _, err := s.ctrl.SelectPage(args.Index); err != nil {
@@ -214,14 +223,14 @@ func (s *Service) Handle(ctx context.Context, req ipc.Request, emitEvent func(ip
 		if err := decodeArgs(req.Args, &args); err != nil {
 			return nil, invalidArgs("invalid command payload")
 		}
-		if err := s.checkCursor(req, true, true); err != nil {
+		if err := s.checkCursor(req, true); err != nil {
 			return nil, err
 		}
 		cmd, bad := buildCommand(args.Command)
 		if bad != nil {
 			return nil, bad
 		}
-		base := s.ctrl.Snapshot().State
+		base := document.SaveState{ProjectID: req.DocumentID, Generation: req.Generation, Revision: req.ExpectedRevision}
 		token, snap, err := s.ctrl.ApplyEdit(base, cmd)
 		if err != nil {
 			return nil, mapError(err)
@@ -232,13 +241,13 @@ func (s *Service) Handle(ctx context.Context, req ipc.Request, emitEvent func(ip
 		}
 		return SelectionResult{Summary: snapshotSummary(s.ctrl, snap), Changed: true, UndoToken: token.ID}, nil
 	case MethodUndo:
-		if err := s.checkCursor(req, true, false); err != nil {
+		if err := s.checkCursor(req, false); err != nil {
 			return nil, err
 		}
 		snap, ok := s.ctrl.UndoEdit()
 		return SelectionResult{Summary: snapshotSummary(s.ctrl, snap), Changed: ok}, nil
 	case MethodRedo:
-		if err := s.checkCursor(req, true, false); err != nil {
+		if err := s.checkCursor(req, false); err != nil {
 			return nil, err
 		}
 		snap, ok := s.ctrl.RedoEdit()
@@ -248,13 +257,13 @@ func (s *Service) Handle(ctx context.Context, req ipc.Request, emitEvent func(ip
 		if err := decodeArgs(req.Args, &args); err != nil {
 			return nil, invalidArgs("invalid args")
 		}
-		return s.renderPreview(req, args, emitBinary)
+		return s.renderPreview(ctx, req, args, emitBinary)
 	case MethodExportPagePNG:
 		var args exportPageArgs
 		if err := decodeArgs(req.Args, &args); err != nil || strings.TrimSpace(args.Dest) == "" {
 			return nil, invalidArgs("dest is required")
 		}
-		if err := s.checkCursor(req, true, false); err != nil {
+		if err := s.checkCursor(req, false); err != nil {
 			return nil, err
 		}
 		if _, _, err := s.ctrl.ExportPagePNG(args.PageIndex, args.Dest, args.Strict); err != nil {
@@ -274,7 +283,7 @@ func (s *Service) Handle(ctx context.Context, req ipc.Request, emitEvent func(ip
 		if err := decodeArgs(req.Args, &args); err != nil || strings.TrimSpace(args.Dest) == "" {
 			return nil, invalidArgs("dest is required")
 		}
-		if err := s.checkCursor(req, true, false); err != nil {
+		if err := s.checkCursor(req, false); err != nil {
 			return nil, err
 		}
 		jobID := args.JobID
@@ -329,6 +338,9 @@ func (s *Service) Handle(ctx context.Context, req ipc.Request, emitEvent func(ip
 	case MethodShutdown:
 		s.mu.Lock()
 		s.closed = true
+		if s.previewStop != nil {
+			s.previewStop()
+		}
 		s.attachments = map[string]attachment{}
 		s.mu.Unlock()
 		s.ctrl.Shutdown()
@@ -458,25 +470,25 @@ func (s *Service) mutationResult(err error, token string) (any, *ipc.Error) {
 }
 
 // checkCursor rejects a request bound to a stale document generation or revision.
-func (s *Service) checkCursor(req ipc.Request, checkDoc, requireRevision bool) *ipc.Error {
-	snap := s.ctrl.Snapshot()
+func (s *Service) checkCursor(req ipc.Request, requireRevision bool) *ipc.Error {
+	return validateCursor(req, s.ctrl.DocumentState(), requireRevision)
+}
+
+func validateCursor(req ipc.Request, state document.SaveState, requireRevision bool) *ipc.Error {
 	stale := func() *ipc.Error {
 		return fail(ipc.CodeStaleRevision, "native.document.stale", true, "document changed")
 	}
-	if req.Generation != 0 && req.Generation != snap.State.Generation {
+	if req.Generation != 0 && req.Generation != state.Generation {
 		return stale()
 	}
-	if req.DocumentID != "" && req.DocumentID != snap.State.ProjectID {
+	if req.DocumentID != "" && req.DocumentID != state.ProjectID {
 		return stale()
-	}
-	if checkDoc && snap.Project != nil && snap.Project.CurrentPage < 0 && req.Method == MethodSelectPage {
-		// selection on an empty document is validated by appcore
 	}
 	if requireRevision {
 		if req.DocumentID == "" || req.Generation == 0 {
 			return invalidArgs("documentId and generation are required")
 		}
-		if req.ExpectedRevision != snap.State.Revision {
+		if req.ExpectedRevision != state.Revision {
 			return stale()
 		}
 	}
@@ -541,7 +553,30 @@ func buildCommand(dto CommandDTO) (document.Command, *ipc.Error) {
 	}
 }
 
-func (s *Service) renderPreview(req ipc.Request, args renderPreviewArgs, emitBinary func(ipc.BinaryAttachment)) (any, *ipc.Error) {
+func (s *Service) renderPreview(ctx context.Context, req ipc.Request, args renderPreviewArgs, emitBinary func(ipc.BinaryAttachment)) (any, *ipc.Error) {
+	// The stdio server is sequential. Also bound direct callers before taking
+	// the chapter snapshot, so queued work never pins old image payloads.
+	select {
+	case s.previewSlot <- struct{}{}:
+	case <-ctx.Done():
+		return nil, mapError(ctx.Err())
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		<-s.previewSlot
+		return nil, fail(ipc.CodeShutdown, "native.ipc.shutting_down", false, "")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	s.previewStop = cancel
+	s.mu.Unlock()
+	defer func() {
+		cancel()
+		s.mu.Lock()
+		s.previewStop = nil
+		s.mu.Unlock()
+		<-s.previewSlot
+	}()
 	snap := s.ctrl.Snapshot()
 	if snap.Project == nil || args.PageIndex < 0 || args.PageIndex >= len(snap.Project.Pages) {
 		return nil, fail(ipc.CodeNoActivePage, "native.page.not_found", false, "")
@@ -553,12 +588,9 @@ func (s *Service) renderPreview(req ipc.Request, args renderPreviewArgs, emitBin
 		return nil, fail(ipc.CodeStaleRevision, "native.document.stale", true, "")
 	}
 	page := snap.Project.Pages[args.PageIndex]
-	data, err := render.CompositePagePNG(&page, render.RenderOptions{StrictUnsupported: args.Strict})
+	data, width, height, err := encodePreview(ctx, &page, args.Strict, MaxPreviewBytes)
 	if err != nil {
 		return nil, mapError(err)
-	}
-	if len(data) > MaxPreviewBytes {
-		return nil, fail(ipc.CodeTooLarge, "native.preview.too_large", false, "")
 	}
 	token, err := randomToken()
 	if err != nil {
@@ -568,6 +600,14 @@ func (s *Service) renderPreview(req ipc.Request, args renderPreviewArgs, emitBin
 	digest := hex.EncodeToString(sum[:])
 	now := time.Now()
 	s.mu.Lock()
+	if s.closed || ctx.Err() != nil {
+		s.mu.Unlock()
+		return nil, fail(ipc.CodeShutdown, "native.ipc.shutting_down", false, "")
+	}
+	if !snap.State.SameRevision(s.ctrl.DocumentState()) {
+		s.mu.Unlock()
+		return nil, mapError(domain.ErrStaleRevision)
+	}
 	s.releaseExpiredLocked(now)
 	if len(s.attachments) >= MaxAttachments {
 		s.evictOldestAttachmentLocked()
@@ -578,7 +618,7 @@ func (s *Service) renderPreview(req ipc.Request, args renderPreviewArgs, emitBin
 	}
 	s.mu.Unlock()
 	emitBinary(ipc.BinaryAttachment{Header: ipc.BinaryHeader{Token: token, MIMEType: "image/png", SHA256: digest}, Data: data})
-	return PreviewResult{Token: token, Width: page.Width, Height: page.Height, Bytes: len(data), SHA256: digest}, nil
+	return PreviewResult{Token: token, Width: width, Height: height, Bytes: len(data), SHA256: digest}, nil
 }
 
 // LookupAttachment returns a preview payload only while it is alive and matches the document cursor.
@@ -605,8 +645,9 @@ func (s *Service) AttachmentCount() int {
 }
 
 func (s *Service) releaseExpiredLocked(now time.Time) {
+	state := s.ctrl.DocumentState()
 	for token, a := range s.attachments {
-		if !a.expires.After(now) {
+		if !a.expires.After(now) || a.documentID != state.ProjectID || a.generation != state.Generation || a.revision != state.Revision {
 			delete(s.attachments, token)
 		}
 	}
@@ -658,6 +699,15 @@ func mapError(err error) *ipc.Error {
 	switch {
 	case err == nil:
 		return nil
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		// desktop-v1 runs with the lifetime context of the stdio connection.
+		return fail(ipc.CodeShutdown, "native.ipc.shutting_down", false, "")
+	case errors.Is(err, errPreviewLimit), errors.Is(err, render.ErrImageLimit):
+		return fail(ipc.CodeTooLarge, "native.preview.too_large", false, "")
+	case errors.Is(err, appcore.ErrImportLimit), errors.Is(err, appcore.ErrImportPageLimit):
+		return fail(ipc.CodeTooLarge, "native.ipc.result_too_large", false, "")
+	case errors.Is(err, appcore.ErrImportCorrupt), errors.Is(err, appcore.ErrNoImportableImages), errors.Is(err, appcore.ErrImportSourceChanged):
+		return fail(ipc.CodeInvalidArgs, "native.project.invalid", false, "")
 	case errors.Is(err, appcore.ErrNeedsConfirmation):
 		return fail(ipc.CodeNeedsConfirm, "native.document.unsaved_confirmation", false, "")
 	case errors.Is(err, appcore.ErrSaveDestinationRequired):

@@ -49,6 +49,7 @@ type TurnConfig struct {
 	RunID             string
 	AgentID           string
 	TaskID            string
+	Stage             string
 	Role              RoleName
 	Objective         string
 	IsChild           bool
@@ -135,6 +136,9 @@ func (re RegistryExecutor) Definitions(allowEdits, allowWeb, planMode bool) []ma
 	active := re.Reg.ActiveTools(allowEdits, allowWeb, planMode)
 	defs := make([]map[string]any, 0, len(active))
 	for _, s := range active {
+		if re.ScopedPageIDs != nil && !supportsPageScope(s) {
+			continue
+		}
 		if re.AllowedTools != nil && !re.AllowedTools[s.Name] {
 			continue
 		}
@@ -145,6 +149,20 @@ func (re RegistryExecutor) Definitions(allowEdits, allowWeb, planMode bool) []ma
 		})
 	}
 	return defs
+}
+
+// Whole-chapter handlers can read or change other pages even when the input
+// happens to contain a pageIndex. Only audited single-page handlers may run.
+func supportsPageScope(s ToolSpec) bool {
+	switch s.Name {
+	case "list_boxes", "inspect_dialogue_order", "update_box", "replace_box_text_exact", "create_box", "delete_box",
+		"autofit_page", "nudge_boxes", "rotate_box", "update_layer", "add_layer", "remove_layer", "align_boxes",
+		"distribute_boxes", "apply_style_preset", "add_retouch_stroke", "place_unplaced_lines", "inspect_webtoon_slices",
+		"inspect_comic_layout", "inspect_accessibility_proof", "propose_balloon_tail", "propose_lettering_variants":
+		return true
+	default:
+		return !s.RequiresProject && s.Name != "build_support_diagnostic"
+	}
 }
 
 func (re RegistryExecutor) CategoryOf(name string) ToolCategory {
@@ -168,7 +186,18 @@ func (re RegistryExecutor) Execute(ctx context.Context, draft *domain.Project, t
 		return nil, policy.CodeToolUnknown, ErrUnknownTool
 	}
 	sc := ScopeFromContext(ctx)
-	targetPageID := inferTargetPageID(draft, tc.Args)
+	var targetPageID string
+	if re.ScopedPageIDs != nil && spec.Status == StatusImplemented && draft != nil {
+		if !supportsPageScope(spec) {
+			return nil, policy.CodeScopeViolation, ErrApprovalRejected
+		}
+		if spec.RequiresProject {
+			targetPageID = inferTargetPageID(draft, spec, tc.Args)
+			if targetPageID == "" {
+				return nil, policy.CodeScopeViolation, ErrApprovalRejected
+			}
+		}
+	}
 	eff := policy.EffectivePolicy{
 		AllowEdits:         allowEdits,
 		AllowDirect:        allowEdits && !planMode,
@@ -225,27 +254,27 @@ func (re RegistryExecutor) Execute(ctx context.Context, draft *domain.Project, t
 	return res, "", nil
 }
 
-func inferTargetPageID(draft *domain.Project, args map[string]any) string {
-	if draft == nil || len(draft.Pages) == 0 || args == nil {
+func inferTargetPageID(draft *domain.Project, spec ToolSpec, args map[string]any) string {
+	// Resolve the identifier the handler actually consumes. An extra argument
+	// must never authorize a different page or rescue an unresolved box ID.
+	if _, byPage := spec.Params["pageIndex"]; byPage {
+		if pi, err := resolvePageIndexArg(draft, args); err == nil {
+			return document.PageKey(draft.Pages[pi])
+		}
 		return ""
 	}
-	if bid, ok := args["boxId"].(string); ok && bid != "" {
-		if pi, _, err := document.FindBoxByID(draft, bid); err == nil {
-			return document.PageKey(draft.Pages[pi])
-		}
+	id := strArg(args, "boxId")
+	if id == "" && spec.Name == "update_box" {
+		id = strArg(args, "id")
 	}
-	if bid, ok := args["id"].(string); ok && bid != "" {
-		if pi, _, err := document.FindBoxByID(draft, bid); err == nil {
-			return document.PageKey(draft.Pages[pi])
-		}
+	if id == "" || id != strings.TrimSpace(id) {
+		return ""
 	}
-	if n, ok := numArg(args, "pageIndex"); ok {
-		pi := int(n) - 1
-		if pi >= 0 && pi < len(draft.Pages) {
-			return document.PageKey(draft.Pages[pi])
-		}
+	pi, _, err := document.FindBoxByID(draft, id)
+	if err != nil {
+		return ""
 	}
-	return ""
+	return document.PageKey(draft.Pages[pi])
 }
 
 // RepeatToolGuard mirrors src/agent-guards.js sliding-window stall detection (3 consecutive failures = stage 1/2/stop).
@@ -385,6 +414,17 @@ func runTurn(ctx context.Context, tr stepTransport, exec ToolExecutor, live *dom
 		projectID = live.ProjectID
 	}
 
+	// Callers may narrow the scope in either configuration. Use their
+	// intersection for context, advertised definitions and actual dispatch.
+	if ptr, ok := exec.(*RegistryExecutor); ok && ptr != nil {
+		exec = *ptr
+	}
+	if re, ok := exec.(RegistryExecutor); ok {
+		eff := policy.Intersect(policy.EffectivePolicy{ScopedPageIDs: re.ScopedPageIDs, AllowedTools: re.AllowedTools}, policy.EffectivePolicy{ScopedPageIDs: cfg.ScopedPageIDs, AllowedTools: cfg.AllowedTools})
+		cfg.ScopedPageIDs = eff.ScopedPageIDs
+		re.ScopedPageIDs, re.AllowedTools = eff.ScopedPageIDs, eff.AllowedTools
+		exec = re
+	}
 	toolDefs := exec.Definitions(allowEdits, cfg.AllowWebSearch, planMode)
 	if cfg.AllowedTools != nil {
 		filtered := make([]map[string]any, 0, len(toolDefs))
@@ -403,10 +443,25 @@ func runTurn(ctx context.Context, tr stepTransport, exec ToolExecutor, live *dom
 	}
 
 	untrusted := map[string]string{}
-	if draft != nil && draft.CurrentPage >= 0 && draft.CurrentPage < len(draft.Pages) {
+	if draft != nil && draft.CurrentPage >= 0 && draft.CurrentPage < len(draft.Pages) &&
+		(cfg.ScopedPageIDs == nil || cfg.ScopedPageIDs[document.PageKey(draft.Pages[draft.CurrentPage])]) {
 		var sb strings.Builder
+		// Even a page with thousands of lines can contribute at most one
+		// context block. Bound the temporary string before escaping it.
+		remaining := defaultDataBlockRunes
 		for _, bx := range draft.Pages[draft.CurrentPage].Boxes {
-			sb.WriteString(document.BoxKey(bx) + ": " + bx.Text + "\n")
+			for _, part := range []string{document.BoxKey(bx), ": ", bx.Text, "\n"} {
+				for _, r := range part {
+					if remaining == 0 {
+						break
+					}
+					sb.WriteRune(r)
+					remaining--
+				}
+			}
+			if remaining == 0 {
+				break
+			}
 		}
 		if sb.Len() > 0 {
 			untrusted["active_page_boxes"] = sb.String()
@@ -416,12 +471,15 @@ func runTurn(ctx context.Context, tr stepTransport, exec ToolExecutor, live *dom
 		untrusted["glossary"] = cfg.Glossary
 	}
 	var scopeList []string
-	for pid := range cfg.ScopedPageIDs {
-		scopeList = append(scopeList, pid)
+	for pid, allowed := range cfg.ScopedPageIDs {
+		if allowed {
+			scopeList = append(scopeList, pid)
+		}
 	}
+	// Supervisor supplies the task in UserMessage. Its objective may contain
+	// filenames or user-authored text and must never be repeated as system policy.
 	builtPrompt := BuildHarnessV4Prompt(V4PromptConfig{
 		Role:           cfg.Role,
-		Objective:      cfg.Objective,
 		AllowedScope:   scopeList,
 		ActiveTools:    activeNames,
 		BudgetSummary:  fmt.Sprintf("maxSteps=%d maxToolCalls=%d", maxSteps, maxCalls),
@@ -697,7 +755,7 @@ func runTurn(ctx context.Context, tr stepTransport, exec ToolExecutor, live *dom
 	// Build complete typed PatchSet (H01) alongside legacy ReviewDiff
 	if live != nil && draft != nil {
 		result.PatchSet = review.BuildPatchSet(live, draft, cfg.BaseRevision, review.Provenance{
-			RunID: cfg.RunID, AgentID: cfg.AgentID, TaskID: cfg.TaskID, Role: string(cfg.Role),
+			RunID: cfg.RunID, AgentID: cfg.AgentID, TaskID: cfg.TaskID, Stage: cfg.Stage, Role: string(cfg.Role),
 		})
 		result.ReviewDiff = BuildReviewDiff(live, draft)
 	}

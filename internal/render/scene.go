@@ -2,6 +2,7 @@ package render
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -32,6 +33,7 @@ import (
 var (
 	ErrUnsupportedRenderFeature = errors.New("UNSUPPORTED_RENDER_FEATURE")
 	ErrEmptyPageImage           = errors.New("EMPTY_PAGE_IMAGE")
+	ErrImageLimit               = errors.New("IMAGE_LIMIT")
 )
 
 // RenderOptions configures shared scene compositing for preview and export.
@@ -523,28 +525,55 @@ func BuildPageScene(page *domain.Page, opts RenderOptions) (PageScene, error) {
 // RenderPageImage composites the base scan, visible retouch strokes, balloon shapes, tails, and shaped lettering
 // at exact native page resolution without any UI camera, selection, or overlay chrome.
 func RenderPageImage(page *domain.Page, opts RenderOptions) (*image.NRGBA, error) {
+	return RenderPageImageContext(context.Background(), page, opts)
+}
+
+// RenderPageImageContext keeps the canonical scene and dimensions. Cancellation
+// is cooperative at input reads, layer boundaries, strokes, boxes and scanlines.
+func RenderPageImageContext(ctx context.Context, page *domain.Page, opts RenderOptions) (*image.NRGBA, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if page == nil || len(page.ImageBytes) == 0 {
 		return nil, ErrEmptyPageImage
 	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(page.ImageBytes))
+	cfg, format, err := image.DecodeConfig(rasterReader{ctx, bytes.NewReader(page.ImageBytes)})
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 25000000/cfg.Height {
-		return nil, errors.New("IMAGE_LIMIT")
+	if !domain.ValidRasterFrame(format, page.ImageBytes, cfg.Width, cfg.Height) {
+		return nil, ErrImageLimit
 	}
-	src, _, err := image.Decode(bytes.NewReader(page.ImageBytes))
+	src, _, err := image.Decode(rasterReader{ctx, bytes.NewReader(page.ImageBytes)})
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("decode base image: %w", err)
 	}
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
-	if w <= 0 || h <= 0 {
-		return nil, ErrEmptyPageImage
+	if w != cfg.Width || h != cfg.Height {
+		return nil, ErrImageLimit
 	}
 
-	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
-	draw.Draw(dst, dst.Bounds(), src, b.Min, draw.Src)
+	// The decoder just allocated these pixels for this call. Reuse them when
+	// alpha is already straight (or entirely opaque); never edit compressed COW data.
+	dst, ok := src.(*image.NRGBA)
+	if !ok || b.Min != (image.Point{}) {
+		if rgba, ok := src.(*image.RGBA); ok && b.Min == (image.Point{}) && rgba.Opaque() {
+			dst = &image.NRGBA{Pix: rgba.Pix, Stride: rgba.Stride, Rect: b}
+		} else {
+			dst = image.NewNRGBA(image.Rect(0, 0, w, h))
+			draw.Draw(dst, dst.Bounds(), src, b.Min, draw.Src)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if opts.SourceOnly {
 		return dst, nil
 	}
@@ -571,26 +600,50 @@ func RenderPageImage(page *domain.Page, opts RenderOptions) (*image.NRGBA, error
 	if scene.RetouchVisible && len(page.RetouchStrokes) > 0 {
 		retouchBuf := image.NewNRGBA(image.Rect(0, 0, w, h))
 		for _, rs := range page.RetouchStrokes {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			if rs.Hidden || len(rs.Points) == 0 {
 				continue
 			}
-			paintStroke(retouchBuf, rs)
+			if err := paintStrokeContext(ctx, retouchBuf, rs); err != nil {
+				return nil, err
+			}
 		}
-		blendOverClipped(dst, retouchBuf, clipRect, scene.RetouchOpacity)
+		if err := blendOverClipped(ctx, dst, retouchBuf, clipRect, scene.RetouchOpacity); err != nil {
+			return nil, err
+		}
 	}
 
 	// 2. Text & balloon layer
 	if scene.TextVisible && len(scene.Boxes) > 0 {
 		textLayer := image.NewNRGBA(image.Rect(0, 0, w, h))
 		for _, sb := range scene.Boxes {
-			if err := renderBoxOnto(textLayer, sb, opts.ExtraFontPaths); err != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if err := renderBoxOnto(ctx, textLayer, sb, opts.ExtraFontPaths); err != nil {
 				return nil, err
 			}
 		}
-		blendOverClipped(dst, textLayer, clipRect, scene.TextOpacity)
+		if err := blendOverClipped(ctx, dst, textLayer, clipRect, scene.TextOpacity); err != nil {
+			return nil, err
+		}
 	}
 
 	return dst, nil
+}
+
+type rasterReader struct {
+	ctx context.Context
+	r   *bytes.Reader
+}
+
+func (r rasterReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.r.Read(p[:min(len(p), 32<<10)])
 }
 
 // CompositePagePNG renders a page to native-resolution RGBA and encodes it as verified PNG bytes.
@@ -607,7 +660,7 @@ func CompositePagePNG(page *domain.Page, opts RenderOptions) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func renderBoxOnto(dst *image.NRGBA, sb SceneBox, extraFonts []string) error {
+func renderBoxOnto(ctx context.Context, dst *image.NRGBA, sb SceneBox, extraFonts []string) error {
 	bx := sb.Box
 	r := sb.Rect
 	bw, bh := r.Dx(), r.Dy()
@@ -653,15 +706,16 @@ func renderBoxOnto(dst *image.NRGBA, sb SceneBox, extraFonts []string) error {
 	// Optional box rotation around box center
 	if math.Abs(bx.Rotation) > 0.01 {
 		rad := bx.Rotation * math.Pi / 180.0
-		rotated := rotateNRGBA(local, rad)
+		rotated, err := rotateNRGBA(ctx, local, rad)
+		if err != nil {
+			return err
+		}
 		ox := r.Min.X - pad
 		oy := r.Min.Y - pad
-		blendBufferAt(dst, rotated, ox, oy)
-		return nil
+		return blendBufferAt(ctx, dst, rotated, ox, oy)
 	}
 
-	blendBufferAt(dst, local, r.Min.X-pad, r.Min.Y-pad)
-	return nil
+	return blendBufferAt(ctx, dst, local, r.Min.X-pad, r.Min.Y-pad)
 }
 
 func drawBalloonTail(dst *image.NRGBA, r image.Rectangle, bx domain.Box, fillCol, inkCol color.NRGBA, borderW float64) {
@@ -910,13 +964,19 @@ func eraseCircle(dst *image.NRGBA, cx, cy, r float64) {
 	}
 }
 
-func rotateNRGBA(src *image.NRGBA, rad float64) *image.NRGBA {
+func rotateNRGBA(ctx context.Context, src *image.NRGBA, rad float64) (*image.NRGBA, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
 	out := image.NewNRGBA(image.Rect(0, 0, w, h))
 	cx, cy := float64(w)/2.0, float64(h)/2.0
 	cosA, sinA := math.Cos(-rad), math.Sin(-rad)
 	for y := 0; y < h; y++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		dy := float64(y) - cy
 		for x := 0; x < w; x++ {
 			dx := float64(x) - cx
@@ -927,13 +987,16 @@ func rotateNRGBA(src *image.NRGBA, rad float64) *image.NRGBA {
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
-func blendBufferAt(dst, src *image.NRGBA, ox, oy int) {
+func blendBufferAt(ctx context.Context, dst, src *image.NRGBA, ox, oy int) error {
 	sb := src.Bounds()
 	db := dst.Bounds()
 	for y := 0; y < sb.Dy(); y++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		dy := oy + y
 		if dy < db.Min.Y || dy >= db.Max.Y {
 			continue
@@ -951,17 +1014,21 @@ func blendBufferAt(dst, src *image.NRGBA, ox, oy int) {
 			dst.SetNRGBA(dx, dy, overNRGBA(dc, sc))
 		}
 	}
+	return ctx.Err()
 }
 
-func blendOverClipped(dst, src *image.NRGBA, clipRect image.Rectangle, opacity float64) {
+func blendOverClipped(ctx context.Context, dst, src *image.NRGBA, clipRect image.Rectangle, opacity float64) error {
 	if opacity <= 0 {
-		return
+		return ctx.Err()
 	}
 	if opacity > 1 {
 		opacity = 1
 	}
 	inter := dst.Bounds().Intersect(src.Bounds()).Intersect(clipRect)
 	for y := inter.Min.Y; y < inter.Max.Y; y++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		for x := inter.Min.X; x < inter.Max.X; x++ {
 			sc := src.NRGBAAt(x, y)
 			if sc.A == 0 {
@@ -977,6 +1044,7 @@ func blendOverClipped(dst, src *image.NRGBA, clipRect image.Rectangle, opacity f
 			dst.SetNRGBA(x, y, overNRGBA(dc, sc))
 		}
 	}
+	return ctx.Err()
 }
 
 func overNRGBA(dst, src color.NRGBA) color.NRGBA {

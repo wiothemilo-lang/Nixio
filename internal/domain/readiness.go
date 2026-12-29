@@ -2,9 +2,7 @@ package domain
 
 import (
 	"fmt"
-	"maps"
 	"math"
-	"slices"
 	"strings"
 )
 
@@ -112,8 +110,10 @@ func EvaluateChapterReadiness(p *Project, knownFonts map[string]bool) ChapterRea
 		})
 	}
 
-	glossary := ParseGlossary(p.Settings["translation-glossary"])
-	glossaryTerms := slices.Sorted(maps.Keys(glossary))
+	glossary, scope, glossaryErr := ProjectTerminology(0, p.Settings, nil)
+	if glossaryErr != nil {
+		addFinding(ReadinessFinding{BoxIndex: -1, Step: "export", Level: LevelUnknown, Code: "glossary-unmeasured", ActionHint: "fix-glossary"})
+	}
 
 	for idx, pg := range p.Pages {
 		pIndex := idx + 1
@@ -161,6 +161,9 @@ func EvaluateChapterReadiness(p *Project, knownFonts map[string]bool) ChapterRea
 		orderLvl := LevelReady
 		maskLvl := LevelReady
 		glossaryLvl := LevelReady
+		if glossaryErr != nil {
+			glossaryLvl = LevelUnknown
+		}
 
 		for bi, bx := range pg.Boxes {
 			bid := bx.ExchangeID
@@ -191,13 +194,10 @@ func EvaluateChapterReadiness(p *Project, knownFonts map[string]bool) ChapterRea
 				rec(ReadinessFinding{BoxID: bid, BoxIndex: bi, Step: "mask", Level: LevelWarning, Code: "cleanup-unverified", ActionHint: "review-cleanup"})
 			}
 			// Glossary compliance check
-			if bx.Script != nil && bx.Script.Source != "" {
-				for _, srcTerm := range glossaryTerms {
-					tgtTerm := glossary[srcTerm]
-					if strings.Contains(bx.Script.Source, srcTerm) && !strings.Contains(strings.ToLower(bx.Text), strings.ToLower(tgtTerm)) {
-						glossaryLvl = LevelWarning
-						rec(ReadinessFinding{BoxID: bid, BoxIndex: bi, Step: "export", Level: LevelWarning, Code: "glossary-mismatch", Detail: srcTerm + " -> " + tgtTerm, ActionHint: "fix-glossary"})
-					}
+			if glossary != nil {
+				for _, hit := range glossary.Issues(scope, ScriptRow{Source: RecordedSource(bx), Text: bx.Text}) {
+					glossaryLvl = LevelWarning
+					rec(ReadinessFinding{BoxID: bid, BoxIndex: bi, Step: "export", Level: LevelWarning, Code: "glossary-mismatch", Detail: hit.Source + " -> " + hit.Target, ActionHint: "fix-glossary"})
 				}
 			}
 		}
@@ -235,25 +235,10 @@ func EvaluateChapterReadiness(p *Project, knownFonts map[string]bool) ChapterRea
 	return report
 }
 
-// ParseGlossary parses "source = target" lines (ignoring # comments and blanks).
+// ParseGlossary retains the flat view for callers that only need canonical pairs.
 func ParseGlossary(raw string) map[string]string {
-	out := make(map[string]string)
-	for _, line := range strings.Split(raw, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		parts := strings.SplitN(trimmed, "=", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		k := strings.TrimSpace(parts[0])
-		v := strings.TrimSpace(parts[1])
-		if k != "" && v != "" {
-			out[k] = v
-		}
-	}
-	return out
+	idx := NewTerminologyIndex(0, TerminologyScope{}, raw, nil)
+	return idx.SearchTerms(TerminologyScope{}, "")
 }
 
 // ReadingRhythmEntry summarizes pacing density per page (N02).

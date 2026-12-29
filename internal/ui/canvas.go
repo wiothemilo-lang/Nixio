@@ -3,6 +3,7 @@ package ui
 import (
 	"bytes"
 	"container/list"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -29,7 +30,10 @@ import (
 	"github.com/wiothemilo-lang/Nixio/internal/render"
 )
 
-const canvasBudget = 256 << 20 // one CPU RGBA + estimated GPU texture per entry
+const (
+	canvasBudget    = 256 << 20 // one CPU RGBA + estimated GPU texture per entry
+	lowMemoryTarget = canvasBudget / 4
+)
 
 type cachedPageImage struct {
 	before        *cachedPageImage
@@ -48,16 +52,16 @@ func (p *cachedPageImage) cost() int {
 }
 
 type PageImageCache struct {
-	maxEntries, used, budget int
-	ll                       *list.List
-	items                    map[string]*list.Element
+	maxEntries, used, budget, target int
+	ll                               *list.List
+	items                            map[string]*list.Element
 }
 
 func NewPageImageCache(maxEntries int) *PageImageCache {
 	if maxEntries <= 0 {
 		maxEntries = 8
 	}
-	return &PageImageCache{maxEntries: maxEntries, budget: canvasBudget, ll: list.New(), items: make(map[string]*list.Element)}
+	return &PageImageCache{maxEntries: maxEntries, budget: canvasBudget, target: canvasBudget, ll: list.New(), items: make(map[string]*list.Element)}
 }
 
 func (c *PageImageCache) lookup(key string) *cachedPageImage {
@@ -74,7 +78,13 @@ func (c *PageImageCache) add(p *cachedPageImage) {
 	}
 	c.used += p.cost()
 	c.items[p.key] = c.ll.PushFront(p)
-	for c.ll.Len() > c.maxEntries || c.used > c.budget {
+	c.trim()
+}
+
+// An active page larger than the user-selected cache target can be the sole
+// entry. The hard render limit still applies; never reduce image resolution.
+func (c *PageImageCache) trim() {
+	for c.ll.Len() > c.maxEntries || c.used > c.budget || (c.used > c.target && c.ll.Len() > 1) {
 		el := c.ll.Back()
 		old := el.Value.(*cachedPageImage)
 		delete(c.items, old.key)
@@ -83,20 +93,41 @@ func (c *PageImageCache) add(p *cachedPageImage) {
 	}
 }
 
+func (c *PageImageCache) setTarget(target int) {
+	c.target = min(c.budget, max(lowMemoryTarget, target))
+	c.trim()
+}
+
 func (c *PageImageCache) Clear() { c.ll.Init(); clear(c.items); c.used = 0 }
 
-func rasterPage(key string, page *domain.Page, opts render.RenderOptions, budget int) *cachedPageImage {
+func rasterPage(ctx context.Context, key string, page *domain.Page, opts render.RenderOptions, budget int) *cachedPageImage {
+	if ctx.Err() != nil {
+		return nil
+	}
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(page.ImageBytes))
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > budget/8/cfg.Height {
 		return nil
 	}
-	src, err := render.RenderPageImage(page, opts)
+	src, err := render.RenderPageImageContext(ctx, page, opts)
 	if err != nil {
 		return nil
 	}
-	// Keep the same premultiplied buffer as Gio's ImageOp, not a second NRGBA copy.
-	rgba := image.NewRGBA(src.Bounds())
-	draw.Draw(rgba, rgba.Bounds(), src, image.Point{}, draw.Src)
+	// The compositor gives this caller exclusive ownership of a fresh NRGBA.
+	// Convert identical pixel positions in place, retaining only Gio's RGBA.
+	rgba := &image.RGBA{Pix: src.Pix, Stride: src.Stride, Rect: src.Rect}
+	const blockRows = 64
+	if !src.Opaque() {
+		for y := src.Rect.Min.Y; y < src.Rect.Max.Y; y += blockRows {
+			if ctx.Err() != nil {
+				return nil
+			}
+			r := image.Rect(src.Rect.Min.X, y, src.Rect.Max.X, min(src.Rect.Max.Y, y+blockRows))
+			draw.Draw(rgba, r, src, r.Min, draw.Src)
+		}
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
 	return &cachedPageImage{key: key, img: rgba, op: paint.NewImageOp(rgba), width: rgba.Bounds().Dx(), height: rgba.Bounds().Dy()}
 }
 
@@ -105,7 +136,7 @@ func (c *PageImageCache) GetOrDecode(key string, raw []byte) (*cachedPageImage, 
 	if p := c.lookup(key); p != nil {
 		return p, true
 	}
-	p := rasterPage(key, &domain.Page{ImageBytes: raw}, render.RenderOptions{SourceOnly: true}, c.budget)
+	p := rasterPage(context.Background(), key, &domain.Page{ImageBytes: raw}, render.RenderOptions{SourceOnly: true}, c.budget)
 	c.add(p)
 	return p, p != nil
 }
@@ -113,6 +144,43 @@ func (c *PageImageCache) GetOrDecode(key string, raw []byte) (*cachedPageImage, 
 type pageResult struct {
 	key   string
 	image *cachedPageImage
+}
+
+// Detach unconsumed pixels immediately. The separate completion channel holds
+// no page data and prevents overlapping decodes while cancellation propagates.
+func (cv *CanvasView) cancelRaster() {
+	if cv.stopRaster != nil {
+		cv.stopRaster()
+		cv.stopRaster = nil
+	}
+	cv.pending, cv.pendingKey = nil, ""
+}
+
+func (cv *CanvasView) purgeDerived() {
+	cv.cancelRaster()
+	cv.Cache.Clear()
+	cv.lastKey, cv.failed = "", ""
+}
+
+func (cv *CanvasView) clearPage() {
+	cv.cancelRaster()
+	cv.cancelGesture()
+	cv.lastKey, cv.failed = "", ""
+	cv.beforeCleanup, cv.activeFit = nil, nil
+}
+
+func (cv *CanvasView) releaseChapter() {
+	cv.clearPage()
+	cv.Cache.Clear()
+	cv.ResetFit()
+}
+
+func (cv *CanvasView) close() {
+	cv.releaseChapter()
+	if cv.rasterDone != nil {
+		<-cv.rasterDone
+		cv.rasterDone = nil
+	}
 }
 
 // Only the active page can schedule a render. A buffered result allows the worker
@@ -140,7 +208,9 @@ func (cv *CanvasView) artwork(gtx layout.Context, page *domain.Page) (*cachedPag
 	if cv.pending != nil {
 		select {
 		case result := <-cv.pending:
-			cv.pending = nil
+			cv.cancelRaster()
+			// Only a non-blocking buffered send and defer remain after delivery.
+			cv.rasterDone = nil
 			if result.key == key {
 				if result.image == nil {
 					cv.failed = key
@@ -148,6 +218,9 @@ func (cv *CanvasView) artwork(gtx layout.Context, page *domain.Page) (*cachedPag
 				cv.Cache.add(result.image)
 			}
 		default:
+			if cv.pendingKey != key {
+				cv.cancelRaster()
+			}
 		}
 	}
 	if p := cv.Cache.lookup(key); p != nil {
@@ -157,30 +230,48 @@ func (cv *CanvasView) artwork(gtx layout.Context, page *domain.Page) (*cachedPag
 		return nil, false
 	}
 	budget := cv.Cache.budget
-	build := func() *cachedPageImage {
+	// A pointer into Project.Pages would keep every other page's assets alive.
+	active := *page
+	build := func(ctx context.Context) *cachedPageImage {
 		if len(before) == 0 {
-			return rasterPage(key, page, opts, budget)
+			return rasterPage(ctx, key, &active, opts, budget)
 		}
-		p := rasterPage(key, page, opts, budget/2)
+		p := rasterPage(ctx, key, &active, opts, budget/2)
 		if p == nil {
 			return nil
 		}
-		p.before = rasterPage("", &domain.Page{ImageBytes: before}, opts, budget/2)
+		p.before = rasterPage(ctx, "", &domain.Page{ImageBytes: before}, opts, budget/2)
 		if p.before == nil || p.before.width != p.width || p.before.height != p.height {
 			return nil
 		}
 		return p
 	}
 	if !cv.async {
-		p := build()
+		p := build(context.Background())
 		cv.Cache.add(p)
 		return p, false
 	}
 	if cv.pending == nil {
+		if cv.rasterDone != nil {
+			select {
+			case <-cv.rasterDone:
+			default:
+				gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(16 * time.Millisecond)})
+				return nil, true
+			}
+		}
+		ctx, cancel := context.WithCancel(context.Background())
 		out := make(chan pageResult, 1)
-		cv.pending = out
-		// page comes from an immutable Engine snapshot; image bytes are copy-on-write.
-		go func() { out <- pageResult{key, build()} }()
+		done := make(chan struct{})
+		cv.pending, cv.pendingKey = out, key
+		cv.rasterDone, cv.stopRaster = done, cancel
+		go func() {
+			defer close(done)
+			image := build(ctx)
+			if ctx.Err() == nil {
+				out <- pageResult{key, image}
+			}
+		}()
 	}
 	gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(16 * time.Millisecond)})
 	return nil, true
@@ -226,6 +317,9 @@ type CanvasView struct {
 	pageIndex               int
 	gesture                 *boxDrag
 	pending                 <-chan pageResult
+	pendingKey              string
+	stopRaster              context.CancelFunc
+	rasterDone              <-chan struct{}
 	failed                  string
 	async                   bool
 }
@@ -261,13 +355,10 @@ func (cv *CanvasView) ResetFit() {
 
 func (cv *CanvasView) bind(snap document.Snapshot) {
 	if cv.state.Generation != snap.State.Generation || cv.state.ProjectID != snap.State.ProjectID {
+		cv.clearPage()
 		cv.Cache.Clear()
-		cv.lastKey = ""
-		cv.cancelGesture()
-	}
-	if cv.state.Revision != snap.State.Revision || cv.pageIndex != snap.Project.CurrentPage {
-		cv.lastKey = ""
-		cv.cancelGesture()
+	} else if cv.state.Revision != snap.State.Revision || cv.pageIndex != snap.Project.CurrentPage {
+		cv.clearPage()
 	}
 	cv.state, cv.pageIndex = snap.State, snap.Project.CurrentPage
 }

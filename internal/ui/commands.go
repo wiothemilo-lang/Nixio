@@ -74,6 +74,7 @@ func toolCommand(id, shortcut, mode string) CommandEntry {
 
 func buildCommandRegistry() []CommandEntry {
 	return []CommandEntry{
+		sessionManagerCommand(),
 		toolCommand("select", "V", ""), toolCommand("text", "T", "text"), toolCommand("paint", "P", "paint"), toolCommand("erase", "E", "erase"),
 		{
 			ID: "file.sample", LabelKey: "menu.sample", Shortcut: "",
@@ -93,6 +94,24 @@ func buildCommandRegistry() []CommandEntry {
 			Run: func(ws *Workstation) { ws.actionCloseToHome() },
 		},
 		{
+			ID: "file.import", LabelKey: "menu.new_chapter", Shortcut: "Ctrl+I",
+			Aliases: []string{"import", "nhap anh", "zip", "chapter builder", "画像を読み込む"},
+			Enabled: func(ws *Workstation) (bool, string) { return true, "" },
+			Run:     func(ws *Workstation) { ws.openImportDialog("") },
+		},
+		{
+			ID: "file.handoff", LabelKey: "handoff.title", Shortcut: "Ctrl+Shift+H",
+			Aliases: []string{"handoff", "ban giao", "portable", "zip", "受け渡し"},
+			Enabled: func(ws *Workstation) (bool, string) { return true, "" },
+			Run:     func(ws *Workstation) { ws.openHandoffDialog() },
+		},
+		{
+			ID: "file.recovery", LabelKey: "recovery.title", Shortcut: "Ctrl+Shift+R",
+			Aliases: []string{"khoi phuc", "phuc hoi", "recovery", "snapshot", "復元"},
+			Enabled: func(ws *Workstation) (bool, string) { return true, "" },
+			Run:     func(ws *Workstation) { ws.openRecoveryCenter() },
+		},
+		{
 			ID: "file.save", LabelKey: "menu.save", Shortcut: "Ctrl+S",
 			Aliases: []string{"luu", "save", "khungthoai"},
 			Enabled: hasActivePage,
@@ -103,6 +122,28 @@ func buildCommandRegistry() []CommandEntry {
 			Aliases: []string{"xuat truyen", "xuat tep", "export", "png", "zip"},
 			Enabled: hasActivePage,
 			Run:     func(ws *Workstation) { ws.showExportDlg = true; ws.showPalette = false },
+		},
+		{
+			ID: "edit.terminology", LabelKey: "term.title", Shortcut: "Ctrl+Shift+G",
+			Aliases: []string{"thuat ngu", "glossary", "terminology", "honorific", "用語"},
+			Enabled: func(ws *Workstation) (bool, string) {
+				if ws.ctrl.DocKind() == appcore.DocNone {
+					return false, ws.t("memory.empty")
+				}
+				return true, ""
+			},
+			Run: func(ws *Workstation) { ws.openTerminology() },
+		},
+		{
+			ID: "edit.search_replace", LabelKey: "search.title", Shortcut: "Ctrl+H",
+			Aliases: []string{"tim thay", "find replace", "search", "検索", "置換"},
+			Enabled: func(ws *Workstation) (bool, string) {
+				if ws.ctrl.DocKind() == appcore.DocNone {
+					return false, ws.t("memory.empty")
+				}
+				return true, ""
+			},
+			Run: func(ws *Workstation) { ws.openSearchDialog() },
 		},
 		{
 			ID: "edit.undo", LabelKey: "menu.undo", Shortcut: "Ctrl+Z",
@@ -171,6 +212,23 @@ func buildCommandRegistry() []CommandEntry {
 			Aliases: []string{"kiem tra chuong", "qa", "preflight", "check", "proof"},
 			Enabled: hasActivePage,
 			Run:     func(ws *Workstation) { ws.leftTab = 2; ws.leftCollapsed = false; ws.flowStep = 3 },
+		},
+		{
+			ID: "review.inbox", LabelKey: "review.title",
+			Aliases: []string{"review inbox", "duyet de xuat ai", "レビュー"},
+			Enabled: hasActivePage,
+			Run:     func(ws *Workstation) { ws.openReviewInbox() },
+		},
+		{
+			ID: "ai.settings", LabelKey: "provider.title",
+			Aliases: []string{"provider", "model", "reasoning", "ho so ai", "cai dat ai", "モデル"},
+			Enabled: func(ws *Workstation) (bool, string) {
+				if ws.cfg.DisableAI {
+					return false, ws.t("provider.unavailable")
+				}
+				return true, ""
+			},
+			Run: func(ws *Workstation) { ws.openProviderDialog() },
 		},
 		{
 			ID: "view.chat", LabelKey: "menu.chat", Shortcut: "",

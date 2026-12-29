@@ -29,6 +29,11 @@ const (
 
 const ProtocolIncompatibleCode = "NATIVE_PROTOCOL_INCOMPATIBLE"
 
+var (
+	ErrWorkerUnavailable = errors.New("NATIVE_WORKER_UNAVAILABLE")
+	ErrWorkerClosed      = errors.New("WORKER_CLOSED")
+)
+
 // ProtocolError mirrors NativeProtocolError from src/native.js & desktop/native-worker.cjs.
 type ProtocolError struct {
 	Detail string
@@ -50,6 +55,11 @@ type ProgressCallback func(progress float64, stage string)
 // WorkerClient manages a local child process speaking KTR1 over stdin/stdout (no HTTP server).
 type WorkerClient struct {
 	mu              sync.Mutex
+	initOnce        sync.Once
+	stream          chan struct{}
+	shutdown        chan struct{}
+	closeOnce       sync.Once
+	terminate       func()
 	executable      string
 	ocrDir          string
 	isolated        bool
@@ -58,7 +68,6 @@ type WorkerClient struct {
 	stdout          *bufio.Reader
 	protocolVersion int
 	protocolErr     error
-	closed          bool
 }
 
 type WorkerOptions struct {
@@ -78,6 +87,14 @@ func NewWorkerClient(executable string, opts WorkerOptions) *WorkerClient {
 	}
 }
 
+// Keep the zero-value client usable as an unavailable worker.
+func (w *WorkerClient) initChannels() {
+	w.initOnce.Do(func() {
+		w.stream = make(chan struct{}, 1)
+		w.shutdown = make(chan struct{})
+	})
+}
+
 func (w *WorkerClient) Available() bool {
 	if w.executable == "" {
 		return false
@@ -91,7 +108,7 @@ func (w *WorkerClient) startLocked() error {
 		return nil
 	}
 	if !w.Available() {
-		return errors.New("NATIVE_WORKER_UNAVAILABLE")
+		return ErrWorkerUnavailable
 	}
 	cmd := exec.Command(w.executable, "--rpc")
 	configureProcessGroup(cmd, w.isolated)
@@ -107,8 +124,8 @@ func (w *WorkerClient) startLocked() error {
 		}
 	}
 	cmd.Env = env
-	// Keep stderr bounded & isolated from stdout KTR1 framing.
-	cmd.Stderr = io.Discard
+	// Nil stderr goes directly to the null device. A copied pipe could keep
+	// Wait blocked on a descendant that inherited the worker's stderr.
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -122,6 +139,13 @@ func (w *WorkerClient) startLocked() error {
 		_ = stdin.Close()
 		return err
 	}
+	terminate, err := processTerminator(cmd, w.isolated)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return err
+	}
+	w.terminate = sync.OnceFunc(terminate)
 	w.cmd = cmd
 	w.stdin = stdin
 	w.stdout = bufio.NewReaderSize(stdout, 64*1024)
@@ -134,18 +158,29 @@ func (w *WorkerClient) stopLocked() {
 		w.stdin = nil
 	}
 	if w.cmd != nil {
-		killProcessTree(w.cmd, w.isolated)
+		w.terminate()
 		_ = w.cmd.Wait()
 		w.cmd = nil
+		w.terminate = nil
 	}
 	w.stdout = nil
 }
 
 func (w *WorkerClient) Close() {
+	w.initChannels()
+	w.closeOnce.Do(func() { close(w.shutdown) })
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.closed = true
 	w.stopLocked()
+}
+
+func (w *WorkerClient) interrupted(ctx context.Context) error {
+	select {
+	case <-w.shutdown:
+		return ErrWorkerClosed
+	default:
+		return ctx.Err()
+	}
 }
 
 // NegotiateProtocol verifies protocol range overlap and version pinning per connection.
@@ -212,18 +247,25 @@ func (w *WorkerClient) Call(ctx context.Context, operation string, options map[s
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	// Only one exchange owns the stream, including while a progress callback
+	// runs. Waiting callers can abandon the queue without killing that exchange.
+	w.initChannels()
+	select {
+	case w.stream <- struct{}{}:
+		defer func() { <-w.stream }()
+	case <-w.shutdown:
+		return Reply{}, ErrWorkerClosed
+	case <-callCtx.Done():
+		return Reply{}, w.interrupted(callCtx)
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.closed {
-		return Reply{}, errors.New("WORKER_CLOSED")
+	if err := w.interrupted(callCtx); err != nil {
+		return Reply{}, err
 	}
 	if w.protocolErr != nil {
 		return Reply{}, w.protocolErr
 	}
-	if err := w.startLocked(); err != nil {
-		return Reply{}, err
-	}
-
 	ver := w.protocolVersion
 	if ver == 0 {
 		ver = ProtocolMin
@@ -247,78 +289,95 @@ func (w *WorkerClient) Call(ctx context.Context, operation string, options map[s
 	binary.LittleEndian.PutUint32(header[4:8], uint32(len(metaBytes)))
 	binary.LittleEndian.PutUint32(header[8:12], uint32(len(payload)))
 
-	// Cancellation watchdog: if ctx expires mid-call, kill the worker process tree to unblock stdio reads.
+	if err := w.interrupted(callCtx); err != nil {
+		return Reply{}, err
+	}
+	if err := w.startLocked(); err != nil {
+		if errors.Is(err, ErrWorkerUnavailable) {
+			return Reply{}, err
+		}
+		return Reply{}, fmt.Errorf("%w: %w", ErrWorkerUnavailable, err)
+	}
+	return w.runLocked(callCtx, header, metaBytes, payload, onProgress)
+}
+
+func (w *WorkerClient) runLocked(ctx context.Context, header [HeaderSize]byte, metaBytes, payload []byte, onProgress ProgressCallback) (reply Reply, err error) {
+	// Pin the terminator to this process and join before the stream is reused.
+	// The deferred context cancellation must never kill the next caller's child.
+	terminate := w.terminate
 	done := make(chan struct{})
-	var canceledMu sync.Mutex
-	wasCanceled := false
+	joined := make(chan struct{})
 	go func() {
+		defer close(joined)
 		select {
-		case <-callCtx.Done():
-			canceledMu.Lock()
-			wasCanceled = true
-			canceledMu.Unlock()
-			if w.cmd != nil {
-				killProcessTree(w.cmd, w.isolated)
-			}
+		case <-ctx.Done():
+			terminate()
+		case <-w.shutdown:
+			terminate()
 		case <-done:
 		}
 	}()
-	defer close(done)
-
+	// Join before checking cancellation: a watchdog winning the race with a
+	// buffered reply must not leave a dead worker marked reusable.
+	defer func() {
+		close(done)
+		<-joined
+		if interrupted := w.interrupted(ctx); interrupted != nil {
+			reply, err = Reply{}, interrupted
+			w.stopLocked()
+			return
+		}
+		// Application errors and protocol mismatch consume an entire frame;
+		// a callback panic or a truncated exchange leaves the stream unusable.
+		if reply.Meta == nil && w.protocolErr == nil {
+			w.stopLocked()
+		}
+	}()
+	if err := w.interrupted(ctx); err != nil {
+		return Reply{}, err
+	}
 	if _, err := w.stdin.Write(header[:]); err != nil {
-		w.stopLocked()
 		return Reply{}, err
 	}
 	if _, err := w.stdin.Write(metaBytes); err != nil {
-		w.stopLocked()
 		return Reply{}, err
 	}
 	if len(payload) > 0 {
 		if _, err := w.stdin.Write(payload); err != nil {
-			w.stopLocked()
 			return Reply{}, err
 		}
 	}
 
 	for {
+		if err := w.interrupted(ctx); err != nil {
+			return Reply{}, err
+		}
 		var rHeader [HeaderSize]byte
 		if _, err := io.ReadFull(w.stdout, rHeader[:]); err != nil {
-			w.stopLocked()
-			canceledMu.Lock()
-			c := wasCanceled
-			canceledMu.Unlock()
-			if c {
-				return Reply{}, callCtx.Err()
-			}
 			return Reply{}, fmt.Errorf("KTR1_FRAME_READ_ERROR: %w", err)
 		}
 		if string(rHeader[:4]) != KTR1Magic {
-			w.stopLocked()
 			return Reply{}, errors.New("KTR1_INVALID_MAGIC")
 		}
 		rMetaLen := binary.LittleEndian.Uint32(rHeader[4:8])
 		rDataLen := binary.LittleEndian.Uint32(rHeader[8:12])
 		if rMetaLen < MinMetadataSize || rMetaLen > MaxMetadataSize || rDataLen > MaxPayloadSize {
-			w.stopLocked()
 			return Reply{}, errors.New("KTR1_FRAME_OUT_OF_BOUNDS")
 		}
 		rMetaBytes := make([]byte, rMetaLen)
 		if _, err := io.ReadFull(w.stdout, rMetaBytes); err != nil {
-			w.stopLocked()
 			return Reply{}, fmt.Errorf("KTR1_META_TRUNCATED: %w", err)
 		}
 		var rData []byte
 		if rDataLen > 0 {
 			rData = make([]byte, rDataLen)
 			if _, err := io.ReadFull(w.stdout, rData); err != nil {
-				w.stopLocked()
 				return Reply{}, fmt.Errorf("KTR1_PAYLOAD_TRUNCATED: %w", err)
 			}
 		}
 
 		var meta map[string]any
 		if err := json.Unmarshal(rMetaBytes, &meta); err != nil {
-			w.stopLocked()
 			return Reply{}, errors.New("KTR1_INVALID_JSON")
 		}
 
@@ -327,7 +386,11 @@ func (w *WorkerClient) Call(ctx context.Context, operation string, options map[s
 			if onProgress != nil {
 				prog, _ := meta["progress"].(float64)
 				stage, _ := meta["stage"].(string)
-				onProgress(prog, stage)
+				func() {
+					w.mu.Unlock()
+					defer w.mu.Lock()
+					onProgress(prog, stage)
+				}()
 			}
 			continue
 		}
@@ -340,14 +403,12 @@ func (w *WorkerClient) Call(ctx context.Context, operation string, options map[s
 				w.protocolErr = pe
 				return Reply{}, pe
 			}
-			w.stopLocked()
 			return Reply{}, protoErr
 		}
 		w.protocolVersion = negotiated
 
 		okVal, hasOK := meta["ok"].(bool)
 		if !hasOK {
-			w.stopLocked()
 			return Reply{}, errors.New("KTR1_MISSING_OK_FLAG")
 		}
 		if !okVal {

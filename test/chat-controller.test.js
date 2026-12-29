@@ -249,6 +249,37 @@ function planCardControls(harness) {
   return { card, badge, execBtn }
 }
 
+test("the offline Agent example fills an empty draft and yields to contextual suggestions when a page opens", async () => {
+  const t = (key, params) => translate("en", key, params)
+  const h = await createHarness({ t })
+  const panel = h.byId("chat-suggestions")
+  const input = h.byId("chat-input")
+  const examples = () => findAll(panel, node => node.dataset?.chatPromptKey === "learn.promptOverflow")
+  const pageSuggestions = () => findAll(panel, node => Boolean(node.dataset?.suggestion))
+  h.chat.open()
+  assert.equal(examples().length, 0, "an empty model list still leads to settings")
+  const models = h.byId("gemini-model")
+  models.options = [{ value: "auto", text: "Automatic", dataset: {} }]
+  models.value = "auto"
+  h.chat.refreshModelBadge()
+  h.chat.refreshContext()
+  assert.equal(pageSuggestions().length, 0)
+  assert.equal(examples().length, 1)
+  assert.equal(examples()[0].textContent, t("learn.promptOverflow"))
+  examples()[0].click()
+  assert.equal(input.value, t("learn.promptOverflow"))
+  input.value = "my draft"
+  examples()[0].click()
+  assert.equal(input.value, "my draft")
+  assert.equal(h.fetchCalls.length, 0)
+  assert.equal(h.messages().length, 0)
+  h.state.pages.push({ id: "page", name: "page.png", boxes: [] })
+  h.chat.refreshContext()
+  assert.equal(pageSuggestions().length, 3)
+  assert.equal(examples().length, 1, "the contextual overflow suggestion replaces the example")
+  assert.equal(input.value, "my draft")
+})
+
 test("plan execution refuses the read-only Ask mode without switching modes behind the user", async () => {
   const harness = await createHarness()
   harness.setMode("plan")

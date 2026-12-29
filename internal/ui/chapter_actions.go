@@ -14,6 +14,10 @@ import (
 )
 
 func (ws *Workstation) routeChapterClicks(gtx layout.Context) {
+	if ws.btnRecovery.Clicked(gtx) {
+		ws.ExecuteCommandByID("file.recovery")
+		return
+	}
 	if ws.btnHome.Clicked(gtx) {
 		ws.actionCloseToHome()
 	}
@@ -62,29 +66,7 @@ func (ws *Workstation) actionOpenFile(path string) {
 }
 
 func (ws *Workstation) actionImportFromPath(path string) {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		ws.statusMsg = "Nhập đường dẫn thư mục ảnh hoặc tệp ZIP để tạo chương mới."
-		return
-	}
-	plan, err := appcore.PlanSmartImport([]string{path})
-	if err != nil {
-		ws.statusMsg = err.Error()
-		return
-	}
-	proj, err := appcore.BuildProjectFromImport(plan, "rtl", false)
-	if err != nil {
-		ws.statusMsg = "Không tìm thấy ảnh hợp lệ: " + err.Error()
-		return
-	}
-	if _, err := ws.ctrl.OpenNewProject(proj, false); errors.Is(err, appcore.ErrNeedsConfirmation) {
-		ws.statusMsg = ws.t("dialog.close_title")
-	} else if err != nil {
-		ws.statusMsg = err.Error()
-	} else {
-		ws.flowStep = 1
-		ws.statusMsg = fmt.Sprintf("Imported %d pages (%d warnings)", len(proj.Pages), len(plan.Warnings))
-	}
+	ws.openImportDialog(strings.TrimSpace(path))
 }
 
 func (ws *Workstation) actionCloseToHome() {
@@ -97,23 +79,27 @@ func (ws *Workstation) actionCloseToHome() {
 	}
 }
 
-func (ws *Workstation) actionSave(dest string) bool {
-	res, err := ws.ctrl.SaveProject(dest)
-	if errors.Is(err, appcore.ErrSaveDestinationRequired) {
-		// Safe practice/new copy default inside isolated userData exports/projects dir instead of overwriting any existing project A!
-		snap := ws.ctrl.Snapshot()
-		safeName := "chapter-" + snap.State.ProjectID[:8] + ".khungthoai"
-		if ws.ctrl.DocKind() == appcore.DocSamplePractice {
-			safeName = "sample-practice-" + snap.State.ProjectID[:8] + ".khungthoai"
-		}
-		dest = filepath.Join(ws.ctrl.UserDataDir, "saves", safeName)
-		res, err = ws.ctrl.SaveProject(dest)
+func (ws *Workstation) defaultSavePath() string {
+	if ws.ctrl.DocKind() == appcore.DocFile {
+		return ""
 	}
+	prefix := "chapter-"
+	if ws.ctrl.DocKind() == appcore.DocSamplePractice {
+		prefix = "sample-practice-"
+	}
+	return filepath.Join(ws.ctrl.UserDataDir, "saves", prefix+ws.ctrl.DocumentState().ProjectID+".khungthoai")
+}
+
+func (ws *Workstation) actionSave(dest string) bool {
+	if dest == "" {
+		dest = ws.defaultSavePath()
+	}
+	res, err := ws.ctrl.SaveProject(dest)
 	if err != nil {
-		ws.statusMsg = "Save failed: " + err.Error()
+		ws.statusMsg = ws.t("chapter.save_failed")
 		return false
 	}
-	ws.statusMsg = fmt.Sprintf("Saved v%d: %s", res.Version, filepath.Base(ws.ctrl.ActivePath()))
+	ws.statusMsg = fmt.Sprintf(ws.t("chapter.saved"), res.Version, filepath.Base(ws.ctrl.ActivePath()))
 	return true
 }
 

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -22,8 +23,8 @@ import (
 
 // openScriptWizard prepares the D05 Dialogue Import Wizard state without mutating the document.
 func (ws *Workstation) openScriptWizard() {
+	ws.closeFocusMode()
 	ws.showScriptDlg = true
-	ws.showFocusDlg = false
 	ws.showPalette = false
 	ws.scriptChanges = nil
 	ws.scriptSelected = nil
@@ -33,7 +34,8 @@ func (ws *Workstation) openScriptWizard() {
 // openFocusMode builds the D10 Dialogue Focus Mode review list from the live project snapshot.
 func (ws *Workstation) openFocusMode() {
 	ws.statusMsg = ""
-	ws.focusItems = ws.ctrl.BuildDialogueFocusItems()
+	base, rows := ws.ctrl.DialogueFocusRows()
+	ws.focusItems = rows
 	ws.focusIdx = 0
 	if next := appcore.NextUnresolvedFocusIndex(ws.focusItems, len(ws.focusItems)-1); next >= 0 {
 		ws.focusIdx = next
@@ -42,6 +44,41 @@ func (ws *Workstation) openFocusMode() {
 	ws.showFocusDlg = true
 	ws.showScriptDlg = false
 	ws.showPalette = false
+	if len(rows) == 0 {
+		return
+	}
+	startDialogTask(ws, func(ctx context.Context) ([]appcore.FocusItem, error) {
+		return ws.ctrl.PrepareDialogueFocusHints(ctx, base)
+	}, func(hints []appcore.FocusItem, err error) {
+		if !ws.showFocusDlg || len(ws.focusItems) != len(rows) || &ws.focusItems[0] != &rows[0] {
+			return
+		}
+		if err == nil && !base.SameRevision(ws.ctrl.DocumentState()) {
+			err = domain.ErrStaleRevision
+		}
+		if err != nil {
+			for i := range ws.focusItems {
+				ws.focusItems[i].GlossaryUnavailable = true
+			}
+			ws.statusMsg = ws.terminologyError(err)
+			return
+		}
+		for i := range hints {
+			ws.focusItems[i].GlossaryHits = hints[i].GlossaryHits
+			ws.focusItems[i].GlossaryUnavailable = hints[i].GlossaryUnavailable
+		}
+	})
+}
+
+func (ws *Workstation) closeFocusMode() {
+	if ws.showFocusDlg {
+		ws.cancelDialogTask()
+	}
+	ws.showFocusDlg = false
+	ws.focusItems = nil
+	ws.focusIdx = 0
+	ws.focusTextEd.SetText("")
+	ws.focusNoteEd.SetText("")
 }
 
 func (ws *Workstation) syncFocusEditors() {
@@ -144,7 +181,7 @@ func (ws *Workstation) actionCommitFocusMode() (int, int, error) {
 			ws.statusMsg += " · " + ws.t("focus.note_conflict")
 		}
 	} else if r.Locked == 0 && r.Missing == 0 {
-		ws.showFocusDlg = false
+		ws.closeFocusMode()
 	}
 	return r.Applied, r.Locked, nil
 }
@@ -293,7 +330,8 @@ func (ws *Workstation) layoutScriptModal(gtx layout.Context) {
 // linking source/current/translation, glossary hints, notes, Next Unresolved, and 1-Undo commit.
 func (ws *Workstation) layoutFocusModal(gtx layout.Context) {
 	if ws.btnFocusCancel.Clicked(gtx) {
-		ws.showFocusDlg = false
+		ws.closeFocusMode()
+		return
 	}
 	if ws.btnFocusPrev.Clicked(gtx) && len(ws.focusItems) > 0 {
 		ws.saveCurrentFocusEdits()
@@ -371,6 +409,9 @@ func (ws *Workstation) layoutFocusModal(gtx layout.Context) {
 					glossLine := ""
 					if len(it.GlossaryHits) > 0 {
 						glossLine = "Glossary: " + strings.Join(it.GlossaryHits, " · ")
+					}
+					if it.GlossaryUnavailable {
+						glossLine = ws.t("term.limit")
 					}
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 						layout.Rigid(material.H6(ws.theme, header).Layout),

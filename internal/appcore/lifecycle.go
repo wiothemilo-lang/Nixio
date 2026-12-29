@@ -28,6 +28,7 @@ var (
 	ErrSaveDestinationRequired = errors.New("ERR_SAVE_DESTINATION_REQUIRED")
 	ErrWorkerUnavailable       = errors.New("ERR_NATIVE_WORKER_UNAVAILABLE")
 	ErrNoRedrawPreview         = errors.New("ERR_NO_REDRAW_PREVIEW")
+	ErrRecoveryUnavailable     = errors.New("ERR_RECOVERY_UNAVAILABLE")
 )
 
 // DocumentKind distinguishes real files on disk from unsaved chapters and offline practice samples.
@@ -42,12 +43,15 @@ const (
 
 // TransitionAction describes a pending document-switching action waiting for Save/Discard/Cancel.
 type TransitionAction struct {
-	Kind        string // "open_file", "open_sample", "new_project", "import_pages", "recover", "close", "quit"
-	Path        string
-	Project     *domain.Project
-	SnapshotID  string
-	ProjectID   string
-	Description string
+	Kind         string // "open_file", "open_sample", "new_project", "import_pages", "recover", "close", "quit"
+	Path         string
+	Project      *domain.Project
+	SnapshotID   string
+	ProjectID    string
+	Description  string
+	base         document.SaveState
+	staged       *stagedImport
+	readVerified func(context.Context) (domain.Project, error)
 }
 
 // WorkerCapabilities summarizes probed KTR1 native worker status (separated from user actions).
@@ -128,6 +132,8 @@ type Controller struct {
 	activePath          string
 	docKind             DocumentKind
 	pendingTransition   *TransitionAction
+	transitionMu        sync.Mutex // serializes path changes and manual file writes
+	transitionCancel    context.CancelFunc
 	workerCaps          WorkerCapabilities
 	aiCfg               AIConfig
 	pendingReview       []agent.ReviewChange
@@ -146,7 +152,11 @@ type Controller struct {
 	onJobUpdate         func(jobs.ProgressUpdate)
 	onAgentUpdate       func(orchestrator.RunEvent)
 	runWatchWG          sync.WaitGroup
+	checkpointMu        sync.Mutex // serializes recovery actions, never held by a run callback
+	checkpointFailed    bool
+	catalogFailed       bool
 	closed              bool
+	shutdownDone        chan struct{}
 }
 
 type Options struct {
@@ -189,6 +199,7 @@ func NewController(opts Options) *Controller {
 		},
 	}
 	if !opts.DisableAI {
+		c.restoreProviderSettings()
 		c.initializeAgentRuntime(opts.Vault)
 	}
 	c.Scheduler = jobs.NewScheduler(2, 32, func(u jobs.ProgressUpdate) {
@@ -225,6 +236,13 @@ func (c *Controller) PendingTransition() *TransitionAction {
 		return nil
 	}
 	cp := *c.pendingTransition
+	// A status read cannot mutate the staged chapter or retain import handles.
+	cp.Project = document.CloneProjectEditable(cp.Project)
+	cp.staged = nil
+	if cp.readVerified != nil {
+		cp.Path = ""
+		cp.readVerified = nil
+	}
 	return &cp
 }
 
@@ -419,10 +437,19 @@ func (c *Controller) ProbeWorkerAsync(parent context.Context) (<-chan error, err
 func (c *Controller) Shutdown() {
 	c.mu.Lock()
 	if c.closed {
+		done := c.shutdownDone
 		c.mu.Unlock()
+		if done != nil {
+			<-done
+		}
 		return
 	}
 	c.closed = true
+	if c.transitionCancel != nil {
+		c.transitionCancel()
+	}
+	c.shutdownDone = make(chan struct{})
+	defer close(c.shutdownDone)
 	c.ocrWork.invalidate()
 	c.redrawWork.invalidate()
 	c.mu.Unlock()
@@ -437,6 +464,9 @@ func (c *Controller) Shutdown() {
 	if c.Worker != nil {
 		c.Worker.Close()
 	}
+	c.mu.Lock()
+	c.resetSessionTransientLocked()
+	c.mu.Unlock()
 }
 
 func (c *Controller) resetSessionTransientLocked() string {
@@ -446,186 +476,99 @@ func (c *Controller) resetSessionTransientLocked() string {
 	c.lastRunError = ""
 	c.pendingReview = nil
 	if c.Reviews != nil {
-		c.Reviews.Discard("")
+		for _, b := range c.Reviews.Reset() {
+			// Release only the in-process draft. The verified journal remains
+			// available for explicit recovery when the chapter is reopened.
+			if c.Supervisor != nil && b.RunID != "" && b.RunID != "demo" {
+				c.Supervisor.ResolveReview(b.RunID, b.ProjectID, b.Generation, orchestrator.ReviewStale)
+			}
+		}
 	}
 	c.ocrWork.invalidate()
 	c.ocrInbox = nil
 	c.redrawWork.invalidate()
 	c.redrawPreview = nil
 	c.pendingTransition = nil
+	c.catalogFailed = false
 	return oldRun
 }
 
 func (c *Controller) stopRunIfAny(runID, reason string) {
 	if runID != "" && c.Supervisor != nil {
-		_ = c.Supervisor.StopRun(runID, reason)
+		_ = c.Supervisor.CancelRun(runID, reason)
 	}
-}
-
-func (c *Controller) needsDirtyGuard(force bool) bool {
-	if force {
-		return false
-	}
-	snap := c.Engine.Snapshot()
-	return snap.State.Dirty
 }
 
 // OpenFile transitions safely to a .khungthoai file on disk (P0-A1).
 // Validates the file BEFORE mutating current document; prompts if current document is dirty.
 func (c *Controller) OpenFile(path string, force bool) (document.Snapshot, error) {
-	if c.needsDirtyGuard(force) {
-		c.mu.Lock()
-		c.pendingTransition = &TransitionAction{Kind: "open_file", Path: path, Description: filepath.Base(path)}
-		c.mu.Unlock()
-		return document.Snapshot{}, ErrNeedsConfirmation
-	}
-	// Read & validate BEFORE replacing current document so corrupt files NEVER destroy project A!
-	proj, err := storage.ReadProjectFile(path, false)
-	if err != nil {
-		return document.Snapshot{}, err
-	}
-	snap, err := c.Engine.Open(proj)
-	if err != nil {
-		return document.Snapshot{}, err
-	}
-	c.mu.Lock()
-	c.activePath = path
-	c.docKind = DocFile
-	c.recordRecentLocked(path)
-	oldRun := c.resetSessionTransientLocked()
-	cb := c.onStateReset
-	c.mu.Unlock()
-	c.stopRunIfAny(oldRun, "project_switched")
-	if cb != nil {
-		cb()
-	}
-	return snap, nil
+	return c.transition(context.Background(), &TransitionAction{base: c.DocumentState(), Kind: "open_file", Path: path, Description: filepath.Base(path)}, force, false)
 }
 
 // OpenSample transitions safely to an offline practice sample (P0-A1).
 // ALWAYS clears activePath and sets docKind=DocSamplePractice so Save can NEVER overwrite previous project A!
 func (c *Controller) OpenSample(sample domain.Project, force bool) (document.Snapshot, error) {
-	if c.needsDirtyGuard(force) {
-		cp := sample
-		c.mu.Lock()
-		c.pendingTransition = &TransitionAction{Kind: "open_sample", Project: &cp, Description: "Offline sample"}
-		c.mu.Unlock()
-		return document.Snapshot{}, ErrNeedsConfirmation
-	}
-	snap, err := c.Engine.Open(sample)
-	if err != nil {
-		return document.Snapshot{}, err
-	}
-	c.mu.Lock()
-	c.activePath = "" // CRITICAL P0-A1 invariant: sample never inherits prior project path!
-	c.docKind = DocSamplePractice
-	oldRun := c.resetSessionTransientLocked()
-	cb := c.onStateReset
-	c.mu.Unlock()
-	c.stopRunIfAny(oldRun, "project_switched")
-	if cb != nil {
-		cb()
-	}
-	return snap, nil
+	return c.transition(context.Background(), &TransitionAction{base: c.DocumentState(), Kind: "open_sample", Project: &sample, Description: "Offline sample"}, force, false)
 }
 
 // OpenNewProject transitions safely to a newly created chapter project (unsaved until explicit SaveAs).
 func (c *Controller) OpenNewProject(proj domain.Project, force bool) (document.Snapshot, error) {
-	if c.needsDirtyGuard(force) {
-		cp := proj
-		c.mu.Lock()
-		c.pendingTransition = &TransitionAction{Kind: "new_project", Project: &cp, Description: "New chapter"}
-		c.mu.Unlock()
-		return document.Snapshot{}, ErrNeedsConfirmation
-	}
-	snap, err := c.Engine.Open(proj)
-	if err != nil {
-		return document.Snapshot{}, err
-	}
-	c.mu.Lock()
-	c.activePath = ""
-	c.docKind = DocNewUnsaved
-	oldRun := c.resetSessionTransientLocked()
-	cb := c.onStateReset
-	c.mu.Unlock()
-	c.stopRunIfAny(oldRun, "project_switched")
-	if cb != nil {
-		cb()
-	}
-	return snap, nil
+	return c.transition(context.Background(), &TransitionAction{base: c.DocumentState(), Kind: "new_project", Project: &proj, Description: "New chapter"}, force, false)
 }
 
 // CloseDocument returns to the clean Home screen after guarding unsaved edits (P0-A1).
 func (c *Controller) CloseDocument(force bool) (document.Snapshot, error) {
-	if c.needsDirtyGuard(force) {
-		c.mu.Lock()
-		c.pendingTransition = &TransitionAction{Kind: "close", Description: "Close chapter"}
-		c.mu.Unlock()
-		return document.Snapshot{}, ErrNeedsConfirmation
-	}
-	snap, err := c.Engine.Open(*document.NewEmptyProject())
-	if err != nil {
-		return document.Snapshot{}, err
-	}
-	c.mu.Lock()
-	c.activePath = ""
-	c.docKind = DocNone
-	oldRun := c.resetSessionTransientLocked()
-	cb := c.onStateReset
-	c.mu.Unlock()
-	c.stopRunIfAny(oldRun, "document_closed")
-	if cb != nil {
-		cb()
-	}
-	return snap, nil
+	return c.transition(context.Background(), &TransitionAction{base: c.DocumentState(), Kind: "close", Description: "Close chapter"}, force, false)
 }
 
 // CancelTransition aborts a pending Save/Discard/Cancel prompt, preserving active document & edits completely.
 func (c *Controller) CancelTransition() {
 	c.mu.Lock()
+	if c.transitionCancel != nil {
+		c.transitionCancel()
+	}
 	c.pendingTransition = nil
 	c.mu.Unlock()
 }
 
 // ResolveTransition executes a pending transition after the user chooses "discard" or "save" (with optional saveDest).
 func (c *Controller) ResolveTransition(saveFirst bool, saveDest string) (document.Snapshot, error) {
+	return c.ResolveTransitionContext(context.Background(), saveFirst, saveDest)
+}
+
+func (c *Controller) ResolveTransitionContext(ctx context.Context, saveFirst bool, saveDest string) (document.Snapshot, error) {
 	c.mu.RLock()
 	pt := c.pendingTransition
 	c.mu.RUnlock()
 	if pt == nil {
 		return c.Engine.Snapshot(), nil
 	}
+	if err := ctx.Err(); err != nil {
+		return document.Snapshot{}, err
+	}
 	if saveFirst {
-		if _, err := c.SaveProject(saveDest); err != nil {
-			// Save failed: DO NOT clear active document or transition state!
+		if _, err := c.saveProjectAt(saveDest, pt.base); err != nil {
 			return document.Snapshot{}, err
 		}
 	}
-	switch pt.Kind {
-	case "open_file":
-		return c.OpenFile(pt.Path, true)
-	case "open_sample":
-		if pt.Project == nil {
-			return document.Snapshot{}, domain.ErrInvalidProject
-		}
-		return c.OpenSample(*pt.Project, true)
-	case "new_project":
-		if pt.Project == nil {
-			return document.Snapshot{}, domain.ErrInvalidProject
-		}
-		return c.OpenNewProject(*pt.Project, true)
-	case "close":
-		return c.CloseDocument(true)
-	default:
-		c.CancelTransition()
-		return c.Engine.Snapshot(), nil
-	}
+	return c.transition(ctx, pt, true, true)
 }
 
 // SaveProject atomically writes the active document and marks it saved ONLY if {ProjectID, Generation, Revision} still match (P0-A1).
 // Refuses implicit save without an explicit destination when docKind is DocSamplePractice or DocNewUnsaved.
 func (c *Controller) SaveProject(dest string) (storage.WriteResult, error) {
+	return c.saveProjectAt(dest, c.DocumentState())
+}
+
+func (c *Controller) saveProjectAt(dest string, base document.SaveState) (storage.WriteResult, error) {
+	if !c.transitionMu.TryLock() {
+		return storage.WriteResult{}, domain.ErrStaleRevision
+	}
+	defer c.transitionMu.Unlock()
 	snap := c.Engine.Snapshot()
+	if !base.SameRevision(snap.State) {
+		return storage.WriteResult{}, domain.ErrStaleRevision
+	}
 	c.mu.RLock()
 	curPath := c.activePath
 	kind := c.docKind
@@ -658,15 +601,51 @@ func (c *Controller) SaveProject(dest string) (storage.WriteResult, error) {
 	c.recordRecentLocked(dest)
 	c.mu.Unlock()
 
-	if c.Catalog != nil && domain.IsUUID(snap.State.ProjectID) {
-		_ = c.Catalog.Committed(snap.State.ProjectID, filepath.Base(dest), dest, false)
+	// The file commit succeeded independently of secondary catalog maintenance.
+	// A warning must not encourage a retry that overwrites the previous backup.
+	if domain.IsUUID(snap.State.ProjectID) {
+		c.recordCatalogResult(c.Catalog == nil || c.Catalog.Committed(snap.State.ProjectID, filepath.Base(dest), dest, false) != nil)
 	}
 	return res, nil
 }
 
+func (c *Controller) recordCatalogResult(failed bool) {
+	c.mu.Lock()
+	c.catalogFailed = failed
+	c.mu.Unlock()
+}
+
+func (c *Controller) CatalogWarning() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.catalogFailed
+}
+
 // SaveRecoverySnapshot writes a separate verified recovery snapshot without clearing Dirty (D02).
 func (c *Controller) SaveRecoverySnapshot() (string, error) {
+	return c.SaveRecoveryAt(context.Background(), c.DocumentState())
+}
+
+// SaveRecoveryAt binds a queued save to the chapter that was on screen when
+// it was requested. A successful snapshot cannot advance the save boundary.
+func (c *Controller) SaveRecoveryAt(ctx context.Context, base document.SaveState) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if !c.transitionMu.TryLock() {
+		return "", domain.ErrStaleRevision
+	}
+	defer c.transitionMu.Unlock()
+	c.mu.RLock()
+	closed, source, kind := c.closed, c.activePath, c.docKind
+	c.mu.RUnlock()
+	if closed || c.Catalog == nil {
+		return "", ErrRecoveryUnavailable
+	}
 	snap := c.Engine.Snapshot()
+	if !snap.State.SameRevision(base) {
+		return "", domain.ErrStaleRevision
+	}
 	if snap.Project == nil || len(snap.Project.Pages) == 0 {
 		return "", ErrNoActivePage
 	}
@@ -674,29 +653,31 @@ func (c *Controller) SaveRecoverySnapshot() (string, error) {
 	if !domain.IsUUID(pid) {
 		return "", domain.ErrInvalidProject
 	}
-	c.Engine.MarkRecovery(pid, snap.State.Generation, snap.State.Revision, "running")
-	snapID, targetPath, err := c.Catalog.Prepare(pid, false)
-	if err != nil {
-		c.Engine.MarkRecovery(pid, snap.State.Generation, snap.State.Revision, "failed")
-		return "", err
+	mark := func(status string) bool {
+		return c.Engine.MarkRecovery(pid, snap.State.Generation, snap.State.Revision, status)
 	}
-	if _, err := storage.WriteProjectAtomic(targetPath, *snap.Project, "", false); err != nil {
-		c.Engine.MarkRecovery(pid, snap.State.Generation, snap.State.Revision, "failed")
-		return "", err
-	}
-	// Verify recovery file reads cleanly before reporting verified!
-	if _, err := storage.ReadIdentity(targetPath); err != nil {
-		c.Engine.MarkRecovery(pid, snap.State.Generation, snap.State.Revision, "failed")
-		return "", err
+	if !mark("running") {
+		return "", domain.ErrStaleRevision
 	}
 	title := "Unsaved chapter"
-	if p := c.ActivePath(); p != "" {
-		title = filepath.Base(p)
-	} else if c.DocKind() == DocSamplePractice {
+	if source != "" {
+		title = filepath.Base(source)
+	} else if kind == DocSamplePractice {
 		title = "Offline sample (practice)"
 	}
-	_ = c.Catalog.Committed(pid, title, c.ActivePath(), false)
-	c.Engine.MarkRecovery(pid, snap.State.Generation, snap.State.Revision, "verified")
+	snapID, err := c.Catalog.SaveSnapshot(ctx, *snap.Project, title, source)
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		mark(snap.State.RecoveryStatus)
+		return "", ctx.Err()
+	}
+	c.recordCatalogResult(err != nil)
+	if err != nil {
+		mark("failed")
+		return "", recoveryError(err)
+	}
+	if !mark("verified") {
+		return "", domain.ErrStaleRevision
+	}
 	return snapID, nil
 }
 

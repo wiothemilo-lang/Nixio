@@ -117,8 +117,14 @@ func IsPublicIP(ip net.IP) bool {
 
 // NewGuardedHTTPClient creates an http.Client with DNS IP pinning, SSRF blocking, and redirect revalidation.
 func NewGuardedHTTPClient(allowLoopback bool, timeout time.Duration) *http.Client {
+	// Match the standard library's idle pool bounds without inheriting proxy
+	// settings or changing the validated dial path.
+	const maxIdleConnections = 100
+	const idleTimeout = 90 * time.Second
 	dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
 	transport := &http.Transport{
+		MaxIdleConns:    maxIdleConnections,
+		IdleConnTimeout: idleTimeout,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(addr)
 			if err != nil {

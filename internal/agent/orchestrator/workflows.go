@@ -83,11 +83,12 @@ func BuildChapterCrewTasks(p *domain.Project, preset CrewPreset, pageIDs []strin
 			translateIDs = append(translateIDs, tid)
 			tasks = append(tasks, TaskSpec{
 				TaskID:       tid,
+				Stage:        "translate",
 				Title:        fmt.Sprintf("Translate %s", pg.Name),
 				Role:         agent.RoleTranslator,
 				Objective:    fmt.Sprintf("Translate dialogue boxes on page %s (%s) preserving IDs and glossary.", pg.Name, pid),
 				PageIDs:      []string{pid},
-				AllowedTools: []string{"list_boxes", "read_glossary", "update_box"},
+				AllowedTools: translationTools(),
 				Priority:     10,
 				InputHash:    inHash,
 				ConfigHash:   cfgHash,
@@ -101,6 +102,7 @@ func BuildChapterCrewTasks(p *domain.Project, preset CrewPreset, pageIDs []strin
 			}
 			tasks = append(tasks, TaskSpec{
 				TaskID:       lid,
+				Stage:        "letter",
 				Title:        fmt.Sprintf("Lettering %s", pg.Name),
 				Role:         agent.RoleLettering,
 				Objective:    fmt.Sprintf("Check layout and propose typography/geometry refinements on page %s (%s) without touching locked layers.", pg.Name, pid),
@@ -120,6 +122,7 @@ func BuildChapterCrewTasks(p *domain.Project, preset CrewPreset, pageIDs []strin
 	}
 	tasks = append(tasks, TaskSpec{
 		TaskID:    "qa-deterministic",
+		Stage:     "proof",
 		Title:     "Deterministic Chapter Proofread & Continuity Check",
 		Role:      agent.RoleQA,
 		Objective: "Run deterministic overflow, contrast, missing translation, and continuity checks across scoped pages.",
@@ -134,28 +137,34 @@ func BuildChapterCrewTasks(p *domain.Project, preset CrewPreset, pageIDs []strin
 
 // ---- C02: Translation Duel ----
 
+func translationTools() []string {
+	return []string{"list_boxes", "query_terminology", "update_box"}
+}
+
 // BuildTranslationDuelTasks creates two independent translation tasks (A and B) targeting the same page scope
 // so differing translations surface side-by-side in a review ConflictGroup for explicit user selection (C02).
 func BuildTranslationDuelTasks(pageID, pageName string, provA provider.ProviderID, modelA string, provB provider.ProviderID, modelB string) []TaskSpec {
 	return []TaskSpec{
 		{
 			TaskID:       "duel-variant-a",
+			Stage:        "translate",
 			Title:        fmt.Sprintf("Translation Variant A (%s)", modelA),
 			Role:         agent.RoleTranslator,
 			Objective:    fmt.Sprintf("Produce natural conversational Vietnamese translation for page %s preserving honorifics and placeholders.", pageName),
 			PageIDs:      []string{pageID},
-			AllowedTools: []string{"list_boxes", "read_glossary", "update_box"},
+			AllowedTools: translationTools(),
 			Provider:     provA,
 			Model:        modelA,
 			Priority:     10,
 		},
 		{
 			TaskID:       "duel-variant-b",
+			Stage:        "translate",
 			Title:        fmt.Sprintf("Translation Variant B (%s)", modelB),
 			Role:         agent.RoleTranslator,
 			Objective:    fmt.Sprintf("Produce faithful literary Vietnamese translation for page %s preserving honorifics and placeholders.", pageName),
 			PageIDs:      []string{pageID},
-			AllowedTools: []string{"list_boxes", "read_glossary", "update_box"},
+			AllowedTools: translationTools(),
 			Provider:     provB,
 			Model:        modelB,
 			Priority:     10,
@@ -297,23 +306,11 @@ func RunContinuityCheck(p *domain.Project) []ProofFinding {
 	if p == nil {
 		return nil
 	}
-	glossary := map[string]string{}
-	if raw := strings.TrimSpace(p.Settings["translation-glossary"]); raw != "" {
-		for _, ln := range strings.Split(raw, "\n") {
-			for _, sep := range []string{"->", "=", ":"} {
-				if idx := strings.Index(ln, sep); idx > 0 {
-					s := strings.TrimSpace(ln[:idx])
-					t := strings.TrimSpace(ln[idx+len(sep):])
-					if s != "" && t != "" {
-						glossary[strings.ToLower(s)] = t
-					}
-					break
-				}
-			}
-		}
-	}
-
 	var out []ProofFinding
+	glossary, scope, err := domain.ProjectTerminology(0, p.Settings, nil)
+	if err != nil {
+		out = append(out, ProofFinding{Kind: "glossary_unmeasured", Severity: "warning", Factual: true, Message: err.Error()})
+	}
 	prevPageLastText := ""
 	for _, pg := range p.Pages {
 		pid := document.PageKey(pg)
@@ -321,6 +318,15 @@ func RunContinuityCheck(p *domain.Project) []ProofFinding {
 		for bi, bx := range pg.Boxes {
 			bid := document.BoxKey(bx)
 			txt := strings.TrimSpace(bx.Text)
+			if glossary != nil {
+				for _, hit := range glossary.Issues(scope, domain.ScriptRow{Source: domain.RecordedSource(bx), Text: txt}) {
+					out = append(out, ProofFinding{
+						Kind: "glossary_mismatch", Severity: "warning", Factual: true,
+						PageID: pid, PageName: pg.Name, BoxID: bid,
+						Message: fmt.Sprintf("Review glossary term %q and expected wording %q (%s).", hit.Source, hit.Target, hit.Kind),
+					})
+				}
+			}
 			if txt == "" {
 				continue
 			}
@@ -338,19 +344,6 @@ func RunContinuityCheck(p *domain.Project) []ProofFinding {
 				})
 			}
 			seenOnPage[low] = bid
-
-			if bx.Script != nil && bx.Script.Source != "" {
-				srcLow := strings.ToLower(bx.Script.Source)
-				for term, want := range glossary {
-					if strings.Contains(srcLow, term) && !strings.Contains(low, strings.ToLower(want)) {
-						out = append(out, ProofFinding{
-							Kind: "glossary_mismatch", Severity: "warning", Factual: true,
-							PageID: pid, PageName: pg.Name, BoxID: bid,
-							Message: fmt.Sprintf("Source contains glossary term %q but translation omits %q.", term, want),
-						})
-					}
-				}
-			}
 		}
 		if len(pg.Boxes) > 0 {
 			prevPageLastText = strings.ToLower(strings.TrimSpace(pg.Boxes[len(pg.Boxes)-1].Text))
@@ -469,6 +462,7 @@ func CompileRecipeToDAG(rec WorkflowRecipe, pageIDs []string) ([]TaskSpec, error
 		}
 		out = append(out, TaskSpec{
 			TaskID:    st.ID,
+			Stage:     st.Kind,
 			Title:     st.Title,
 			Role:      role,
 			Objective: fmt.Sprintf("Execute recipe step %s (%s)", st.ID, st.Kind),
