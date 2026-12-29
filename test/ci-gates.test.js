@@ -166,3 +166,11 @@ test("Go CI runs the tagged Handoff oracle after installing locked JS dependenci
   assert.match(job.slice(0, interop), /uses: actions\/setup-go@/)
   assert.match(job.slice(0, install), /uses: actions\/setup-node@/)
 })
+
+test("PR Agent automatic runs require a ready pull request before selecting a provider", async () => {
+  const workflow = await readFile(path.join(root, ".github", "workflows", "pr_agent.yml"), "utf8")
+  const condition = workflow.slice(workflow.indexOf("    if: >-"), workflow.indexOf("    runs-on:"))
+  assert.match(condition, /\(github\.event_name == 'pull_request' && !github\.event\.pull_request\.draft\)/)
+  assert.match(condition, /github\.event\.issue\.pull_request && startsWith\(github\.event\.comment\.body, '\/'\)/)
+  assert.doesNotMatch(workflow, /continue-on-error: true/)
+})
