@@ -48,7 +48,7 @@ Với bản ổn định trùng phiên bản nguồn, mỗi nền tảng/kiến 
 
 ## Gói thử nghiệm Go-native
 
-Workflow kiểm chứng Go-native dành tối đa 45 phút cho từng job hệ điều hành, với ngân sách 30 phút mỗi package của lượt race đầy đủ. Deadline nội bộ và assertions của test giữ nguyên. Sau `npm ci`, CI chạy riêng `TestHandoffLegacyInterop` với tag `handoffinterop` trên ba nền tảng để so năm profile JS→Go→JS; test tagged không thuộc lượt Go mặc định. Các bước này không xuất bản artifact phát hành.
+Workflow kiểm chứng Go-native dành tối đa 45 phút cho từng job hệ điều hành, với ngân sách 30 phút mỗi package của lượt race đầy đủ. Deadline nội bộ và assertions của test giữ nguyên. Sau `npm ci --ignore-scripts`, CI chạy riêng `TestHandoffLegacyInterop` với tag `handoffinterop` trên ba nền tảng để so năm profile JS→Go→JS; test tagged không thuộc lượt Go mặc định. Oracle này chỉ dùng module JavaScript, không cần lifecycle script cài Electron. Các bước này không xuất bản artifact phát hành.
 
 Gói Linux x64 và ZIP nội bộ Windows x64 dùng phiên bản trong `package.json`. Cả hai đặt 21 font WOFF2 và bốn thông báo OFL nguyên byte trong `fonts/` cạnh executable, đồng thời giữ bản sao OFL trong `licenses/`. Packager đối chiếu tên, kích thước và SHA-256 trực tiếp với bảng pin của `storage.BundledHandoffFonts`; thiếu tệp, thừa tệp hoặc đổi byte (kể cả đổi LF thành CRLF) đều làm lệnh thất bại. `SHA256SUMS.txt` trong gói liệt kê mọi tệp còn lại; tệp `.sha256` cạnh gói đối chiếu toàn bộ archive.
 

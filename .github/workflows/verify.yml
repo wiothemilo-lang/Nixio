@@ -183,7 +183,7 @@ jobs:
         with:
           node-version: 24
       - name: Install locked legacy oracle dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
       - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json

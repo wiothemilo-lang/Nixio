@@ -174,3 +174,11 @@ test("PR Agent automatic runs require a ready pull request before selecting a pr
   assert.match(condition, /github\.event\.issue\.pull_request && startsWith\(github\.event\.comment\.body, '\/'\)/)
   assert.doesNotMatch(workflow, /continue-on-error: true/)
 })
+
+test("Go Handoff oracle dependencies install without package lifecycle scripts", async () => {
+  const workflow = await readFile(path.join(root, ".github", "workflows", "verify.yml"), "utf8")
+  const job = workflow.slice(workflow.indexOf("  verify-go:"))
+  const install = job.match(/name: Install locked legacy oracle dependencies\s+run: ([^\n]+)/)
+  assert.ok(install, "The Go oracle must retain its locked dependency installation")
+  assert.equal(install[1].trim(), "npm ci --ignore-scripts")
+})
