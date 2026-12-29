@@ -18,11 +18,25 @@ jobs:
     name: Run PR Agent on every pull request, respond to user comments
     env:
       # A job-level copy lets each step pick a provider without reading secrets in `if`.
+      # Priority: OpenRouter (free GLM 5.3) -> Gemini -> OpenAI.
+      OPENROUTER_KEY: ${{ secrets.OPENROUTER_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
     steps:
+      - name: PR Agent action step (OpenRouter)
+        id: pragent-openrouter
+        if: ${{ env.OPENROUTER_KEY != '' }}
+        # Pinned to v0.51.0 so the workflow that receives repository secrets cannot drift.
+        uses: the-pr-agent/pr-agent@e34269a5faca6de7c5ef29b0a8eee417ee3019d0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          config.model: "openrouter/z-ai/glm-5.3:free"
+          config.fallback_models: "[]"
+          config.custom_model_max_tokens: "131072"
+          OPENROUTER.KEY: ${{ env.OPENROUTER_KEY }}
+
       - name: PR Agent action step (Gemini)
         id: pragent-gemini
-        if: ${{ env.GEMINI_API_KEY != '' }}
+        if: ${{ env.OPENROUTER_KEY == '' && env.GEMINI_API_KEY != '' }}
         # Pinned to v0.51.0 so the workflow that receives repository secrets cannot drift.
         uses: the-pr-agent/pr-agent@e34269a5faca6de7c5ef29b0a8eee417ee3019d0
         env:
@@ -33,7 +47,7 @@ jobs:
 
       - name: PR Agent action step (OpenAI)
         id: pragent-openai
-        if: ${{ env.GEMINI_API_KEY == '' }}
+        if: ${{ env.OPENROUTER_KEY == '' && env.GEMINI_API_KEY == '' }}
         # Pinned to v0.51.0 so the workflow that receives repository secrets cannot drift.
         uses: the-pr-agent/pr-agent@e34269a5faca6de7c5ef29b0a8eee417ee3019d0
         env:
