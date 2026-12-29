@@ -43,6 +43,8 @@ Các bổ sung Go-first trên nhánh `fix/go-run-lifecycle` đang được kiể
 
 **Duyệt đề xuất AI trong Go-native:** mở **Xem đề xuất AI** ở Chat hoặc tìm **Hộp duyệt đề xuất AI** trong Bảng lệnh (`Ctrl+K` hoặc `⌘K`). Lọc theo khung, nội dung, tác vụ hoặc công đoạn, rồi chọn thay đổi và phương án xung đột. Bộ lọc giữ nguyên lựa chọn ở cả các mục đang ẩn. Chấp nhận tạo một bước Hoàn tác cho các thay đổi hợp lệ. Mục đã sửa tay hoặc bị khóa được bỏ qua. `Esc` đóng bản xem trước; **Từ chối cả đề xuất** loại đề xuất khỏi hàng đợi. Kiểm thử trang 12 dựa trên tình huống của ArturLauche (#258).
 
+Tác vụ Nhóm AI theo trang dùng trang được giao làm mặc định trên bản nháp, giữ nguyên trang đang mở của người dùng. Tác vụ dịch có thể tra thuật ngữ dùng chung của dự án; công cụ này không đọc nội dung trang khác hoặc bộ nhớ dịch. Bộ lọc trang và danh sách công cụ được phép vẫn áp dụng khi nhận lệnh từ mô hình.
+
 **Phiên tác nhân AI:** mở Bảng lệnh và chọn **Phiên tác nhân AI** để xem các bước phụ thuộc, thời gian, giới hạn và nhật ký đã lọc của dự án. Bạn có thể tạm dừng xếp lịch bước mới, tiếp tục xếp lịch, dừng cả phiên hoặc dừng một tác nhân đang chạy. Các bước đã bắt đầu vẫn chạy khi tạm dừng xếp lịch. Chọn một phiên chờ duyệt để mở đúng đề xuất của phiên đó. Chưa hỗ trợ gửi chỉ dẫn giữa bước hoặc chạy lại từng bước từ cửa sổ này.
 
 **Bảng thuật ngữ (Gio):** mở bằng `Ctrl+Shift+G` (`⌘⇧G` trên macOS) hoặc tìm trong Bảng lệnh. Sửa cặp `nguồn = bản dịch` và các dòng bí danh/quan hệ, rồi **Xem trước**. Thẻ **Duyệt bản dịch** hiển thị dạng bị cấm, thuật ngữ chưa được dịch và gợi ý TM của đúng cặp ngôn ngữ/phạm vi thuật ngữ. Chọn từng khung và xác nhận riêng việc lưu thuật ngữ. Áp dụng nhóm tạo một Undo, giữ ghi chú hiện tại và bỏ qua khung khóa hoặc nội dung xung đột. Kiểm tra giọng nói chỉ dựa trên quan hệ xung đột được khai báo; chất lượng văn phong cần người dùng duyệt.
@@ -50,6 +52,8 @@ Các bổ sung Go-first trên nhánh `fix/go-run-lifecycle` đang được kiể
 **Trung tâm phục hồi (Gio):** mở từ Trang chủ, Bảng lệnh hoặc `Ctrl+Shift+R` (`⌘⇧R` trên macOS). **Tạo bản phục hồi** kiểm tra từng ảnh trước khi lưu vào hồ sơ cục bộ; trạng thái lưu tệp chính vẫn độc lập. Dùng `↑`/`↓` để chọn, rồi **Kiểm tra toàn vẹn** để xem thời điểm, số trang và SHA-256. **Mở bản sao** cấp mã dự án mới và lưu riêng. **Mở tệp gốc** tiếp tục lưu vào tệp đã chọn. Khi được hỏi về thay đổi chưa lưu, bạn có thể lưu, bỏ thay đổi hoặc hủy.
 
 Mỗi dự án giữ tối đa 10 bản phục hồi (tổng 2 GiB) và 3 bản trước cập nhật (tổng 1 GiB). Bản ghim tính vào hạn mức. Khi hết chỗ, lần tạo mới có thể thay thế bản cũ chưa ghim; bỏ ghim không xóa ngay. Giới hạn kiểm tra và mở trong trung tâm là 512 MiB mỗi tệp và 32 MiB mỗi ảnh.
+
+**Gói bàn giao Go-native:** xuất gói và lưu bản sao từ gói từ chối ghi đè tệp đã tồn tại. Đường xuất hiện dùng hard link để công bố tệp; đích lưu cần hệ thống tệp hỗ trợ hard link. FAT32 và exFAT chưa được hỗ trợ cho các thao tác này.
 
 ## Yêu cầu và giới hạn
 
