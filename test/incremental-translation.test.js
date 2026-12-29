@@ -4,10 +4,12 @@ import {
   applyBoxTranslations,
   boxFingerprint,
   citedGlossary,
+  createResumePendingReader,
   resumePending,
   resumeWork,
   staleBoxes,
 } from "../src/incremental-translation.js"
+import { terminologyGraphCacheStats } from "../src/terminology-graph.js"
 import { translationSignature } from "../src/translation.js"
 
 function settings(overrides = {}) {
@@ -302,4 +304,62 @@ test("kept counts the boxes that were not written, not the ones the memory answe
     applyBoxTranslations(page, [page.boxes[2]], [], config, { reused: 2 }),
     { updated: 0, kept: 1 },
   )
+})
+
+test("a chapter walk parses the glossary once, not once per stamped box", (t) => {
+  // 20 pages x 30 boxes over a 500-term glossary: the shape that used to freeze the render path.
+  const glossary = Array.from({ length: 500 }, (_, i) => `術語${i} = thuật ngữ chapters ${i}`).join("\n")
+  const config = settings({ glossary })
+  const signature = translationSignature(config)
+  const before = terminologyGraphCacheStats()
+  const started = performance.now()
+  const pages = []
+  for (let p = 0; p < 20; p++) {
+    const boxes = Array.from({ length: 30 }, (_, b) => makeBox(`p${p}b${b}`, `術語${(p * 30 + b) % 500}です。これはテストの行です。`))
+    const page = makePage(boxes, `chapter-${p}.png`)
+    translate(page, Object.fromEntries(boxes.map((box) => [box.id, "Đã dịch: " + box.text])), config)
+    page.translationJob = { kind: "translate", signature, state: "done" }
+    pages.push(page)
+  }
+  // Stamping already cited the glossary 600 times; the walks cite it 1230 more times.
+  assert.equal(resumePending(pages, config), false)
+  assert.deepEqual(resumeWork(pages, config), { full: [], delta: [] })
+  assert.equal(staleBoxes(pages[0], config).length, 0)
+  const elapsed = performance.now() - started
+  const after = terminologyGraphCacheStats()
+  t.diagnostic(`600 boxes x 500 terms, 1830 citation walks: ${Math.round(elapsed)}ms, ${after.parses - before.parses} parse(s)`)
+  // One parse total: every per-box citation read the same memoized graph.
+  assert.equal(after.parses - before.parses, 1)
+})
+
+test("the render-path reader answers from the memo until a walk input changes", () => {
+  const read = createResumePendingReader()
+  const config = settings({ glossary: "先生 = thầy" })
+  const signature = translationSignature(config)
+  const page = makePage([makeBox("a", "先生、元気ですか")], "reader-1.png", {
+    translationJob: { kind: "translate", signature, state: "done" },
+  })
+  translate(page, { a: "Thầy ơi, khỏe không?" }, config)
+  assert.equal(read([page], config, "1:1"), false)
+  assert.equal(read([page], config, "1:1"), false)
+
+  // A checkpointed edit moves the revision token, so the next read recomputes.
+  page.boxes[0].text = "Thầy ơi"
+  assert.equal(read([page], config, "1:2"), true)
+
+  // A translation run rewrites the box and its stamp without bumping the revision; the digest
+  // of the page state catches it where a revision-only key would serve the stale answer.
+  translate(page, { a: "Thầy ơi!" }, config)
+  assert.equal(read([page], config, "1:2"), false)
+
+  // A job-state write alone (the nothing-stale catch-up) also recomputes under the same token.
+  page.translationJob = { kind: "translate", signature, state: "error", error: "Lỗi mạng" }
+  assert.equal(read([page], config, "1:2"), true)
+  page.translationJob = { kind: "translate", signature, state: "done" }
+  assert.equal(read([page], config, "1:2"), false)
+
+  // Settings move without a revision bump, so the signature travels in the key.
+  assert.equal(read([page], settings({ glossary: "先生 = thầy giáo" }), "1:2"), true)
+  // A project switch resets the revision, so the generation travels in the token.
+  assert.equal(read([page], config, "2:0"), false)
 })

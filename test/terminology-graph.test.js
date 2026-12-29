@@ -11,6 +11,8 @@ import {
   resolveTerms,
   termRenderings,
   termSummary,
+  terminologyGraphCacheLimit,
+  terminologyGraphCacheStats,
 } from "../src/terminology-graph.js"
 import { lintChapter, parseGlossary } from "../src/linter.js"
 import { createAgentTools } from "../src/agent-tools.js"
@@ -334,4 +336,36 @@ test("resolveTerms folds the line once per call instead of once per term surface
     String.prototype.normalize = original
   }
   assert.equal(singleCharCalls, line.length)
+})
+
+test("the glossary parse is memoized per text, shared frozen, and bounded", () => {
+  const text = "先生 = thầy\n五条悟 = Gojo Satoru\n@alias 五条先生"
+  const before = terminologyGraphCacheStats()
+  const first = parseTerminologyGraph(text)
+  const afterFirst = terminologyGraphCacheStats()
+  assert.equal(afterFirst.parses - before.parses, 1)
+
+  // Repeat reads of the same text hit the memo and return the same shared graph.
+  for (let i = 0; i < 50; i++) assert.equal(parseTerminologyGraph(text), first)
+  const afterReads = terminologyGraphCacheStats()
+  assert.equal(afterReads.parses - afterFirst.parses, 0)
+  assert.ok(afterReads.hits - afterFirst.hits >= 50)
+
+  // The shared graph is frozen: a caller cannot poison the memo for the next reader.
+  assert.ok(Object.isFrozen(first))
+  assert.ok(Object.isFrozen(first.terms))
+  assert.ok(Object.isFrozen(first.terms[0].aliases))
+  // A mutable Map cannot be frozen by Object.freeze; callers must receive an independent index.
+  const firstId = first.terms[0].id
+  first.byId.clear()
+  assert.equal(parseTerminologyGraph(text).byId.get(firstId), first.terms[0])
+
+  // The memo evicts the oldest text once it grows past the limit, so a long session that keeps
+  // editing one glossary cannot pin every intermediate text.
+  for (let i = 0; i < terminologyGraphCacheLimit + 4; i++) parseTerminologyGraph(`flood term ${i} = mục ${i}`)
+  const afterFlooding = terminologyGraphCacheStats()
+  assert.ok(afterFlooding.size <= terminologyGraphCacheLimit)
+
+  // Eviction never changes the answer: a re-read parses again and returns the same graph.
+  assert.deepEqual(parseTerminologyGraph(text), first)
 })
