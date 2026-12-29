@@ -14,6 +14,7 @@ import { APP_VERSION, parseSemver } from "../desktop/updater-core.mjs"
 
 const root = fileURLToPath(new URL("..", import.meta.url))
 const binaryLimit = 256 * 1024 * 1024
+const licenseLimit = 64 * 1024
 const sha = bytes => createHash("sha256").update(bytes).digest("hex")
 const checksum = (name, digest) => `${digest}  ${name}\n`
 
@@ -149,8 +150,10 @@ export function windowsFiles(app, worker, run = spawnSync) {
   files.set("NOTICE-THIRD-PARTY.txt", Buffer.from(
     `Nixio Go-native Windows x64 development bundle (package.json ${APP_VERSION})\n` +
     "Unsigned internal build. Gio desktop app and self-contained .NET KTR1 worker.\n" +
+    "Repository license: MIT. See LICENSE.\n" +
     "Bundled WOFF2 fonts: SIL Open Font License 1.1. See fonts/ and licenses/.\n",
   ))
+  files.set("LICENSE", readRegular(path.join(root, "LICENSE"), licenseLimit))
   files.set("SHA256SUMS.txt", Buffer.from([...files.keys()].sort().map(name => checksum(name, sha(files.get(name)))).join("")))
   return files
 }

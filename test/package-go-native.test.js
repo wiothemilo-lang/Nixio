@@ -135,7 +135,7 @@ test("Windows dev ZIP is deterministic and verifies every entry and the external
   for (const name of readdirSync(fonts).filter(name => name.endsWith("-OFL.txt"))) {
     assert.deepEqual(entries.get(`licenses/${name}`), entries.get(`fonts/${name}`))
   }
-  assert.equal(entries.size, 33)
+  assert.equal(entries.size, 34)
   const sums = entries.get("SHA256SUMS.txt").toString().trimEnd().split("\n")
   entries.delete("SHA256SUMS.txt")
   assert.deepEqual(sums, [...entries.keys()].sort().map(name => `${sha(entries.get(name))}  ${name}`))
@@ -169,6 +169,17 @@ test("Windows packaging rejects wrong binaries, failed probes and occupied outpu
   assert.throws(() => windowsFiles(app, path.join(dir, "empty"), probe))
 })
 
+test("development bundles preserve the approved repository license alongside font notices", t => {
+  const { app, worker } = fixtures(t)
+  const files = windowsFiles(app, worker, probe)
+  assert.deepEqual(files.get("LICENSE"), readFileSync(path.join(root, "LICENSE")))
+  assert.match(files.get("NOTICE-THIRD-PARTY.txt").toString(), /Repository license: MIT\. See LICENSE\./)
+  const linux = readFileSync(path.join(root, "scripts/package-go-native.sh"), "utf8")
+  assert.match(linux, /cp "\$ROOT_DIR\/LICENSE" "\$STAGE_DIR\/LICENSE"/)
+  assert.match(linux, /Repository license: MIT\. See LICENSE\./)
+  assert.doesNotMatch(linux, /does not currently contain a root LICENSE/)
+})
+
 // Run only the archive phase with inert files, never the Go build or worker.
 if (process.platform === "linux" || process.env.NIXIO_TEST_GNU_BASH) {
   test("GNU tar phase produces identical bundles and verifies extracted checksums", t => {
@@ -182,6 +193,7 @@ if (process.platform === "linux" || process.env.NIXIO_TEST_GNU_BASH) {
       const stage = path.join(out, "nixio-fixture-linux-x64")
       mkdirSync(path.join(stage, "native-worker"), { recursive: true })
       stageFonts(stage)
+      copyFileSync(path.join(root, "LICENSE"), path.join(stage, "LICENSE"))
       writeFileSync(path.join(stage, "nixio"), "app")
       writeFileSync(path.join(stage, "native-worker/KhungThoai.Redraw"), "worker")
       const result = spawnSync(process.env.NIXIO_TEST_GNU_BASH || "bash", ["-s"], {
@@ -200,6 +212,7 @@ tar -xzf fixture.tar.gz -C extracted
       })
       assert.equal(result.status, 0, result.error?.message || result.stderr)
       assert.match(result.stdout, /fonts\/mali-OFL.txt: OK/)
+      assert.match(result.stdout, /LICENSE: OK/)
       archives.push(readFileSync(path.join(out, "fixture.tar.gz")))
     }
     assert.deepEqual(archives[0], archives[1])

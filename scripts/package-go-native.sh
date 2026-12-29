@@ -46,6 +46,7 @@ echo "[2/4] Copying C# KTR1 worker, desktop icon, launcher, and third-party noti
 cp "$WORKER_BIN" "$STAGE_DIR/native-worker/KhungThoai.Redraw"
 chmod 755 "$STAGE_DIR/native-worker/KhungThoai.Redraw"
 cp "$ROOT_DIR/desktop/assets/icon.png" "$STAGE_DIR/assets/icon.png"
+cp "$ROOT_DIR/LICENSE" "$STAGE_DIR/LICENSE"
 node scripts/package-go-native.mjs check-linux "$STAGE_DIR/nixio" "$STAGE_DIR/native-worker/KhungThoai.Redraw"
 
 cat > "$STAGE_DIR/nixio.desktop" <<'EOF'
@@ -71,8 +72,7 @@ System runtime dependencies (not statically embedded):
 - Linux x64 glibc, X11/Wayland client libs, OpenGL/EGL/Vulkan driver (or Mesa).
 - Optional local OCR: system tesseract-ocr + language data (eng, vie, jpn_vert).
 
-Repository license notice:
-- This repository does not currently contain a root LICENSE file.
+Repository license: MIT. See LICENSE.
 - Bundled font files and OFL notices live under fonts/ beside nixio.
 - Copies of the original OFL notices are preserved under licenses/.
 EOF

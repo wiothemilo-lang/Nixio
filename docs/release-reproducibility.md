@@ -52,6 +52,8 @@ Workflow kiểm chứng Go-native dành tối đa 45 phút cho từng job hệ �
 
 Gói Linux x64 và ZIP nội bộ Windows x64 dùng phiên bản trong `package.json`. Cả hai đặt 21 font WOFF2 và bốn thông báo OFL nguyên byte trong `fonts/` cạnh executable, đồng thời giữ bản sao OFL trong `licenses/`. Packager đối chiếu tên, kích thước và SHA-256 trực tiếp với bảng pin của `storage.BundledHandoffFonts`; thiếu tệp, thừa tệp hoặc đổi byte (kể cả đổi LF thành CRLF) đều làm lệnh thất bại. `SHA256SUMS.txt` trong gói liệt kê mọi tệp còn lại; tệp `.sha256` cạnh gói đối chiếu toàn bộ archive.
 
+Từ khi giấy phép MIT được duyệt trong PR #263, hai packager cũng giữ nguyên tệp `LICENSE` của repository ở gốc gói và đưa tệp này vào checksum. Notice trong gói dẫn tới giấy phép MIT cùng các OFL riêng của font. Gói Windows cũ được đo trước thay đổi này giữ checksum lịch sử; chưa gán checksum cũ cho gói có thêm giấy phép.
+
 **Linux x64:** chuẩn bị worker C# cho `linux-x64` theo [hướng dẫn cài đặt](install.md). Từ thư mục repo, dùng hai thư mục output mới với cùng toolchain, worker và `SOURCE_DATE_EPOCH`. Script build app, kiểm ELF x64, chạy `--version` và gửi yêu cầu KTR1 `capabilities` đến worker. GNU tar/gzip cố định thứ tự, quyền, UID/GID và thời gian; gzip bỏ tên nguồn và timestamp. Chạy lại cần tên staging và archive chưa tồn tại.
 
 ```sh
