@@ -1,0 +1,62 @@
+name: PR Agent
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize]
+  issue_comment:
+
+jobs:
+  pr_agent_job:
+    if: >-
+      github.event.sender.type != 'Bot' &&
+      (github.event_name == 'pull_request' ||
+       (github.event.issue.pull_request && startsWith(github.event.comment.body, '/')))
+    runs-on: ubuntu-latest
+    # Cap any single run so a stuck provider or retry loop cannot burn free quota.
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    name: Run PR Agent on every pull request, respond to user comments
+    env:
+      # A job-level copy lets each step pick a provider without reading secrets in `if`.
+      # Priority: OpenRouter (free GLM 5.3) -> Gemini -> OpenAI.
+      # Free OpenRouter models are single-provider and can return 429 or expire,
+      # so the OpenRouter step falls back to OpenRouter's free model router.
+      OPENROUTER_KEY: ${{ secrets.OPENROUTER_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+    steps:
+      - name: PR Agent action step (OpenRouter)
+        id: pragent-openrouter
+        if: ${{ env.OPENROUTER_KEY != '' }}
+        # Pinned to v0.51.0 so the workflow that receives repository secrets cannot drift.
+        uses: the-pr-agent/pr-agent@e34269a5faca6de7c5ef29b0a8eee417ee3019d0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          config.model: "openrouter/z-ai/glm-5.3:free"
+          config.fallback_models: '["openrouter/free"]'
+          config.custom_model_max_tokens: "131072"
+          # A 429 from a free daily cap does not clear in 30 s; fall back quickly.
+          config.num_retries: "1"
+          OPENROUTER.KEY: ${{ env.OPENROUTER_KEY }}
+
+      - name: PR Agent action step (Gemini)
+        id: pragent-gemini
+        if: ${{ env.OPENROUTER_KEY == '' && env.GEMINI_API_KEY != '' }}
+        # Pinned to v0.51.0 so the workflow that receives repository secrets cannot drift.
+        uses: the-pr-agent/pr-agent@e34269a5faca6de7c5ef29b0a8eee417ee3019d0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          config.model: "gemini/gemini-3.8-flash"
+          config.fallback_models: "[]"
+          GOOGLE_AI_STUDIO.GEMINI_API_KEY: ${{ env.GEMINI_API_KEY }}
+
+      - name: PR Agent action step (OpenAI)
+        id: pragent-openai
+        if: ${{ env.OPENROUTER_KEY == '' && env.GEMINI_API_KEY == '' }}
+        # Pinned to v0.51.0 so the workflow that receives repository secrets cannot drift.
+        uses: the-pr-agent/pr-agent@e34269a5faca6de7c5ef29b0a8eee417ee3019d0
+        env:
+          OPENAI_KEY: ${{ secrets.OPENAI_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

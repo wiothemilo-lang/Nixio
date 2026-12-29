@@ -13,3 +13,6 @@ release-verify/
 .tools/
 
 desktop-rust/target/
+
+.skylos/
+skylos-junit.xml
