@@ -55,7 +55,9 @@ Tác vụ Nhóm AI theo trang dùng trang được giao làm mặc định trên
 
 Mỗi dự án giữ tối đa 10 bản phục hồi (tổng 2 GiB) và 3 bản trước cập nhật (tổng 1 GiB). Bản ghim tính vào hạn mức. Khi hết chỗ, lần tạo mới có thể thay thế bản cũ chưa ghim; bỏ ghim không xóa ngay. Giới hạn kiểm tra và mở trong trung tâm là 512 MiB mỗi tệp và 32 MiB mỗi ảnh.
 
-**Gói bàn giao Go-native:** xuất gói và lưu bản sao từ gói từ chối ghi đè tệp đã tồn tại. Đường xuất hiện dùng hard link để công bố tệp; đích lưu cần hệ thống tệp hỗ trợ hard link. FAT32 và exFAT chưa được hỗ trợ cho các thao tác này.
+**Gói bàn giao Go-native:** xuất gói và lưu bản sao từ gói từ chối ghi đè tệp đã tồn tại. Khi bấm tạo gói, đường dẫn và lựa chọn nội dung nhận trong cùng lượt sự kiện được dùng cho gói đó. Đường xuất hiện dùng hard link để công bố tệp; đích lưu cần hệ thống tệp hỗ trợ hard link. FAT32 và exFAT chưa được hỗ trợ cho các thao tác này.
+
+**Cài đặt nhà cung cấp Go-native:** nếu tác vụ hộp thoại trước đang hủy, cửa sổ chờ tác vụ đó kết thúc rồi tải cài đặt một lần. Lỗi đọc được giữ trên màn hình; đóng và mở lại để thử đọc lại. Kết quả từ hộp thoại đã đóng không được áp dụng sang cửa sổ mới.
 
 ## Yêu cầu và giới hạn
 
