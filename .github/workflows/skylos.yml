@@ -3,6 +3,7 @@
 #
 # Pull requests (no secrets needed):
 #   "Skylos Quality Gate" scans the changed lines and fails when the gate fails.
+#   "Skylos Done" runs your tests and checks the change is finished.
 #   Make these required checks on your default branch to block failing PRs.
 #   "Skylos PR summary" posts the one pull request comment: the verdicts,
 #   what blocks, what to read first. It is not a required check.
@@ -128,11 +129,69 @@ jobs:
           retention-days: 1
           overwrite: true
 
+  done:
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    name: Skylos Done
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout pull request head
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Install Skylos
+        run: python -I -m pip install skylos==5.13.0
+
+      # Skylos Done runs your tests itself. Edit this step if they need more.
+      - name: Install project test dependencies
+        run: npm ci
+
+      - name: Check the change is finished
+        run: skylos done --base "${MERGE_GROUP_BASE_SHA:-origin/$GITHUB_BASE_REF}"
+        env:
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+
+      - name: Show what to review
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/skylos-done"
+          if [ -f .skylos/receipts/latest.json ]; then cp .skylos/receipts/latest.json "$RUNNER_TEMP/skylos-done/receipt.json"; fi
+          skylos done map --base "${MERGE_GROUP_BASE_SHA:-origin/$GITHUB_BASE_REF}" --format markdown >> "$GITHUB_STEP_SUMMARY"
+          skylos done map --base "${MERGE_GROUP_BASE_SHA:-origin/$GITHUB_BASE_REF}" --format json > "$RUNNER_TEMP/skylos-done/change-map.json"
+        env:
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+
+      - name: Save the receipt and change map for the summary job
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: skylos-done
+          path: ${{ runner.temp }}/skylos-done
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
   summary:
     # One comment per pull request, from what the jobs above saved. It runs
     # after them whatever their result and never blocks a merge.
     if: always() && github.event_name == 'pull_request'
-    needs: [skylos]
+    needs: [skylos, done]
     name: Skylos PR summary
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -166,7 +225,7 @@ jobs:
       - name: Post the pull request summary
         run: |
           pr_base_ref="origin/${GITHUB_BASE_REF:-main}"
-          skylos cicd review . --input "$RUNNER_TEMP/skylos-summary/skylos-results.json" --diff-base "$pr_base_ref" --evidence-cards --gate-result "$SKYLOS_GATE_RESULT"
+          skylos cicd review . --input "$RUNNER_TEMP/skylos-summary/skylos-results.json" --diff-base "$pr_base_ref" --evidence-cards --gate-result "$SKYLOS_GATE_RESULT" --done-receipt "$RUNNER_TEMP/skylos-summary/receipt.json" --change-map "$RUNNER_TEMP/skylos-summary/change-map.json"
         env:
           GH_TOKEN: ${{ github.token }}
           SKYLOS_GATE_RESULT: ${{ needs.skylos.result }}
