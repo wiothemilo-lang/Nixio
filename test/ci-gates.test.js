@@ -147,3 +147,22 @@ test("CI runs, enforces, and uploads coverage for every verify job", async () =>
   assert.equal(manifest.scripts["test:coverage"], "node scripts/coverage.mjs")
   assert.ok(CONTROLLER_LINE_FLOOR > 0)
 })
+
+test("Go CI gives the measured race suite an explicit bounded package budget", async () => {
+  const workflow = await readFile(path.join(root, ".github", "workflows", "verify.yml"), "utf8")
+  const job = workflow.slice(workflow.indexOf("  verify-go:"))
+  assert.match(job, /timeout-minutes: 45/)
+  assert.match(job, /run: go test -race -count=1 -timeout=30m \.\/\.\.\./)
+  assert.doesNotMatch(job, /continue-on-error: true|go test[^\n]*(?:-short|-skip)/)
+})
+
+test("Go CI runs the tagged Handoff oracle after installing locked JS dependencies", async () => {
+  const workflow = await readFile(path.join(root, ".github", "workflows", "verify.yml"), "utf8")
+  const job = workflow.slice(workflow.indexOf("  verify-go:"))
+  const install = job.indexOf("run: npm ci")
+  const interop = job.indexOf("run: go test -race -count=1 -tags handoffinterop ./internal/storage -run '^TestHandoffLegacyInterop$'")
+  assert.ok(install >= 0, "Go job must install the legacy oracle dependencies from the lockfile")
+  assert.ok(interop > install, "The five-profile Handoff oracle must run after dependency installation")
+  assert.match(job.slice(0, interop), /uses: actions\/setup-go@/)
+  assert.match(job.slice(0, install), /uses: actions\/setup-node@/)
+})
