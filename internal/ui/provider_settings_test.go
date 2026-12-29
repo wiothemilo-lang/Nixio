@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +18,138 @@ import (
 	"github.com/wiothemilo-lang/Nixio/internal/i18n"
 	"github.com/wiothemilo-lang/Nixio/internal/provider"
 )
+
+func TestProviderSettingsLoadsAfterCanceledDialogDrains(t *testing.T) {
+	for _, reopen := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reopen_pending_%t", reopen), func(t *testing.T) {
+			j := newGioJourney(t, Config{DisableAI: true, Locale: i18n.LocaleEN, Vault: provider.NewMemoryVault(true)})
+			ws := j.ws
+			before := ws.ctrl.AIConfig()
+			started, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			unblock := func() { once.Do(func() { close(release) }) }
+			t.Cleanup(unblock)
+			published := false
+			startDialogTask(ws, func(ctx context.Context) (struct{}, error) {
+				close(started)
+				<-release
+				return struct{}{}, ctx.Err()
+			}, func(struct{}, error) { published = true })
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("dialog worker did not start")
+			}
+			oldTask := ws.dialogTask
+			ws.dismissModal()
+			ws.openProviderDialog()
+			first := ws.providerSettings
+			j.frame()
+			if ws.dialogTask != oldTask || first.loaded {
+				t.Fatal("initialization overlapped a canceled task that is still running")
+			}
+			if reopen {
+				j.press(key.NameEscape, 0)
+				ws.openProviderDialog()
+				j.frame()
+			}
+			current := ws.providerSettings
+			unblock()
+			finishF06(t, j)
+			finishF06(t, j)
+			if current == nil || ws.providerSettings != current || !current.loaded || current.failed || current.message != "" || current.key == nil {
+				t.Fatalf("settings did not initialize after the canceled task drained: %s", j.text())
+			}
+			if published || reopen && first.loaded || ws.ctrl.AIConfig() != before {
+				t.Fatal("a canceled dialog published stale state or changed the live selection")
+			}
+		})
+	}
+}
+
+func TestProviderSettingsReopenDiscardsCompletedInitialization(t *testing.T) {
+	dir := t.TempDir()
+	p := provider.SelectionProfile{ID: "first", Name: "First", Provider: provider.ProviderGemini, Model: "gemini-3.5-flash"}
+	cfg := provider.SelectionSettings{Version: provider.SelectionVersion, ActiveID: p.ID, Profiles: []provider.SelectionProfile{p}}
+	store := provider.NewSelectionStore(dir)
+	if err := store.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	j := newGioJourney(t, Config{DisableAI: true, UserDataDir: dir, Locale: i18n.LocaleEN, Vault: provider.NewMemoryVault(true)})
+	ws := j.ws
+	ws.openProviderDialog()
+	old := ws.providerSettings
+	task := ws.dialogTask
+	if task == nil {
+		t.Fatal("initialization was not scheduled")
+	}
+	// Hold the terminal result until Escape has retired the owning dialog.
+	select {
+	case err := <-task.done:
+		if err != nil {
+			t.Fatalf("initialization failed: %v", err)
+		}
+		ready := make(chan error, 1)
+		ready <- err
+		close(ready)
+		task.done = ready
+	case <-time.After(5 * time.Second):
+		t.Fatal("initialization did not finish")
+	}
+	ws.dismissModal()
+	p.ID, p.Name = "second", "Second"
+	cfg.ActiveID, cfg.Profiles[0] = p.ID, p
+	if err := store.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	ws.openProviderDialog()
+	current := ws.providerSettings
+	j.frame()
+	finishF06(t, j)
+	if old.loaded || old.key != nil || current == old || !current.loaded || current.failed || current.profile() != p {
+		t.Fatalf("reopened settings published a stale result or failed to load the new snapshot: %s", j.text())
+	}
+}
+
+func TestProviderSettingsReadFailureDoesNotRetryAutomatically(t *testing.T) {
+	dir := t.TempDir()
+	j := newGioJourney(t, Config{DisableAI: true, UserDataDir: dir, Locale: i18n.LocaleEN, Vault: provider.NewMemoryVault(true)})
+	store := provider.NewSelectionStore(dir)
+	if err := store.Save(provider.SelectionSettings{Version: provider.SelectionVersion, Profiles: []provider.SelectionProfile{}}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "native-provider-selection.json")
+	valid, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("invalid JSON"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	j.ws.openProviderDialog()
+	j.frame()
+	finishF06(t, j)
+	m := j.ws.providerSettings
+	if m.loaded || !m.failed || m.message != j.ws.t("provider.read") {
+		t.Fatalf("permanent read failure was not explained: %s", j.text())
+	}
+	if err := os.WriteFile(path, valid, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		j.frame()
+		if j.ws.dialogTask != nil || m.loaded || !m.failed || m.message != j.ws.t("provider.read") {
+			t.Fatal("permanent initialization failure triggered an automatic retry")
+		}
+	}
+	j.press(key.NameEscape, 0)
+	j.ws.openProviderDialog()
+	j.frame()
+	finishF06(t, j)
+	if !j.ws.providerSettings.loaded || j.ws.providerSettings.failed {
+		t.Fatal("explicit reopening did not retry initialization")
+	}
+}
 
 func TestProviderSettingsCancelAndExplainUnsupportedSelection(t *testing.T) {
 	for _, loc := range i18n.SupportedLocales {

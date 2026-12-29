@@ -8,12 +8,80 @@ import (
 	"strings"
 	"testing"
 
+	"gioui.org/f32"
+	"gioui.org/io/input"
 	"gioui.org/io/key"
+	"gioui.org/io/pointer"
 
 	"github.com/wiothemilo-lang/Nixio/internal/appcore"
 	"github.com/wiothemilo-lang/Nixio/internal/i18n"
 	"github.com/wiothemilo-lang/Nixio/internal/storage"
 )
+
+func queueHandoffClick(t *testing.T, j *gioJourney, label string) {
+	t.Helper()
+	for _, node := range j.router.AppendSemantics(nil) {
+		d := node.Desc
+		if d.Disabled || d.Gestures&input.ClickGesture == 0 || d.Bounds.Empty() {
+			continue
+		}
+		matches := d.Label == label
+		for _, child := range node.Children {
+			matches = matches || child.Desc.Label == label
+		}
+		if matches {
+			p := f32.Pt(float32(d.Bounds.Min.X+d.Bounds.Dx()/2), float32(d.Bounds.Min.Y+d.Bounds.Dy()/2))
+			j.router.Queue(
+				pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: p},
+				pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: p},
+			)
+			return
+		}
+	}
+	t.Fatalf("missing enabled control %q in %s", label, j.text())
+}
+
+func TestPortableHandoffPackCapturesSameFrameInput(t *testing.T) {
+	j := newGioJourney(t, Config{DisableAI: true, Locale: i18n.LocaleEN, LoadSample: true})
+	before := j.ws.ctrl.DocumentState()
+	j.press("H", key.ModShortcut|key.ModShift)
+	j.click(t, j.ws.t("handoff.outgoing"))
+	m := j.ws.handoff
+	oldPath := filepath.Join(t.TempDir(), "old.zip")
+	newPath := filepath.Join(t.TempDir(), "current.zip")
+	m.export.SetText(oldPath)
+	j.frame()
+	j.router.Source().Execute(key.FocusCmd{Tag: &m.export})
+	j.frame()
+	if !j.router.Source().Focused(&m.export) || !m.script.Value || m.qa.Value || m.fonts.Value || m.bundles.Value {
+		t.Fatal("fixture requires the focused destination and translator defaults")
+	}
+	// Queue real editor and checkbox input with Pack before advancing the Gio loop.
+	j.router.Queue(key.EditEvent{Range: key.Range{Start: 0, End: m.export.Len()}, Text: newPath})
+	queueHandoffClick(t, j, j.ws.t("handoff.script"))
+	queueHandoffClick(t, j, j.ws.t("handoff.qa"))
+	queueHandoffClick(t, j, j.ws.t("handoff.pack"))
+	j.frame()
+	finishF06(t, j)
+	finishF06(t, j)
+	if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
+		t.Errorf("Pack used the previous destination: %v", err)
+	}
+	view, err := appcore.VerifyHandoff(t.Context(), newPath)
+	if err != nil {
+		t.Fatalf("Pack did not use the same-frame destination: %v; %s", err, j.text())
+	}
+	files := make(map[string]bool, len(view.Files))
+	for _, file := range view.Files {
+		files[file.Name] = true
+	}
+	if files["script.json"] || !files["qa.json"] || files["fonts.json"] || len(files) != 2 {
+		t.Fatalf("archive did not capture same-frame inclusions: %v", files)
+	}
+	if m.packing || !m.current() || m.archive.Text() != newPath || j.ws.ctrl.DocumentState() != before {
+		t.Fatal("packing failed to review the new archive or changed the document")
+	}
+}
 
 func TestPortableHandoffPackAndSelectOneFileWithoutOpening(t *testing.T) {
 	for _, locale := range i18n.SupportedLocales {

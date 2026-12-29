@@ -132,6 +132,17 @@ func (ws *Workstation) writeHandoff(m *handoffDialog) {
 }
 
 func (ws *Workstation) routeHandoff(gtx layout.Context, m *handoffDialog) {
+	// Capture pending form input before an action snapshots values and disables it.
+	for _, ed := range []*widget.Editor{&m.archive, &m.dest, &m.export} {
+		for {
+			if _, ok := ed.Update(gtx); !ok {
+				break
+			}
+		}
+	}
+	for _, option := range []*widget.Bool{&m.script, &m.qa, &m.fonts, &m.bundles} {
+		option.Update(gtx)
+	}
 	if m.incoming.Clicked(gtx) || m.outgoing.Clicked(gtx) {
 		m.packing, m.message, m.success = !m.packing, "", false
 		return

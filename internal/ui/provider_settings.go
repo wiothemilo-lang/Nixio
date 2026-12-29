@@ -25,7 +25,7 @@ type providerDialog struct {
 	choice                                                                                    int
 	list                                                                                      layout.List
 	message                                                                                   string
-	failed, committing, loaded                                                                bool
+	failed, committing, loaded, loadStarted                                                   bool
 }
 
 func (m *providerDialog) selectDraft(p provider.SelectionProfile) {
@@ -72,6 +72,15 @@ func (m *providerDialog) index(id string) int {
 func (ws *Workstation) openProviderDialog() {
 	m := &providerDialog{list: layout.List{Axis: layout.Vertical}}
 	ws.providerSettings = m
+	ws.loadProviderDialog(m)
+}
+
+func (ws *Workstation) loadProviderDialog(m *providerDialog) {
+	// Wait for canceled work to drain without retrying a permanent read failure.
+	if m.loadStarted || ws.dialogTask != nil {
+		return
+	}
+	m.loadStarted = true
 	ctrl := ws.ctrl
 	startDialogTask(ws, func(context.Context) (provider.SelectionSettings, error) { return ctrl.ProviderSettings() }, func(cfg provider.SelectionSettings, err error) {
 		if ws.providerSettings != m {
@@ -295,6 +304,7 @@ func (ws *Workstation) layoutProviderDialog(gtx layout.Context) {
 		ws.dismissModal()
 		return
 	}
+	ws.loadProviderDialog(m)
 	if m.loaded && ws.dialogTask == nil {
 		ws.routeProvider(gtx, m)
 	}
