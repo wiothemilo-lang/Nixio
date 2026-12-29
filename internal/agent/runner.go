@@ -152,9 +152,12 @@ func (re RegistryExecutor) Definitions(allowEdits, allowWeb, planMode bool) []ma
 }
 
 // Whole-chapter handlers can read or change other pages even when the input
-// happens to contain a pageIndex. Only audited single-page handlers may run.
+// happens to contain a pageIndex. Audit each permitted project handler.
 func supportsPageScope(s ToolSpec) bool {
 	switch s.Name {
+	case "query_terminology":
+		// This read uses only the shared glossary in Settings, never page data or TM.
+		return true
 	case "list_boxes", "inspect_dialogue_order", "update_box", "replace_box_text_exact", "create_box", "delete_box",
 		"autofit_page", "nudge_boxes", "rotate_box", "update_layer", "add_layer", "remove_layer", "align_boxes",
 		"distribute_boxes", "apply_style_preset", "add_retouch_stroke", "place_unplaced_lines", "inspect_webtoon_slices",
@@ -191,7 +194,9 @@ func (re RegistryExecutor) Execute(ctx context.Context, draft *domain.Project, t
 		if !supportsPageScope(spec) {
 			return nil, policy.CodeScopeViolation, ErrApprovalRejected
 		}
-		if spec.RequiresProject {
+		// The shared glossary read has no page target. All other project tools
+		// must resolve the same page identifier their handler consumes.
+		if spec.RequiresProject && spec.Name != "query_terminology" {
 			targetPageID = inferTargetPageID(draft, spec, tc.Args)
 			if targetPageID == "" {
 				return nil, policy.CodeScopeViolation, ErrApprovalRejected
@@ -425,6 +430,19 @@ func runTurn(ctx context.Context, tr stepTransport, exec ToolExecutor, live *dom
 		re.ScopedPageIDs, re.AllowedTools = eff.ScopedPageIDs, eff.AllowedTools
 		exec = re
 	}
+	if draft != nil && cfg.ScopedPageIDs != nil {
+		current := draft.CurrentPage
+		if current < 0 || current >= len(draft.Pages) || !cfg.ScopedPageIDs[document.PageKey(draft.Pages[current])] {
+			// Context and default page tools share this draft-local cursor. Keep
+			// the live cursor intact and choose deterministically after intersection.
+			for i, pg := range draft.Pages {
+				if cfg.ScopedPageIDs[document.PageKey(pg)] {
+					draft.CurrentPage = i
+					break
+				}
+			}
+		}
+	}
 	toolDefs := exec.Definitions(allowEdits, cfg.AllowWebSearch, planMode)
 	if cfg.AllowedTools != nil {
 		filtered := make([]map[string]any, 0, len(toolDefs))
@@ -445,6 +463,9 @@ func runTurn(ctx context.Context, tr stepTransport, exec ToolExecutor, live *dom
 	untrusted := map[string]string{}
 	if draft != nil && draft.CurrentPage >= 0 && draft.CurrentPage < len(draft.Pages) &&
 		(cfg.ScopedPageIDs == nil || cfg.ScopedPageIDs[document.PageKey(draft.Pages[draft.CurrentPage])]) {
+		if cfg.ScopedPageIDs != nil {
+			untrusted["active_page"] = fmt.Sprintf("pageIndex=%d pageId=%s", draft.CurrentPage+1, document.PageKey(draft.Pages[draft.CurrentPage]))
+		}
 		var sb strings.Builder
 		// Even a page with thousands of lines can contribute at most one
 		// context block. Bound the temporary string before escaping it.
