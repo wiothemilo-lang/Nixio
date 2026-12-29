@@ -9,8 +9,11 @@ jobs:
   pr_agent_job:
     if: >-
       github.event.sender.type != 'Bot' &&
-      (github.event_name == 'pull_request' || github.event.issue.pull_request)
+      (github.event_name == 'pull_request' ||
+       (github.event.issue.pull_request && startsWith(github.event.comment.body, '/')))
     runs-on: ubuntu-latest
+    # Cap any single run so a stuck provider or retry loop cannot burn free quota.
+    timeout-minutes: 15
     permissions:
       contents: read
       issues: write
@@ -19,6 +22,8 @@ jobs:
     env:
       # A job-level copy lets each step pick a provider without reading secrets in `if`.
       # Priority: OpenRouter (free GLM 5.3) -> Gemini -> OpenAI.
+      # Free OpenRouter models are single-provider and often return 429, so the
+      # OpenRouter step falls back to other :free models before failing.
       OPENROUTER_KEY: ${{ secrets.OPENROUTER_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
     steps:
@@ -30,8 +35,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           config.model: "openrouter/z-ai/glm-5.3:free"
-          config.fallback_models: "[]"
+          config.fallback_models: '["openrouter/particle-ai/particle-1:free", "openrouter/nvidia/nemotron-3.5-lightning:free"]'
           config.custom_model_max_tokens: "131072"
+          # A 429 from a free daily cap does not clear in 30 s; fall back quickly.
+          config.num_retries: "1"
           OPENROUTER.KEY: ${{ env.OPENROUTER_KEY }}
 
       - name: PR Agent action step (Gemini)
