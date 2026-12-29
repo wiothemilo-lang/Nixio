@@ -1,0 +1,5 @@
+[tool.skylos.done]
+# The repository uses node:test, so Skylos Done needs an explicit command and
+# the JUnit XML path it writes (see docs.skylos.dev/done-gate).
+test_command = "node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=skylos-junit.xml"
+junit_xml = "skylos-junit.xml"
