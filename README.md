@@ -25,7 +25,7 @@ Xem chi tiết cài đặt, SmartScreen/Gatekeeper và bật OCR cục bộ tạ
 
 ## Khả năng chính & phạm vi từng runtime
 
-Các bổ sung Go-first trên nhánh `fix/go-run-lifecycle` đang được kiểm chứng trong [Draft PR #265](https://github.com/wiothemilo-lang/Nixio/pull/265), chưa phát hành. Lượt tích hợp chẩn đoán `b77bce0` có 1.278 test/subtest Go race PASS và 2.064 test npm PASS; lỗi backup Windows CI còn chưa rõ nguyên nhân. Các SKIP theo môi trường, CI từng candidate và giới hạn nghiệm thu được ghi trong [báo cáo kiểm chứng](docs/go-first-lifecycle-report.md). [Kiểm kê tám tính năng ưu tiên](docs/go-first-priority-inventory.md) tách rõ phần đã kiểm và khác biệt parity.
+Các bổ sung Go-first trên nhánh `fix/go-run-lifecycle` đang được kiểm chứng trong [Draft PR #265](https://github.com/wiothemilo-lang/Nixio/pull/265), chưa phát hành. Candidate `3b8d0e6` có 6/7 verification PASS, Go Windows FAIL và quality PASS; lượt tích hợp cục bộ trước đó có 1.278 test/subtest Go race PASS và 2.064 test npm PASS. Fixture chia sẻ tệp Windows đang được sửa theo quyền DELETE và có control đọc tương thích; 20 lượt race tập trung có 80 kết quả PASS, chưa thay thế CI hoặc kiểm chứng tích hợp của bản sửa. Nguyên nhân hành vi mở tệp hosted trước đó chưa xác nhận. Các SKIP theo môi trường, CI từng candidate và giới hạn nghiệm thu được ghi trong [báo cáo kiểm chứng](docs/go-first-lifecycle-report.md). [Kiểm kê tám tính năng ưu tiên](docs/go-first-priority-inventory.md) tách rõ phần đã kiểm và khác biệt parity.
 
 | Nhóm tính năng | Electron (`v1.4.4` ổn định) | Go-native (experimental; phạm vi dưới đây) |
 |---|---|---|
