@@ -2,6 +2,7 @@ package imagebridge
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"syscall"
 	"testing"
@@ -215,6 +216,123 @@ func TestWindowsObserverMissingCandidateRequiresSignaledHandle(t *testing.T) {
 			active, err := o.captureProcesses("regression")
 			if (err != nil) != tc.wantErr || active != 0 || len(o.handles) != 1 || closed != 1 {
 				t.Errorf("missing candidate: active=%d handles=%v closed=%d err=%v", active, o.handles, closed, err)
+			}
+		})
+	}
+}
+
+func TestWindowsObserverMissingIntermediaryFailsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name                                            string
+		initialChild, confirmedChild, nested, unrelated bool
+		closeFailure, wantAmbiguity                     bool
+	}{
+		{name: "possible child in initial snapshot", initialChild: true, wantAmbiguity: true},
+		{name: "possible child in confirmation snapshot", confirmedChild: true, wantAmbiguity: true},
+		{name: "possible child in both snapshots", initialChild: true, confirmedChild: true, wantAmbiguity: true},
+		{name: "missing intermediary below confirmed ancestor", initialChild: true, confirmedChild: true, nested: true, wantAmbiguity: true},
+		{name: "ambiguity preserves close failure", confirmedChild: true, closeFailure: true, wantAmbiguity: true},
+		{name: "vanished leaf is not live"},
+		{name: "unrelated confirmation entry is not a child", unrelated: true},
+		{name: "vanished leaf preserves close failure", closeFailure: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := observerTestFixture()
+			const ancestor = observerTestRoot + 1
+			const grandchild = observerTestChild + 1
+			parent := observerTestRoot
+			if tc.nested {
+				parent = ancestor
+			}
+			var initial, confirmation []syscall.ProcessEntry32
+			if tc.initialChild {
+				initial = append(initial, observerTestEntry(grandchild, observerTestChild))
+			}
+			// Reverse ancestry order also exercises discovery over multiple passes.
+			initial = append(initial, observerTestEntry(observerTestChild, parent))
+			if tc.nested {
+				initial = append(initial, observerTestEntry(ancestor, observerTestRoot))
+				confirmation = append(confirmation, observerTestEntry(ancestor, observerTestRoot))
+			}
+			if tc.confirmedChild {
+				confirmation = append(confirmation, observerTestEntry(grandchild, observerTestChild))
+			}
+			if tc.unrelated {
+				confirmation = append(confirmation, observerTestEntry(grandchild, grandchild+1))
+			}
+			snapshots, closed, candidateOpens := 0, 0, 0
+			missingConfirmed := false
+			o.api.snapshot = func() ([]syscall.ProcessEntry32, error) {
+				snapshots++
+				if snapshots == 1 || (tc.nested && snapshots == 2) {
+					return initial, nil
+				}
+				missingConfirmed = true
+				return confirmation, nil
+			}
+			o.api.open = func(access, pid uint32) (syscall.Handle, error) {
+				if access != syscall.SYNCHRONIZE|observerTestLimitedQuery {
+					t.Errorf("unexpected observation access=%#x", access)
+				}
+				if pid == observerTestChild {
+					candidateOpens++
+				} else if pid != ancestor || !tc.nested {
+					t.Errorf("opened an unconfirmed descendant pid=%d", pid)
+				}
+				return syscall.Handle(pid), nil
+			}
+			o.api.lifetime = func(h syscall.Handle) (liveProcessLifetime, error) {
+				lifetime := liveProcessLifetime{created: uint64(h) * 10}
+				if h == syscall.Handle(observerTestRoot) || h == syscall.Handle(ancestor) {
+					lifetime.exited = uint64(grandchild+1) * 10
+				}
+				return lifetime, nil
+			}
+			o.api.wait = func(h syscall.Handle, _ uint32) (uint32, error) {
+				if h == syscall.Handle(grandchild) {
+					return uint32(syscall.WAIT_TIMEOUT), nil
+				}
+				if h == syscall.Handle(observerTestChild) && !missingConfirmed {
+					t.Error("candidate exit was queried before confirmation")
+				}
+				return syscall.WAIT_OBJECT_0, nil
+			}
+			closeErr := errors.New("injected missing candidate CloseHandle failure")
+			o.api.close = func(h syscall.Handle) error {
+				if h != syscall.Handle(observerTestChild) {
+					t.Errorf("closed retained process handle=%d", h)
+				}
+				closed++
+				if tc.closeFailure {
+					return closeErr
+				}
+				return nil
+			}
+			active, err := o.captureProcesses("assert-stopped-regression")
+			ambiguous := err != nil && strings.Contains(err.Error(), "ambiguous descendant ancestry")
+			if ambiguous != tc.wantAmbiguity {
+				t.Errorf("missing intermediary ambiguity=%t want=%t active=%d err=%v", ambiguous, tc.wantAmbiguity, active, err)
+			}
+			if tc.wantAmbiguity && err != nil {
+				if !strings.Contains(err.Error(), fmt.Sprintf("pid=%d", observerTestChild)) || !strings.Contains(err.Error(), fmt.Sprintf("possible_child_pid=%d", grandchild)) {
+					t.Errorf("ambiguity must identify the intermediary and possible child: %v", err)
+				}
+			}
+			if errors.Is(err, closeErr) != tc.closeFailure {
+				t.Errorf("close failure preserved=%t want=%t err=%v", errors.Is(err, closeErr), tc.closeFailure, err)
+			}
+			if !tc.wantAmbiguity && !tc.closeFailure && err != nil {
+				t.Errorf("vanished leaf failed: %v", err)
+			}
+			wantHandles := 1
+			if tc.nested {
+				wantHandles++
+				if o.handles[ancestor] != syscall.Handle(ancestor) {
+					t.Errorf("lost confirmed ancestor: %v", o.handles)
+				}
+			}
+			if active != 0 || len(o.handles) != wantHandles || o.handles[observerTestRoot] != syscall.Handle(observerTestRoot) || closed != 1 || candidateOpens != 1 || !missingConfirmed {
+				t.Errorf("discarded candidate state: active=%d handles=%v closed=%d opens=%d confirmed=%t err=%v", active, o.handles, closed, candidateOpens, missingConfirmed, err)
 			}
 		})
 	}

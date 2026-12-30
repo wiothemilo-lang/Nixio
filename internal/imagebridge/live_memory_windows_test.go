@@ -164,7 +164,7 @@ func (o *liveWorkerObserver) captureProcesses(phase string) (int, error) {
 				continue
 			}
 			if _, parent := o.handles[process.ParentProcessID]; parent {
-				pinned, err := o.pinDescendant(process, phase)
+				pinned, err := o.pinDescendant(process, entries, phase)
 				if err != nil {
 					return 0, err
 				}
@@ -190,7 +190,7 @@ func (o *liveWorkerObserver) captureProcesses(phase string) (int, error) {
 	return activeChildren, nil
 }
 
-func (o *liveWorkerObserver) pinDescendant(process syscall.ProcessEntry32, phase string) (pinned bool, err error) {
+func (o *liveWorkerObserver) pinDescendant(process syscall.ProcessEntry32, initial []syscall.ProcessEntry32, phase string) (pinned bool, err error) {
 	pid, parent := process.ProcessID, process.ParentProcessID
 	name := syscall.UTF16ToString(process.ExeFile[:])
 	row := map[string]any{
@@ -267,6 +267,24 @@ func (o *liveWorkerObserver) pinDescendant(process syscall.ProcessEntry32, phase
 		}
 		if state != syscall.WAIT_OBJECT_0 {
 			return false, fmt.Errorf("descendant identity unconfirmed pid=%d parent=%d missing from snapshot state=%d", pid, parent, state)
+		}
+		// Dropping an unconfirmed intermediary could hide surviving descendants.
+		// A signaled handle is sufficient only when neither snapshot has children.
+		for _, snapshot := range [...]struct {
+			name    string
+			entries []syscall.ProcessEntry32
+		}{
+			{"initial", initial},
+			{"confirmation", entries},
+		} {
+			for _, child := range snapshot.entries {
+				if child.ParentProcessID == pid {
+					row["rejected"] = "unconfirmed intermediary has possible children"
+					row["possible_child_pid"] = child.ProcessID
+					row["child_snapshot"] = snapshot.name
+					return false, fmt.Errorf("ambiguous descendant ancestry root=%d pid=%d parent=%d possible_child_pid=%d snapshot=%s", o.root, pid, parent, child.ProcessID, snapshot.name)
+				}
+			}
 		}
 		row["rejected"] = "exited before identity confirmation"
 		return false, nil
