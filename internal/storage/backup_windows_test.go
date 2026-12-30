@@ -69,11 +69,14 @@ func TestAtomicSaveWindowsBackupSharingFailurePreservesBothFiles(t *testing.T) {
 	}
 	p.Pages[0].Boxes[0].Text = "new unsaved edit"
 	result, saveErr := writeProjectAtomicWithIO(primary, p, "", true, fileIO)
+	// Probe after the save so the original staging and rename sequence stays unchanged.
+	logWindowsBackupReadProbes(t, "held after save", primary)
 	t.Logf("backup IO summary: stat=%d stagingAttempts=%d stagingCompletions=%d renameCalls=%d", statCalls, stageAttempts, stageCompletions, renameCalls)
 	logWindowsBackupHandleIdentity(t, "held primary after save", h)
 	if err := syscall.CloseHandle(h); err != nil {
 		t.Fatal(err)
 	}
+	logWindowsBackupReadProbes(t, "after close", primary)
 	logWindowsBackupPathIdentity(t, "primary after save", primary)
 	logWindowsBackupPathIdentity(t, "backup after save", backup)
 	const sharingViolation = syscall.Errno(32)
@@ -86,6 +89,60 @@ func TestAtomicSaveWindowsBackupSharingFailurePreservesBothFiles(t *testing.T) {
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 2 {
 		t.Fatalf("unexpected staging files: %v, %v", entries, err)
 	}
+}
+
+func logWindowsBackupReadProbes(t *testing.T, phase, path string) {
+	t.Helper()
+	logWindowsBackupRawReadProbe(t, phase, "CreateFile flags0", path, 0)
+	logWindowsBackupRawReadProbe(t, phase, "CreateFile backup semantics", path, syscall.FILE_FLAG_BACKUP_SEMANTICS)
+	const probe = "os.Open"
+	f, openErr := os.Open(path)
+	logWindowsBackupProbeOperation(t, phase, probe, "open", openErr)
+	if openErr != nil {
+		return
+	}
+	logWindowsBackupHandleIdentity(t, phase+" "+probe, syscall.Handle(f.Fd()))
+	var buf [1]byte
+	n, readErr := f.Read(buf[:])
+	logWindowsBackupProbeOperation(t, phase, probe, "read", readErr)
+	t.Logf("backup read probe: phase=%q probe=%q readBytes=%d", phase, probe, n)
+	closeErr := f.Close()
+	logWindowsBackupProbeOperation(t, phase, probe, "close", closeErr)
+	if closeErr != nil {
+		t.Errorf("backup read probe: phase=%q probe=%q close failed", phase, probe)
+	}
+}
+
+func logWindowsBackupRawReadProbe(t *testing.T, phase, probe, path string, flags uint32) {
+	t.Helper()
+	name, nameErr := syscall.UTF16PtrFromString(path)
+	if nameErr != nil {
+		logWindowsBackupProbeOperation(t, phase, probe, "path", nameErr)
+		return
+	}
+	h, openErr := syscall.CreateFile(name, syscall.GENERIC_READ, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE, nil, syscall.OPEN_EXISTING, flags, 0)
+	logWindowsBackupProbeOperation(t, phase, probe, "open", openErr)
+	if openErr != nil {
+		return
+	}
+	logWindowsBackupHandleIdentity(t, phase+" "+probe, h)
+	var buf [1]byte
+	var n uint32
+	readErr := syscall.ReadFile(h, buf[:], &n, nil)
+	logWindowsBackupProbeOperation(t, phase, probe, "read", readErr)
+	t.Logf("backup read probe: phase=%q probe=%q readBytes=%d", phase, probe, n)
+	closeErr := syscall.CloseHandle(h)
+	logWindowsBackupProbeOperation(t, phase, probe, "close", closeErr)
+	if closeErr != nil {
+		t.Errorf("backup read probe: phase=%q probe=%q close failed", phase, probe)
+	}
+}
+
+func logWindowsBackupProbeOperation(t *testing.T, phase, probe, operation string, err error) {
+	t.Helper()
+	var errno syscall.Errno
+	hasErrno := errors.As(err, &errno)
+	t.Logf("backup read probe: phase=%q probe=%q operation=%q err=%v errno=%d hasErrno=%t", phase, probe, operation, err, errno, hasErrno)
 }
 
 func logWindowsBackupPathIdentity(t *testing.T, phase, path string) {
