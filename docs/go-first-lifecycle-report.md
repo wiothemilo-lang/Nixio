@@ -24,6 +24,18 @@ Commit tích hợp `ebb4d69` sửa hai finding UI: Handoff nhận input editor/c
 
 Kiểm kê review tại `artifacts/pr-review-coverage.json` đối chiếu 116 đường dẫn source production trong diff candidate đầu: 115 đường dẫn đã có review độc lập các phần thay đổi và đường gọi liên quan; một tệp dữ liệu Unicode được kiểm bằng generator ghim phiên bản, không đọc tay từng literal. Review bổ sung tại `99d58e6` không xác nhận lỗi mới ở guard Draft, đóng gói giấy phép, domain và locale. Review độc lập cả ba nhóm bản sửa scope/backup/UI không xác nhận lỗi mới. Test Handoff mới kiểm input đường xuất và script/QA, chưa kiểm trực tiếp input nhận gói hoặc fonts/bundles. Đây là review tĩnh theo phần thay đổi; không nâng thành nghiệm thu GUI hoặc rollback độc lập.
 
+### Candidate CI `a5a40ae` và chẩn đoán backup
+
+Candidate `a5a40ae7a86c7ee51c91ac8adb046eaa112ddcf6` có [Verify 52679778369](https://github.com/wiothemilo-lang/Nixio/actions/runs/52679778369) và [Rust contract 52679778336](https://github.com/wiothemilo-lang/Nixio/actions/runs/52679778336) kết thúc: **6/7 verification PASS**, Go Windows FAIL. [Skylos 52679778282](https://github.com/wiothemilo-lang/Nixio/actions/runs/52679778282) có Quality Gate, Done và summary PASS; PR Agent SKIP đúng guard Draft. Sáu cảnh báo cũ nằm trên blob đã review không đổi và đã có phản hồi theo source; không warning ID mới hoặc review yêu cầu sửa. Giữ Draft và mọi gate.
+
+[Go Windows job 163030797689](https://github.com/wiothemilo-lang/Nixio/actions/runs/52679778369/job/163030797689) đã PASS full race/Handoff, rồi FAIL test backup thông thường trước storage fuzz. Raw log xác nhận primary regular, file identity trước/sau giống nhau, `stat=1 stagingAttempts=1 stagingCompletions=1 renameCalls=1`: staging thật đã thành công, rồi rename lỗi 5. Assertion vẫn yêu cầu staging lỗi 32; hash primary/backup và cleanup không báo thêm lỗi. Bằng chứng này không xác nhận giả thuyết metadata bypass; nguyên nhân đọc được dưới handle cấm đọc còn chưa rõ.
+
+Một phép kiểm phân biệt shell tại đúng source `a5a40ae` chạy lệnh storage fuzz qua Git Bash cục bộ PASS, 14.163 execution, manifest 943 tệp không đổi. Local và CI cùng Go 1.24.3; local Windows build 19045, hosted Server 2025 build 26100. Đổi shell cục bộ chưa tái hiện hoặc giải thích lỗi CI. Review source chưa tìm thấy đóng handle sớm hoặc bản sửa có đủ bằng chứng.
+
+Owner `d4aa4b4` được tích hợp thành `b77bce0`, chỉ thêm 57 dòng vào `internal/storage/backup_windows_test.go`. Ba phép mở đọc mới dùng raw `CreateFile` flags 0, raw `CreateFile` với `FILE_FLAG_BACKUP_SEMANTICS` và `os.Open`, đặt sau khi save trả về trước đóng handle gốc, rồi lặp control sau đóng. Mỗi handle mới mở thành công đều được kiểm identity, thử đọc một byte và đóng tường minh trước probe tiếp theo; chỉ log số byte/lỗi, không log nội dung. Lỗi chẩn đoán không bỏ qua assertion gốc; lỗi đóng được báo nonfatal. Save IO, errno 32, kết quả rỗng, hash hai tệp và đúng hai directory entry giữ nguyên; không sửa production, dependency, schema hoặc public API, không cần di trú.
+
+Focused test owner có 1 PASS/0 FAIL/0 SKIP: ba phép mở khi giữ handle đều lỗi 32; ba control sau đóng đều cùng identity primary, đọc một byte và đóng thành công. Leader đối chiếu raw log với đúng blob owner; review độc lập exact commit không xác nhận lỗi mới. Nhánh mở thành công bất ngờ và lỗi cleanup chỉ được review tĩnh. Các phép đo sau save không xác định được trạng thái trong lần staging trước đó; đây là thay đổi chẩn đoán, chưa có bản sửa hay nguyên nhân CI được xác nhận. Chỉ đánh giá một lượt CI trên candidate chẩn đoán mới; nếu vẫn không phân biệt được nguyên nhân, ghi blocker và dừng theo dõi tự động.
+
 ### Candidate CI `b6dc8cb`
 
 Candidate `b6dc8cbf089c9dc59f4f0048daf2ab9c6cd6b2c2` đã push lúc 22:30 ngày 29/12/2026 (VN); chỉ README/báo cáo khác source tích hợp `dc42798` đã kiểm bên dưới. [Verify 52552974966](https://github.com/wiothemilo-lang/Nixio/actions/runs/52552974966) kết thúc với ba job Electron và Go Linux PASS, Go Windows FAIL, Go macOS CANCELLED trước khi chạy step. [Rust contract 52552974929](https://github.com/wiothemilo-lang/Nixio/actions/runs/52552974929) PASS: tổng verification 5/7 PASS, một FAIL, một CANCELLED. Annotation macOS ghi không lấy được hosted runner sau nhiều lần thử và cảnh báo thiếu năng lực macOS arm64; chưa có kết quả test Go macOS của candidate này.
@@ -43,6 +55,24 @@ Follow-up owner `b31449e` được tích hợp thành `da05630`, vẫn chỉ hai
 RED trước sửa có năm ca lá FAIL và một aggregate FAIL, ba control PASS. GREEN race: observer 36, focused với worker thật 43, package 54, architecture 19 và 20 lượt lặp có 860 kết quả PASS; đủ 17 test chính ×20, không FAIL/SKIP/race warning. Lượt focused đầu bị server restart giữa chừng được giữ là incomplete; sau kiểm tra không còn Go/test/build và xác minh hash worker, chỉ lệnh chưa hoàn tất và hai lệnh chưa bắt đầu được chạy tiếp. Leader đối chiếu raw log/exit/hash với đúng blob owner. Review độc lập exact commit xác nhận đóng P2 và không phát hiện lỗi mới trong phạm vi follow-up; reviewer không chạy lại test. Lượt tích hợp mới dùng bằng chứng riêng, giữ nguyên lịch sử lượt đã dừng.
 
 Máy local thực sự quan sát một `AMDRSServ.exe` có parent PID cũ trùng PID worker mới và đã loại theo creation time. Điều này xác nhận một ca stale-parent ở local; không định danh PID lỗi lịch sử trên CI. Worker local và CI khác hash. Nguyên nhân hai lỗi Windows CI lịch sử vẫn chưa được xác nhận; nghiệm thu GUI/parity/rollback độc lập vẫn thiếu.
+
+### Kiểm chứng tích hợp chẩn đoán lúc 12:23 ngày 30/12/2026 (VN)
+
+Source `b77bce05660e0e51aaa1ff268f36a144c47ce5fc`, manifest 943 tệp có digest `86aefeb972a357b67773478d569855c2c20fb19a8909c10ed5cd4edd2558dcff`, giữ nguyên trước/sau chín lệnh nối tiếp. Leader kiểm trực tiếp hai danh sách hash và so sánh rỗng, đối chiếu blob test đã review với blob tích hợp. Chỉ README/báo cáo được thay đổi sau lượt kiểm chứng. Raw log/audit giữ cục bộ; không chạy lại các lượt hoàn tất.
+
+| Lệnh/phép kiểm | Kết quả |
+|---|---|
+| Đối chiếu source cài riêng trước đó; archguard check/impact; vet; dependency headless | PASS; 24 module/294 tệp Go/48 hợp đồng, core không có Gio/UI |
+| `go test -race -count=1 -timeout=30m -json ./...` | 550 test chính PASS/2 SKIP; kể subtest **1.278 PASS/0 FAIL/8 SKIP**, 22 package PASS, hai package không có test; không cảnh báo race |
+| Owner/consumer trong full race | Architecture 19, imagebridge 54, storage 184, UI 99, agent 45, orchestrator 34, appcore 180, chapterexport 15 kết quả PASS; chín kết quả regression P2 và bảy kết quả C# thật PASS |
+| Test backup Windows trong full race | 1 PASS/0 FAIL/0 SKIP; ba phép mở khi giữ handle lỗi 32; ba control sau đóng mở/đọc một byte/đóng thành công |
+| `go test -race -count=1 -tags handoffinterop -json ./internal/storage -run '^TestHandoffLegacyInterop$'` | Chạy ở workspace đúng source `b77bce0`: một test chính/năm profile PASS, không FAIL/SKIP; dùng lại dependency hiện có |
+| `go test -fuzz=FuzzReadProject -fuzztime=2s ./internal/storage/...` qua Git Bash | PASS, 14.790 execution; không đổi assertion Windows |
+| `REQUIRE_NATIVE=1 npm test -- --test-concurrency=1 --test-reporter=tap` | **2.074 tổng / 2.064 PASS / 0 FAIL / 10 SKIP**, không cancelled/todo; 125.005,3899 ms |
+
+Tám SKIP Go vẫn gồm bảy ca quyền symlink Windows và benchmark opt-in; mười SKIP npm vẫn theo guard fault injection/POSIX/đóng gói Unix. Handoff lượt này dùng workspace hiện hành; bằng chứng cài riêng `--ignore-scripts` trước đó được giữ riêng, không khẳng định tương đương một lần cài mới hoặc đã đối chiếu byte dependency đang cài. Lượt chạy có hạn chế ở script báo cáo so sánh source: exit 0 tự nó chưa loại được khác biệt. Leader đã kiểm trực tiếp manifest bằng assertion bắt buộc và guard trước push cũng kiểm lại; không có khác biệt. Bản runner đã thực thi được giữ nguyên riêng, runner chuẩn bị cho lần dùng sau đã được bổ sung kiểm nội dung JSON khi lượt này kết thúc; không chạy lại test vì thay đổi script cục bộ đó.
+
+Review độc lập raw npm/source tại đúng `b77bce0` xác nhận propagation `REQUIRE_NATIVE=1`, worker thật và OCR tiếng Anh không SKIP; OCR thực sự nhận dạng và assert `HELLO WORLD`. Đủ mười SKIP khớp guard hiện có; không có lỗi TAP/npm/build bị bỏ sót trong output đã thu. Hai mươi cảnh báo thử nghiệm Node `localStorage` vẫn hiện. Giới hạn: không có snapshot environment thô, transport hiện có bỏ native stderr; không suy ra stderr rỗng hoặc nghiệm thu GUI/CI từ kết quả cục bộ.
 
 ### Kiểm chứng tích hợp lúc 11:26 ngày 30/12/2026 (VN)
 
