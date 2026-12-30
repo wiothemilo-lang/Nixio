@@ -148,13 +148,13 @@ test("CI runs, enforces, and uploads coverage for every verify job", async () =>
   assert.ok(CONTROLLER_LINE_FLOOR > 0)
 })
 
-test("macOS verification uses the Intel runner pool and preserves platform check names and gates", async () => {
+test("macOS verification uses a supported ARM64 runner and preserves platform check names and gates", async () => {
   const workflow = await readFile(path.join(root, ".github", "workflows", "verify.yml"), "utf8")
   const goStart = workflow.indexOf("  verify-go:")
   const jobs = [workflow.slice(workflow.indexOf("  verify:"), goStart), workflow.slice(goStart)]
   for (const [index, job] of jobs.entries()) {
     assert.match(job, /os: \[ubuntu-latest, windows-latest, macos-15\]/)
-    assert.match(job, /include:\s+- os: macos-15\s+runner: macos-15-intel\s+/, "macOS must select the standard Intel pool explicitly")
+    assert.match(job, /include:\s+- os: macos-15\s+runner: macos-26\s+/, "macOS must select the supported ARM64 pool explicitly")
     assert.match(job, /runs-on: \$\{\{ matrix\.runner \|\| matrix\.os \}\}/)
     assert.match(job, /name: Verify(?: Go Native)? \(\$\{\{ matrix\.os \}\}\)/)
     assert.match(job, /fail-fast: false/)

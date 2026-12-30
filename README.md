@@ -90,7 +90,7 @@ go build -trimpath -o artifacts/nixio-native ./cmd/nixio
 ./scripts/package-go-native.sh
 ```
 
-CI kiểm chứng Electron và Go trên Linux, Windows và macOS 15. Hai check macOS giữ tên `Verify (macos-15)` và `Verify Go Native (macos-15)`, dùng runner x64 `macos-15-intel` sau lỗi cấp runner ARM64 trên `main`. Các bước kiểm thử, build và smoke giữ nguyên; pipeline phát hành vẫn có cả macOS arm64 và x64. Xem [phạm vi runner và cách kiểm chứng](docs/release-reproducibility.md#runner-kiểm-chứng-macos).
+CI kiểm chứng Electron và Go trên Linux, Windows và macOS 26 ARM64 (`macos-26`). Hai check macOS giữ tên lịch sử `Verify (macos-15)` và `Verify Go Native (macos-15)` để tương thích branch protection; lượt thường lệ không còn kiểm macOS 15. Pool macOS 15 ARM64 từng không cấp được máy; thử Intel sau đó hết hạn ở Homebrew vì thiếu bottle. Các bước kiểm thử, build, smoke và deadline giữ nguyên; pipeline phát hành vẫn có cả macOS arm64 và x64, với rủi ro Homebrew Intel cần xử lý trước phát hành. Xem [phạm vi runner và cách kiểm chứng](docs/release-reproducibility.md#runner-kiểm-chứng-macos).
 
 ## Bản Rust experimental (spike, chưa phải mặc định)
 
