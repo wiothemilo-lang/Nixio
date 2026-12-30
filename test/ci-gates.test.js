@@ -148,6 +148,26 @@ test("CI runs, enforces, and uploads coverage for every verify job", async () =>
   assert.ok(CONTROLLER_LINE_FLOOR > 0)
 })
 
+test("macOS verification uses the Intel runner pool and preserves platform check names and gates", async () => {
+  const workflow = await readFile(path.join(root, ".github", "workflows", "verify.yml"), "utf8")
+  const goStart = workflow.indexOf("  verify-go:")
+  const jobs = [workflow.slice(workflow.indexOf("  verify:"), goStart), workflow.slice(goStart)]
+  for (const [index, job] of jobs.entries()) {
+    assert.match(job, /os: \[ubuntu-latest, windows-latest, macos-15\]/)
+    assert.match(job, /include:\s+- os: macos-15\s+runner: macos-15-intel\s+/, "macOS must select the standard Intel pool explicitly")
+    assert.match(job, /runs-on: \$\{\{ matrix\.runner \|\| matrix\.os \}\}/)
+    assert.match(job, /name: Verify(?: Go Native)? \(\$\{\{ matrix\.os \}\}\)/)
+    assert.match(job, /fail-fast: false/)
+    assert.doesNotMatch(job, /continue-on-error: true/)
+    assert.match(job, index === 0 ? /timeout-minutes: 25/ : /timeout-minutes: 45/)
+  }
+  assert.match(jobs[0], /REQUIRE_NATIVE: "1"/)
+  assert.match(jobs[0], /run: npm run test:coverage -- --test-concurrency=1/)
+  assert.match(jobs[0], /name: Exercise packaged desktop on macOS\s+if: runner\.os == 'macOS'\s+run: npm run test:desktop -- --packaged/)
+  assert.match(jobs[1], /run: go test -race -count=1 -timeout=30m \.\/\.\.\./)
+  assert.match(jobs[1], /name: Package and verify macOS Go-native portable bundle\s+if: runner\.os == 'macOS'/)
+})
+
 test("Go CI gives the measured race suite an explicit bounded package budget", async () => {
   const workflow = await readFile(path.join(root, ".github", "workflows", "verify.yml"), "utf8")
   const job = workflow.slice(workflow.indexOf("  verify-go:"))

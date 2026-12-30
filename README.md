@@ -90,6 +90,8 @@ go build -trimpath -o artifacts/nixio-native ./cmd/nixio
 ./scripts/package-go-native.sh
 ```
 
+CI kiểm chứng Electron và Go trên Linux, Windows và macOS 15. Hai check macOS giữ tên `Verify (macos-15)` và `Verify Go Native (macos-15)`, dùng runner x64 `macos-15-intel` sau lỗi cấp runner ARM64 trên `main`. Các bước kiểm thử, build và smoke giữ nguyên; pipeline phát hành vẫn có cả macOS arm64 và x64. Xem [phạm vi runner và cách kiểm chứng](docs/release-reproducibility.md#runner-kiểm-chứng-macos).
+
 ## Bản Rust experimental (spike, chưa phải mặc định)
 
 Nhánh này thêm lõi Go headless `cmd/nixio-core` và shell Rust native `desktop-rust/` (egui/eframe 0.38.1, chỉ `glow` + `x11`, không Electron/WebView/Tauri/HTML/CSS/JS/localhost). Đây là **spike thử nghiệm**: Electron `v1.4.4` vẫn ổn định, Go/Gio vẫn là native oracle và fallback. Lõi Go sở hữu tài liệu, render, lưu trữ, workflow, cài đặt, job, provider, agent, updater và worker KTR1; Rust chỉ là GUI và IPC adapter qua stdio.

@@ -50,6 +50,16 @@ Với bản ổn định trùng phiên bản nguồn, mỗi nền tảng/kiến 
 
 Workflow kiểm chứng Go-native dành tối đa 45 phút cho từng job hệ điều hành, với ngân sách 30 phút mỗi package của lượt race đầy đủ. Deadline nội bộ và assertions của test giữ nguyên. Sau `npm ci --ignore-scripts`, CI chạy riêng `TestHandoffLegacyInterop` với tag `handoffinterop` trên ba nền tảng để so năm profile JS→Go→JS; test tagged không thuộc lượt Go mặc định. Oracle này chỉ dùng module JavaScript, không cần lifecycle script cài Electron. Các bước này không xuất bản artifact phát hành.
 
+### Runner kiểm chứng macOS
+
+Hai lượt `main` [52536442667](https://github.com/wiothemilo-lang/Nixio/actions/runs/52536442667) và [52482384632](https://github.com/wiothemilo-lang/Nixio/actions/runs/52482384632) hủy cả hai job macOS trước bước đầu tiên. Annotation xác nhận không cấp được hosted runner và cảnh báo thiếu dung lượng pool macOS arm64. Không có log thực thi hoặc kết quả test cho các job bị hủy này.
+
+`verify.yml` chọn pool chuẩn x64 `macos-15-intel` cho hai mục macOS, giữ nhãn logic `matrix.os=macos-15` để tên check và hợp đồng branch protection hiện có không đổi. Các mục Linux/Windows tiếp tục chọn runner theo `matrix.os`. Mọi bước coverage/native, đóng gói Electron/smoke macOS, Go race/Handoff/fuzz và gói portable giữ nguyên, cùng deadline và `fail-fast: false`. Test hồi quy nằm trong `test/ci-gates.test.js`.
+
+Phạm vi kiểm chứng thường lệ trên macOS chuyển từ arm64 sang x64. `release.yml` vẫn giữ riêng hai kiến trúc arm64/x64; thay đổi này không chạy phát hành hoặc chứng minh nghiệm thu GUI Go-native trên máy thật. Theo [tài liệu runner GitHub](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), `macos-15-intel` là runner chuẩn, dùng miễn phí cho repository công khai. Pool Intel vẫn có thể thiếu dung lượng; cần xem lại lựa chọn trước khi image macOS 15 bị ngừng hỗ trợ. Có thể hoàn nguyên mapping runner để quay lại arm64 khi dung lượng ổn định, giữ nguyên tên check và các gate.
+
+### Nội dung và kiểm chứng gói
+
 Gói Linux x64 và ZIP nội bộ Windows x64 dùng phiên bản trong `package.json`. Cả hai đặt 21 font WOFF2 và bốn thông báo OFL nguyên byte trong `fonts/` cạnh executable, đồng thời giữ bản sao OFL trong `licenses/`. Packager đối chiếu tên, kích thước và SHA-256 trực tiếp với bảng pin của `storage.BundledHandoffFonts`; thiếu tệp, thừa tệp hoặc đổi byte (kể cả đổi LF thành CRLF) đều làm lệnh thất bại. `SHA256SUMS.txt` trong gói liệt kê mọi tệp còn lại; tệp `.sha256` cạnh gói đối chiếu toàn bộ archive.
 
 Từ khi giấy phép MIT được duyệt trong PR #263, hai packager cũng giữ nguyên tệp `LICENSE` của repository ở gốc gói và đưa tệp này vào checksum. Notice trong gói dẫn tới giấy phép MIT cùng các OFL riêng của font. Gói Windows cũ được đo trước thay đổi này giữ checksum lịch sử; chưa gán checksum cũ cho gói có thêm giấy phép.
