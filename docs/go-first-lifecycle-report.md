@@ -44,7 +44,25 @@ Phạm vi tiếp tục chỉ sửa fixture `internal/storage/backup_windows_test
 
 Giữ nguyên assertion lỗi staging 32, kết quả rỗng, hash primary/backup và đúng hai directory entry; bổ sung assertion identity hai tệp và số pha **stat=1/staging attempts=1/completions=0/rename=0**. Gỡ comment cũ nói holder cho phép replacement: control `os.Rename` vào đích đang giữ handle lỗi 5 trên máy local với cả hai holder. Số lần gọi rename được kiểm trực tiếp, kể cả khi hệ điều hành cũng chặn việc thay đích. Mọi handle mới có đóng tường minh; holder có cleanup khi test thoát sớm. Các probe trong test lưu vẫn đặt sau save, không thêm probe vào chuỗi IO save.
 
-Review độc lập kế hoạch đã chấp nhận cơ chế fixture cùng control riêng. Kiểm cục bộ: focused thường hai test chính/hai subtest PASS; race lặp 20 lần có **40 test chính / 80 kể subtest PASS, 0 FAIL/SKIP**, đủ 20 lần cho từng tên test/control và 20 bản ghi pha 1/1/0/0. Manifest 943 tệp giữ digest `19e84d6fd53d15198165fb511f31518f3a59bc9fb374cfe58d957bbd3982d7f7` trong lượt race; SHA-256 tệp test `0cfbcd49dccda4e17f44c6f9d1354ec8dbe6127030ff33f3ed2dd1c6afcebf71`. Tài liệu được cập nhật sau lượt này. Đây là bằng chứng Windows local; review implementation, full integration và CI mới còn chờ. Nhánh lỗi cleanup và mở thành công trái dự kiến chưa được fault-inject. Không gán kết quả này cho hosted, GUI, parity hay rollback độc lập; Draft vẫn giữ khi thiếu các mục nghiệm thu đó.
+Review độc lập kế hoạch đã chấp nhận cơ chế fixture cùng control riêng. Kiểm cục bộ: focused thường hai test chính/hai subtest PASS; race lặp 20 lần có **40 test chính / 80 kể subtest PASS, 0 FAIL/SKIP**, đủ 20 lần cho từng tên test/control và 20 bản ghi pha 1/1/0/0. Manifest 943 tệp giữ digest `19e84d6fd53d15198165fb511f31518f3a59bc9fb374cfe58d957bbd3982d7f7` trong lượt race; SHA-256 tệp test `0cfbcd49dccda4e17f44c6f9d1354ec8dbe6127030ff33f3ed2dd1c6afcebf71`. Review độc lập actual diff tại commit `5c15b8da6046ea3586de22d8eca6572ffc408f1e` xác nhận đúng 266 dòng, hash trên và blob `e01c93eb152d60488f020a07855835462257b3cc`, không finding chặn trong fixture. Nhánh lỗi cleanup và mở thành công trái dự kiến chưa được fault-inject. Không gán kết quả này cho hosted, GUI, parity hay rollback độc lập.
+
+### Kiểm chứng tích hợp bản sửa fixture ngày 30/12/2026
+
+Source `5c15b8da6046ea3586de22d8eca6572ffc408f1e`, manifest **943 tệp**, digest `a02a3097dc2adddf3a53c4624ab13d0a9aabc55e00509c451c6f30e0747d700c`, giữ nguyên qua chín lệnh nối tiếp từ 13:53 đến 14:13 (VN). Reviewer kiểm trực tiếp raw log và hai danh sách manifest, xác nhận bằng chứng test dưới đây. README/báo cáo được cập nhật sau lượt này; không chạy lại các bộ test nặng đã hoàn tất.
+
+| Lệnh/phép kiểm | Kết quả |
+|---|---|
+| Đối chiếu source cài riêng trước đó; archguard check/impact; dependency headless | PASS; 24 module/294 tệp Go/48 hợp đồng, core không có Gio/UI |
+| `go test -race -count=1 -timeout=30m -json ./...` | **551 test chính PASS/2 SKIP; 1.281 kể subtest PASS/0 FAIL/8 SKIP**; 22 package PASS, hai package không có test; không cảnh báo race |
+| Fixture Windows trong full race | Test lưu và ba kết quả control mới PASS, pha **1/1/0/0**, giữ errno 32, kết quả rỗng, hash/identity và cleanup |
+| `go test -race -count=1 -tags handoffinterop -json ./internal/storage -run '^TestHandoffLegacyInterop$'` | Một test chính/năm profile PASS, không FAIL/SKIP; dùng dependency workspace hiện có |
+| `go test -fuzz=FuzzReadProject -fuzztime=2s ./internal/storage/...` qua Git Bash | PASS, **13.808 execution** |
+| `REQUIRE_NATIVE=1 npm test -- --test-concurrency=1 --test-reporter=tap` | **2.074 tổng/2.064 PASS/0 FAIL/10 SKIP**, không cancelled/todo; worker thật và OCR tiếng Anh PASS |
+| `go vet ./...`, kiểm riêng lúc 14:19 (VN) | PASS với executable đã resolve, PID/exit 0, không launch error/signal, hai log rỗng được tạo tường minh; manifest vẫn đúng source trên |
+
+Review phát hiện P2 trong wrapper cục bộ cũ: lỗi launch/ghi log dưới `ErrorActionPreference=Continue` có thể giữ `$LASTEXITCODE` trước đó. Bản runner đã thực thi được giữ nguyên byte; raw log của các lệnh có output đã được kiểm riêng. Riêng vet không có log nên chưa đủ bằng chứng từ record cũ; chỉ lệnh vet được kiểm lại bằng `spawnSync` với PID/status/error và stdout/stderr riêng trên source trùng byte. Không dùng record cũ làm bằng chứng vet độc lập. Runner chuẩn bị cho lần dùng sau đã được sửa và qua năm control riêng: thành công im lặng, executable thiếu, stderr thành công, exit 7 và lỗi ghi log; không lặp Go race/npm/fuzz. Harness control đầu thiếu binding script root, thất bại trước khi chạy command; đã sửa riêng binding, giữ lịch sử lỗi đó.
+
+Tám SKIP Go vẫn gồm bảy ca quyền symlink Windows và benchmark opt-in. Reviewer xác nhận đủ mười SKIP npm khớp guard cũ: hai ca file-size injection, ba ca tệp worker đang mở trên Windows và năm ca đóng gói/shell Unix; không skip vì thiếu worker hoặc OCR tiếng Anh. OCR thực sự assert `HELLO WORLD`. Handoff dùng lại dependency hiện có, bằng chứng cài riêng giữ phạm vi riêng. Không có snapshot environment thô của child hoặc trace OS toàn hệ thống; không suy ra native stderr rỗng. Giữ lịch sử CI FAIL và chờ đủ verification/quality của candidate mới; nghiệm thu GUI/parity/rollback độc lập chưa thay đổi.
 
 ### Candidate CI `b6dc8cb`
 
