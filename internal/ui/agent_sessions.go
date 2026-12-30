@@ -24,6 +24,7 @@ type sessionManagerDialog struct {
 	journalOpen bool
 	resetScroll bool
 	message     string
+	direction   widget.Editor
 }
 
 func sessionManagerCommand() CommandEntry {
@@ -42,6 +43,7 @@ func (m *sessionManagerDialog) resetList() {
 	m.list = widget.List{}
 	m.buttons = nil
 	m.message = ""
+	m.direction.SetText("")
 }
 
 func (ws *Workstation) sessionButton(gtx layout.Context, m *sessionManagerDialog, id, label string, action func()) layout.Dimensions {
@@ -78,6 +80,12 @@ func (ws *Workstation) layoutSessionManager(gtx layout.Context) {
 			m.selected = ""
 		}
 		m.resetList()
+	}
+	m.direction.MaxLen = appcore.SessionDirectionLimit
+	for {
+		if _, ok := m.direction.Update(gtx); !ok {
+			break
+		}
 	}
 	rows := ws.ctrl.AgentSessions(m.scope)
 	if len(rows.Live) > 0 {
@@ -148,12 +156,39 @@ func (ws *Workstation) layoutSessionManager(gtx layout.Context) {
 			}
 			text(ws.t("sessions.stages"))
 			for _, stage := range run.Stages {
+				if stage.CanSteer {
+					text(ws.t("sessions.direction_hint"))
+					body = append(body, func(gtx layout.Context) layout.Dimensions {
+						return ws.dialogField(gtx, &m.direction, ws.t("sessions.direction"))
+					})
+					break
+				}
+			}
+			for _, stage := range run.Stages {
 				text(fmt.Sprintf(ws.t("sessions.stage"), stage.ID, ws.t("sessions.state."+string(stage.State)), ws.sessionElapsed(gtx.Now, stage.StartedAt, stage.CompletedAt)))
 				if len(stage.DependsOn) > 0 {
 					text(fmt.Sprintf(ws.t("sessions.depends"), strings.Join(stage.DependsOn, ", ")))
 				}
 				if stage.CanCancel {
 					control("cancel_agent", appcore.SessionCancelAgent, stage.AgentID)
+				}
+				if stage.CanSteer {
+					button("steer:"+stage.AgentID, ws.t("sessions.steer"), func() {
+						m.message = "sessions.action_error"
+						if err := ws.ctrl.ControlAgentSession(m.scope, run.RunID, appcore.SessionSteer, stage.AgentID, m.direction.Text()); err == nil {
+							m.direction.SetText("")
+							m.message = "sessions.direction_queued"
+						}
+					})
+				}
+				if stage.RetryToken != "" {
+					text(ws.t("sessions.retry_hint"))
+					button("retry:"+stage.RetryToken, ws.t("sessions.retry"), func() {
+						m.message = ""
+						if err := ws.ctrl.ControlAgentSession(m.scope, run.RunID, appcore.SessionRetry, stage.AgentID, stage.RetryToken); err != nil {
+							m.message = "sessions.action_error"
+						}
+					})
 				}
 			}
 			ws.sessionJournalButton(m, run.RunID, button)

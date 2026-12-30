@@ -4,6 +4,10 @@
 
 Hợp đồng được thiết kế để tiếp tục mở rộng trong tương lai: trường mới phải là field tùy chọn hoặc đi kèm version/schema, bản cũ vẫn đọc được tệp mới (bỏ qua phần chưa biết), và mỗi giá trị mới có đường di trú cùng rollback ghi kèm. Chỉ tăng version khi định dạng thực sự cần — xem [AGENTS.md §3.1](../../AGENTS.md).
 
+### Điều khiển F13 trong bộ nhớ
+
+`TurnConfig.BeforeStep`/`RetryStep` là callback tùy chọn; callback nil giữ đường cũ. `RunConfig.InteractiveSteps` mặc định false; appcore bật cho phiên tương tác. `Supervisor.ControlSession` nhận thêm input variadic để giữ các lời gọi cũ; steer nhận chỉ dẫn, retry nhận token riêng của lần chờ. `SessionStage.CanSteer`/`RetryToken` chỉ là khả năng của tác nhân đang sống, không thuộc `RunCheckpoint`, archive hay desktop-v1. `Conversation.AppendUserDirection` thêm message user ở ranh giới inference, không đổi system policy hoặc tool receipt. Consumer là agent/orchestrator, facade appcore và Gio Session Manager. Không cần di trú tệp. Rollback đồng thời phần control/runner/provider/UI của lát F13; không phục hồi token hay approval qua bản lưu. Test ở `step_control_test.go`, `session_step_test.go`, `conversation_test.go` và `agent_sessions_test.go` giữ transcript, ngân sách, token, scope và lỗi/hủy.
+
 | Hợp đồng | Bằng chứng | Khi đổi |
 |---|---|---|
 | KHUNGTHOAI v1–v6, offset, layer mặc định và artwork | TestProjectReadsEverySupportedVersion, TestKhungThoai50PagesAtomicBackupLazyAndLegacyJSInterop, test ProjectStorage legacy | Đọc lại bản cũ bằng cả hai runtime, chỉ tăng version nếu định dạng thực sự cần. |

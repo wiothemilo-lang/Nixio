@@ -201,9 +201,36 @@ Không kết luận “không có memory leak” từ test xanh. Ownership có g
 | G08 Build helpers | PASS packager fixture và Windows portable; chuyển helper sang Go/installer còn thiếu | `scripts/package-go-native.{mjs,sh}`, shared version/checksum/font pin. | 5 test packager PASS, Windows portable lặp hai lần và extracted smoke vi/en/ja PASS. Tool build vẫn dùng Node; runtime native không cần Node. Native updater rehearsal không thay nghiệm thu cài đặt ký số. |
 | G09 Inventory | Một phần; nghiệm thu toàn bộ BLOCKED | Các bảng M/G/F, [tám tính năng ưu tiên](go-first-priority-inventory.md), `module-map.md`, `policy.json`, `compatibility.md`, `agent-tool-matrix.md`. | Đã có API/consumer/oracle/regression/artifact/license cho tám đường ưu tiên; chưa bao phủ mọi module. Không xóa legacy khi consumer còn dùng. License gốc, PSD, screen-reader, installer và platform proof vẫn là blocker cutover. |
 
+## F13: chỉ dẫn và thử lại lượt gọi mô hình, ngày 30/12/2026
+
+Thay đổi trên cây làm việc sau `c3bbaa5` đã qua kiểm chứng tích hợp cục bộ dưới đây. Session Manager cho phép xếp hàng chỉ dẫn tối đa 4.000 rune đến tác nhân provider của đúng dự án/generation. Runner đọc mailbox tại mỗi ranh giới inference và thêm thông điệp user, giữ policy hệ thống. Chỉ dẫn đến trong lượt gọi cuối có thể chưa được đọc; UI báo đã xếp hàng. Tác vụ local và tác nhân kết thúc không giữ control.
+
+Retry chỉ xuất hiện khi inference lỗi trước khi reply được ghi vào hội thoại hoặc công cụ của reply được thực thi. Token dùng một lần thuộc riêng lần chờ, không lưu xuống checkpoint/archive. Vòng lặp hiện có giữ draft, transcript, call-ID, repeat guard, tool budget, web taint và quyết định từ chối. Mỗi lần thử tính một bước và một lượt gọi trong ngân sách ban đầu; tắt retry HTTP tự động cho đường controlled. Lượt lỗi giữ count và ghi unknown usage, không hoàn lại count. Không thể suy ra trần token thực chi chính xác khi provider không trả usage.
+
+Chờ retry thoát khi hủy, stale, hết deadline hoặc budget dùng chung; không giữ mutex trong lúc chờ. Control được gỡ trước callback trạng thái kết thúc. Chỉ dẫn và retry không giải quyết approval; tham số mới vẫn qua cổng approval riêng. `InteractiveSteps` bật cho phiên do appcore tạo; Supervisor gọi trực tiếp mặc định giữ đường cũ. Callback nil giữ hành vi lỗi/accounting cũ, kể cả transport error khi context đồng thời bị hủy. Các field mới chỉ tồn tại trong bộ nhớ; không đổi schema, KTR1, desktop-v1, dependency hoặc runtime mặc định. Rollback gỡ API/control/UI của lát F13 cùng nhau; dữ liệu đã lưu không cần di trú, quyền và approval không được phục hồi từ archive.
+
+- Regression trước logic callback đã FAIL; lượt runner đầu sau triển khai PASS. Giữ lỗi compile của fixture và lượt test UI bấm hàng bị clip trong lịch sử cục bộ; helper sau đó cuộn toàn bộ nút vào vùng nhìn thấy.
+- `pr-f13-focused-final.stdout.log`: race focused có **15 test chính / 33 kể subtest PASS, 0 FAIL/SKIP**; Gio Router vi/en/ja PASS. Bộ lọc lượt này không chọn test i18n; catalogue cần lượt toàn bộ riêng.
+- `pr-f13-review-regressions-2.stdout.log`: **4 test chính / 9 kể subtest PASS, 0 FAIL/SKIP**; transcript ba provider, streaming bị cắt, callback nil và approval/denial qua retry. Có lỗi gofmt thiếu ngoặc trong test trước lượt này, đã sửa; không đổi assertion để lấy PASS.
+- Review tĩnh độc lập phát hiện và đóng bốn lỗi về phân loại hủy/stale, control sau terminal, budget sibling và chuỗi backing lớn. Follow-up về callback nil đã có regression riêng.
+
+### Kiểm chứng tích hợp F13
+
+Năm lệnh chạy nối tiếp, mỗi lệnh có PID, exit 0, signal/error null và hai log riêng tại `artifacts/pr-f13-integration-1-*`. Manifest trước/sau trùng toàn bộ **947 tệp**, SHA-256 **`65e51b1de12c76a1910ce45958142d21c117fa2f088d150b9e46fb11d0482703`**. Review độc lập xác nhận kết quả từ log và manifest; đối chiếu diff/staging cuối được thực hiện riêng trước push. Sau lượt này chỉ tài liệu được cập nhật; production/test giữ nguyên byte đã kiểm.
+
+| Lệnh | Kết quả |
+|---|---|
+| `go run ./cmd/archguard impact -base origin/main` | PASS; phạm vi phụ thuộc được kiểm bằng full suite |
+| `go run ./cmd/archguard check` | PASS: 24 module, 297 tệp Go, 48 hợp đồng |
+| `go test -race -count=1 -timeout=30m -json ./...` | **565 test chính / 1.318 kể subtest PASS, 0 FAIL, 8 SKIP**; 22 package có test PASS, hai package không có test |
+| `go vet ./...` | Exit 0; stdout/stderr rỗng |
+| `REQUIRE_NATIVE=1 npm test -- --test-concurrency=1 --test-reporter=tap` | **2.075 tổng / 2.065 PASS / 0 FAIL / 10 SKIP**, 0 cancelled/todo |
+
+Bảy SKIP Go do thiếu quyền symlink Windows, một benchmark opt-in. Npm giữ hai fault injection cần POSIX file-size limit, ba ca Windows không unlink được tệp worker đang mở, hai ca quyền Unix, hai pipeline GNU tar/stat và một publish step Bash. Native worker và OCR tiếng Anh đã chạy; OCR giữ assertion `HELLO WORLD`. Có 20 cảnh báo Node localStorage trong TAP. Không thêm skip hoặc nới assertion/deadline. Năm stderr cấp lệnh rỗng; transport hiện có bỏ stderr worker nên không suy ra stderr của worker rỗng. Manifest không bao gồm dependency đã cài hoặc binary native bị ignore; không có raw snapshot môi trường con hay bản ghi exit riêng của wrapper. Kết quả CI `c3bbaa5`, portable cũ, fuzz và nghiệm thu GUI không áp dụng cho phần bổ sung F13.
+
 ## F01–F16: giao diện, test và phạm vi
 
-Tám đường ưu tiên được thực hiện trong đợt này là F01/F04/F05/F06/F11/F12/F13/F15. F13 còn giới hạn chức năng được ghi rõ. Các mục khác dưới đây là kiểm kê tính năng hiện có và khoảng trống; không được đếm thành tính năng mới của đợt này.
+Tám đường ưu tiên được thực hiện trong đợt này là F01/F04/F05/F06/F11/F12/F13/F15. Phần bổ sung F13 và phạm vi kiểm chứng được ghi riêng ở trên. Các mục khác dưới đây là kiểm kê tính năng hiện có và khoảng trống; không được đếm thành tính năng mới của đợt này. [Bảng công việc PR](pr-265-completion.md) gom các mục còn mở ngoài tám đường ưu tiên.
 
 | Mục | Trạng thái | Điểm vào Gio / test | Giới hạn |
 |---|---|---|---|
@@ -219,7 +246,7 @@ Tám đường ưu tiên được thực hiện trong đợt này là F01/F04/F0
 | F10 Cleanup recipes | PASS redraw/compare hiện có; BLOCKED recipes đầy đủ | Redraw Studio, PageWork/real KTR1 tests. | Giữ original, ROI và một Undo; chưa có toàn bộ recipe parameter record/batch UX mới. |
 | F11 Terminology Workbench | PASS focused/Gio readback | `edit.terminology`, `Ctrl+Shift+G`; `TestF11GioGraphPreviewSelectedAcceptanceAndUndo`. | Ba thẻ, human selection, glossary opt-in riêng, current notes/source preserved, một Undo. Voice consistency dựa conflict khai báo; graph parity theo G02. |
 | F12 Review Inbox 2.0 | PASS focused | `review.inbox`/Chat; `TestF12B3GioPage12`, `TestF12ChatFilterCancelAndReject`. | Provenance, filter giữ lựa chọn, selected accept/reject/stale/lock/một Undo; fixture ArturLauche #258. |
-| F13 Session Manager | PASS chức năng đã nối; BLOCKED steer/retry | `view.agent_sessions`; `TestSessionManagerControlsAndGenerationFence`. | DAG/timing/limits/sanitized journal, pause scheduling/resume/cancel agent/run, mở review đúng RunID. Chưa steer hoặc retry safe step từ UI. |
+| F13 Session Manager | PASS tích hợp cục bộ; CI và GUI còn chờ | `view.agent_sessions`; `TestSessionManagerControlsAndGenerationFence`, `TestSessionManagerQueuesCurrentDirectionAndRetriesThroughRouter`. | DAG/timing/limits/journal, pause/resume/cancel/review; chỉ dẫn xếp hàng và retry inference giữ budget/draft/approval. GUI thật chưa nghiệm thu. |
 | F14 Recipe runner | BLOCKED đầy đủ | Preset workflows trong orchestrator hiện có. | Chưa có local recipe schema/dry-run/effects/capability/replay UI đầy đủ; `inspect_recipe_replay` unavailable. |
 | F15 Recovery Center | PASS focused | Home/`file.recovery`/`Ctrl+Shift+R`; recovery UI/storage tests. | Pin/hash/open original hoặc bản sao UUID mới; recovery độc lập saved state. Hạn mức 10 autosave/2 GiB + 3 update/1 GiB mỗi project; pinned tính quota. |
 | F16 Beginner/Pro | PASS regression cơ bản; BLOCKED OS proof | Home New/Open/Sample, ≤5 bước, palette/reset, collapsed AI; workstation journey tests. | Chưa nghiệm thu IME vi/ja, screen-reader, keyboard focus và DPI thật 100/125/150% trên ba OS. |

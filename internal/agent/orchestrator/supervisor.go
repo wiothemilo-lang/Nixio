@@ -61,6 +61,7 @@ type managedRun struct {
 	events           []session.EventRecord
 	agents           map[string]*AgentRecord
 	agentCancels     map[string]context.CancelFunc
+	agentControls    map[string]*sessionStepControl
 	pendingAppr      map[string]*pendingApproval
 	patchSet         review.PatchSet
 	metrics          RunMetrics
@@ -195,19 +196,20 @@ func (s *Supervisor) BeginRun(parentCtx context.Context, live *domain.Project, c
 	ledger.SetLimits(cfg.Budget.MaxTotalTokens, cfg.Budget.MaxProviderCall)
 
 	mr := &managedRun{
-		cfg:          cfg,
-		base:         live, // Shared immutable read-only base; each child clones editable fields without copying ImageBytes!
-		dag:          dag,
-		mailbox:      NewMailbox(cfg.RunID, 32, 10*time.Minute),
-		ledger:       ledger,
-		approvals:    policy.NewApprovalStore(),
-		state:        RunQueued,
-		ctx:          runCtx,
-		cancel:       cancel,
-		doneCh:       make(chan struct{}),
-		agents:       make(map[string]*AgentRecord),
-		agentCancels: make(map[string]context.CancelFunc),
-		pendingAppr:  make(map[string]*pendingApproval),
+		cfg:           cfg,
+		base:          live, // Shared immutable read-only base; each child clones editable fields without copying ImageBytes!
+		dag:           dag,
+		mailbox:       NewMailbox(cfg.RunID, 32, 10*time.Minute),
+		ledger:        ledger,
+		approvals:     policy.NewApprovalStore(),
+		state:         RunQueued,
+		ctx:           runCtx,
+		cancel:        cancel,
+		doneCh:        make(chan struct{}),
+		agents:        make(map[string]*AgentRecord),
+		agentCancels:  make(map[string]context.CancelFunc),
+		agentControls: make(map[string]*sessionStepControl),
+		pendingAppr:   make(map[string]*pendingApproval),
 		metrics: RunMetrics{
 			StartedAt:  time.Now().UTC(),
 			TasksTotal: len(tasks),
@@ -695,16 +697,6 @@ func (s *Supervisor) runSingleTask(mr *managedRun, task TaskSpec, agentID string
 			maxCalls = 20
 		}
 
-		// Drain any steer messages addressed to this agent or coordinator at safe boundary (M12)
-		userMsg := task.Objective
-		if msgs, _ := mr.mailbox.Drain(mr.cfg.RunID, agentID); len(msgs) > 0 {
-			var extras []string
-			for _, m := range msgs {
-				extras = append(extras, m.Body)
-			}
-			userMsg += "\n" + strings.Join(extras, "\n")
-		}
-
 		permMode := agent.ModeAskReadOnly
 		if childPol.PlanMode {
 			permMode = agent.ModePlan
@@ -720,6 +712,14 @@ func (s *Supervisor) runSingleTask(mr *managedRun, task TaskSpec, agentID string
 			BaseRevision:  mr.cfg.BaseRevision,
 		}
 
+		mr.mu.Lock()
+		mr.agentControls[agentID] = &sessionStepControl{ctx: ctx}
+		mr.mu.Unlock()
+		defer mr.retireSessionControl(agentID)
+		var retryStep func(context.Context) bool
+		if mr.cfg.InteractiveSteps {
+			retryStep = func(ctx context.Context) bool { return s.waitSessionRetry(ctx, mr, agentID, task.TaskID) }
+		}
 		turnRes, turnErr := agent.RunTurn(ctx, s.transport, exec, mr.base, agent.TurnConfig{
 			RunID:          mr.cfg.RunID,
 			AgentID:        agentID,
@@ -744,14 +744,24 @@ func (s *Supervisor) runSingleTask(mr *managedRun, task TaskSpec, agentID string
 			TargetLang:     mr.cfg.TargetLang,
 			Direction:      mr.cfg.Direction,
 			Glossary:       mr.cfg.Glossary,
-			UserMessage:    userMsg,
-			IsStale:        mr.cfg.IsStale,
-			Approvals:      mr.approvals,
-			Ledger:         mr.ledger,
+			UserMessage:    task.Objective,
+			BeforeStep: func() []string {
+				messages, _ := mr.mailbox.Drain(mr.cfg.RunID, agentID)
+				out := make([]string, 0, len(messages))
+				for _, m := range messages {
+					out = append(out, m.Body)
+				}
+				return out
+			},
+			RetryStep: retryStep,
+			IsStale:   mr.cfg.IsStale,
+			Approvals: mr.approvals,
+			Ledger:    mr.ledger,
 			ApproveTool: func(tc agent.ToolCall) bool {
 				return s.waitForUserApproval(ctx, mr, agentID, task.TaskID, tc)
 			},
 		})
+		mr.retireSessionControl(agentID)
 		res = TaskResult{
 			TaskID:       task.TaskID,
 			AgentID:      agentID,

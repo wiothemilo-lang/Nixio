@@ -28,7 +28,10 @@ const (
 	SessionResume      = orchestrator.SessionResume
 	SessionCancelAgent = orchestrator.SessionCancelAgent
 	SessionSteer       = orchestrator.SessionSteer
+	SessionRetry       = orchestrator.SessionRetry
 )
+
+const SessionDirectionLimit = orchestrator.SessionDirectionLimit
 
 var (
 	ErrSessionStale       = orchestrator.ErrStaleGeneration
@@ -97,7 +100,7 @@ func (c *Controller) AgentSessions(scope SessionScope) AgentSessionList {
 	return out
 }
 
-func (c *Controller) ControlAgentSession(scope SessionScope, runID string, action AgentSessionAction, agentID, _ string) error {
+func (c *Controller) ControlAgentSession(scope SessionScope, runID string, action AgentSessionAction, agentID, input string) error {
 	if !c.transitionMu.TryLock() {
 		return ErrSessionStale
 	}
@@ -108,7 +111,7 @@ func (c *Controller) ControlAgentSession(scope SessionScope, runID string, actio
 	if c.Supervisor == nil {
 		return ErrSessionUnavailable
 	}
-	return c.Supervisor.ControlSession(scope.ProjectID, scope.Generation, runID, action, agentID)
+	return c.Supervisor.ControlSession(scope.ProjectID, scope.Generation, runID, action, agentID, input)
 }
 
 // AgentSessionJournal reads one bounded, verified checkpoint. Recovery is
@@ -147,7 +150,7 @@ func (c *Controller) AgentSessionJournal(ctx context.Context, scope SessionScope
 	for _, e := range events {
 		kind := "unknown"
 		switch e.Kind {
-		case "run_state", "agent_state", "task_state", "delta", "approval", "review_ready", "steer":
+		case "run_state", "agent_state", "task_state", "delta", "approval", "review_ready", "steer", "retry":
 			kind = e.Kind
 		}
 		out = append(out, SessionJournalEvent{Seq: e.Seq, At: e.Timestamp, Kind: kind, State: sessionState(e.State)})

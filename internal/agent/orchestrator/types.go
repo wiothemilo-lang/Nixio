@@ -230,6 +230,7 @@ type RunConfig struct {
 	IsStale           func() bool
 	OnEvent           func(RunEvent)
 	CachedResults     map[string]TaskResult // Optional verified prior outputs for C08 selective repair
+	InteractiveSteps  bool                  // Explicit inference retry decisions from the live session UI
 }
 
 // RunEvent is a monotonic, UI-safe progress/state event emitted by Supervisor.

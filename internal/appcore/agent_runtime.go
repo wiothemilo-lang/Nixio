@@ -263,6 +263,7 @@ func (c *Controller) beginSupervisedRun(ctx context.Context, snap document.Snaps
 		TargetLang:        snap.Project.Settings["target-language"],
 		Direction:         snap.Project.Settings["direction"],
 		Glossary:          snap.Project.Settings["translation-glossary"],
+		InteractiveSteps:  true,
 		IsStale: func() bool {
 			cur := c.Engine.ProbePage(-1).State
 			return cur.ProjectID != startProjID || cur.Generation != startGen

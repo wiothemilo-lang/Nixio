@@ -76,6 +76,8 @@ type TurnConfig struct {
 	Approvals         *policy.ApprovalStore
 	OnState           func(TurnState)
 	OnDelta           func(text, thought string)
+	BeforeStep        func() []string
+	RetryStep         func(context.Context) bool
 	Ledger            *provider.TokenLedger
 	MaxToolOutputByte int
 }
@@ -560,6 +562,11 @@ func runTurn(ctx context.Context, tr stepTransport, exec ToolExecutor, live *dom
 			emitState(StateStale)
 			return result, ErrStaleRun
 		}
+		if cfg.BeforeStep != nil {
+			for _, direction := range cfg.BeforeStep() {
+				thread.AppendUserDirection(direction)
+			}
+		}
 
 		// Build the request spec first so the budget reservation can be sized
 		// to the actual prompt about to be sent, not a flat per-call figure (M09).
@@ -585,17 +592,43 @@ func runTurn(ctx context.Context, tr stepTransport, exec ToolExecutor, live *dom
 		if stream {
 			emitState(StateStreaming)
 		}
-		reply, err := tr.ExecuteStep(ctx, spec, stream, cfg.OnDelta)
+		requestCtx := ctx
+		if cfg.RetryStep != nil {
+			result.Steps = step
+			requestCtx = provider.WithMaxRetries(ctx, 0)
+		}
+		reply, err := tr.ExecuteStep(requestCtx, spec, stream, cfg.OnDelta)
 
 		if err != nil {
 			if cfg.Ledger != nil {
-				cfg.Ledger.Release(&resv)
+				if cfg.RetryStep != nil {
+					// The provider may have charged a failed or truncated attempt.
+					cfg.Ledger.Reconcile(&resv, provider.UsageMetrics{})
+				} else {
+					cfg.Ledger.Release(&resv)
+				}
+			}
+			if cfg.RetryStep != nil {
+				result.UnknownUsage = true
+				// No reply tools have executed for this attempt. The next iteration
+				// retains draft, receipts, guards and the original budget/deadline.
+				if step < maxSteps && ctx.Err() == nil && !checkStale() && cfg.RetryStep(ctx) {
+					continue
+				}
+				if checkStale() && ctx.Err() == nil {
+					result.State, result.Status, result.StopReason = StateStale, "stale", "stale_generation"
+					emitState(StateStale)
+					return result, ErrStaleRun
+				}
 			}
 			if ctx.Err() != nil {
 				result.State = StateStopped
 				result.Status = "stopped"
 				result.StopReason = "canceled"
 				emitState(StateStopped)
+				if cfg.RetryStep != nil {
+					return result, ctx.Err()
+				}
 			} else {
 				result.State = StateFailed
 				result.Status = "failed"

@@ -17,6 +17,8 @@ type SessionStage struct {
 	State                  TaskState
 	StartedAt, CompletedAt time.Time
 	CanCancel              bool
+	CanSteer               bool
+	RetryToken             string
 }
 
 // SessionView deliberately excludes provider data, objectives, results and patches.
@@ -49,6 +51,11 @@ func (mr *managedRun) sessionView(global int) SessionView {
 	for _, a := range mr.agents {
 		agents[a.TaskID] = SessionStage{AgentID: a.AgentID, StartedAt: a.StartedAt, CompletedAt: a.CompletedAt,
 			CanCancel: v.CanControl && mr.agentCancels[a.AgentID] != nil && a.State != AgentCanceled}
+		if c := mr.agentControls[a.AgentID]; c != nil && v.CanControl && c.ctx.Err() == nil {
+			stage := agents[a.TaskID]
+			stage.CanSteer, stage.RetryToken = true, c.retryToken
+			agents[a.TaskID] = stage
+		}
 	}
 	mr.mu.Unlock()
 	states, results := mr.dag.snapshot(false)
@@ -132,9 +139,13 @@ const (
 	SessionResume      SessionAction = "resume"
 	SessionCancelAgent SessionAction = "cancel_agent"
 	SessionSteer       SessionAction = "steer"
+	SessionRetry       SessionAction = "retry"
 )
 
-func (s *Supervisor) ControlSession(projectID string, generation int64, id string, action SessionAction, agentID string) error {
+func (s *Supervisor) ControlSession(projectID string, generation int64, id string, action SessionAction, agentID string, input ...string) error {
+	if len(input) > 1 {
+		return ErrInvalidTransition
+	}
 	mr, saved, err := s.lookup(id)
 	if err != nil {
 		// Expiration tombstones do not retain scope, so they cannot prove ownership.
@@ -163,10 +174,19 @@ func (s *Supervisor) ControlSession(projectID string, generation int64, id strin
 		if err != nil || ok {
 			return err
 		}
-	case SessionSteer:
-		// Local tasks never read a mailbox. Provider children drain theirs once
-		// before execution; a visible running agent cannot guarantee delivery.
-		return ErrInvalidTransition
+	case SessionSteer, SessionRetry:
+		if len(input) != 1 {
+			return ErrInvalidTransition
+		}
+		if err := mr.controlSessionStep(action, agentID, input[0]); err != nil {
+			return err
+		}
+		summary := "User direction queued"
+		if action == SessionRetry {
+			summary = "User requested provider step retry"
+		}
+		s.emitEvent(mr, agentID, "", string(action), "running", summary, "")
+		return nil
 	}
 	return ErrInvalidTransition
 }
