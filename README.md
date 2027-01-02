@@ -2,6 +2,7 @@
 
 [![Verify desktop and image quality](https://github.com/wiothemilo-lang/Nixio/actions/workflows/verify.yml/badge.svg)](https://github.com/wiothemilo-lang/Nixio/actions/workflows/verify.yml)
 [![Verify experimental Rust desktop contract](https://github.com/wiothemilo-lang/Nixio/actions/workflows/verify-rust-contract.yml/badge.svg)](https://github.com/wiothemilo-lang/Nixio/actions/workflows/verify-rust-contract.yml)
+[![go-anything gate](https://github.com/wiothemilo-lang/Nixio/actions/workflows/go-anything.yml/badge.svg)](https://github.com/wiothemilo-lang/Nixio/actions/workflows/go-anything.yml)
 [![Release Desktop Installers](https://github.com/wiothemilo-lang/Nixio/actions/workflows/release.yml/badge.svg)](https://github.com/wiothemilo-lang/Nixio/actions/workflows/release.yml)
 [![Latest release](https://img.shields.io/github/v/release/wiothemilo-lang/Nixio)](https://github.com/wiothemilo-lang/Nixio/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
