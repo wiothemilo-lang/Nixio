@@ -46,13 +46,25 @@ type Config struct {
 
 // Workstation is the slim Gio shell composer delegating all domain/IO/worker/AI logic to appcore.Controller.
 type Workstation struct {
-	controls    toolControls
-	cfg         Config
-	ctrl        *appcore.Controller
-	canvas      *CanvasView
-	shaper      *text.Shaper
-	fontsLoaded int
-	commands    []CommandEntry
+	controls         toolControls
+	monitor          resourceMonitor
+	importer         *importDialog
+	handoff          *handoffDialog
+	search           *searchDialog
+	terminology      *terminologyDialog
+	providerSettings *providerDialog
+	reviewInbox      *reviewInbox
+	sessionManager   *sessionManagerDialog
+	recovery         *recoveryCenter
+	dialogTask       *dialogTask
+	nativeOwner      uintptr
+	transitionError  string
+	cfg              Config
+	ctrl             *appcore.Controller
+	canvas           *CanvasView
+	shaper           *text.Shaper
+	fontsLoaded      int
+	commands         []CommandEntry
 
 	palette       Palette
 	theme         *material.Theme
@@ -105,6 +117,7 @@ type Workstation struct {
 	btnHome         widget.Clickable
 	btnHomeImport   widget.Clickable
 	btnHomeOpen     widget.Clickable
+	btnRecovery     widget.Clickable
 	btnSample       widget.Clickable
 	btnSave         widget.Clickable
 	btnExportOpen   widget.Clickable
@@ -159,6 +172,7 @@ type Workstation struct {
 	btnApprAllow    widget.Clickable
 	btnApprDeny     widget.Clickable
 	btnApplyReview  widget.Clickable
+	btnOpenReview   widget.Clickable
 	btnRejReview    widget.Clickable
 	btnRestoreRun   widget.Clickable
 	btnDiscardRun   widget.Clickable
@@ -236,13 +250,23 @@ func NewWorkstation(cfg Config) *Workstation {
 		DisableAI:   cfg.DisableAI,
 		Vault:       vault,
 		OnReset: func() {
+			ws.cancelDialogTask()
+			ws.resetChatLog()
+			ws.reviewInbox = nil
+			ws.sessionManager = nil
+			ws.recovery = nil
+			ws.search = nil
+			ws.terminology = nil
+			ws.providerSettings = nil
+			ws.importer = nil
+			ws.handoff = nil
+			ws.transitionError = ""
 			ws.latestPageJob = ""
 			ws.controls.running = false
 			ws.controls.loaded = appcore.OCRReviewRow{}
 			ws.controls.fitDraft = nil
 			ws.controls.preview = nil
-			ws.canvas.Cache.Clear()
-			ws.canvas.ResetFit()
+			ws.canvas.releaseChapter()
 			ws.selectFirstBoxIfAny()
 			ws.syncedBox = ""
 		},
@@ -265,9 +289,9 @@ func NewWorkstation(cfg Config) *Workstation {
 				if line == "" {
 					line = fmt.Sprintf("AI run finished [%s]", ev.State)
 				}
-				ws.pushAsyncChatLine(line, fmt.Sprintf("AI: %s", ev.State), "")
+				ws.pushAsyncChatLine(ev.RunID, line, fmt.Sprintf("AI: %s", ev.State), "")
 			case "approval":
-				ws.pushAsyncChatLine("⚠ "+ev.Summary, "", "chat.approval_title")
+				ws.pushAsyncChatLine(ev.RunID, ev.Summary, "", "chat.approval_title")
 			default:
 				if win := ws.win.Load(); win != nil {
 					win.Invalidate()
@@ -329,9 +353,25 @@ func (ws *Workstation) Close() {
 		if ws.runCancel != nil {
 			ws.runCancel()
 		}
+		ws.cancelDialogTask()
+		ws.closeFocusMode()
+		ws.reviewInbox = nil
+		ws.sessionManager = nil
+		ws.recovery = nil
+		ws.search = nil
+		ws.terminology = nil
+		ws.providerSettings = nil
+		ws.importer = nil
+		ws.handoff = nil
+		if ws.canvas != nil {
+			ws.canvas.close()
+			ws.controls.preview = nil
+		}
 		if ws.ctrl != nil {
 			ws.ctrl.Shutdown()
 		}
+		ws.resetChatLog()
+		ws.dialogTask = nil
 		if ws.cfg.AfterClose != nil {
 			ws.cfg.AfterClose()
 		}
@@ -371,12 +411,24 @@ func (ws *Workstation) Run() {
 
 		for {
 			switch e := w.Event().(type) {
+			case app.ViewEvent:
+				ws.nativeOwner = nativeDialogOwner(e)
 			case app.DestroyEvent:
 				ws.Close()
 				os.Exit(0)
 			case *app.ClosingEvent:
+				if ws.providerSettings != nil && ws.providerSettings.committing {
+					e.Abort()
+					w.Invalidate()
+					continue
+				}
 				if !ws.allowClose && ws.ctrl.Snapshot().State.Dirty {
 					e.Abort()
+					ws.cancelDialogTask()
+					ws.search = nil
+					ws.terminology = nil
+					ws.providerSettings = nil
+					ws.ctrl.CancelTransition()
 					ws.showCloseDlg = true
 					w.Invalidate()
 				} else {
@@ -414,6 +466,23 @@ func (ws *Workstation) Run() {
 }
 
 func (ws *Workstation) handleShortcuts(gtx layout.Context, w *app.Window) {
+	if ws.hasModal() {
+		// Modal editors receive text/IME input themselves. Only Escape belongs
+		// to the shell while a decision is pending, including Save/Discard.
+		for {
+			ev, ok := gtx.Event(key.Filter{Name: key.NameEscape})
+			if !ok {
+				return
+			}
+			if k, ok := ev.(key.Event); ok && k.State == key.Press {
+				ws.dismissModal()
+				if w != nil {
+					w.Invalidate()
+				}
+				return
+			}
+		}
+	}
 	if gtx.Focused(&ws.controls.editor) || gtx.Focused(&ws.boxEditor) || gtx.Focused(&ws.chatEditor) || gtx.Focused(&ws.pathEditor) || gtx.Focused(&ws.paletteEditor) ||
 		gtx.Focused(&ws.scriptPathEd) || gtx.Focused(&ws.scriptBodyEd) || gtx.Focused(&ws.focusTextEd) || gtx.Focused(&ws.focusNoteEd) {
 		return
@@ -425,6 +494,11 @@ func (ws *Workstation) handleShortcuts(gtx layout.Context, w *app.Window) {
 			key.Filter{Name: "S", Required: key.ModShortcut},
 			key.Filter{Name: "E", Required: key.ModShortcut},
 			key.Filter{Name: "K", Required: key.ModShortcut},
+			key.Filter{Name: "I", Required: key.ModShortcut},
+			key.Filter{Name: "R", Required: key.ModShortcut | key.ModShift},
+			key.Filter{Name: "H", Required: key.ModShortcut | key.ModShift},
+			key.Filter{Name: "H", Required: key.ModShortcut},
+			key.Filter{Name: "G", Required: key.ModShortcut | key.ModShift},
 			key.Filter{Name: "P", Required: key.ModShortcut | key.ModShift},
 			key.Filter{Name: "V"}, key.Filter{Name: "T"}, key.Filter{Name: "P"}, key.Filter{Name: "E"}, key.Filter{Name: "O"},
 			key.Filter{Name: key.NameLeftArrow, Optional: key.ModShift}, key.Filter{Name: key.NameRightArrow, Optional: key.ModShift},
@@ -448,10 +522,18 @@ func (ws *Workstation) handleShortcuts(gtx layout.Context, w *app.Window) {
 			ws.ExecuteCommandByID("file.save")
 		case ke.Name == "E" && ke.Modifiers.Contain(key.ModShortcut):
 			ws.ExecuteCommandByID("file.export")
+		case ke.Name == "I" && ke.Modifiers.Contain(key.ModShortcut):
+			ws.ExecuteCommandByID("file.import")
+		case ke.Name == "R" && ke.Modifiers.Contain(key.ModShortcut|key.ModShift):
+			ws.ExecuteCommandByID("file.recovery")
+		case ke.Name == "H" && ke.Modifiers.Contain(key.ModShortcut|key.ModShift):
+			ws.ExecuteCommandByID("file.handoff")
+		case ke.Name == "H" && ke.Modifiers == key.ModShortcut:
+			ws.ExecuteCommandByID("edit.search_replace")
+		case ke.Name == "G" && ke.Modifiers.Contain(key.ModShortcut|key.ModShift):
+			ws.ExecuteCommandByID("edit.terminology")
 		case (ke.Name == "K" && ke.Modifiers.Contain(key.ModShortcut)) || (ke.Name == "P" && ke.Modifiers.Contain(key.ModShortcut|key.ModShift)):
 			ws.showPalette = !ws.showPalette
-		case ke.Name != key.NameEscape && (ws.showPalette || ws.showExportDlg || ws.showScriptDlg || ws.showFocusDlg || ws.showHealthDlg):
-			continue
 		case ke.Name == "V":
 			ws.ExecuteCommandByID("tool.select")
 		case ke.Name == "T":
@@ -469,25 +551,66 @@ func (ws *Workstation) handleShortcuts(gtx layout.Context, w *app.Window) {
 		case ke.Name == key.NameEscape:
 			ws.canvas.cancelGesture()
 			ws.controls.fitDraft = nil
-			ws.showPalette = false
-			ws.showExportDlg = false
-			ws.showHealthDlg = false
-			ws.showScriptDlg = false
-			ws.showFocusDlg = false
-			ws.showCloseDlg = false
-			ws.ctrl.CancelTransition()
 		}
 		if w != nil {
 			w.Invalidate()
 		}
+		if ws.hasModal() {
+			return
+		}
 	}
 }
 
+func (ws *Workstation) hasModal() bool {
+	return ws.showCloseDlg || ws.ctrl.HasPendingTransition() || ws.importer != nil || ws.handoff != nil || ws.search != nil || ws.terminology != nil ||
+		ws.providerSettings != nil || ws.reviewInbox != nil || ws.sessionManager != nil || ws.recovery != nil || ws.showPalette ||
+		ws.showHealthDlg || ws.showExportDlg || ws.showScriptDlg || ws.showFocusDlg
+}
+
+func (ws *Workstation) dismissModal() {
+	if ws.providerSettings != nil && ws.providerSettings.committing {
+		return
+	}
+	ws.cancelDialogTask()
+	ws.reviewInbox = nil
+	ws.sessionManager = nil
+	if ws.showCloseDlg || ws.ctrl.HasPendingTransition() {
+		ws.showCloseDlg = false
+		ws.transitionError = ""
+		ws.ctrl.CancelTransition()
+		return
+	}
+	ws.importer = nil
+	ws.handoff = nil
+	ws.recovery = nil
+	ws.search = nil
+	ws.terminology = nil
+	ws.providerSettings = nil
+	ws.showPalette, ws.showHealthDlg, ws.showExportDlg = false, false, false
+	ws.showScriptDlg, ws.showFocusDlg = false, false
+	ws.closeFocusMode()
+}
+
 func (ws *Workstation) layoutRoot(gtx layout.Context, w *app.Window) layout.Dimensions {
+	ws.finishDialogTask()
 	ws.drainAsyncEvents()
 	snap := ws.ctrl.Snapshot()
+	if m := ws.reviewInbox; m != nil && (ws.showCloseDlg || ws.ctrl.HasPendingTransition() ||
+		m.state.ProjectID != snap.State.ProjectID || m.state.Generation != snap.State.Generation) {
+		ws.reviewInbox = nil
+	}
 	ws.syncInspectorFromSelection(snap)
-	ws.routeClicks(gtx, w, snap)
+	if !ws.hasModal() {
+		ws.routeClicks(gtx, w, snap)
+		if next := ws.ctrl.DocumentState(); !snap.State.SameRevision(next) {
+			snap = ws.ctrl.Snapshot()
+		}
+	}
+	modalContext := gtx
+	if ws.hasModal() {
+		ws.canvas.cancelGesture()
+		gtx = gtx.Disabled()
+	}
 
 	var dims layout.Dimensions
 	if ws.ctrl.DocKind() == appcore.DocNone || len(snap.Project.Pages) == 0 {
@@ -538,8 +661,25 @@ func (ws *Workstation) layoutRoot(gtx layout.Context, w *app.Window) layout.Dime
 	}
 
 	// Modals (highest priority first)
-	if ws.showCloseDlg || ws.ctrl.PendingTransition() != nil {
+	gtx = modalContext
+	if ws.showCloseDlg || ws.ctrl.HasPendingTransition() {
 		ws.layoutTransitionDialog(gtx, w)
+	} else if ws.importer != nil {
+		ws.layoutImportDialog(gtx)
+	} else if ws.handoff != nil {
+		ws.layoutHandoffDialog(gtx)
+	} else if ws.recovery != nil {
+		ws.layoutRecoveryCenter(gtx, snap.State)
+	} else if ws.terminology != nil {
+		ws.layoutTerminology(gtx)
+	} else if ws.search != nil {
+		ws.layoutSearchDialog(gtx)
+	} else if ws.providerSettings != nil {
+		ws.layoutProviderDialog(gtx)
+	} else if ws.reviewInbox != nil {
+		ws.layoutReviewInbox(gtx, snap.State)
+	} else if ws.sessionManager != nil {
+		ws.layoutSessionManager(gtx)
 	} else if ws.showExportDlg {
 		ws.layoutExportModal(gtx)
 	} else if ws.showScriptDlg {
@@ -556,8 +696,14 @@ func (ws *Workstation) layoutRoot(gtx layout.Context, w *app.Window) layout.Dime
 
 func (ws *Workstation) routeClicks(gtx layout.Context, w *app.Window, snap document.Snapshot) {
 	ws.routeChapterClicks(gtx)
+	if ws.hasModal() {
+		return
+	}
 	ws.routeHistoryClicks(gtx)
 	ws.routeViewClicks(gtx, w)
+	if ws.hasModal() {
+		return
+	}
 	ws.routeLetteringClicks(gtx, snap)
 	ws.routePageJobClicks(gtx, snap)
 	ws.routeAgentClicks(gtx)

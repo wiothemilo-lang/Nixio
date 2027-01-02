@@ -10,6 +10,8 @@ const (
 	ProjectHeaderSize           = len(ProjectMagic) + 4
 	ManifestLimit               = 16 * 1024 * 1024
 	ProjectPageLimit            = 50
+	RasterPixelLimit            = 25_000_000
+	RasterDimensionLimit        = 16_384
 	LayerLimit                  = 24
 	LayerNameLimit              = 80
 	TranslationMemoryVersion    = 1
@@ -36,6 +38,11 @@ const (
 	DefaultFillColor            = "#ffffff"
 	DefaultFillShape            = "rect"
 )
+
+// ValidRasterDimensions checks the decode budget without multiplying untrusted dimensions.
+func ValidRasterDimensions(w, h int) bool {
+	return w > 0 && h > 0 && w <= RasterDimensionLimit && h <= RasterDimensionLimit && w <= RasterPixelLimit/h
+}
 
 // ProjectSettingIDs is the exact canonical order of settings stored in .khungthoai manifests.
 var ProjectSettingIDs = []string{

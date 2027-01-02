@@ -13,6 +13,7 @@ import (
 
 	"github.com/wiothemilo-lang/Nixio/internal/agent"
 	"github.com/wiothemilo-lang/Nixio/internal/agent/orchestrator"
+	"github.com/wiothemilo-lang/Nixio/internal/appcore"
 	"github.com/wiothemilo-lang/Nixio/internal/document"
 	"github.com/wiothemilo-lang/Nixio/internal/provider"
 )
@@ -41,11 +42,56 @@ func (ws *Workstation) crewPresetLabel(p orchestrator.CrewPreset) string {
 	}
 }
 
-// pushAsyncChatLine safely queues a log/status line from any background goroutine onto the Gio frame loop (H07).
-func (ws *Workstation) pushAsyncChatLine(line, status, statusKey string) {
+const (
+	chatLineLimit = 120
+	chatByteLimit = 1 << 20
+)
+
+// Both sides of the frame boundary are bounded, including failed submissions
+// that have no supervisor event to trigger a later trim.
+func appendChat(log []string, lines ...string) []string {
+	log = append(log, lines...)
+	keep, size := len(log), 0
+	for keep > 0 && len(log)-keep < chatLineLimit {
+		// Account for the line breaks between displayed entries as well as
+		// the UTF-8 payload, so the complete transcript fits the byte cap.
+		next := size + len(log[keep-1])
+		if keep < len(log) {
+			next++
+		}
+		if next > chatByteLimit {
+			break
+		}
+		keep--
+		size = next
+	}
+	if keep > 0 {
+		n := copy(log, log[keep:])
+		clear(log[n:])
+		log = log[:n]
+	}
+	return log
+}
+
+func (ws *Workstation) resetChatLog() {
 	ws.asyncMu.Lock()
+	ws.pendingChatLines = nil
+	ws.pendingStatusMsg, ws.pendingStatusKey = "", ""
+	ws.asyncMu.Unlock()
+	ws.chatList.Position = layout.Position{}
+	ws.chatLog = nil
+}
+
+// Recheck the run under the queue lock. A document switch clears this queue
+// after retiring the run; a callback delayed past that reset cannot refill it.
+func (ws *Workstation) pushAsyncChatLine(runID, line, status, statusKey string) {
+	ws.asyncMu.Lock()
+	if runID != ws.ctrl.ActiveRunID() || ws.runContext().Err() != nil {
+		ws.asyncMu.Unlock()
+		return
+	}
 	if line != "" {
-		ws.pendingChatLines = append(ws.pendingChatLines, line)
+		ws.pendingChatLines = appendChat(ws.pendingChatLines, appcore.ChatPreview(line))
 	}
 	if status != "" || statusKey != "" {
 		ws.pendingStatusMsg = status
@@ -72,10 +118,7 @@ func (ws *Workstation) drainAsyncEvents() {
 		ws.finishPageJob(e)
 	}
 	if len(lines) > 0 {
-		ws.chatLog = append(ws.chatLog, lines...)
-		if len(ws.chatLog) > 120 {
-			ws.chatLog = ws.chatLog[len(ws.chatLog)-120:]
-		}
+		ws.chatLog = appendChat(ws.chatLog, lines...)
 	}
 	if statusKey != "" {
 		ws.statusMsg = ws.t(statusKey)
@@ -90,17 +133,8 @@ func (ws *Workstation) layoutAgentDock(gtx layout.Context, snap document.Snapsho
 		return layout.Dimensions{}
 	}
 	cfg := ws.ctrl.AIConfig()
-	provLabel := string(cfg.Provider)
-	for _, d := range provider.ProviderCatalog {
-		if d.ID == cfg.Provider {
-			provLabel = d.Label
-			break
-		}
-	}
-	effLabel := cfg.Effort
-	if effLabel == "" {
-		effLabel = "Default"
-	}
+	provLabel := ws.t("provider.title")
+	effLabel := ws.t("provider.effort." + cfg.Effort)
 	demoLbl := ws.t("chat.demo_off")
 	if cfg.DemoMode {
 		demoLbl = ws.t("chat.demo_on")
@@ -112,7 +146,7 @@ func (ws *Workstation) layoutAgentDock(gtx layout.Context, snap document.Snapsho
 
 	runSnap, hasRun := ws.ctrl.ActiveRunSnapshot()
 	runActive := hasRun && !runSnap.State.IsTerminal()
-	batches := ws.ctrl.PendingReviewBatches()
+	batches := ws.ctrl.ReviewInboxBatches()
 	legacyPending := ws.ctrl.PendingReview()
 	recoverable := ws.ctrl.RecoverableRuns()
 
@@ -143,7 +177,15 @@ func (ws *Workstation) layoutAgentDock(gtx layout.Context, snap document.Snapsho
 			lbl.Color = ws.palette.TextMuted
 			return lbl.Layout(gtx)
 		}),
-		// Row 1: Provider + Effort + Permission mode cycler
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			text := string(cfg.Provider) + " · " + cfg.Model
+			if cfg.Provider == "" {
+				text = ws.t("provider.unavailable")
+			}
+			label := material.Caption(ws.theme, text)
+			label.MaxLines = 1
+			return label.Layout(gtx)
+		}),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Inset{Top: Space4, Bottom: Space4}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
@@ -242,28 +284,11 @@ func (ws *Workstation) layoutAgentDock(gtx layout.Context, snap document.Snapsho
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			if len(batches) > 0 {
 				b := batches[0]
-				acceptedCnt := 0
-				for _, op := range b.PatchSet.Ops {
-					if op.Accepted {
-						acceptedCnt++
-					}
-				}
-				for _, cg := range b.PatchSet.Conflicts {
-					if cg.SelectedIndex >= 0 {
-						acceptedCnt++
-					}
-				}
 				stale := b.BaseRevision != snap.State.Revision
 				return layout.Inset{Bottom: Space8}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					return widget.Border{Color: ws.palette.Border, CornerRadius: unit.Dp(RadiusSm), Width: unit.Dp(1)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 						return layout.UniformInset(Space8).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							summary := fmt.Sprintf("%s · %d/%d ops", b.Title, acceptedCnt, len(b.PatchSet.Ops))
-							if len(b.PatchSet.Conflicts) > 0 {
-								summary += fmt.Sprintf(" · %d conflict(s)", len(b.PatchSet.Conflicts))
-							}
-							if len(batches) > 1 {
-								summary += fmt.Sprintf(" (+%d queued)", len(batches)-1)
-							}
+							summary := ws.reviewText("review.batch", 1, len(batches), b.Title)
 							return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 									lbl := material.Caption(ws.theme, summary)
@@ -281,8 +306,7 @@ func (ws *Workstation) layoutAgentDock(gtx layout.Context, snap document.Snapsho
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 									return layout.Inset{Top: Space4}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 										return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
-											ws.gapBtn(&ws.btnApplyReview, ws.t("chat.apply_review"), true),
-											ws.gapBtn(&ws.btnRejReview, ws.t("chat.reject_review"), false),
+											ws.gapBtn(&ws.btnOpenReview, ws.t("review.open"), true),
 										)
 									})
 								}),
@@ -348,50 +372,66 @@ func minIntUI(a, b int) int {
 	return b
 }
 
+func (ws *Workstation) chatAdmissionError(err error) {
+	key := "chat.start_failed"
+	switch {
+	case errors.Is(err, agent.ErrProjectRequired):
+		key = "chat.project_required"
+	case errors.Is(err, provider.ErrInvalidModel):
+		key = "provider.unknown_model"
+	case errors.Is(err, provider.ErrInvalidOperation):
+		key = "provider.unsupported_agent"
+	case errors.Is(err, provider.ErrSelectionInvalid), errors.Is(err, provider.ErrInvalidEndpoint):
+		key = "provider.invalid"
+	case errors.Is(err, appcore.ErrAIDisabled):
+		key = "provider.unavailable"
+	case errors.Is(err, orchestrator.ErrInvalidTransition), errors.Is(err, orchestrator.ErrRunLimit):
+		key = "chat.busy"
+	case errors.Is(err, orchestrator.ErrAgentLimitReached):
+		key = "chat.limit"
+	case errors.Is(err, orchestrator.ErrStaleGeneration):
+		key = "work.stale"
+	}
+	ws.statusMsg = ws.t(key)
+	ws.chatLog = appendChat(ws.chatLog, ws.statusMsg)
+}
+
 // actionSendChatAsync launches a Harness v4 single-agent or opt-in Multi-Agent run asynchronously without blocking Gio (H07).
 func (ws *Workstation) actionSendChatAsync() {
 	q := strings.TrimSpace(ws.chatEditor.Text())
 	if q == "" {
-		ws.statusMsg = "Nhập yêu cầu trước khi gửi."
+		ws.statusMsg = ws.t("chat.enter_request")
 		return
 	}
-	ws.chatEditor.SetText("")
-	ws.chatLog = append(ws.chatLog, "You: "+q)
 	snap := ws.ctrl.Snapshot()
 	bid := ws.selectedBoxID(snap)
 
 	runID, err := ws.ctrl.SendAIMessageAsync(ws.runContext(), q, bid)
 	if err != nil {
-		if errors.Is(err, agent.ErrProjectRequired) {
-			msg := ws.t("chat.project_required")
-			ws.chatLog = append(ws.chatLog, msg)
-			ws.statusMsg = msg
-			return
-		}
-		ws.chatLog = append(ws.chatLog, "Error: "+err.Error())
-		ws.statusMsg = err.Error()
+		ws.chatAdmissionError(err)
 		return
 	}
+	ws.chatEditor.SetText("")
+	ws.chatLog = appendChat(ws.chatLog, appcore.ChatPreview(fmt.Sprintf(ws.t("chat.you"), q)))
 	if runID == "demo" {
 		sum := ws.ctrl.ActiveRunSummary()
 		if sum.LastAnswer != "" {
-			ws.chatLog = append(ws.chatLog, sum.LastAnswer)
+			ws.chatLog = appendChat(ws.chatLog, appcore.ChatPreview(sum.LastAnswer))
 		}
 		return
 	}
-	ws.statusMsg = "AI running (" + runID[:minIntUI(10, len(runID))] + ")…"
+	ws.statusMsg = fmt.Sprintf(ws.t("chat.running"), runID[:minIntUI(10, len(runID))])
 }
 
 func (ws *Workstation) actionStartCrewAsync() {
 	cfg := ws.ctrl.AIConfig()
 	runID, err := ws.ctrl.StartCrewAsync(ws.runContext(), cfg.CrewPreset, nil)
 	if err != nil {
-		ws.chatLog = append(ws.chatLog, "Error: "+err.Error())
-		ws.statusMsg = err.Error()
+		ws.chatAdmissionError(err)
 		return
 	}
-	ws.chatLog = append(ws.chatLog, fmt.Sprintf("Started AI Crew [%s] (%s)", cfg.CrewPreset, runID))
-	ws.statusMsg = "AI Crew running…"
+	ws.statusMsg = fmt.Sprintf(ws.t("chat.running"), runID[:minIntUI(10, len(runID))])
+	ws.chatLog = appendChat(ws.chatLog, ws.crewPresetLabel(cfg.CrewPreset)+" · "+ws.statusMsg)
 }
 
 func (ws *Workstation) actionApplyTopReviewBatch() {
@@ -413,6 +453,10 @@ func (ws *Workstation) actionApplyTopReviewBatch() {
 		return
 	}
 	// Backwards-compatible fallback for legacy staged ReviewChange slices
+	ws.actionApplyLegacyReview()
+}
+
+func (ws *Workstation) actionApplyLegacyReview() {
 	pending := ws.ctrl.PendingReview()
 	if len(pending) > 0 {
 		applied, conf, err := ws.ctrl.ApplyLegacyReview()

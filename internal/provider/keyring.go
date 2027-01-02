@@ -98,9 +98,19 @@ func (v *OSKeyringVault) Status(scope string) CredentialStatus {
 		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 		_, err := v.backend.Get(ctx, handle)
 		cancel()
-		has = err == nil
 		v.mu.Lock()
-		v.present[handle] = has
+		// A concurrent Save or Remove supersedes this probe. A transient
+		// backend failure is not evidence that the credential is missing.
+		if current, ok := v.present[handle]; ok {
+			has = current
+		} else if err == nil || errors.Is(err, ErrCredentialMissing) {
+			has = err == nil
+			v.present[handle] = has
+		} else {
+			// A failed probe applies to this status read only. Keep the OS
+			// backend selected and allow the next check to query it again.
+			avail = false
+		}
 		v.mu.Unlock()
 	}
 

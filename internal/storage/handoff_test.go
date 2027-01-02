@@ -4,9 +4,11 @@ import (
 	"archive/zip"
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"hash/crc32"
+	"strings"
 	"testing"
 )
 
@@ -133,5 +135,43 @@ func TestHandoffNameAllowlist(t *testing.T) {
 		if HandoffNameAllowed(name) {
 			t.Errorf("expected rejected: %s", name)
 		}
+	}
+}
+
+func TestHandoffDirectoryRejectsCentralNameOutsideArchive(t *testing.T) {
+	// The last header advertises a name that cannot fit even in the full byte slice.
+	raw := validHandoff(t)
+	end := len(raw) - 22
+	raw = raw[:len(raw):len(raw)]
+	central := int(binary.LittleEndian.Uint32(raw[end+16:]))
+	last := central + 46 + len(handoffProjectName)
+	binary.LittleEndian.PutUint16(raw[last+28:], handoffMaxNameBytes)
+	if _, err := ValidateHandoffDirectory(raw); err != ErrInvalidHandoff {
+		t.Fatalf("malformed central name: got %v, want %v", err, ErrInvalidHandoff)
+	}
+}
+
+func TestHandoffManifestRejectsNonCanonicalSchemaAndUTF8(t *testing.T) {
+	const payload = "project-bytes"
+	sum := sha256.Sum256([]byte(payload))
+	digest := hex.EncodeToString(sum[:])
+	good := `{"version":1,"kind":"translator","records":[{"name":"chapter.khungthoai","size":13,"sha256":"` + digest + `"}]}`
+	for _, tc := range []struct{ name, raw string }{
+		{"unknown manifest field", good[:len(good)-1] + `,"other":true}`},
+		{"unknown record field", strings.Replace(good, `"size":`, `"other":true,"size":`, 1)},
+		{"case variant field", strings.Replace(good, `"kind":`, `"Kind":`, 1)},
+		{"uppercase digest", strings.Replace(good, digest, strings.ToUpper(digest), 1)},
+		{"invalid UTF-8", good[:len(good)-1] + ",\"\xff\":true}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			archive := storedZip(t, [][2]string{{handoffProjectName, payload}, {HandoffManifestName, tc.raw}}, zip.Store)
+			dir, err := ValidateHandoffDirectory(archive)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := dir.ParseHandoffManifest(); err != ErrInvalidHandoff {
+				t.Fatalf("malformed manifest: got %v, want %v", err, ErrInvalidHandoff)
+			}
+		})
 	}
 }

@@ -158,3 +158,18 @@ func TestGlossaryFindingsUseStableOrderAndIDs(t *testing.T) {
 		}
 	}
 }
+
+func TestGlossaryReadinessRecognizesAliasesKeepAndTargetVariants(t *testing.T) {
+	p := Project{Pages: []Page{readinessPage()}, Settings: map[string]string{"translation-glossary": "先生 = Thầy\n@alias せんせい\n@variant Giáo viên\n海 = Sea\n@keep\n悟 -> Gojo\n@forbid Goyo"}}
+	b := &p.Pages[0].Boxes[0]
+	b.Script = &ScriptFields{Source: "先生 海 悟"}
+	b.Text = "Giáo viên 海 Gojo"
+	if got := EvaluateChapterReadiness(&p, nil); len(got.Findings) != 0 {
+		t.Errorf("accepted variant incorrectly flagged: %+v", got.Findings)
+	}
+	b.Script.Source, b.Text = "せんせい 悟", "Goyo"
+	got := EvaluateChapterReadiness(&p, nil)
+	if len(got.Findings) != 2 || got.Findings[0].Detail != "先生 -> Thầy" || got.Findings[1].Detail != "悟 -> Gojo" {
+		t.Errorf("missing alias or forbidden form: %+v", got.Findings)
+	}
+}

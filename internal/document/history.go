@@ -54,12 +54,13 @@ type UndoCheckResult struct {
 }
 
 type historyEntry struct {
-	ID       string
-	Label    string
-	Kind     string
-	At       int64
-	Group    string
-	Snapshot *domain.Project
+	ID            string
+	Label         string
+	Kind          string
+	At            int64
+	Group         string
+	Snapshot      *domain.Project
+	snapshotBytes int64
 }
 
 // CloneProjectEditable deep-copies editable project data while sharing immutable Page.ImageBytes
@@ -224,6 +225,8 @@ func clonePageEditable(pg domain.Page) domain.Page {
 
 // EditHistory implements the bounded playhead contract from src/history.js.
 type EditHistory struct {
+	usage     HistoryUsage
+	assets    historyAssets
 	limit     int
 	past      []historyEntry
 	future    []historyEntry
@@ -240,6 +243,7 @@ func NewEditHistory(limit int) *EditHistory {
 		limit = domain.HistoryDefaultLimit
 	}
 	return &EditHistory{
+		usage:     HistoryUsage{EntryLimit: limit, ByteLimit: DefaultHistoryByteLimit},
 		limit:     limit,
 		sessionID: historySessionCounter.Add(1),
 		now:       func() int64 { return time.Now().UnixMilli() },
@@ -252,12 +256,9 @@ func (h *EditHistory) Size() int        { return len(h.past) + len(h.future) }
 func (h *EditHistory) CanUndo() bool    { return len(h.past) > 0 }
 func (h *EditHistory) CanRedo() bool    { return len(h.future) > 0 }
 
-func (h *EditHistory) makeEntry(proj *domain.Project, meta HistoryMeta, existingID string) historyEntry {
-	id := existingID
-	if id == "" {
-		h.actionSeq++
-		id = fmt.Sprintf("edit_%d", h.actionSeq)
-	}
+func (h *EditHistory) makeEntry(proj *domain.Project, meta HistoryMeta) historyEntry {
+	h.actionSeq++
+	id := fmt.Sprintf("edit_%d", h.actionSeq)
 	label := strings.TrimSpace(meta.Label)
 	if label == "" {
 		label = DefaultActionLabel
@@ -267,12 +268,13 @@ func (h *EditHistory) makeEntry(proj *domain.Project, meta HistoryMeta, existing
 		at = h.now()
 	}
 	return historyEntry{
-		ID:       id,
-		Label:    label,
-		Kind:     meta.Kind,
-		At:       at,
-		Group:    meta.Group,
-		Snapshot: CloneProjectEditable(proj),
+		ID:            id,
+		Label:         label,
+		Kind:          meta.Kind,
+		At:            at,
+		Group:         meta.Group,
+		Snapshot:      CloneProjectEditable(proj),
+		snapshotBytes: projectMetadataBytes(proj),
 	}
 }
 
@@ -289,27 +291,35 @@ func (h *EditHistory) token(e historyEntry) UndoToken {
 
 // Record stores the pre-action snapshot and advances the revision.
 func (h *EditHistory) Record(before *domain.Project, meta HistoryMeta) UndoToken {
+	return h.record(before, nil, meta)
+}
+
+func (h *EditHistory) record(before, after *domain.Project, meta HistoryMeta) UndoToken {
 	if meta.Group != "" && meta.Group == h.openGroup && len(h.past) > 0 {
 		head := &h.past[len(h.past)-1]
+		oldCost := head.metadataBytes()
 		if lbl := strings.TrimSpace(meta.Label); lbl != "" {
 			head.Label = lbl
 		}
 		if meta.Kind != "" {
 			head.Kind = meta.Kind
 		}
+		h.usage.MetadataBytes += head.metadataBytes() - oldCost
 		h.revision++
-		return h.token(*head)
+		tok := h.token(*head)
+		h.enforceBudget(after)
+		return tok
 	}
-	entry := h.makeEntry(before, meta, "")
+	entry := h.makeEntry(before, meta)
+	for i := range h.future {
+		h.account(&h.future[i], -1)
+	}
+	h.account(&entry, 1)
 	h.past = append(h.past, entry)
-	if len(h.past) > h.limit {
-		h.baseID = h.past[0].ID
-		h.past[0] = historyEntry{}
-		h.past = h.past[1:]
-	}
 	h.future = nil
 	h.openGroup = meta.Group
 	h.revision++
+	h.enforceBudget(after)
 	return h.token(entry)
 }
 
@@ -317,26 +327,14 @@ func (h *EditHistory) Undo(live *domain.Project) *domain.Project {
 	if len(h.past) == 0 {
 		return nil
 	}
-	entry := h.past[len(h.past)-1]
-	restored := h.makeEntry(live, HistoryMeta{Label: entry.Label, Kind: entry.Kind, At: entry.At, Group: entry.Group}, entry.ID)
-	h.past = h.past[:len(h.past)-1]
-	h.future = append(h.future, restored)
-	h.openGroup = ""
-	h.revision++
-	return CloneProjectEditable(entry.Snapshot)
+	return h.move(live, &h.past, &h.future, 1)
 }
 
 func (h *EditHistory) Redo(live *domain.Project) *domain.Project {
 	if len(h.future) == 0 {
 		return nil
 	}
-	entry := h.future[len(h.future)-1]
-	restored := h.makeEntry(live, HistoryMeta{Label: entry.Label, Kind: entry.Kind, At: entry.At, Group: entry.Group}, entry.ID)
-	h.future = h.future[:len(h.future)-1]
-	h.past = append(h.past, restored)
-	h.openGroup = ""
-	h.revision++
-	return CloneProjectEditable(entry.Snapshot)
+	return h.move(live, &h.future, &h.past, 1)
 }
 
 // Jump moves the playhead to HistoryStart, HistoryHead, or the boundary before actionID.
@@ -353,53 +351,44 @@ func (h *EditHistory) Jump(targetID string, live *domain.Project) (*domain.Proje
 	if target < 0 || target == len(h.past) {
 		return nil, false
 	}
-	liveCopy := CloneProjectEditable(live)
 	if target < len(h.past) {
-		moving := make([]historyEntry, len(h.past)-target)
-		copy(moving, h.past[target:])
-		restored := CloneProjectEditable(moving[0].Snapshot)
-		rebuilt := make([]historyEntry, len(moving))
-		for i, e := range moving {
-			nextSnap := liveCopy
-			if i+1 < len(moving) {
-				nextSnap = moving[i+1].Snapshot
-			}
-			e.Snapshot = nextSnap
-			rebuilt[i] = e
-		}
-		h.past = h.past[:target]
-		for i := len(rebuilt) - 1; i >= 0; i-- {
-			h.future = append(h.future, rebuilt[i])
-		}
-		h.openGroup = ""
-		h.revision++
-		return restored, true
+		return h.move(live, &h.past, &h.future, len(h.past)-target), true
 	}
+	return h.move(live, &h.future, &h.past, target-len(h.past)), true
+}
 
-	steps := target - len(h.past)
-	startIdx := len(h.future) - steps
-	moving := make([]historyEntry, steps)
-	for i := 0; i < steps; i++ {
-		moving[i] = h.future[len(h.future)-1-i]
+// Rotate snapshots and their cached costs together. A multi-step jump has one
+// revision and one budget check; intermediate playheads must not evict its target.
+func (h *EditHistory) move(live *domain.Project, from, to *[]historyEntry, steps int) *domain.Project {
+	current := CloneProjectEditable(live)
+	cost := projectMetadataBytes(current)
+	start := len(*from) - steps
+	// Only the two endpoints change ownership. Intermediate snapshots merely
+	// rotate between actions, even on a jump across the entire timeline.
+	h.assets.update((*from)[start].Snapshot, -1)
+	h.assets.update(current, 1)
+	h.usage.MetadataBytes += cost - (*from)[start].snapshotBytes
+	for i := len(*from) - 1; i >= start; i-- {
+		e := (*from)[i]
+		e.Snapshot, current = current, e.Snapshot
+		e.snapshotBytes, cost = cost, e.snapshotBytes
+		*to = append(*to, e)
 	}
-	h.future = h.future[:startIdx]
-	restored := CloneProjectEditable(moving[len(moving)-1].Snapshot)
-	for i, e := range moving {
-		prevSnap := liveCopy
-		if i > 0 {
-			prevSnap = moving[i-1].Snapshot
-		}
-		e.Snapshot = prevSnap
-		h.past = append(h.past, e)
-	}
+	clear((*from)[start:])
+	*from = (*from)[:start]
 	h.openGroup = ""
 	h.revision++
-	return restored, true
+	h.enforceBudget(current)
+	return current
 }
 
 func (h *EditHistory) Clear() {
+	h.baseID = h.boundaryID()
 	h.past = nil
 	h.future = nil
+	h.assets = historyAssets{}
+	h.usage.MetadataBytes = 0
+	h.enforceBudget(nil)
 	h.openGroup = ""
 	h.revision++
 }

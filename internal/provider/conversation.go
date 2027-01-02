@@ -50,6 +50,16 @@ func NewConversation(cfg ConversationConfig) *Conversation {
 	return c
 }
 
+// AppendUserDirection leaves system policy and pending tool receipts untouched.
+// The caller owns input limits and may call this only between provider steps.
+func (c *Conversation) AppendUserDirection(text string) {
+	if c.cfg.Provider == ProviderGemini {
+		c.thread = append(c.thread, map[string]any{"role": "user", "parts": []map[string]any{{"text": text}}})
+	} else {
+		c.thread = append(c.thread, map[string]any{"role": "user", "content": text})
+	}
+}
+
 // Request returns the next request and whether it uses the supported OpenAI-compatible SSE path.
 func (c *Conversation) Request() (RequestSpec, bool) {
 	spec := RequestSpec{Provider: c.cfg.Provider, Model: c.cfg.Model, Effort: c.cfg.Effort}

@@ -9,6 +9,7 @@ import (
 	"math"
 	"sort"
 	"sync"
+	"sync/atomic"
 
 	"github.com/wiothemilo-lang/Nixio/internal/document"
 	"github.com/wiothemilo-lang/Nixio/internal/domain"
@@ -36,6 +37,7 @@ const (
 
 // Provenance identifies which run/agent/task/call produced a proposed patch operation.
 type Provenance struct {
+	Stage   string `json:"stage,omitempty"`
 	RunID   string `json:"runId,omitempty"`
 	AgentID string `json:"agentId,omitempty"`
 	TaskID  string `json:"taskId,omitempty"`
@@ -428,6 +430,35 @@ type ReviewBatch struct {
 	BaseRevision      int64    `json:"baseRevision"`
 	PatchSet          PatchSet `json:"patchSet"`
 	Applied           bool     `json:"applied"`
+	decision          *atomic.Uint32
+}
+
+// A snapshot shares only this small claim with its queue entry. Replacing a
+// decision invalidates outstanding snapshots without retaining the queue. The
+// engine may call back into the queue synchronously, so never hold q.mu during ApplyAt.
+const (
+	decisionPending uint32 = iota
+	decisionApplying
+	decisionCommitted
+	decisionSuperseded
+)
+
+func (b ReviewBatch) snapshot() *ReviewBatch {
+	b.PatchSet = b.PatchSet.Clone()
+	return &b
+}
+
+// Called under the queue write lock, before changing any decision.
+func (b *ReviewBatch) revise() bool {
+	if !b.decision.CompareAndSwap(decisionPending, decisionSuperseded) {
+		return false
+	}
+	b.decision = new(atomic.Uint32)
+	return true
+}
+
+func (b *ReviewBatch) pending() bool {
+	return !b.Applied && b.decision.Load() == decisionPending
 }
 
 // ApplyResult summarizes an atomic review commit.
@@ -457,11 +488,9 @@ func (q *ReviewQueue) Enqueue(b ReviewBatch) *ReviewBatch {
 	if b.BatchID == "" {
 		b.BatchID = fmt.Sprintf("rev-%04d", q.seq)
 	}
-	cp := b
-	cp.PatchSet.Ops = append([]PatchOp(nil), b.PatchSet.Ops...)
-	cp.PatchSet.Conflicts = append([]ConflictGroup(nil), b.PatchSet.Conflicts...)
-	q.batches = append(q.batches, &cp)
-	return &cp
+	b.decision = new(atomic.Uint32)
+	q.batches = append(q.batches, b.snapshot())
+	return b.snapshot()
 }
 
 // Pending returns copies of all unapplied review batches in FIFO order.
@@ -470,11 +499,8 @@ func (q *ReviewQueue) Pending() []ReviewBatch {
 	defer q.mu.RUnlock()
 	var out []ReviewBatch
 	for _, b := range q.batches {
-		if !b.Applied {
-			cp := *b
-			cp.PatchSet.Ops = append([]PatchOp(nil), b.PatchSet.Ops...)
-			cp.PatchSet.Conflicts = append([]ConflictGroup(nil), b.PatchSet.Conflicts...)
-			out = append(out, cp)
+		if b.pending() {
+			out = append(out, *b.snapshot())
 		}
 	}
 	return out
@@ -485,8 +511,8 @@ func (q *ReviewQueue) Latest() *ReviewBatch {
 	q.mu.RLock()
 	defer q.mu.RUnlock()
 	for i := len(q.batches) - 1; i >= 0; i-- {
-		if !q.batches[i].Applied {
-			return q.batches[i]
+		if q.batches[i].pending() {
+			return q.batches[i].snapshot()
 		}
 	}
 	return nil
@@ -494,28 +520,16 @@ func (q *ReviewQueue) Latest() *ReviewBatch {
 
 // Discard removes a specific pending batch (or all if batchID=="") without modifying the project.
 func (q *ReviewQueue) Discard(batchID string) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if batchID == "" {
-		q.batches = nil
-		return
-	}
-	kept := q.batches[:0]
-	for _, b := range q.batches {
-		if b.BatchID != batchID {
-			kept = append(kept, b)
-		}
-	}
-	q.batches = kept
+	q.remove(batchID, false)
 }
 
-// Get returns a pointer to the stored ReviewBatch by ID (or nil if not found).
+// Get returns an isolated snapshot of the current pending decision.
 func (q *ReviewQueue) Get(batchID string) *ReviewBatch {
 	q.mu.RLock()
 	defer q.mu.RUnlock()
 	for _, b := range q.batches {
-		if b.BatchID == batchID {
-			return b
+		if b.BatchID == batchID && b.pending() {
+			return b.snapshot()
 		}
 	}
 	return nil
@@ -529,6 +543,9 @@ func (q *ReviewQueue) ToggleOp(batchID, opID string) bool {
 		if b.BatchID == batchID && !b.Applied {
 			for i := range b.PatchSet.Ops {
 				if b.PatchSet.Ops[i].OpID == opID {
+					if !b.revise() {
+						return false
+					}
 					b.PatchSet.Ops[i].Accepted = !b.PatchSet.Ops[i].Accepted
 					return true
 				}
@@ -547,6 +564,9 @@ func (q *ReviewQueue) SetAllAccepted(batchID, pageID string, accepted bool) int 
 		if b.BatchID == batchID && !b.Applied {
 			for i := range b.PatchSet.Ops {
 				if pageID == "" || b.PatchSet.Ops[i].PageID == pageID {
+					if n == 0 && !b.revise() {
+						return 0
+					}
 					b.PatchSet.Ops[i].Accepted = accepted
 					n++
 				}
@@ -567,6 +587,9 @@ func (q *ReviewQueue) SelectConflict(batchID, groupID string, altIdx int) bool {
 					if altIdx < -1 || altIdx >= len(b.PatchSet.Conflicts[i].Alternatives) {
 						return false
 					}
+					if !b.revise() {
+						return false
+					}
 					b.PatchSet.Conflicts[i].SelectedIndex = altIdx
 					return true
 				}
@@ -582,20 +605,39 @@ func ApplyBatch(eng *document.Engine, batch *ReviewBatch, expectedProjectID stri
 	if eng == nil || batch == nil {
 		return ApplyResult{}, errors.New("INVALID_REVIEW_BATCH")
 	}
+	if batch.decision != nil {
+		if !batch.decision.CompareAndSwap(decisionPending, decisionApplying) {
+			if batch.decision.Load() == decisionCommitted {
+				return ApplyResult{}, ErrAlreadyApplied
+			}
+			return ApplyResult{}, domain.ErrStaleRevision
+		}
+		defer func() {
+			if batch.Applied {
+				batch.decision.Store(decisionCommitted)
+			} else {
+				batch.decision.CompareAndSwap(decisionApplying, decisionPending)
+			}
+		}()
+	}
 	if batch.Applied {
 		return ApplyResult{}, ErrAlreadyApplied
 	}
-	snap := eng.Snapshot()
-	if snap.Project == nil {
-		return ApplyResult{}, domain.ErrInvalidProject
-	}
-	if expectedProjectID != "" && (snap.State.ProjectID != expectedProjectID || (batch.ProjectID != "" && batch.ProjectID != expectedProjectID)) {
+	state := eng.ProbePage(-1).State
+	if expectedProjectID != "" && state.ProjectID != expectedProjectID ||
+		batch.ProjectID != "" && batch.ProjectID != state.ProjectID ||
+		batch.PatchSet.ProjectID != "" && batch.PatchSet.ProjectID != state.ProjectID {
 		return ApplyResult{}, ErrForeignProject
 	}
-	if expectedGen > 0 && (snap.State.Generation != expectedGen || (batch.ProjectGeneration > 0 && batch.ProjectGeneration != expectedGen)) {
+	if expectedGen > 0 && state.Generation != expectedGen || batch.ProjectGeneration > 0 && batch.ProjectGeneration != state.Generation {
 		return ApplyResult{}, ErrStaleGeneration
 	}
+	return applyBatchAt(eng, batch, state)
+}
 
+// Fields may rebase onto unrelated edits. The checked document identity and
+// revision must still match when the engine acquires its write lock.
+func applyBatchAt(eng *document.Engine, batch *ReviewBatch, state document.SaveState) (ApplyResult, error) {
 	// Collect effective operations: accepted non-conflicting ops + explicitly selected conflict alternatives.
 	ops := make([]*PatchOp, 0, len(batch.PatchSet.Ops)+len(batch.PatchSet.Conflicts))
 	for i := range batch.PatchSet.Ops {
@@ -611,7 +653,7 @@ func ApplyBatch(eng *document.Engine, batch *ReviewBatch, expectedProjectID stri
 	}
 
 	var res ApplyResult
-	tok, _, err := eng.Apply(snap.State.Revision, document.FuncCommand{
+	tok, _, err := eng.ApplyAt(state, document.FuncCommand{
 		ActionMeta: document.HistoryMeta{Label: "Áp dụng đề xuất AI", Kind: "agent"},
 		Fn: func(p *domain.Project) error {
 			pageByID := make(map[string]int, len(p.Pages))
@@ -624,6 +666,7 @@ func ApplyBatch(eng *document.Engine, batch *ReviewBatch, expectedProjectID stri
 					res.SkippedRejected++
 					continue
 				}
+				op.Conflicted, op.ConflictReason = false, ""
 				switch op.Kind {
 				case OpSetSetting:
 					var before, after string
@@ -692,6 +735,8 @@ func ApplyBatch(eng *document.Engine, batch *ReviewBatch, expectedProjectID stri
 		return res, document.ErrNoOp
 	}
 	if err != nil {
+		// Validation or a stale CAS aborts the entire staged transaction.
+		res.Applied = 0
 		return res, err
 	}
 	batch.Applied = true
@@ -842,13 +887,17 @@ func applyBoxFieldOp(bx *domain.Box, op *PatchOp) bool {
 	}
 	switch op.Field {
 	case "text":
-		var b, a string
-		_ = json.Unmarshal(op.BeforeJSON, &b)
-		_ = json.Unmarshal(op.AfterJSON, &a)
-		if bx.Text != b {
+		var before, after *string
+		if json.Unmarshal(op.BeforeJSON, &before) != nil || before == nil || json.Unmarshal(op.AfterJSON, &after) != nil || after == nil {
+			return fail("invalid text payload")
+		}
+		if bx.Text != *before {
 			return fail("text edited manually")
 		}
-		bx.Text = a
+		if *before == *after {
+			return fail("text unchanged")
+		}
+		bx.Text = *after
 	case "x":
 		var b, a float64
 		_ = json.Unmarshal(op.BeforeJSON, &b)

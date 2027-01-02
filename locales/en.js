@@ -682,7 +682,7 @@ export const messages = {
   "agent.progress.questions": "{count} questions",
   "agent.composer.more": "Composer options",
   "agent.empty.configMissing": "No model available — open Agent settings to configure one.",
-  "agent.empty.openPage": "Open a page in the project to get context-aware suggestions.",
+  "agent.empty.openPage": "Open a page for suggestions, or try this sample draft. It won’t send a message.",
   "agent.suggest.autofit": "Fit overflowing text on this page",
   "agent.suggest.plan": "Plan the chapter edit",
   "agent.suggest.planPrompt": "/plan Survey the whole project, look things up if needed and draft a detailed step-by-step editing plan.",

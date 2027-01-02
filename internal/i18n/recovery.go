@@ -1,0 +1,27 @@
+package i18n
+
+var recoveryMessages = map[string]translation{
+	"recovery.title":       {"Trung tâm phục hồi", "Recovery center", "復元センター"},
+	"recovery.create":      {"Tạo bản phục hồi", "Create snapshot", "スナップショットを作成"},
+	"recovery.empty":       {"Chưa có bản phục hồi hay tệp gốc nào trong hồ sơ này.", "This profile has no snapshots or saved originals yet.", "このプロファイルにはスナップショットも保存済みの原本もありません。"},
+	"recovery.untitled":    {"Chương chưa lưu · %s", "Unsaved chapter · %s", "未保存の章 · %s"},
+	"recovery.manual":      {"Tệp gốc: %s · Lần lưu %d", "Manual save: %s · Revision %d", "手動保存：%s · リビジョン %d"},
+	"recovery.snapshot":    {"Bản phục hồi", "Snapshot", "スナップショット"},
+	"recovery.update":      {"Trước khi cập nhật", "Before update", "更新前"},
+	"recovery.original":    {"Tệp gốc", "Saved original", "保存済みの原本"},
+	"recovery.pin":         {"Ghim bản này", "Pin snapshot", "固定する"},
+	"recovery.unpin":       {"Bỏ ghim", "Unpin snapshot", "固定を解除"},
+	"recovery.pinned":      {"Đã ghim", "Pinned", "固定済み"},
+	"recovery.verify":      {"Kiểm tra toàn vẹn", "Verify integrity", "整合性を検証"},
+	"recovery.details":     {"%d trang · v%d · %d byte", "%d pages · v%d · %d bytes", "%d ページ · v%d · %d バイト"},
+	"recovery.restore":     {"Mở bản sao", "Restore as copy", "コピーとして復元"},
+	"recovery.open":        {"Mở tệp gốc", "Open original", "原本を開く"},
+	"recovery.copy_hint":   {"Kiểm tra từng ảnh trước khi mở. Bản sao được lưu riêng và có mã dự án mới.", "Verify every image before opening. A restored copy gets a new project ID and saves separately.", "開く前に全画像を検証します。復元したコピーは新しいプロジェクト ID で別に保存されます。"},
+	"recovery.file_hint":   {"Đây là tệp gốc. Sau khi mở, lệnh Lưu sẽ ghi vào chính tệp này.", "This is the original. After opening it, Save writes to this file.", "これは原本です。開いた後に保存すると、このファイルに書き込まれます。"},
+	"recovery.limits":      {"Mỗi dự án: %d bản phục hồi (%d MiB), %d bản trước cập nhật (%d MiB). Bản ghim được giữ lại và tính vào hạn mức.", "Per project: %d snapshots (%d MiB) and %d pre-update copies (%d MiB). Pinned copies are kept and count toward these limits.", "各プロジェクト：復元用 %d 件（%d MiB）、更新前 %d 件（%d MiB）。固定したものは保持され、上限に含まれます。"},
+	"recovery.quota_error": {"Bản này vượt giới hạn dung lượng hoặc số lượng. Kiểm tra các bản đã ghim và kích thước ảnh.", "This exceeds a recovery limit. Check pinned copies and image sizes.", "復元の上限を超えています。固定したコピーの件数と画像サイズを確認してください。"},
+	"recovery.partial":     {"Không đọc được một số mục. Các bản còn lại vẫn có thể mở.", "Some entries could not be read. You can still open the others.", "一部を読み込めませんでした。他の項目は開くことができます。"},
+	"recovery.unavailable": {"Không thể đọc hoặc ghi bản phục hồi. Kiểm tra tệp, quyền truy cập và dung lượng đĩa.", "Could not read or write recovery data. Check the file, access permissions and free space.", "復元データを読み書きできません。ファイル、アクセス権、空き容量を確認してください。"},
+	"recovery.changed":     {"Tệp đã thay đổi. Hãy hủy thao tác mở và kiểm tra lại.", "This file changed. Cancel opening and verify it again.", "ファイルが変更されました。開く操作をキャンセルし、もう一度検証してください。"},
+	"recovery.reload":      {"Tải lại danh sách", "Refresh list", "一覧を更新"},
+}

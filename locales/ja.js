@@ -682,7 +682,7 @@ export const messages = {
   "agent.progress.questions": "{count} 件の質問",
   "agent.composer.more": "作成オプション",
   "agent.empty.configMissing": "モデルを選択できません — Agent 設定で設定してください。",
-  "agent.empty.openPage": "プロジェクトのページを開くと、状況に応じた提案が表示されます。",
+  "agent.empty.openPage": "ページを開くと提案が表示されます。下の例文は下書きに入り、送信されません。",
   "agent.suggest.autofit": "このページのはみ出した文字を合わせる",
   "agent.suggest.plan": "章の編集計画を立てる",
   "agent.suggest.planPrompt": "/plan プロジェクト全体を調査し、必要なら調べたうえで、段階的な詳細な編集計画を立ててください。",

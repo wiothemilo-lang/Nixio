@@ -90,3 +90,43 @@ func TestOtherProvidersDoNotGainCacheControl(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectionPreservesPolicyAndCompletedToolTranscript(t *testing.T) {
+	for _, id := range []ProviderID{ProviderOpenAI, ProviderGemini, ProviderAnthropic} {
+		t.Run(string(id), func(t *testing.T) {
+			c := NewConversation(ConversationConfig{
+				Provider: id, Model: "fixture", System: "Fixed policy", Prompt: "Initial request",
+				Definitions: []map[string]any{{"name": "read", "description": "Read", "parameters": map[string]any{"type": "object"}}},
+			})
+			c.AppendAssistant(StepReply{ToolCalls: []StepToolCall{{CallID: "receipt", Name: "read", Args: map[string]any{}}}})
+			c.AppendToolResult(StepToolResult{CallID: "receipt", Name: "read", Text: "fixture receipt", Data: map[string]any{"receipt": "fixture receipt"}, OK: true})
+			c.FinishToolBatch(nil)
+			before, _ := c.Request()
+			prefix, err := json.Marshal(c.thread)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.AppendUserDirection("First 花")
+			c.AppendUserDirection("Second direction")
+			after, _ := c.Request()
+			unchanged, err := json.Marshal(c.thread[:len(c.thread)-2])
+			if err != nil || string(prefix) != string(unchanged) || len(c.pendingResults) != 0 {
+				t.Fatalf("direction changed completed transcript: %s %s %v", prefix, unchanged, err)
+			}
+			for _, key := range []string{"tools", "system", "systemInstruction"} {
+				if !reflect.DeepEqual(before.Payload[key], after.Payload[key]) {
+					t.Fatalf("direction changed %s: %#v", key, after.Payload)
+				}
+			}
+			for _, m := range c.thread[len(c.thread)-2:] {
+				if m["role"] != "user" {
+					t.Fatalf("direction gained a different role: %#v", m)
+				}
+			}
+			wire, err := json.Marshal(after.Payload)
+			if err != nil || strings.Count(string(wire), "First 花") != 1 || strings.Count(string(wire), "Second direction") != 1 || strings.Count(string(wire), "fixture receipt") != 1 {
+				t.Fatalf("direction or tool receipt duplicated: %s %v", wire, err)
+			}
+		})
+	}
+}

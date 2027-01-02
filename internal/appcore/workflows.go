@@ -1,7 +1,6 @@
 package appcore
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
 	"errors"
@@ -11,12 +10,7 @@ import (
 	_ "image/jpeg"
 	"image/png"
 	"math"
-	"os"
-	"path/filepath"
-	"sort"
-	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/wiothemilo-lang/Nixio/internal/agent"
 	"github.com/wiothemilo-lang/Nixio/internal/agent/orchestrator"
@@ -25,245 +19,20 @@ import (
 	"github.com/wiothemilo-lang/Nixio/internal/domain"
 	"github.com/wiothemilo-lang/Nixio/internal/imagebridge"
 	"github.com/wiothemilo-lang/Nixio/internal/render"
-	"github.com/wiothemilo-lang/Nixio/internal/storage"
 )
-
-// ---- D01: Smart Import & Chapter Setup ----
-
-type ImportCandidate struct {
-	Name        string
-	SourcePath  string
-	MIME        string
-	Width       int
-	Height      int
-	Size        int64
-	Hash        string
-	Bytes       []byte
-	DuplicateOf string
-	Warning     string
-	Skip        bool
-}
-
-type SmartImportPlan struct {
-	Items    []ImportCandidate
-	Warnings []string
-}
-
-func naturalLess(a, b string) bool {
-	extA, extB := strings.ToLower(filepath.Ext(a)), strings.ToLower(filepath.Ext(b))
-	stemA := strings.ToLower(strings.TrimSuffix(a, filepath.Ext(a)))
-	stemB := strings.ToLower(strings.TrimSuffix(b, filepath.Ext(b)))
-	if stemA != stemB {
-		return naturalLessRaw(stemA, stemB)
-	}
-	return extA < extB
-}
-
-func naturalLessRaw(a, b string) bool {
-	ra, rb := []rune(a), []rune(b)
-	ia, ib := 0, 0
-	for ia < len(ra) && ib < len(rb) {
-		if unicode.IsDigit(ra[ia]) && unicode.IsDigit(rb[ib]) {
-			ja, jb := ia, ib
-			for ja < len(ra) && unicode.IsDigit(ra[ja]) {
-				ja++
-			}
-			for jb < len(rb) && unicode.IsDigit(rb[jb]) {
-				jb++
-			}
-			na, _ := strconv.Atoi(string(ra[ia:ja]))
-			nb, _ := strconv.Atoi(string(rb[ib:jb]))
-			if na != nb {
-				return na < nb
-			}
-			if ja-ia != jb-ib {
-				return ja-ia < jb-ib
-			}
-			ia, ib = ja, jb
-			continue
-		}
-		if ra[ia] != rb[ib] {
-			return ra[ia] < rb[ib]
-		}
-		ia++
-		ib++
-	}
-	return len(ra) < len(rb)
-}
-
-// PlanSmartImport inspects files, directories, or ZIP archives into a validated natural-sorted import plan (D01).
-// Never mutates originals; warns on invalid/oversized/unsafe entries and flags exact SHA-256 duplicates.
-func PlanSmartImport(paths []string) (SmartImportPlan, error) {
-	const maxImageBytes = 32 * 1024 * 1024
-	var plan SmartImportPlan
-	seenHashes := map[string]string{}
-
-	ingestBytes := func(name, srcPath string, data []byte) {
-		mime := domain.ImportImageMIME(name, "")
-		if mime == "" {
-			plan.Warnings = append(plan.Warnings, fmt.Sprintf("Skipped unsupported file: %s", name))
-			return
-		}
-		if int64(len(data)) == 0 || int64(len(data)) > maxImageBytes {
-			plan.Warnings = append(plan.Warnings, fmt.Sprintf("Skipped oversized or empty file: %s", name))
-			return
-		}
-		cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
-		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-			plan.Warnings = append(plan.Warnings, fmt.Sprintf("Skipped corrupt image: %s", name))
-			return
-		}
-		switch format {
-		case "png", "jpeg", "webp":
-			mime = "image/" + format
-		}
-		h := sha256Hex(data)
-		dupOf := ""
-		warn := ""
-		if first, ok := seenHashes[h]; ok {
-			dupOf = first
-			warn = "duplicate of " + first
-		} else {
-			seenHashes[h] = name
-		}
-		plan.Items = append(plan.Items, ImportCandidate{
-			Name:        filepath.Base(name),
-			SourcePath:  srcPath,
-			MIME:        mime,
-			Width:       cfg.Width,
-			Height:      cfg.Height,
-			Size:        int64(len(data)),
-			Hash:        h,
-			Bytes:       data,
-			DuplicateOf: dupOf,
-			Warning:     warn,
-			Skip:        dupOf != "",
-		})
-	}
-
-	var expanded []string
-	for _, p := range paths {
-		info, err := os.Stat(p)
-		if err != nil {
-			plan.Warnings = append(plan.Warnings, fmt.Sprintf("Unreadable path: %s", filepath.Base(p)))
-			continue
-		}
-		if info.IsDir() {
-			entries, err := os.ReadDir(p)
-			if err != nil {
-				continue
-			}
-			var names []string
-			for _, ent := range entries {
-				if !ent.IsDir() {
-					names = append(names, ent.Name())
-				}
-			}
-			sort.Slice(names, func(i, j int) bool { return naturalLess(names[i], names[j]) })
-			for _, n := range names {
-				expanded = append(expanded, filepath.Join(p, n))
-			}
-		} else {
-			expanded = append(expanded, p)
-		}
-	}
-
-	for _, p := range expanded {
-		if strings.EqualFold(filepath.Ext(p), ".zip") {
-			zr, err := zip.OpenReader(p)
-			if err != nil {
-				plan.Warnings = append(plan.Warnings, fmt.Sprintf("Invalid ZIP: %s", filepath.Base(p)))
-				continue
-			}
-			files := append([]*zip.File(nil), zr.File...)
-			sort.Slice(files, func(i, j int) bool { return naturalLess(files[i].Name, files[j].Name) })
-			for _, zf := range files {
-				if zf.FileInfo().IsDir() {
-					continue
-				}
-				data, err := storage.SafeReadZipEntry(zf, maxImageBytes)
-				if err != nil {
-					plan.Warnings = append(plan.Warnings, fmt.Sprintf("Blocked unsafe ZIP entry: %s", zf.Name))
-					continue
-				}
-				ingestBytes(filepath.Base(zf.Name), p+"#"+zf.Name, data)
-			}
-			_ = zr.Close()
-			continue
-		}
-		data, err := os.ReadFile(p)
-		if err != nil {
-			plan.Warnings = append(plan.Warnings, fmt.Sprintf("Could not read: %s", filepath.Base(p)))
-			continue
-		}
-		ingestBytes(filepath.Base(p), p, data)
-	}
-
-	sort.SliceStable(plan.Items, func(i, j int) bool { return naturalLess(plan.Items[i].Name, plan.Items[j].Name) })
-	return plan, nil
-}
-
-// BuildProjectFromImport constructs a validated new chapter project from accepted ImportCandidates (D01).
-func BuildProjectFromImport(plan SmartImportPlan, direction string, reverseOrder bool) (domain.Project, error) {
-	items := make([]ImportCandidate, 0, len(plan.Items))
-	for _, it := range plan.Items {
-		if !it.Skip {
-			items = append(items, it)
-		}
-	}
-	if len(items) == 0 {
-		return domain.Project{}, errors.New("NO_IMPORTABLE_IMAGES")
-	}
-	if len(items) > domain.ProjectPageLimit {
-		items = items[:domain.ProjectPageLimit]
-	}
-	if reverseOrder {
-		for i, j := 0, len(items)-1; i < j; i, j = i+1, j-1 {
-			items[i], items[j] = items[j], items[i]
-		}
-	}
-	proj := *document.NewEmptyProject()
-	if direction == "ltr" || direction == "rtl" {
-		proj.Settings["direction"] = direction
-	}
-	pages := make([]domain.Page, len(items))
-	for i, it := range items {
-		id := document.NewPageID()
-		pages[i] = domain.Page{ID: id, ExchangeID: id,
-			Name:       it.Name,
-			Type:       it.MIME,
-			Size:       int64(len(it.Bytes)),
-			Width:      it.Width,
-			Height:     it.Height,
-			ImageBytes: it.Bytes,
-			Boxes:      []domain.Box{},
-			Unplaced:   []domain.UnplacedLine{},
-		}
-	}
-	proj.Pages = pages
-	proj.CurrentPage = 0
-	return domain.ValidateProject(proj, false)
-}
 
 // ---- P1-A7 & D04: Real OCR Review Inbox via C# KTR1 Worker ----
 
 func decodeImageToNRGBA(raw []byte) (*image.NRGBA, int, int, error) {
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	return decodePageForWorker(context.Background(), raw)
+}
+
+func decodePageForWorker(ctx context.Context, raw []byte) (*image.NRGBA, int, int, error) {
+	img, err := render.RenderPageImageContext(ctx, &domain.Page{ImageBytes: raw}, render.RenderOptions{SourceOnly: true})
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 25000000/cfg.Height {
-		return nil, 0, 0, errors.New("IMAGE_LIMIT")
-	}
-	src, _, err := image.Decode(bytes.NewReader(raw))
-	if err != nil {
-		return nil, 0, 0, err
-	}
-	b := src.Bounds()
-	w, h := b.Dx(), b.Dy()
-	nrgba := image.NewNRGBA(image.Rect(0, 0, w, h))
-	draw.Draw(nrgba, nrgba.Bounds(), src, b.Min, draw.Src)
-	return nrgba, w, h, nil
+	return img, img.Bounds().Dx(), img.Bounds().Dy(), nil
 }
 
 // RunPageOCR executes real KTR1 "ocr" on the specified page and stages results in OCRInbox without overwriting existing text.
@@ -290,7 +59,7 @@ func (c *Controller) RunPageOCRWork(ctx context.Context, ticket PageWork, langua
 		psm = 11
 	}
 
-	nrgba, w, h, err := decodeImageToNRGBA(pg.ImageBytes)
+	nrgba, w, h, err := decodePageForWorker(ctx, pg.ImageBytes)
 	if err != nil {
 		return nil, fmt.Errorf("decode page for OCR: %w", err)
 	}
@@ -468,7 +237,7 @@ func (c *Controller) PreviewPageRedrawWork(ctx context.Context, ticket PageWork,
 		region = &r
 	}
 
-	nrgba, w, h, err := decodeImageToNRGBA(pg.ImageBytes)
+	nrgba, w, h, err := decodePageForWorker(ctx, pg.ImageBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -716,6 +485,9 @@ func (c *Controller) SendAIMessage(ctx context.Context, userPrompt string, selec
 		}, agent.ErrProjectRequired
 	}
 
+	if err := providerRunError(cfg); err != nil {
+		return agent.TurnResult{State: agent.StateFailed, Status: "failed"}, err
+	}
 	// Production path: real provider Transport + Harness v4 RunTurn!
 	startGen := snap.State.Generation
 	startProjID := snap.State.ProjectID

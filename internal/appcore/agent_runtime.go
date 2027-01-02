@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,7 +32,9 @@ func (c *Controller) initializeAgentRuntime(vault provider.SecretVault) {
 	c.Transport = provider.NewTransport(vault)
 	c.Ledger = provider.NewTokenLedger(0, 0)
 	c.Journal = session.NewJournalStore(c.UserDataDir)
-	c.recoverableRuns, _ = c.Journal.RecoverInterruptedRuns()
+	var journalErr error
+	c.recoverableRuns, journalErr = c.Journal.RecoveryIndex(true)
+	c.checkpointFailed = journalErr != nil
 	c.Reviews = review.NewReviewQueue()
 	c.Supervisor = orchestrator.NewSupervisor(orchestrator.SupervisorOptions{
 		Transport: c.Transport, Registry: c.Registry, Journal: c.Journal, GlobalConcurrent: 4,
@@ -46,9 +49,21 @@ type AsyncRunSummary struct {
 	LastError  string
 }
 
+// ChatPreview owns its bytes independently of a large prompt or provider reply.
+// This limit is only for the transient display log, never the outgoing message.
+func ChatPreview(line string) string {
+	const maxLineBytes = 64 << 10
+	if len(line) > maxLineBytes {
+		return session.TruncateUTF8Safely(line, maxLineBytes-len("…")) + "…"
+	}
+	return strings.Clone(line)
+}
+
 func (c *Controller) stageReviewIfFresh(projID string, gen, rev int64, runID, title string, ps review.PatchSet, legacyDiff []agent.ReviewChange) bool {
-	cur := c.Engine.Snapshot().State
-	if cur.ProjectID != projID || cur.Generation != gen {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cur := c.Engine.ProbePage(-1).State
+	if c.closed || cur.ProjectID != projID || cur.Generation != gen || (ps.ProjectID != "" && ps.ProjectID != projID) {
 		return false
 	}
 	if len(ps.Ops) > 0 || len(ps.Conflicts) > 0 {
@@ -68,10 +83,8 @@ func (c *Controller) stageReviewIfFresh(projID string, gen, rev int64, runID, ti
 		})
 	}
 	if len(legacyDiff) > 0 {
-		c.mu.Lock()
 		// H10: Append rather than silently overwrite prior pending review items.
 		c.pendingReview = append(c.pendingReview, legacyDiff...)
-		c.mu.Unlock()
 	}
 	return true
 }
@@ -102,6 +115,9 @@ func (c *Controller) buildRunBudget(cfg AIConfig) orchestrator.RunBudget {
 
 func (c *Controller) configHash(cfg AIConfig) string {
 	s := fmt.Sprintf("%s|%s|%s|%s|%v|%s", cfg.Provider, cfg.Model, cfg.Effort, cfg.Permission, cfg.CrewMode, cfg.CrewPreset)
+	if cfg.Provider == provider.ProviderOpenAI {
+		s += fmt.Sprintf("|%q", cfg.Endpoint)
+	}
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:8])
 }
@@ -141,14 +157,12 @@ func (c *Controller) SendAIMessageAsync(ctx context.Context, prompt, selectedBox
 		return "demo", nil
 	}
 
+	if err := providerRunError(cfg); err != nil {
+		return "", err
+	}
 	// H07: Explicit nil/empty project guard — never dereference snap.Project.Settings when no chapter is open.
 	if snap.Project == nil || len(snap.Project.Pages) == 0 {
 		return "", agent.ErrProjectRequired
-	}
-
-	// Prevent duplicate concurrent active run from rapid double-submit on the same controller.
-	if curRun, ok := c.ActiveRunSnapshot(); ok && !curRun.State.IsTerminal() {
-		return "", errors.New("INVALID_TRANSITION: an AI run is already active; stop it before starting a new run")
 	}
 
 	var tasks []orchestrator.TaskSpec
@@ -196,10 +210,10 @@ func (c *Controller) StartCrewAsync(ctx context.Context, preset orchestrator.Cre
 	if snap.Project == nil || len(snap.Project.Pages) == 0 {
 		return "", agent.ErrProjectRequired
 	}
-	if curRun, ok := c.ActiveRunSnapshot(); ok && !curRun.State.IsTerminal() {
-		return "", errors.New("INVALID_TRANSITION: an AI run is already active")
-	}
 	cfg := c.AIConfig()
+	if err := providerRunError(cfg); err != nil {
+		return "", err
+	}
 	cfg.CrewMode = true
 	if preset == "" {
 		preset = orchestrator.PresetTranslate
@@ -221,9 +235,6 @@ func (c *Controller) StartTranslationDuelAsync(ctx context.Context, pageIdx int,
 	snap := c.Engine.Snapshot()
 	if snap.Project == nil || pageIdx < 0 || pageIdx >= len(snap.Project.Pages) {
 		return "", ErrNoActivePage
-	}
-	if curRun, ok := c.ActiveRunSnapshot(); ok && !curRun.State.IsTerminal() {
-		return "", errors.New("INVALID_TRANSITION: an AI run is already active")
 	}
 	pg := snap.Project.Pages[pageIdx]
 	cfg := c.AIConfig()
@@ -252,8 +263,9 @@ func (c *Controller) beginSupervisedRun(ctx context.Context, snap document.Snaps
 		TargetLang:        snap.Project.Settings["target-language"],
 		Direction:         snap.Project.Settings["direction"],
 		Glossary:          snap.Project.Settings["translation-glossary"],
+		InteractiveSteps:  true,
 		IsStale: func() bool {
-			cur := c.Engine.Snapshot().State
+			cur := c.Engine.ProbePage(-1).State
 			return cur.ProjectID != startProjID || cur.Generation != startGen
 		},
 		OnEvent: func(ev orchestrator.RunEvent) {
@@ -261,54 +273,67 @@ func (c *Controller) beginSupervisedRun(ctx context.Context, snap document.Snaps
 		},
 	}
 
+	// Match the shutdown fence: no WaitGroup.Add may race the first Wait.
+	// BeginRun registers synchronously but invokes callbacks on the run goroutine.
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return "", orchestrator.ErrRunCanceled
+	}
+	if runCfg.IsStale() {
+		c.mu.Unlock()
+		return "", orchestrator.ErrStaleGeneration
+	}
+	if c.activeRunID != "" && c.Supervisor.IsActive(c.activeRunID) {
+		c.mu.Unlock()
+		return "", orchestrator.ErrInvalidTransition
+	}
 	runID, err := c.Supervisor.BeginRun(ctx, snap.Project, runCfg, tasks)
 	if err != nil {
+		c.mu.Unlock()
 		return "", err
 	}
-	c.mu.Lock()
 	c.activeRunID = runID
 	c.lastRunAnswer = ""
 	c.lastRunError = ""
+	c.runWatchWG.Add(1)
 	c.mu.Unlock()
 
-	// Watch completion asynchronously (tracked by runWatchWG so Shutdown waits cleanly with 0 goroutine leak).
-	c.runWatchWG.Add(1)
 	go func() {
 		defer c.runWatchWG.Done()
 		finalSnap, werr := c.Supervisor.WaitRun(context.Background(), runID)
 		if werr != nil {
-			return
-		}
-		// H02: Verify project identity and generation STILL match before publishing answer or staging review batch!
-		cur := c.Engine.Snapshot().State
-		if cur.ProjectID != startProjID || cur.Generation != startGen {
-			return
-		}
-		if len(finalSnap.AggregatedPatch.Ops) > 0 || len(finalSnap.AggregatedPatch.Conflicts) > 0 {
-			c.stageReviewIfFresh(startProjID, startGen, startRev, runID, finalSnap.Title, finalSnap.AggregatedPatch, nil)
-		}
-		var ansParts []string
-		var errParts []string
-		for _, tr := range finalSnap.TaskResults {
-			if tr.Answer != "" {
-				ansParts = append(ansParts, tr.Answer)
+			c.mu.Lock()
+			if c.activeRunID == runID {
+				c.lastRunError = werr.Error()
 			}
+			c.mu.Unlock()
+			return
+		}
+		if finalSnap.State == orchestrator.RunAwaitingReview && !c.stageReviewIfFresh(startProjID, startGen, startRev, runID, finalSnap.Title, finalSnap.AggregatedPatch, nil) {
+			c.Supervisor.ResolveReview(runID, startProjID, startGen, orchestrator.ReviewStale)
+			return
+		}
+		var errParts []string
+		for _, id := range finalSnap.TaskOrder {
+			tr := finalSnap.TaskResults[id]
 			if tr.ErrorMessage != "" {
 				errParts = append(errParts, fmt.Sprintf("%s: %s", tr.TaskID, tr.ErrorMessage))
 			}
 		}
-		if len(ansParts) == 0 && finalSnap.Summary != "" {
-			ansParts = append(ansParts, finalSnap.Summary)
-		}
 		c.mu.Lock()
-		if c.activeRunID == runID {
-			c.lastRunAnswer = strings.Join(ansParts, "\n")
-			if len(errParts) > 0 {
-				c.lastRunError = strings.Join(errParts, "; ")
-			} else if finalSnap.State == orchestrator.RunFailed || finalSnap.State == orchestrator.RunCapped {
-				c.lastRunError = finalSnap.StopReason
-			}
+		cur := c.Engine.ProbePage(-1).State
+		if c.closed || c.activeRunID != runID || cur.ProjectID != startProjID || cur.Generation != startGen {
+			c.mu.Unlock()
+			return
 		}
+		c.lastRunAnswer = finalSnap.Summary
+		if len(errParts) > 0 {
+			c.lastRunError = strings.Join(errParts, "; ")
+		} else if finalSnap.State == orchestrator.RunFailed || finalSnap.State == orchestrator.RunCapped {
+			c.lastRunError = finalSnap.StopReason
+		}
+		c.checkpointFailed = c.checkpointFailed || finalSnap.CheckpointFailed
 		c.mu.Unlock()
 		c.notifyAgentEvent(orchestrator.RunEvent{
 			Timestamp: time.Now().UTC(),
@@ -325,8 +350,9 @@ func (c *Controller) beginSupervisedRun(ctx context.Context, snap document.Snaps
 func (c *Controller) notifyAgentEvent(ev orchestrator.RunEvent) {
 	c.mu.RLock()
 	cb := c.onAgentUpdate
+	current := !c.closed && (ev.RunID == c.activeRunID || ev.RunID == "demo")
 	c.mu.RUnlock()
-	if cb != nil {
+	if current && cb != nil {
 		cb(ev)
 	}
 }
@@ -364,7 +390,7 @@ func (c *Controller) StopActiveRun() error {
 	if id == "" || c.Supervisor == nil {
 		return nil
 	}
-	return c.Supervisor.StopRun(id, "user_stopped")
+	return c.Supervisor.CancelRun(id, "user_stopped")
 }
 
 // PauseActiveRun pauses scheduling of further tasks in the active run.
@@ -400,8 +426,11 @@ func (c *Controller) SubmitApproval(runID, approvalID string, allow bool) error 
 	if c.Supervisor == nil {
 		return errors.New("INVALID_TRANSITION")
 	}
+	active := c.ActiveRunID()
 	if runID == "" {
-		runID = c.ActiveRunID()
+		runID = active
+	} else if runID != active {
+		return orchestrator.ErrForeignRun
 	}
 	return c.Supervisor.SubmitApprovalDecision(runID, approvalID, allow, "user")
 }
@@ -451,44 +480,79 @@ func (c *Controller) ApplyReviewBatch(batchID string) (review.ApplyResult, error
 	if batch == nil {
 		return review.ApplyResult{}, document.ErrNoOp
 	}
-	snap := c.Engine.Snapshot()
-	res, err := review.ApplyBatch(c.Engine, batch, snap.State.ProjectID, snap.State.Generation)
+	return c.applyReviewBatchSnapshot(batch)
+}
+
+func (c *Controller) applyReviewBatchSnapshot(batch *review.ReviewBatch) (review.ApplyResult, error) {
+	state := c.Engine.ProbePage(-1).State
+	res, err := review.ApplyBatch(c.Engine, batch, state.ProjectID, state.Generation)
 	if err != nil {
 		return res, err
 	}
+	c.checkpointMu.Lock()
+	defer c.checkpointMu.Unlock()
 	c.Reviews.Discard(batch.BatchID)
-	if len(c.Reviews.Pending()) == 0 {
-		c.ClearPendingReview()
-	}
+	c.resolveReview(batch.Summary(), orchestrator.ReviewApplied)
 	return res, nil
 }
 
 func (c *Controller) DiscardReviewBatch(batchID string) {
+	c.checkpointMu.Lock()
+	defer c.checkpointMu.Unlock()
 	if c.Reviews != nil {
-		c.Reviews.Discard(batchID)
+		for _, b := range c.Reviews.Reject(batchID) {
+			c.resolveReview(b, orchestrator.ReviewDiscarded)
+		}
 	}
-	if batchID == "" || (c.Reviews != nil && len(c.Reviews.Pending()) == 0) {
+	if batchID == "" {
 		c.ClearPendingReview()
 	}
+}
+
+// A journal failure after Engine.ApplyAt cannot roll back a successful edit.
+// Keep that outcome separate so the user can see a recovery warning without
+// retrying an already committed operation.
+func (c *Controller) resolveReview(b review.BatchSummary, decision orchestrator.ReviewDecision) {
+	var err error
+	if b.RunID != "" && b.RunID != "demo" {
+		if c.Supervisor != nil {
+			c.Supervisor.ResolveReview(b.RunID, b.ProjectID, b.Generation, decision)
+		}
+		if c.Journal != nil {
+			err = c.Journal.ResolvePending(b.RunID, b.ProjectID, b.PatchHash, decision == orchestrator.ReviewApplied)
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.checkpointFailed = c.checkpointFailed || err != nil
+	c.forgetCheckpointLocked(b.RunID)
+	if len(c.Reviews.Summaries()) == 0 {
+		c.pendingReview = nil
+	}
+}
+
+func (c *Controller) CheckpointFailed() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.checkpointFailed
 }
 
 // ---- C12 AI Session Recovery, C11 Cost Forecast, C05/C06 Local Deterministic QA ----
 
 // RecoverableRuns returns cached interrupted/saved checkpoints for the active project (zero disk I/O on UI frames).
 func (c *Controller) RecoverableRuns() []session.RunCheckpoint {
-	snap := c.Engine.Snapshot()
-	pid := ""
-	if snap.Project != nil {
-		pid = snap.State.ProjectID
-	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if len(c.recoverableRuns) == 0 {
+	if len(c.recoverableRuns) == 0 || c.closed {
+		return nil
+	}
+	probe := c.Engine.ProbePage(0)
+	if !probe.HasPage {
 		return nil
 	}
 	var out []session.RunCheckpoint
 	for _, cp := range c.recoverableRuns {
-		if pid == "" || cp.ProjectID == pid {
+		if cp.ProjectID == probe.State.ProjectID && !c.Reviews.HasRun(cp.RunID) {
 			out = append(out, cp)
 		}
 	}
@@ -500,13 +564,16 @@ func (c *Controller) RefreshRecoverableRuns() {
 	if c.Journal == nil {
 		return
 	}
-	list, err := c.Journal.ListProjectRuns("")
+	c.checkpointMu.Lock()
+	defer c.checkpointMu.Unlock()
+	list, err := c.Journal.RecoveryIndex(false)
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if err != nil {
+		c.checkpointFailed = true
 		return
 	}
-	c.mu.Lock()
 	c.recoverableRuns = list
-	c.mu.Unlock()
 }
 
 // RestoreCheckpointToReview loads a verified checkpoint's pending patch set into the active project's ReviewQueue (C12).
@@ -515,19 +582,26 @@ func (c *Controller) RestoreCheckpointToReview(runID string) (*review.ReviewBatc
 	if c.Journal == nil || c.Reviews == nil {
 		return nil, session.ErrCheckpointNotFound
 	}
+	c.checkpointMu.Lock()
+	defer c.checkpointMu.Unlock()
 	cp, err := c.Journal.LoadCheckpoint(runID)
 	if err != nil {
 		return nil, err
 	}
-	snap := c.Engine.Snapshot()
-	if snap.Project == nil {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	snap := c.Engine.ProbePage(0)
+	if c.closed || !snap.HasPage {
 		return nil, agent.ErrProjectRequired
 	}
-	if cp.ProjectID != "" && cp.ProjectID != snap.State.ProjectID {
+	if cp.ProjectID != snap.State.ProjectID || (cp.PendingPatchSet != nil && cp.PendingPatchSet.ProjectID != "" && cp.PendingPatchSet.ProjectID != cp.ProjectID) {
 		return nil, review.ErrForeignProject
 	}
 	if cp.PendingPatchSet == nil || (len(cp.PendingPatchSet.Ops) == 0 && len(cp.PendingPatchSet.Conflicts) == 0) {
 		return nil, document.ErrNoOp
+	}
+	if c.Reviews.HasRun(runID) || c.Supervisor.IsActive(runID) || (cp.State != "interrupted" && cp.State != "awaiting_review") {
+		return nil, orchestrator.ErrInvalidTransition
 	}
 	b := c.Reviews.Enqueue(review.ReviewBatch{
 		RunID:             cp.RunID,
@@ -544,19 +618,26 @@ func (c *Controller) DiscardCheckpoint(runID string) error {
 	if c.Journal == nil {
 		return nil
 	}
+	c.checkpointMu.Lock()
+	defer c.checkpointMu.Unlock()
+	cp, err := c.Journal.LoadCheckpoint(runID)
+	if err != nil {
+		return err
+	}
+	if cp.ProjectID != c.Engine.ProbePage(-1).State.ProjectID || c.Reviews.HasRun(runID) || c.Supervisor.IsActive(runID) {
+		return orchestrator.ErrInvalidTransition
+	}
 	if err := c.Journal.DiscardRun(runID); err != nil {
 		return err
 	}
 	c.mu.Lock()
-	kept := c.recoverableRuns[:0]
-	for _, cp := range c.recoverableRuns {
-		if cp.RunID != runID {
-			kept = append(kept, cp)
-		}
-	}
-	c.recoverableRuns = kept
+	c.forgetCheckpointLocked(runID)
 	c.mu.Unlock()
 	return nil
+}
+
+func (c *Controller) forgetCheckpointLocked(runID string) {
+	c.recoverableRuns = slices.DeleteFunc(c.recoverableRuns, func(cp session.RunCheckpoint) bool { return cp.RunID == runID })
 }
 
 func (c *Controller) ExportRunDiagnostic(runID string) ([]byte, error) {

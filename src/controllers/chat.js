@@ -2466,8 +2466,8 @@ export function setupChat({
 
   // P2-3 dock slice 3: the empty state offers at most three suggestions that depend on the real
   // selection (pure plan in agent-composer.js, planEmptySuggestions). Choosing one fills the
-  // composer — it never sends — so the user can edit before sending. With no page open or no
-  // model configured, a guidance pointer replaces suggestions that could not run.
+  // composer — it never sends — so the user can edit before sending. With no page open, the
+  // walkthrough offers a single example draft alongside the guidance to open a page.
   function renderSuggestions() {
     if (!suggestionsEl) return
     const page = selectedPage?.() ?? null
@@ -2493,16 +2493,23 @@ export function setupChat({
       const openPage = catalogueText("agent.empty.openPage")
       if (openPage) nodes.push(element("p", "agent-suggestion-guidance", openPage))
     }
-    for (const suggestion of plan.suggestions) {
+    const example = plan.guidance === "openPage"
+    const prompts = example ? [{ labelKey: "learn.promptOverflow", promptKey: "learn.promptOverflow" }] : plan.suggestions
+    for (const suggestion of prompts) {
       const label = catalogueText(suggestion.labelKey, suggestion.params)
       // An uncommitted key stays silent rather than showing a raw key on screen.
       if (!label) continue
       const button = element("button", "agent-suggestion", label)
       button.type = "button"
-      button.dataset.suggestion = suggestion.id
+      button.dataset.chatPromptKey = suggestion.promptKey
+      if (!example) button.dataset.suggestion = suggestion.id
       button.onclick = () => {
         if (turns.isActive()) {
           reportBusy()
+          return
+        }
+        if (example && input.value) {
+          input.focus()
           return
         }
         const prompt = catalogueText(suggestion.promptKey, suggestion.params)

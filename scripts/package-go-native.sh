@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 022
 
 # Build a reproducible Linux x64 Go-native Nixio bundle under artifacts/.
 # Keeps the C#/.NET KTR1 pixel/OCR worker alongside the Gio desktop binary.
@@ -9,29 +10,44 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-VERSION="$(node -p "require('./package.json').version" 2>/dev/null || echo '0.0.0-dev')"
+VERSION="$(node scripts/package-go-native.mjs version)"
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1766620800}"
-OUT_BASE="${1:-$ROOT_DIR/artifacts/go-native-linux-x64}"
-STAGE_DIR="$OUT_BASE/nixio-${VERSION}-linux-x64"
+OUT_BASE="${1-$ROOT_DIR/artifacts/go-native-linux-x64}"
+[[ -n "$OUT_BASE" ]] || { echo 'error: empty output path' >&2; exit 1; }
+[[ "$OUT_BASE" = /* ]] || OUT_BASE="$ROOT_DIR/$OUT_BASE"
+STAGE_NAME="nixio-${VERSION}-linux-x64"
+STAGE_DIR="$OUT_BASE/$STAGE_NAME"
 TARBALL="$OUT_BASE/nixio-go-native-${VERSION}-linux-x64.tar.gz"
 WORKER_BIN="$ROOT_DIR/native/out/linux-x64/native-worker/KhungThoai.Redraw"
 
-if [[ ! -x "$WORKER_BIN" ]]; then
-  echo "error: C# native worker missing at $WORKER_BIN (run npm run desktop:native first)" >&2
+if [[ $# -gt 1 || ! "$SOURCE_DATE_EPOCH" =~ ^[0-9]+$ || $(uname -s) != Linux || $(uname -m) != x86_64 ]]; then
+  echo "error: Linux x64, a numeric SOURCE_DATE_EPOCH and at most one output directory are required" >&2
+  exit 1
+fi
+if [[ ! -x "$WORKER_BIN" || ! -f "$WORKER_BIN" || -L "$WORKER_BIN" ]]; then
+  echo "error: expected a prebuilt Linux x64 C# worker at $WORKER_BIN" >&2
   exit 1
 fi
 
-rm -rf "$STAGE_DIR"
-mkdir -p "$STAGE_DIR/native-worker" "$STAGE_DIR/assets" "$STAGE_DIR/licenses"
+mkdir -p -- "$OUT_BASE"
+if [[ -L "$OUT_BASE" || -e "$TARBALL" || -L "$TARBALL" || -e "$TARBALL.sha256" || -L "$TARBALL.sha256" ]]; then
+  echo "error: expected a real output directory and unused archive names" >&2
+  exit 1
+fi
+# Exclusive directory creation preserves previous output including dangling links.
+mkdir -- "$STAGE_DIR"
+node scripts/package-go-native.mjs stage-fonts "$STAGE_DIR"
+mkdir -- "$STAGE_DIR/native-worker" "$STAGE_DIR/assets"
 
 echo "[1/4] Building Go native binary (cmd/nixio)..."
-go build -trimpath -ldflags="-s -w" -o "$STAGE_DIR/nixio" ./cmd/nixio
+GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$STAGE_DIR/nixio" ./cmd/nixio
 
 echo "[2/4] Copying C# KTR1 worker, desktop icon, launcher, and third-party notices..."
 cp "$WORKER_BIN" "$STAGE_DIR/native-worker/KhungThoai.Redraw"
 chmod 755 "$STAGE_DIR/native-worker/KhungThoai.Redraw"
 cp "$ROOT_DIR/desktop/assets/icon.png" "$STAGE_DIR/assets/icon.png"
-cp "$ROOT_DIR/src/assets/fonts/"*-OFL.txt "$STAGE_DIR/licenses/" 2>/dev/null || true
+cp "$ROOT_DIR/LICENSE" "$STAGE_DIR/LICENSE"
+node scripts/package-go-native.mjs check-linux "$STAGE_DIR/nixio" "$STAGE_DIR/native-worker/KhungThoai.Redraw"
 
 cat > "$STAGE_DIR/nixio.desktop" <<'EOF'
 [Desktop Entry]
@@ -56,29 +72,31 @@ System runtime dependencies (not statically embedded):
 - Linux x64 glibc, X11/Wayland client libs, OpenGL/EGL/Vulkan driver (or Mesa).
 - Optional local OCR: system tesseract-ocr + language data (eng, vie, jpn_vert).
 
-Repository license notice:
-- This repository does not currently contain a root LICENSE file.
-- Bundled font attribution texts (OFL) are preserved under licenses/.
+Repository license: MIT. See LICENSE.
+- Bundled font files and OFL notices live under fonts/ beside nixio.
+- Copies of the original OFL notices are preserved under licenses/.
 EOF
 
 echo "[3/4] Writing SHA256SUMS.txt..."
 (
   cd "$STAGE_DIR"
-  find . -type f ! -name SHA256SUMS.txt | LC_ALL=C sort | xargs sha256sum > SHA256SUMS.txt
+  find . -type f ! -name SHA256SUMS.txt -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+  sha256sum -c SHA256SUMS.txt
 )
 
 echo "[4/4] Creating deterministic tar.gz (SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH})..."
-tar \
-  --sort=name \
-  --mtime="@${SOURCE_DATE_EPOCH}" \
-  --owner=0 \
-  --group=0 \
-  --numeric-owner \
-  -C "$OUT_BASE" \
-  -cf - "nixio-${VERSION}-linux-x64" \
-  | gzip -n > "$TARBALL"
+TMP_DIR="$(mktemp -d -- "$OUT_BASE/.package-go-native.XXXXXXXX")"
+ARCHIVE_NAME="${TARBALL##*/}"
+trap 'rm -f -- "$TMP_DIR/$ARCHIVE_NAME" "$TMP_DIR/checksum"; rmdir -- "$TMP_DIR"' EXIT
+tar --sort=name --format=gnu --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner \
+  --mode='u+rwX,go+rX,go-w' -C "$OUT_BASE" -cf - "$STAGE_NAME" | gzip -n > "$TMP_DIR/$ARCHIVE_NAME"
+gzip -t "$TMP_DIR/$ARCHIVE_NAME"
+(cd "$TMP_DIR" && sha256sum "$ARCHIVE_NAME" > checksum)
 
-(cd "$OUT_BASE" && sha256sum "$(basename "$TARBALL")" > "$(basename "$TARBALL").sha256")
+# Publish verified files with exclusive hard links on the output filesystem.
+ln -T -- "$TMP_DIR/$ARCHIVE_NAME" "$TARBALL"
+ln -T -- "$TMP_DIR/checksum" "$TARBALL.sha256"
+(cd "$OUT_BASE" && sha256sum -c "$ARCHIVE_NAME.sha256")
 
 echo "Packaged:"
 ls -lh "$STAGE_DIR/nixio" "$STAGE_DIR/native-worker/KhungThoai.Redraw" "$TARBALL"

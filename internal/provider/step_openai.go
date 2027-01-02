@@ -7,8 +7,35 @@ import (
 	"strings"
 )
 
+// Some compatible servers send errors inside a successful JSON or SSE body.
+// Preserve the status contract without returning any provider-supplied text.
+type openAIEnvelope struct {
+	Error json.RawMessage `json:"error"`
+}
+
+func (e openAIEnvelope) failure(status error) error {
+	if len(e.Error) == 0 || string(e.Error) == "null" {
+		return status
+	}
+	if status == nil {
+		status = ErrProviderStatus
+	}
+	var detail struct {
+		Code string `json:"code"`
+	}
+	if json.Unmarshal(e.Error, &detail) == nil && detail.Code == "model_not_found" {
+		return fmt.Errorf("%w: %w", status, ErrInvalidModel)
+	}
+	return status
+}
+
+func incompleteToolFinish(reason string) bool {
+	return reason == "length" || reason == "content_filter"
+}
+
 func decodeOpenAIStep(raw []byte) (StepReply, error) {
 	var resp struct {
+		openAIEnvelope
 		Choices []struct {
 			FinishReason string `json:"finish_reason"`
 			Message      struct {
@@ -34,6 +61,9 @@ func decodeOpenAIStep(raw []byte) (StepReply, error) {
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return StepReply{}, err
 	}
+	if err := resp.failure(nil); err != nil {
+		return StepReply{}, err
+	}
 	var out StepReply
 	if resp.Usage != nil {
 		out.HasUsage = true
@@ -48,6 +78,9 @@ func decodeOpenAIStep(raw []byte) (StepReply, error) {
 	}
 	out.FinishReason = resp.Choices[0].FinishReason
 	msg := resp.Choices[0].Message
+	if len(msg.ToolCalls) > 0 && incompleteToolFinish(out.FinishReason) {
+		return StepReply{}, ErrStreamTruncated
+	}
 	rawContent := ""
 	switch c := msg.Content.(type) {
 	case string:
@@ -60,7 +93,8 @@ func decodeOpenAIStep(raw []byte) (StepReply, error) {
 		args := map[string]any{}
 		argsErr := ""
 		if strings.TrimSpace(tc.Function.Arguments) != "" {
-			if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil {
+			if err := json.Unmarshal([]byte(tc.Function.Arguments), &args); err != nil || args == nil {
+				args = map[string]any{}
 				argsErr = "invalid tool JSON arguments"
 			}
 		}
@@ -102,6 +136,7 @@ func newOpenAIStreamAssembler() *openAIStreamAssembler {
 
 func (a *openAIStreamAssembler) consume(ev SSEEvent, onDelta func(text, thought string)) error {
 	var chunk struct {
+		openAIEnvelope
 		Choices []struct {
 			FinishReason string `json:"finish_reason"`
 			Delta        struct {
@@ -126,6 +161,9 @@ func (a *openAIStreamAssembler) consume(ev SSEEvent, onDelta func(text, thought 
 	}
 	if err := json.Unmarshal([]byte(ev.Data), &chunk); err != nil {
 		return fmt.Errorf("malformed SSE JSON chunk: %w", err)
+	}
+	if err := chunk.failure(nil); err != nil {
+		return err
 	}
 	a.sawAnyChunk = true
 	if chunk.Usage != nil {
@@ -171,8 +209,8 @@ func (a *openAIStreamAssembler) consume(ev SSEEvent, onDelta func(text, thought 
 }
 
 func (a *openAIStreamAssembler) finalize() (StepReply, error) {
-	// If tool calls were streamed without any finish_reason (e.g. abrupt TCP disconnect), reject as truncated (H04).
-	if len(a.calls) > 0 && a.finishReason == "" {
+	// Even valid argument JSON can be only part of a truncated tool batch.
+	if len(a.calls) > 0 && (a.finishReason == "" || incompleteToolFinish(a.finishReason)) {
 		return StepReply{}, ErrStreamTruncated
 	}
 	th, ans := StripReasoning(a.textBuf.String())

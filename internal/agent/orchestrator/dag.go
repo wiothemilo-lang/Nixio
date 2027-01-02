@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 )
@@ -37,9 +38,12 @@ func NewTaskDAG(specs []TaskSpec) (*TaskDAG, error) {
 		if _, dup := d.tasks[sp.TaskID]; dup {
 			return nil, fmt.Errorf("%w: duplicate taskId %s", ErrInvalidTransition, sp.TaskID)
 		}
+		sp.PageIDs = slices.Clone(sp.PageIDs)
+		sp.AllowedTools = slices.Clone(sp.AllowedTools)
+		sp.DependsOn = slices.Clone(sp.DependsOn)
 		d.tasks[sp.TaskID] = sp
 		d.states[sp.TaskID] = TaskPending
-		d.deps[sp.TaskID] = append([]string(nil), sp.DependsOn...)
+		d.deps[sp.TaskID] = sp.DependsOn
 	}
 	// Verify every prerequisite exists and wire reverse edges.
 	for id, prereqs := range d.deps {
@@ -143,6 +147,16 @@ func (d *TaskDAG) MarkExecuting(taskID string) {
 	}
 }
 
+// A pause can win the race for a global execution slot after a claim. Return
+// that slot to other runs instead of keeping it occupied while paused.
+func (d *TaskDAG) releaseClaim(taskID string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.states[taskID] == TaskClaimed {
+		d.states[taskID] = TaskReady
+	}
+}
+
 // MarkCompleted transitions taskID -> TaskReturned and unlocks any Pending dependents whose prerequisites are all done.
 func (d *TaskDAG) MarkCompleted(res TaskResult) {
 	d.mu.Lock()
@@ -235,6 +249,12 @@ func (d *TaskDAG) AllTerminal() bool {
 
 // Snapshot returns copies of task states and results for inspection & aggregation.
 func (d *TaskDAG) Snapshot() (states map[string]TaskState, results map[string]TaskResult) {
+	return d.snapshot(true)
+}
+
+// Internal aggregation can borrow immutable results after child drain. Public
+// callers always own nested proposal bytes and evidence slices.
+func (d *TaskDAG) snapshot(copyPayload bool) (states map[string]TaskState, results map[string]TaskResult) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	states = make(map[string]TaskState, len(d.states))
@@ -243,9 +263,18 @@ func (d *TaskDAG) Snapshot() (states map[string]TaskState, results map[string]Ta
 	}
 	results = make(map[string]TaskResult, len(d.results))
 	for k, v := range d.results {
+		if copyPayload {
+			v = v.clone()
+		}
 		results[k] = v
 	}
 	return states, results
+}
+
+func (r TaskResult) clone() TaskResult {
+	r.Evidence = slices.Clone(r.Evidence)
+	r.PatchSet = r.PatchSet.Clone()
+	return r
 }
 
 func (d *TaskDAG) GetTask(id string) (TaskSpec, bool) {

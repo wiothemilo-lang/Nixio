@@ -618,10 +618,6 @@ type Project struct {
 	Presets           []Preset           `json:"presets"`
 }
 
-func normalizeSpaces(s string) string {
-	return strings.Join(strings.Fields(s), " ")
-}
-
 func validateTM(tm *TranslationMemory) (*TranslationMemory, error) {
 	if tm == nil {
 		return nil, nil
@@ -631,8 +627,8 @@ func validateTM(tm *TranslationMemory) (*TranslationMemory, error) {
 	}
 	out := make([]TMEntry, len(tm.Entries))
 	for i, e := range tm.Entries {
-		src := normalizeSpaces(e.Source)
-		tgt := strings.TrimSpace(e.Target)
+		src := termExact(e.Source)
+		tgt := strings.TrimFunc(e.Target, terminologyUnicodeSpace)
 		if e.ID == "" || len([]rune(e.ID)) > 64 || src == "" || len([]rune(e.Source)) > TMSourceLimit ||
 			tgt == "" || len([]rune(e.Target)) > TMTargetLimit ||
 			len([]rune(e.SourceLanguage)) > 40 || len([]rune(e.TargetLanguage)) > 40 ||
@@ -640,6 +636,12 @@ func validateTM(tm *TranslationMemory) (*TranslationMemory, error) {
 			len([]rune(e.Page)) > 200 || len([]rune(e.Style)) > 120 ||
 			!inRange(e.Confidence, 0, 1) || e.Hits < 0 || e.CreatedAt < 0 || e.UpdatedAt < 0 {
 			return nil, ErrInvalidProject
+		}
+		// Canonical composition can expand legacy scalars such as U+0344.
+		// Keep their valid persisted spelling when the canonical key would
+		// exceed the unchanged file limit; indexes normalize keys separately.
+		if len([]rune(src)) > TMSourceLimit {
+			src = terminologySpaces(e.Source)
 		}
 		e.Source = src
 		e.Target = tgt

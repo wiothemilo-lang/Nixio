@@ -147,3 +147,58 @@ test("CI runs, enforces, and uploads coverage for every verify job", async () =>
   assert.equal(manifest.scripts["test:coverage"], "node scripts/coverage.mjs")
   assert.ok(CONTROLLER_LINE_FLOOR > 0)
 })
+
+test("macOS verification uses a supported ARM64 runner and preserves platform check names and gates", async () => {
+  const workflow = await readFile(path.join(root, ".github", "workflows", "verify.yml"), "utf8")
+  const goStart = workflow.indexOf("  verify-go:")
+  const jobs = [workflow.slice(workflow.indexOf("  verify:"), goStart), workflow.slice(goStart)]
+  for (const [index, job] of jobs.entries()) {
+    assert.match(job, /os: \[ubuntu-latest, windows-latest, macos-15\]/)
+    assert.match(job, /include:\s+- os: macos-15\s+runner: macos-26\s+/, "macOS must select the supported ARM64 pool explicitly")
+    assert.match(job, /runs-on: \$\{\{ matrix\.runner \|\| matrix\.os \}\}/)
+    assert.match(job, /name: Verify(?: Go Native)? \(\$\{\{ matrix\.os \}\}\)/)
+    assert.match(job, /fail-fast: false/)
+    assert.doesNotMatch(job, /continue-on-error: true/)
+    assert.match(job, index === 0 ? /timeout-minutes: 25/ : /timeout-minutes: 45/)
+  }
+  assert.match(jobs[0], /REQUIRE_NATIVE: "1"/)
+  assert.match(jobs[0], /run: npm run test:coverage -- --test-concurrency=1/)
+  assert.match(jobs[0], /name: Exercise packaged desktop on macOS\s+if: runner\.os == 'macOS'\s+run: npm run test:desktop -- --packaged/)
+  assert.match(jobs[1], /run: go test -race -count=1 -timeout=30m \.\/\.\.\./)
+  assert.match(jobs[1], /name: Package and verify macOS Go-native portable bundle\s+if: runner\.os == 'macOS'/)
+})
+
+test("Go CI gives the measured race suite an explicit bounded package budget", async () => {
+  const workflow = await readFile(path.join(root, ".github", "workflows", "verify.yml"), "utf8")
+  const job = workflow.slice(workflow.indexOf("  verify-go:"))
+  assert.match(job, /timeout-minutes: 45/)
+  assert.match(job, /run: go test -race -count=1 -timeout=30m \.\/\.\.\./)
+  assert.doesNotMatch(job, /continue-on-error: true|go test[^\n]*(?:-short|-skip)/)
+})
+
+test("Go CI runs the tagged Handoff oracle after installing locked JS dependencies", async () => {
+  const workflow = await readFile(path.join(root, ".github", "workflows", "verify.yml"), "utf8")
+  const job = workflow.slice(workflow.indexOf("  verify-go:"))
+  const install = job.indexOf("run: npm ci")
+  const interop = job.indexOf("run: go test -race -count=1 -tags handoffinterop ./internal/storage -run '^TestHandoffLegacyInterop$'")
+  assert.ok(install >= 0, "Go job must install the legacy oracle dependencies from the lockfile")
+  assert.ok(interop > install, "The five-profile Handoff oracle must run after dependency installation")
+  assert.match(job.slice(0, interop), /uses: actions\/setup-go@/)
+  assert.match(job.slice(0, install), /uses: actions\/setup-node@/)
+})
+
+test("PR Agent automatic runs require a ready pull request before selecting a provider", async () => {
+  const workflow = await readFile(path.join(root, ".github", "workflows", "pr_agent.yml"), "utf8")
+  const condition = workflow.slice(workflow.indexOf("    if: >-"), workflow.indexOf("    runs-on:"))
+  assert.match(condition, /\(github\.event_name == 'pull_request' && !github\.event\.pull_request\.draft\)/)
+  assert.match(condition, /github\.event\.issue\.pull_request && startsWith\(github\.event\.comment\.body, '\/'\)/)
+  assert.doesNotMatch(workflow, /continue-on-error: true/)
+})
+
+test("Go Handoff oracle dependencies install without package lifecycle scripts", async () => {
+  const workflow = await readFile(path.join(root, ".github", "workflows", "verify.yml"), "utf8")
+  const job = workflow.slice(workflow.indexOf("  verify-go:"))
+  const install = job.match(/name: Install locked legacy oracle dependencies\s+run: ([^\n]+)/)
+  assert.ok(install, "The Go oracle must retain its locked dependency installation")
+  assert.equal(install[1].trim(), "npm ci --ignore-scripts")
+})

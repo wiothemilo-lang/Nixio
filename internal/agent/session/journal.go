@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wiothemilo-lang/Nixio/internal/agent/review"
 )
@@ -20,6 +22,8 @@ import (
 const (
 	CheckpointSchemaVersion = 1
 	MaxCheckpointBytes      = 4 * 1024 * 1024
+	MaxCheckpointEvents     = 200
+	checkpointEnvelopeLimit = MaxCheckpointBytes + 1024
 )
 
 var (
@@ -81,8 +85,10 @@ func NewJournalStore(userDataDir string) *JournalStore {
 	return &JournalStore{baseDir: filepath.Join(userDataDir, "agent-runs")}
 }
 
+func ValidRunID(runID string) bool { return validRunIDRe.MatchString(runID) }
+
 func (j *JournalStore) pathFor(runID string) (string, error) {
-	if !validRunIDRe.MatchString(runID) {
+	if !ValidRunID(runID) {
 		return "", ErrCheckpointCorrupt
 	}
 	return filepath.Join(j.baseDir, runID+".json"), nil
@@ -90,6 +96,12 @@ func (j *JournalStore) pathFor(runID string) (string, error) {
 
 // SaveCheckpoint writes a checksummed checkpoint atomically (temp + fsync + rename) with 0600 permissions.
 func (j *JournalStore) SaveCheckpoint(cp RunCheckpoint) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.saveLocked(cp)
+}
+
+func (j *JournalStore) saveLocked(cp RunCheckpoint) error {
 	target, err := j.pathFor(cp.RunID)
 	if err != nil {
 		return err
@@ -101,8 +113,8 @@ func (j *JournalStore) SaveCheckpoint(cp RunCheckpoint) error {
 		cp.CreatedAt = cp.UpdatedAt
 	}
 	// Cap persisted event log to last 200 entries to keep checkpoints bounded.
-	if len(cp.Events) > 200 {
-		cp.Events = cp.Events[len(cp.Events)-200:]
+	if len(cp.Events) > MaxCheckpointEvents {
+		cp.Events = cp.Events[len(cp.Events)-MaxCheckpointEvents:]
 	}
 	payload, err := json.Marshal(cp)
 	if err != nil || len(payload) > MaxCheckpointBytes {
@@ -119,8 +131,6 @@ func (j *JournalStore) SaveCheckpoint(cp RunCheckpoint) error {
 		return err
 	}
 
-	j.mu.Lock()
-	defer j.mu.Unlock()
 	if err := os.MkdirAll(j.baseDir, 0o700); err != nil {
 		return err
 	}
@@ -167,25 +177,35 @@ func (j *JournalStore) LoadCheckpoint(runID string) (RunCheckpoint, error) {
 }
 
 func (j *JournalStore) loadPathLocked(target string) (RunCheckpoint, error) {
-	info, err := os.Stat(target)
+	info, err := os.Lstat(target)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return RunCheckpoint{}, ErrCheckpointNotFound
 		}
 		return RunCheckpoint{}, err
 	}
-	if info.IsDir() || info.Size() <= 0 || info.Size() > MaxCheckpointBytes+1024 {
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > checkpointEnvelopeLimit {
 		return RunCheckpoint{}, ErrCheckpointCorrupt
 	}
-	raw, err := os.ReadFile(target)
+	f, err := os.Open(target)
 	if err != nil {
 		return RunCheckpoint{}, err
 	}
-	var env checkpointEnvelope
-	if err := json.Unmarshal(raw, &env); err != nil {
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) {
 		return RunCheckpoint{}, ErrCheckpointCorrupt
 	}
-	if env.SchemaVersion != CheckpointSchemaVersion || len(env.Payload) == 0 {
+	raw := make([]byte, int(info.Size())+1)
+	n, err := io.ReadFull(f, raw)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || int64(n) != info.Size() || !utf8.Valid(raw[:n]) {
+		return RunCheckpoint{}, ErrCheckpointCorrupt
+	}
+	var env checkpointEnvelope
+	if err := json.Unmarshal(raw[:n], &env); err != nil {
+		return RunCheckpoint{}, ErrCheckpointCorrupt
+	}
+	if env.SchemaVersion != CheckpointSchemaVersion || len(env.Payload) == 0 || len(env.Payload) > MaxCheckpointBytes {
 		return RunCheckpoint{}, ErrCheckpointCorrupt
 	}
 	sum := sha256.Sum256(env.Payload)
@@ -193,18 +213,56 @@ func (j *JournalStore) loadPathLocked(target string) (RunCheckpoint, error) {
 		return RunCheckpoint{}, ErrCheckpointCorrupt
 	}
 	var cp RunCheckpoint
-	if err := json.Unmarshal(env.Payload, &cp); err != nil || cp.RunID == "" {
+	if err := json.Unmarshal(env.Payload, &cp); err != nil || !ValidRunID(cp.RunID) || cp.RunID+".json" != filepath.Base(target) {
 		return RunCheckpoint{}, ErrCheckpointCorrupt
 	}
 	return cp, nil
 }
 
+// ResolvePending preserves the diagnostic summary while retiring the exact
+// checkpoint the user decided. Never erase a replacement proposal on disk.
+func (j *JournalStore) ResolvePending(runID, projectID, patchHash string, applied bool) error {
+	target, err := j.pathFor(runID)
+	if err != nil {
+		return err
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	cp, err := j.loadPathLocked(target)
+	if err != nil {
+		return err
+	}
+	if cp.ProjectID != projectID || cp.PendingPatchSet == nil || cp.PendingPatchSet.CanonicalHash != patchHash {
+		return ErrCheckpointCorrupt
+	}
+	cp.PendingPatchSet = nil
+	cp.State, cp.StopReason, cp.ResumeNote = "completed", "review_discarded", ""
+	if applied {
+		cp.StopReason = "review_applied"
+	}
+	cp.UpdatedAt = time.Now().UTC()
+	return j.saveLocked(cp)
+}
+
 // RecoverInterruptedRuns scans persisted checkpoints on startup and transitions any non-terminal
 // active state ("running", "queued", "planning", "waiting_children", "waiting_approval") to "interrupted" (M11/C12).
 func (j *JournalStore) RecoverInterruptedRuns() ([]RunCheckpoint, error) {
-	j.mu.Lock()
+	return j.scan("", true, false)
+}
+
+// ListProjectRuns returns full verified checkpoints only for explicit reads.
+func (j *JournalStore) ListProjectRuns(projectID string) ([]RunCheckpoint, error) {
+	return j.scan(projectID, false, false)
+}
+
+// RecoveryIndex keeps only identity, time and state. Pending patches stay on
+// disk until a user chooses one, even for a profile with many old projects.
+func (j *JournalStore) RecoveryIndex(startup bool) ([]RunCheckpoint, error) {
+	return j.scan("", startup, true)
+}
+
+func (j *JournalStore) scan(projectID string, startup, indexOnly bool) ([]RunCheckpoint, error) {
 	entries, err := os.ReadDir(j.baseDir)
-	j.mu.Unlock()
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -217,51 +275,47 @@ func (j *JournalStore) RecoverInterruptedRuns() ([]RunCheckpoint, error) {
 			continue
 		}
 		runID := strings.TrimSuffix(ent.Name(), ".json")
-		cp, lerr := j.LoadCheckpoint(runID)
+		cp, lerr := j.scanEntry(runID, startup)
 		if lerr != nil {
+			if errors.Is(lerr, ErrCheckpointCorrupt) || errors.Is(lerr, ErrCheckpointNotFound) {
+				continue
+			}
+			return nil, lerr
+		}
+		if projectID != "" && cp.ProjectID != projectID {
 			continue
 		}
-		switch cp.State {
-		case "created", "planning", "queued", "running", "waiting_children", "waiting_approval", "aggregating":
-			cp.State = "interrupted"
-			cp.StopReason = "app_restarted"
-			cp.ResumeNote = "Run was interrupted by application restart; pending proposals remain safe to inspect or discard without automatic paid replay."
-			cp.UpdatedAt = time.Now().UTC()
-			_ = j.SaveCheckpoint(cp)
+		if indexOnly {
+			if cp.State != "interrupted" && cp.PendingPatchSet == nil {
+				continue
+			}
+			cp = RunCheckpoint{RunID: cp.RunID, ProjectID: cp.ProjectID, ProjectGeneration: cp.ProjectGeneration,
+				BaseRevision: cp.BaseRevision, State: cp.State, CreatedAt: cp.CreatedAt, UpdatedAt: cp.UpdatedAt}
 		}
 		out = append(out, cp)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
+	sort.SliceStable(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
 	return out, nil
 }
 
-// ListProjectRuns returns checkpoints belonging strictly to projectID (or all if projectID=="") without mutating files.
-func (j *JournalStore) ListProjectRuns(projectID string) ([]RunCheckpoint, error) {
-	j.mu.Lock()
-	entries, err := os.ReadDir(j.baseDir)
-	j.mu.Unlock()
+func (j *JournalStore) scanEntry(runID string, startup bool) (RunCheckpoint, error) {
+	target, err := j.pathFor(runID)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
+		return RunCheckpoint{}, err
 	}
-	var out []RunCheckpoint
-	for _, ent := range entries {
-		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".json") {
-			continue
-		}
-		runID := strings.TrimSuffix(ent.Name(), ".json")
-		cp, lerr := j.LoadCheckpoint(runID)
-		if lerr != nil {
-			continue
-		}
-		if projectID == "" || cp.ProjectID == projectID {
-			out = append(out, cp)
-		}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	cp, err := j.loadPathLocked(target)
+	if err != nil || !startup {
+		return cp, err
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
-	return out, nil
+	switch cp.State {
+	case "created", "planning", "queued", "running", "paused", "waiting_children", "waiting_approval", "aggregating":
+		cp.State, cp.StopReason = "interrupted", "app_restarted"
+		cp.UpdatedAt = time.Now().UTC()
+		err = j.saveLocked(cp)
+	}
+	return cp, err
 }
 
 // DiscardRun removes a checkpoint file without touching any user project files.
@@ -291,29 +345,29 @@ func (j *JournalStore) ExportRedactedDiagnostic(runID string) ([]byte, error) {
 	if cp.PendingPatchSet != nil {
 		patchOps = len(cp.PendingPatchSet.Ops)
 		patchConflicts = len(cp.PendingPatchSet.Conflicts)
-		patchHash = cp.PendingPatchSet.CanonicalHash
+		patchHash = shortHash(cp.PendingPatchSet.CanonicalHash)
 	}
 	redactedEvents := make([]map[string]any, 0, len(cp.Events))
 	for _, ev := range cp.Events {
 		redactedEvents = append(redactedEvents, map[string]any{
 			"seq":       ev.Seq,
 			"ts":        ev.Timestamp,
-			"agentId":   ev.AgentID,
-			"taskId":    ev.TaskID,
-			"kind":      ev.Kind,
-			"state":     ev.State,
-			"errorCode": ev.ErrorCode,
+			"agentId":   shortHash(ev.AgentID),
+			"taskId":    shortHash(ev.TaskID),
+			"kind":      diagnosticLabel(ev.Kind),
+			"state":     diagnosticLabel(ev.State),
+			"errorCode": shortHash(ev.ErrorCode),
 		})
 	}
 	diag := map[string]any{
 		"schemaVersion":     CheckpointSchemaVersion,
 		"redacted":          true,
-		"runId":             cp.RunID,
+		"runId":             shortHash(cp.RunID),
 		"projectIdHash":     shortHash(cp.ProjectID),
-		"provider":          cp.Provider,
-		"model":             cp.Model,
-		"state":             cp.State,
-		"stopReason":        cp.StopReason,
+		"provider":          shortHash(cp.Provider),
+		"model":             shortHash(cp.Model),
+		"state":             diagnosticLabel(cp.State),
+		"stopReason":        diagnosticLabel(cp.StopReason),
 		"promptTokens":      cp.PromptTokens,
 		"outputTokens":      cp.OutputTokens,
 		"unknownUsageCalls": cp.UnknownUsageCalls,
@@ -325,6 +379,19 @@ func (j *JournalStore) ExportRedactedDiagnostic(runID string) ([]byte, error) {
 		"events":            redactedEvents,
 	}
 	return json.MarshalIndent(diag, "", "  ")
+}
+
+// Even a checksummed legacy file can contain a caller-provided label or path.
+func diagnosticLabel(v string) string {
+	switch v {
+	case "", "run_state", "agent_state", "task_state", "approval", "steer", "created", "planning", "queued", "running", "paused",
+		"waiting_children", "waiting_approval", "aggregating", "awaiting_review", "interrupted", "returned", "skipped", "completed",
+		"failed", "capped", "canceled", "stale", "user_stopped", "shutdown", "stale_generation", "project_switched", "document_closed",
+		"all_tasks_failed", "proposal_limit", "app_restarted", "review_applied", "review_discarded":
+		return v
+	default:
+		return shortHash(v)
+	}
 }
 
 func shortHash(v string) string {

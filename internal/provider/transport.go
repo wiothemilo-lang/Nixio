@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -237,7 +238,9 @@ type SSEEvent struct {
 
 // ParseSSEStream reads an SSE stream across fragmented chunks/UTF-8 boundaries up to bounded caps.
 func ParseSSEStream(ctx context.Context, r io.Reader, onEvent func(SSEEvent) error) error {
-	reader := bufio.NewReaderSize(r, 8*1024)
+	// ReadString buffers until a newline, which may never arrive. Bound the
+	// source itself, with one excess byte to distinguish overflow from EOF.
+	reader := bufio.NewReaderSize(io.LimitReader(r, MaxResponseBytes+1), 8*1024)
 	var eventName string
 	var dataLines []string
 	var totalBytes int
@@ -264,6 +267,9 @@ func ParseSSEStream(ctx context.Context, r io.Reader, onEvent func(SSEEvent) err
 			return ctx.Err()
 		}
 		line, err := reader.ReadString('\n')
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if len(line) > 0 {
 			totalBytes += len(line)
 			chunks++
@@ -365,6 +371,9 @@ func applyGeminiEffort(payload map[string]any, model, effort string) {
 	gc, _ := payload["generationConfig"].(map[string]any)
 	if gc == nil {
 		gc = map[string]any{}
+	} else {
+		// The outer payload copy still shares the caller's nested settings.
+		gc = maps.Clone(gc)
 	}
 	if strings.HasPrefix(name, "gemini-2.5-") {
 		gc["thinkingConfig"] = map[string]any{"thinkingBudget": geminiThinkingBudget[effort]}
@@ -612,8 +621,53 @@ func WithMaxRetries(ctx context.Context, n int) context.Context {
 	return context.WithValue(ctx, maxRetriesOverrideKey{}, n)
 }
 
+// One deadline covers pacing, all attempts and body reads. The shared HTTP
+// client's timeout remains an independent per-attempt upper bound.
+func requestContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if timeout > 0 {
+		return context.WithTimeout(ctx, timeout)
+	}
+	return ctx, func() {}
+}
+
+func transportError(ctx context.Context, err error, secrets []string) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
+	return errors.New(RedactSecrets(err.Error(), secrets))
+}
+
+// Provider error bodies may echo arbitrary project text, even without a key.
+func statusError(status int) error { return fmt.Errorf("%w (%d)", ErrProviderStatus, status) }
+
+// A 404 alone can mean a bad endpoint. Only a structured provider code
+// identifies the selected model as unavailable. Never echo the response.
+func selectionStatusError(prov ProviderID, status int, body io.Reader) error {
+	err := statusError(status)
+	if prov != ProviderOpenAI || (status != http.StatusBadRequest && status != http.StatusNotFound) {
+		return err
+	}
+	const maxErrorBytes = 64 * 1024
+	var envelope openAIEnvelope
+	if json.NewDecoder(io.LimitReader(body, maxErrorBytes)).Decode(&envelope) != nil {
+		return err
+	}
+	return envelope.failure(err)
+}
+
 // ExecuteJSON sends a non-streaming request with 429/503 retries and strict secret redaction on any error/response.
 func (t *Transport) ExecuteJSON(ctx context.Context, spec RequestSpec) ([]byte, error) {
+	ctx, cancel := requestContext(ctx, spec.Timeout)
+	defer cancel()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	built, err := t.build(spec)
 	if err != nil {
 		return nil, err
@@ -648,46 +702,50 @@ func (t *Transport) ExecuteJSON(ctx context.Context, spec RequestSpec) ([]byte, 
 		}
 		resp, err := t.HTTPClient.Do(req)
 		if err != nil {
-			return nil, errors.New(RedactSecrets(err.Error(), secrets))
+			return nil, transportError(ctx, err, secrets)
 		}
 		raw, rErr := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))
 		_ = resp.Body.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if rErr != nil {
-			return nil, errors.New(RedactSecrets(rErr.Error(), secrets))
+			return nil, transportError(ctx, rErr, secrets)
 		}
 		if len(raw) > MaxResponseBytes {
 			return nil, ErrResponseLimit
 		}
-		redacted := RedactSecrets(string(raw), secrets)
-
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			return []byte(redacted), nil
+			if built.Secret == "" {
+				return raw, nil
+			}
+			return []byte(RedactSecrets(string(raw), secrets)), nil
 		}
 		if (resp.StatusCode == 429 || resp.StatusCode == 503) && attempt+1 < attempts {
 			delay := t.BaseDelay * time.Duration(1<<attempt)
 			if ra := resp.Header.Get("Retry-After"); ra != "" {
-				if secs, pErr := strconv.Atoi(strings.TrimSpace(ra)); pErr == nil && secs >= 0 {
-					d := time.Duration(secs) * time.Second
-					if d > MaxRetryAfter {
-						d = MaxRetryAfter
-					}
-					delay = d
+				if secs, pErr := strconv.ParseUint(strings.TrimSpace(ra), 10, 64); pErr == nil || errors.Is(pErr, strconv.ErrRange) {
+					// Clamp seconds before conversion to avoid duration overflow.
+					delay = time.Duration(min(secs, uint64(MaxRetryAfter/time.Second))) * time.Second
 				}
 			}
 			if t.Limiter != nil {
 				t.Limiter.ApplyRetryAfter(rateKey, delay)
 			}
+			timer := time.NewTimer(delay)
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return nil, ctx.Err()
-			case <-time.After(delay):
+			case <-timer.C:
 				continue
 			}
 		}
-		if strings.Contains(strings.ToLower(redacted), "context length") || strings.Contains(strings.ToLower(redacted), "token limit") {
+		message := strings.ToLower(string(raw))
+		if strings.Contains(message, "context length") || strings.Contains(message, "token limit") {
 			return nil, ErrContextOverflow
 		}
-		lastErr = fmt.Errorf("%w (%d): %s", ErrProviderStatus, resp.StatusCode, redacted)
+		lastErr = selectionStatusError(spec.Provider, resp.StatusCode, bytes.NewReader(raw))
 		break
 	}
 	return nil, lastErr
@@ -695,6 +753,11 @@ func (t *Transport) ExecuteJSON(ctx context.Context, spec RequestSpec) ([]byte, 
 
 // ExecuteStream opens a streaming SSE provider request and delivers redacted SSEEvents incrementally.
 func (t *Transport) ExecuteStream(ctx context.Context, spec RequestSpec, onEvent func(SSEEvent) error) error {
+	ctx, cancel := requestContext(ctx, spec.Timeout)
+	defer cancel()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	built, err := t.build(spec)
 	if err != nil {
 		return err
@@ -717,15 +780,26 @@ func (t *Transport) ExecuteStream(ctx context.Context, spec RequestSpec, onEvent
 	}
 	resp, err := t.HTTPClient.Do(req)
 	if err != nil {
-		return errors.New(RedactSecrets(err.Error(), secrets))
+		return transportError(ctx, err, secrets)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-		return fmt.Errorf("%w (%d): %s", ErrProviderStatus, resp.StatusCode, RedactSecrets(string(raw), secrets))
+		statusErr := selectionStatusError(spec.Provider, resp.StatusCode, resp.Body)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return statusErr
 	}
-	return ParseSSEStream(ctx, resp.Body, func(ev SSEEvent) error {
+	var callbackErr error
+	err = ParseSSEStream(ctx, resp.Body, func(ev SSEEvent) error {
+		ev.Event = RedactSecrets(ev.Event, secrets)
 		ev.Data = RedactSecrets(ev.Data, secrets)
-		return onEvent(ev)
+		callbackErr = onEvent(ev)
+		return callbackErr
 	})
+	// Preserve the caller's typed decoder errors; only sanitize wire failures.
+	if err == nil || callbackErr != nil || errors.Is(err, ErrResponseLimit) {
+		return err
+	}
+	return transportError(ctx, err, secrets)
 }

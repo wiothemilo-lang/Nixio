@@ -7,9 +7,10 @@ on:
 
 jobs:
   pr_agent_job:
+    # Draft pushes must not automatically invoke a potentially metered provider.
     if: >-
       github.event.sender.type != 'Bot' &&
-      (github.event_name == 'pull_request' ||
+      ((github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
        (github.event.issue.pull_request && startsWith(github.event.comment.body, '/')))
     runs-on: ubuntu-latest
     # Cap any single run so a stuck provider or retry loop cannot burn free quota.

@@ -1,6 +1,7 @@
 package render
 
 import (
+	"context"
 	"image"
 	"image/color"
 	"math"
@@ -11,12 +12,16 @@ import (
 // Rasterize a union of round segments. Each pixel receives the stroke's
 // opacity once, even when the pointer reverses or samples overlap.
 func paintStroke(dst *image.NRGBA, s domain.RetouchStroke) {
+	_ = paintStrokeContext(context.Background(), dst, s)
+}
+
+func paintStrokeContext(ctx context.Context, dst *image.NRGBA, s domain.RetouchStroke) error {
 	opacity := 1.
 	if s.Opacity != nil {
 		opacity = domain.Clamp(*s.Opacity, 0, 1)
 	}
 	if opacity == 0 || len(s.Points) == 0 {
-		return
+		return ctx.Err()
 	}
 	alpha := uint8(math.Round(255 * opacity))
 	col := ParseHexColor(s.Color, alpha)
@@ -32,6 +37,9 @@ func paintStroke(dst *image.NRGBA, s domain.RetouchStroke) {
 		dx, dy := bx-ax, by-ay
 		length2 := dx*dx + dy*dy
 		for y := max(0, int(math.Floor(min(ay, by)-r))); y < min(h, int(math.Ceil(max(ay, by)+r))); y++ {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			py := float64(y) + .5
 			lo, hi := ax, bx
 			if dy != 0 {
@@ -65,4 +73,5 @@ func paintStroke(dst *image.NRGBA, s domain.RetouchStroke) {
 		}
 		ax, ay = bx, by
 	}
+	return ctx.Err()
 }

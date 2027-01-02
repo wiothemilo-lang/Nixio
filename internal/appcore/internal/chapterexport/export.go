@@ -3,11 +3,9 @@
 package chapterexport
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"image"
 	"image/png"
 	"io"
 	"os"
@@ -53,13 +51,16 @@ func checkDestination(source, dest string) error {
 	if source == "" {
 		return nil
 	}
-	if filepath.Clean(source) == filepath.Clean(dest) {
-		return ErrSourceCollision
-	}
-	sourceInfo, sourceErr := os.Stat(source)
 	destInfo, destErr := os.Stat(dest)
-	if sourceErr == nil && destErr == nil && os.SameFile(sourceInfo, destInfo) {
-		return ErrSourceCollision
+	for _, protected := range []string{source, source + ".bak"} {
+		if filepath.Clean(protected) == filepath.Clean(dest) {
+			return ErrSourceCollision
+		}
+		if destErr == nil {
+			if info, err := os.Stat(protected); err == nil && os.SameFile(info, destInfo) {
+				return ErrSourceCollision
+			}
+		}
 	}
 	return nil
 }
@@ -121,15 +122,14 @@ func (s Service) ChapterZIP(ctx context.Context, source Source, dest, profile st
 		names[i] = fmt.Sprintf("page-%0*d.png", pad, i+1)
 	}
 	err := s.writer.WriteChapterZIP(ctx, dest, names, profile, func(i int, w io.Writer) error {
-		pg := &source.Pages[i]
-		cfg, _, err := image.DecodeConfig(bytes.NewReader(pg.ImageBytes))
-		if err != nil {
-			return fmt.Errorf("page %d: %w", i+1, err)
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 16384 || cfg.Height > 16384 || cfg.Width > 25_000_000/cfg.Height {
+		pg := &source.Pages[i]
+		img, err := render.RenderPageImageContext(ctx, pg, render.RenderOptions{StrictUnsupported: strict})
+		if errors.Is(err, render.ErrImageLimit) {
 			return ErrRasterLimit
 		}
-		img, err := render.RenderPageImage(pg, render.RenderOptions{StrictUnsupported: strict})
 		if err != nil {
 			return fmt.Errorf("page %d (%s): %w", i+1, pg.Name, err)
 		}
@@ -137,6 +137,9 @@ func (s Service) ChapterZIP(ctx context.Context, source Source, dest, profile st
 			return err
 		}
 		if err := png.Encode(w, img); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if onProgress != nil {

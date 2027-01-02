@@ -5,36 +5,12 @@ import (
 
 	"github.com/wiothemilo-lang/Nixio/internal/agent"
 	"github.com/wiothemilo-lang/Nixio/internal/agent/orchestrator"
-	"github.com/wiothemilo-lang/Nixio/internal/provider"
 )
 
 func (ws *Workstation) routeAgentClicks(gtx layout.Context) {
-	if ws.btnProvider.Clicked(gtx) {
-		cfg := ws.ctrl.AIConfig()
-		cat := provider.ProviderCatalog
-		nextIdx := 0
-		for i, d := range cat {
-			if d.ID == cfg.Provider {
-				nextIdx = (i + 1) % len(cat)
-				break
-			}
-		}
-		cfg.Provider = cat[nextIdx].ID
-		cfg.Model = cat[nextIdx].DefaultModel
-		ws.ctrl.SetAIConfig(cfg)
-	}
-	if ws.btnEffort.Clicked(gtx) {
-		cfg := ws.ctrl.AIConfig()
-		cycle := []string{"", "low", "medium", "high"}
-		next := cycle[0]
-		for i, e := range cycle {
-			if e == cfg.Effort {
-				next = cycle[(i+1)%len(cycle)]
-				break
-			}
-		}
-		cfg.Effort = next
-		ws.ctrl.SetAIConfig(cfg)
+	if ws.btnProvider.Clicked(gtx) || ws.btnEffort.Clicked(gtx) {
+		ws.ExecuteCommandByID("ai.settings")
+		return
 	}
 	if ws.btnPermMode.Clicked(gtx) {
 		cfg := ws.ctrl.AIConfig()
@@ -101,16 +77,18 @@ func (ws *Workstation) routeAgentClicks(gtx layout.Context) {
 			_ = ws.ctrl.SubmitApproval(runSnap.RunID, runSnap.PendingApprovals[0].ApprovalID, false)
 		}
 	}
-	if ws.btnApplyReview.Clicked(gtx) {
-		ws.actionApplyTopReviewBatch()
+	if ws.btnOpenReview.Clicked(gtx) {
+		ws.openReviewInbox()
+		return
+	}
+	if ws.btnApplyReview.Clicked(gtx) && len(ws.ctrl.ReviewInboxBatches()) == 0 {
+		ws.actionApplyLegacyReview()
 	}
 	if ws.btnRejReview.Clicked(gtx) {
-		if batches := ws.ctrl.PendingReviewBatches(); len(batches) > 0 {
-			ws.ctrl.DiscardReviewBatch(batches[0].BatchID)
-		} else {
+		if len(ws.ctrl.ReviewInboxBatches()) == 0 {
 			ws.ctrl.ClearPendingReview()
+			ws.statusMsg = ws.t("review.rejected")
 		}
-		ws.statusMsg = "AI proposal rejected"
 	}
 	if ws.btnRestoreRun.Clicked(gtx) {
 		if list := ws.ctrl.RecoverableRuns(); len(list) > 0 {

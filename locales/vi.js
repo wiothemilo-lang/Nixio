@@ -682,7 +682,7 @@ export const messages = {
   "agent.progress.questions": "{count} câu hỏi",
   "agent.composer.more": "Tùy chọn soạn tin",
   "agent.empty.configMissing": "Chưa chọn được model — mở Cài đặt Agent để cấu hình.",
-  "agent.empty.openPage": "Mở một trang trong dự án để nhận gợi ý theo ngữ cảnh.",
+  "agent.empty.openPage": "Mở một trang để nhận gợi ý hoặc thử điền câu mẫu dưới đây. Tin nhắn sẽ ở dạng nháp.",
   "agent.suggest.autofit": "Khớp chữ tràn khung trên trang này",
   "agent.suggest.plan": "Lập kế hoạch biên tập chương",
   "agent.suggest.planPrompt": "/plan Khảo sát toàn bộ dự án, tra cứu nếu cần và lập kế hoạch biên tập chi tiết từng bước.",

@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/wiothemilo-lang/Nixio/internal/domain"
@@ -39,54 +40,21 @@ type WriteResult struct {
 	Backup  BackupStatus
 }
 
-// ReadIdentity reads only the .khungthoai header and manifest without decoding image payloads.
+// ReadIdentity is also the recovery read-back gate. The lazy reader validates
+// the manifest and exact payload extent without reading or decoding the images.
 func ReadIdentity(path string) (*ProjectIdentity, error) {
-	f, err := os.Open(path)
+	p, err := ReadProjectFile(path, true)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Size() < int64(domain.ProjectHeaderSize) {
-		return nil, domain.ErrInvalidProject
-	}
-	header := make([]byte, domain.ProjectHeaderSize)
-	if _, err := io.ReadFull(f, header); err != nil {
-		return nil, domain.ErrInvalidProject
-	}
-	if string(header[:len(domain.ProjectMagic)]) != domain.ProjectMagic {
-		return nil, domain.ErrInvalidProject
-	}
-	manifestLen := binary.LittleEndian.Uint32(header[len(domain.ProjectMagic):])
-	if manifestLen == 0 || manifestLen > domain.ManifestLimit || int64(domain.ProjectHeaderSize)+int64(manifestLen) > info.Size() {
-		return nil, domain.ErrInvalidProject
-	}
-	rawManifest := make([]byte, manifestLen)
-	if _, err := io.ReadFull(f, rawManifest); err != nil {
-		return nil, domain.ErrInvalidProject
-	}
-	if !utf8.Valid(rawManifest) {
-		return nil, domain.ErrInvalidProject
-	}
-	var peek struct {
-		ProjectID string            `json:"projectId"`
-		Version   int               `json:"version"`
-		Pages     []json.RawMessage `json:"pages"`
-	}
-	if err := json.Unmarshal(rawManifest, &peek); err != nil {
-		return nil, domain.ErrInvalidProject
-	}
-	id := peek.ProjectID
+	id := p.ProjectID
 	if !domain.IsUUID(id) {
 		id = ""
 	}
 	return &ProjectIdentity{
 		ProjectID: id,
-		Version:   peek.Version,
-		PageCount: len(peek.Pages),
+		Version:   p.Version,
+		PageCount: len(p.Pages),
 	}, nil
 }
 
@@ -94,6 +62,19 @@ func ReadIdentity(path string) (*ProjectIdentity, error) {
 // When lazyImages is true, Page.ImageOffset is populated and Page.ImageBytes stays nil so
 // large 50-page chapters open without decoding every scan into RAM up front.
 func ReadProject(r io.ReadSeeker, totalSize int64, lazyImages bool) (domain.Project, error) {
+	if lazyImages {
+		return readProject(r, totalSize, nil)
+	}
+	return readProject(r, totalSize, func(r io.Reader, n int64) ([]byte, error) {
+		b := make([]byte, n)
+		_, err := io.ReadFull(r, b)
+		return b, err
+	})
+}
+
+// A streaming consumer can verify every payload in wire order without
+// retaining it. A nil reader is reserved for seekable, lazy file snapshots.
+func readProject(r io.ReadSeeker, totalSize int64, readPayload func(io.Reader, int64) ([]byte, error)) (domain.Project, error) {
 	if totalSize < int64(domain.ProjectHeaderSize) {
 		return domain.Project{}, domain.ErrInvalidProject
 	}
@@ -155,14 +136,14 @@ func ReadProject(r io.ReadSeeker, totalSize int64, lazyImages bool) (domain.Proj
 	for i := range valid.Pages {
 		pg := &valid.Pages[i]
 		pg.ImageOffset = curOffset
-		if lazyImages {
+		if readPayload == nil {
 			curOffset += pg.Size
 			if _, err := r.Seek(curOffset, io.SeekStart); err != nil {
 				return domain.Project{}, err
 			}
 		} else {
-			buf := make([]byte, pg.Size)
-			if _, err := io.ReadFull(r, buf); err != nil {
+			buf, err := readPayload(r, pg.Size)
+			if err != nil {
 				return domain.Project{}, domain.ErrInvalidProject
 			}
 			pg.ImageBytes = buf
@@ -174,14 +155,14 @@ func ReadProject(r io.ReadSeeker, totalSize int64, lazyImages bool) (domain.Proj
 				if art == nil {
 					continue
 				}
-				if lazyImages {
+				if readPayload == nil {
 					curOffset += art.Size
 					if _, err := r.Seek(curOffset, io.SeekStart); err != nil {
 						return domain.Project{}, err
 					}
 				} else {
-					abuf := make([]byte, art.Size)
-					if _, err := io.ReadFull(r, abuf); err != nil {
+					abuf, err := readPayload(r, art.Size)
+					if err != nil {
 						return domain.Project{}, domain.ErrInvalidProject
 					}
 					art.Payload = abuf
@@ -230,24 +211,42 @@ func ReadPageBytes(path string, offset, size int64) ([]byte, error) {
 // EncodeProjectToWriter streams a validated .khungthoai container (v2-v6 minimal version) to w.
 // If a page has nil ImageBytes but a valid ImageOffset and srcFile != nil, streams directly from srcFile.
 func EncodeProjectToWriter(w io.Writer, p domain.Project, srcFile *os.File) (int, int64, error) {
-	// Ensure page sizes match attached bytes when ImageBytes is present.
+	// A by-value Project still aliases the caller's slices. Derive wire metadata
+	// on private copies without cloning the immutable image payloads.
+	if len(p.Pages) > domain.ProjectPageLimit {
+		return 0, 0, domain.ErrInvalidProject
+	}
+	p.Pages = slices.Clone(p.Pages)
 	for i := range p.Pages {
-		if len(p.Pages[i].ImageBytes) > 0 {
-			p.Pages[i].Size = int64(len(p.Pages[i].ImageBytes))
+		pg := &p.Pages[i]
+		if len(pg.ImageBytes) > 0 {
+			pg.Size = int64(len(pg.ImageBytes))
 		}
-		if p.Pages[i].ExchangeID == "" && domain.IsUUID(p.Pages[i].ID) {
-			p.Pages[i].ExchangeID = p.Pages[i].ID
+		if pg.ExchangeID == "" && domain.IsUUID(pg.ID) {
+			pg.ExchangeID = pg.ID
 		}
-		for j := range p.Pages[i].Boxes {
-			if p.Pages[i].Boxes[j].ExchangeID == "" && domain.IsUUID(p.Pages[i].Boxes[j].ID) {
-				p.Pages[i].Boxes[j].ExchangeID = p.Pages[i].Boxes[j].ID
+		copiedBoxes := false
+		for j := range pg.Boxes {
+			if pg.Boxes[j].ExchangeID == "" && domain.IsUUID(pg.Boxes[j].ID) {
+				if !copiedBoxes {
+					pg.Boxes = slices.Clone(pg.Boxes)
+					copiedBoxes = true
+				}
+				pg.Boxes[j].ExchangeID = pg.Boxes[j].ID
 			}
 		}
-		if p.Pages[i].ComicLayout != nil {
-			for j := range p.Pages[i].ComicLayout.Panels {
-				art := p.Pages[i].ComicLayout.Panels[j].Artwork
-				if art != nil && len(art.Payload) > 0 {
-					art.Size = int64(len(art.Payload))
+		if original := pg.ComicLayout; original != nil {
+			for j, panel := range original.Panels {
+				art := panel.Artwork
+				if art != nil && len(art.Payload) > 0 && art.Size != int64(len(art.Payload)) {
+					if pg.ComicLayout == original {
+						layout := *original
+						layout.Panels = slices.Clone(original.Panels)
+						pg.ComicLayout = &layout
+					}
+					copyArt := *art
+					copyArt.Size = int64(len(art.Payload))
+					pg.ComicLayout.Panels[j].Artwork = &copyArt
 				}
 			}
 		}
@@ -373,10 +372,29 @@ func copyFileAtomicStage(src, dst string) error {
 	return nil
 }
 
+// Keep IO per call so tests can observe backup decisions without global overrides.
+type projectAtomicIO struct {
+	stat        func(string) (os.FileInfo, error)
+	stageBackup func(string, string) error
+	rename      func(string, string) error
+}
+
+func projectAtomicFileIO() projectAtomicIO {
+	return projectAtomicIO{
+		stat:        os.Stat,
+		stageBackup: copyFileAtomicStage,
+		rename:      os.Rename,
+	}
+}
+
 // WriteProjectAtomic writes a .khungthoai file via temp + fsync + rename in the same directory,
 // optionally staging and publishing a .bak copy of the previous destination file after commit.
 // Any failure before destination replacement leaves destination and previous .bak untouched.
 func WriteProjectAtomic(destPath string, p domain.Project, srcPath string, withBackup bool) (WriteResult, error) {
+	return writeProjectAtomicWithIO(destPath, p, srcPath, withBackup, projectAtomicFileIO())
+}
+
+func writeProjectAtomicWithIO(destPath string, p domain.Project, srcPath string, withBackup bool, fileIO projectAtomicIO) (WriteResult, error) {
 	if destPath == "" {
 		return WriteResult{}, errors.New("empty destination path")
 	}
@@ -431,14 +449,18 @@ func WriteProjectAtomic(destPath string, p domain.Project, srcPath string, withB
 	backupStatus := BackupNone
 	var stagedBak string
 	if withBackup {
-		if info, err := os.Stat(destPath); err == nil && info.Mode().IsRegular() {
+		if info, err := fileIO.stat(destPath); err != nil && !os.IsNotExist(err) {
+			return WriteResult{}, err
+		} else if err == nil {
+			if !info.Mode().IsRegular() {
+				// An existing destination must never bypass backup preparation.
+				return WriteResult{}, errors.New("refusing to overwrite non-regular project destination")
+			}
 			stagedBak = fmt.Sprintf("%s.%s.bak.tmp", destPath, randomHex8())
-			if err := copyFileAtomicStage(destPath, stagedBak); err != nil {
-				_ = os.Remove(stagedBak)
-				stagedBak = ""
-				if _, bakErr := os.Stat(destPath + ".bak"); bakErr == nil {
-					backupStatus = BackupKept
-				}
+			if err := fileIO.stageBackup(destPath, stagedBak); err != nil {
+				// Only a post-commit publish error may yield BackupKept. The
+				// staging helper owns cleanup of files it created exclusively.
+				return WriteResult{}, fmt.Errorf("prepare project backup: %w", err)
 			}
 		}
 	}
@@ -449,7 +471,7 @@ func WriteProjectAtomic(destPath string, p domain.Project, srcPath string, withB
 		srcFile = nil
 	}
 
-	if err := os.Rename(tmpPath, destPath); err != nil {
+	if err := fileIO.rename(tmpPath, destPath); err != nil {
 		if stagedBak != "" {
 			_ = os.Remove(stagedBak)
 		}
@@ -459,9 +481,9 @@ func WriteProjectAtomic(destPath string, p domain.Project, srcPath string, withB
 
 	// Publish staged .bak only after destination replacement succeeded.
 	if stagedBak != "" {
-		if err := os.Rename(stagedBak, destPath+".bak"); err != nil {
+		if err := fileIO.rename(stagedBak, destPath+".bak"); err != nil {
 			_ = os.Remove(stagedBak)
-			if _, bakErr := os.Stat(destPath + ".bak"); bakErr == nil {
+			if _, bakErr := fileIO.stat(destPath + ".bak"); bakErr == nil {
 				backupStatus = BackupKept
 			}
 		} else {

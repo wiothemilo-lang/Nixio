@@ -46,6 +46,61 @@ Với bản ổn định trùng phiên bản nguồn, mỗi nền tảng/kiến 
 - **Native worker**: `PublishSingleFile`+`PublishTrimmed` deterministic khi cùng SDK + `ContinuousIntegrationBuild`, nhưng đổi RID hoặc SDK vẫn đổi byte (kỳ vọng đúng).
 - Gate so sánh **hai lần build trong cùng một job** (cùng toolchain resolve một lần); chưa so chéo digest giữa các job CI độc lập.
 
+## Gói thử nghiệm Go-native
+
+Workflow kiểm chứng Go-native dành tối đa 45 phút cho từng job hệ điều hành, với ngân sách 30 phút mỗi package của lượt race đầy đủ. Deadline nội bộ và assertions của test giữ nguyên. Sau `npm ci --ignore-scripts`, CI chạy riêng `TestHandoffLegacyInterop` với tag `handoffinterop` trên ba nền tảng để so năm profile JS→Go→JS; test tagged không thuộc lượt Go mặc định. Oracle này chỉ dùng module JavaScript, không cần lifecycle script cài Electron. Các bước này không xuất bản artifact phát hành.
+
+### Runner kiểm chứng macOS
+
+Hai lượt `main` [52536442667](https://github.com/wiothemilo-lang/Nixio/actions/runs/52536442667) và [52482384632](https://github.com/wiothemilo-lang/Nixio/actions/runs/52482384632) hủy cả hai job macOS trước bước đầu tiên. Annotation xác nhận không cấp được hosted runner và cảnh báo thiếu dung lượng pool macOS arm64. Không có log thực thi hoặc kết quả test cho các job bị hủy này.
+
+Lần thử pool Intel ở candidate `c92194f` ([52713934312](https://github.com/wiothemilo-lang/Nixio/actions/runs/52713934312)) đã cấp được cả hai runner, rồi cả hai hết hạn ở bước cài OCR: Electron 25 phút, Go 45 phút. Homebrew cảnh báo ngừng cung cấp bottle Intel từ tháng 9/2026; log cho thấy build dependency từ source, riêng CMake trong job Go mất 27 phút. Coverage, native build và các bộ test macOS chưa chạy trong lượt này. Giữ nguyên kết quả CANCELLED; không chạy lại candidate cũ hoặc tăng deadline.
+
+`verify.yml` chọn runner chuẩn **`macos-26` (ARM64)** cho hai mục macOS. [Metadata image GitHub](https://github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md) xác nhận image macOS 26 ARM64; [Tesseract](https://formulae.brew.sh/api/formula/tesseract.json) có bottle `arm64_tahoe`, [tesseract-lang](https://formulae.brew.sh/api/formula/tesseract-lang.json) có bottle `all` tại lúc đối chiếu 30/12/2026. [Chính sách Homebrew](https://docs.brew.sh/Support-Tiers) liệt kê Apple Silicon macOS 26 trong nền tảng được hỗ trợ và Intel là Tier 3. Metadata này không đảm bảo dung lượng runner hoặc thời gian cài từng dependency; cần kết quả hosted đúng candidate.
+
+Giữ nhãn logic `matrix.os=macos-15` để tên check và hợp đồng branch protection hiện có không đổi. Tên check này là định danh lịch sử; hệ điều hành thực thi là **macOS 26**, lượt thường lệ không còn bao phủ macOS 15. Các mục Linux/Windows tiếp tục chọn runner theo `matrix.os`. Mọi bước coverage/native, đóng gói Electron/smoke macOS, Go race/Handoff/fuzz và gói portable giữ nguyên, cùng deadline và `fail-fast: false`. Test hồi quy nằm trong `test/ci-gates.test.js`.
+
+`release.yml` vẫn giữ riêng hai kiến trúc arm64/x64 trên các runner cũ; nhánh Intel còn rủi ro cài Homebrew tương tự và cần kiểm riêng trước phát hành. Thay đổi này không chạy phát hành hoặc chứng minh nghiệm thu GUI Go-native trên máy thật. Theo [tài liệu runner GitHub](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), `macos-26` là runner chuẩn, dùng miễn phí cho repository công khai. Có thể hoàn nguyên mapping về macOS 15 ARM64 khi pool đó ổn định, giữ nguyên tên check và các gate; không quay lại Intel dựa trên kết quả CANCELLED hiện có.
+
+### Nội dung và kiểm chứng gói
+
+Gói Linux x64 và ZIP nội bộ Windows x64 dùng phiên bản trong `package.json`. Cả hai đặt 21 font WOFF2 và bốn thông báo OFL nguyên byte trong `fonts/` cạnh executable, đồng thời giữ bản sao OFL trong `licenses/`. Packager đối chiếu tên, kích thước và SHA-256 trực tiếp với bảng pin của `storage.BundledHandoffFonts`; thiếu tệp, thừa tệp hoặc đổi byte (kể cả đổi LF thành CRLF) đều làm lệnh thất bại. `SHA256SUMS.txt` trong gói liệt kê mọi tệp còn lại; tệp `.sha256` cạnh gói đối chiếu toàn bộ archive.
+
+Từ khi giấy phép MIT được duyệt trong PR #263, hai packager cũng giữ nguyên tệp `LICENSE` của repository ở gốc gói và đưa tệp này vào checksum. Notice trong gói dẫn tới giấy phép MIT cùng các OFL riêng của font. Gói Windows cũ được đo trước thay đổi này giữ checksum lịch sử; chưa gán checksum cũ cho gói có thêm giấy phép.
+
+**Linux x64:** chuẩn bị worker C# cho `linux-x64` theo [hướng dẫn cài đặt](install.md). Từ thư mục repo, dùng hai thư mục output mới với cùng toolchain, worker và `SOURCE_DATE_EPOCH`. Script build app, kiểm ELF x64, chạy `--version` và gửi yêu cầu KTR1 `capabilities` đến worker. GNU tar/gzip cố định thứ tự, quyền, UID/GID và thời gian; gzip bỏ tên nguồn và timestamp. Chạy lại cần tên staging và archive chưa tồn tại.
+
+```sh
+version=$(node scripts/package-go-native.mjs version)
+SOURCE_DATE_EPOCH=1766620800 ./scripts/package-go-native.sh artifacts/go-linux-a
+SOURCE_DATE_EPOCH=1766620800 ./scripts/package-go-native.sh artifacts/go-linux-b
+archive="nixio-go-native-$version-linux-x64.tar.gz"
+(cd artifacts/go-linux-a && sha256sum -c "$archive.sha256")
+cmp "artifacts/go-linux-a/$archive" "artifacts/go-linux-b/$archive"
+extracted=$(mktemp -d)
+tar -xzf "artifacts/go-linux-a/$archive" -C "$extracted"
+(cd "$extracted/nixio-$version-linux-x64" && sha256sum -c SHA256SUMS.txt)
+```
+
+**Windows x64:** chạy bằng Node.js x64 (22.12+) trên Windows với hai executable dựng sẵn đáng tin cậy. Dùng app Go/Gio và worker .NET self-contained dạng single-file, có thể chạy độc lập sau khi giải nén. Nếu worker publish còn phụ thuộc DLL cạnh exe, publish lại với `-p:IncludeNativeLibrariesForSelfExtract=true`. Script kiểm PE x64, `nixio.exe --version` và phản hồi KTR1 `capabilities` trên bản sao tạm của hai executable theo bố cục gói, rồi tạo ZIP STORE với thứ tự tên và ngày `1980-01-01` cố định. `verify-win-x64` kiểm lại hai executable dựng sẵn theo cùng cách, so ZIP từng byte với nội dung dự kiến từ các đầu vào đó và kiểm SHA-256 cạnh ZIP. Hai thư mục output phải chưa tồn tại và có thư mục cha sẵn. Nếu ghi bị gián đoạn, dùng thư mục output mới.
+
+```powershell
+$app = 'artifacts/nixio-native.exe'
+$worker = 'native/out/win-x64/native-worker/KhungThoai.Redraw.exe'
+node scripts/package-go-native.mjs win-x64 $app $worker 'artifacts/Go dev A'
+node scripts/package-go-native.mjs win-x64 $app $worker 'artifacts/Go dev B'
+node scripts/package-go-native.mjs verify-win-x64 $app $worker 'artifacts/Go dev A'
+node scripts/package-go-native.mjs verify-win-x64 $app $worker 'artifacts/Go dev B'
+$version = node scripts/package-go-native.mjs version
+$zip = "nixio-go-native-$version-win-x64-dev.zip"
+if ((Get-FileHash "artifacts/Go dev A/$zip").Hash -ne (Get-FileHash "artifacts/Go dev B/$zip").Hash) { throw 'ZIP SHA-256 mismatch' }
+Expand-Archive "artifacts/Go dev A/$zip" 'artifacts/Go dev extracted'
+& 'artifacts/Go dev extracted/nixio.exe' --version
+& 'artifacts/Go dev extracted/nixio.exe' --sample
+```
+
+Tính tái lập của bước đóng gói phụ thuộc vào các byte đầu vào; hai binary được build với toolchain hoặc cấu hình khác nhau có thể cho digest khác. ZIP Windows dành cho kiểm tra nội bộ, không ký, không có trình cài đặt và không đi qua pipeline phát hành. Probe xác nhận giao thức worker; vẫn cần chạy app đã giải nén để kiểm tra giao diện và các thao tác gọi worker. Kiểm tra font trong luồng Handoff cần bản tích hợp gọi `storage.BundledHandoffFonts`.
+
 ## Chữ ký gói cập nhật nhẹ
 
 Mỗi `.nxupdate` phải được ký Ed25519 trước khi publish. Khoá công khai đã commit ở `desktop/release-key.pub` (SPKI DER, base64); khoá riêng nằm ở repo secret `NXUPDATE_SIGNING_KEY` (PKCS#8 DER base64 hoặc PEM).

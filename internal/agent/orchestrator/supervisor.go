@@ -2,12 +2,14 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/wiothemilo-lang/Nixio/internal/agent"
@@ -30,36 +32,42 @@ type Supervisor struct {
 	journal      *session.JournalStore
 	localHandler LocalTaskHandler
 	runs         map[string]*managedRun
+	archive      runArchive
 	globalSem    chan struct{} // Global desktop concurrency bound (8GB safe)
 	closed       bool
 }
 
 type managedRun struct {
-	mu           sync.Mutex
-	cfg          RunConfig
-	base         *domain.Project // Immutable base snapshot (ImageBytes shared, NEVER copied per child; M05)
-	dag          *TaskDAG
-	mailbox      *Mailbox
-	ledger       *provider.TokenLedger
-	approvals    *policy.ApprovalStore
-	state        RunState
-	stopReason   string
-	partial      bool
-	paused       bool
-	pauseCond    *sync.Cond
-	ctx          context.Context
-	cancel       context.CancelFunc
-	cancelAt     time.Time
-	doneCh       chan struct{}
-	eventSeq     atomic.Int64
-	events       []session.EventRecord
-	agents       map[string]*AgentRecord
-	agentCancels map[string]context.CancelFunc
-	pendingAppr  map[string]*pendingApproval
-	patchSet     review.PatchSet
-	metrics      RunMetrics
-	summary      string
-	wg           sync.WaitGroup
+	mu               sync.Mutex
+	cfg              RunConfig
+	base             *domain.Project // Immutable base snapshot (ImageBytes shared, NEVER copied per child; M05)
+	dag              *TaskDAG
+	mailbox          *Mailbox
+	ledger           *provider.TokenLedger
+	approvals        *policy.ApprovalStore
+	state            RunState
+	stopReason       string
+	partial          bool
+	paused           bool
+	resume           chan struct{}
+	ctx              context.Context
+	cancel           context.CancelFunc
+	cancelAt         time.Time
+	doneCh           chan struct{}
+	published        *runRecord // immutable after doneCh closes, even after cache eviction
+	checkpointMu     sync.Mutex
+	checkpointFailed bool
+	eventSeq         int64
+	events           []session.EventRecord
+	agents           map[string]*AgentRecord
+	agentCancels     map[string]context.CancelFunc
+	agentControls    map[string]*sessionStepControl
+	pendingAppr      map[string]*pendingApproval
+	patchSet         review.PatchSet
+	metrics          RunMetrics
+	summary          string
+	summaryTruncated bool
+	wg               sync.WaitGroup
 }
 
 type pendingApproval struct {
@@ -95,6 +103,7 @@ func NewSupervisor(opts SupervisorOptions) *Supervisor {
 		journal:      opts.Journal,
 		localHandler: lh,
 		runs:         make(map[string]*managedRun),
+		archive:      newRunArchive(),
 		globalSem:    make(chan struct{}, gc),
 	}
 }
@@ -124,33 +133,30 @@ func (s *Supervisor) Registry() *agent.Registry      { return s.registry }
 // BeginRun validates the DAG & budget, registers the run, and starts asynchronous execution immediately.
 // Returns RunID without blocking the caller or UI event loop (M01/H07).
 func (s *Supervisor) BeginRun(parentCtx context.Context, live *domain.Project, cfg RunConfig, tasks []TaskSpec) (string, error) {
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return "", ErrRunCanceled
+	if live == nil {
+		return "", agent.ErrProjectRequired
 	}
-	s.mu.Unlock()
-
+	if cfg.ProjectID != "" && cfg.ProjectID != live.ProjectID {
+		return "", ErrForeignRun
+	}
+	def := DefaultRunBudget()
 	if cfg.Budget.MaxAgents <= 0 {
-		def := DefaultRunBudget()
-		if cfg.Budget.MaxAgents <= 0 {
-			cfg.Budget.MaxAgents = def.MaxAgents
-		}
-		if cfg.Budget.MaxConcurrent <= 0 {
-			cfg.Budget.MaxConcurrent = def.MaxConcurrent
-		}
-		if cfg.Budget.MaxDepth <= 0 {
-			cfg.Budget.MaxDepth = def.MaxDepth
-		}
-		if cfg.Budget.MaxProviderCall <= 0 {
-			cfg.Budget.MaxProviderCall = def.MaxProviderCall
-		}
-		if cfg.Budget.MaxStepsPerAg <= 0 {
-			cfg.Budget.MaxStepsPerAg = def.MaxStepsPerAg
-		}
-		if cfg.Budget.MaxWallTime <= 0 {
-			cfg.Budget.MaxWallTime = def.MaxWallTime
-		}
+		cfg.Budget.MaxAgents = def.MaxAgents
+	}
+	if cfg.Budget.MaxConcurrent <= 0 {
+		cfg.Budget.MaxConcurrent = def.MaxConcurrent
+	}
+	if cfg.Budget.MaxDepth <= 0 {
+		cfg.Budget.MaxDepth = def.MaxDepth
+	}
+	if cfg.Budget.MaxProviderCall <= 0 {
+		cfg.Budget.MaxProviderCall = def.MaxProviderCall
+	}
+	if cfg.Budget.MaxStepsPerAg <= 0 {
+		cfg.Budget.MaxStepsPerAg = def.MaxStepsPerAg
+	}
+	if cfg.Budget.MaxWallTime <= 0 {
+		cfg.Budget.MaxWallTime = def.MaxWallTime
 	}
 	if cfg.Budget.MaxDepth > 2 {
 		cfg.Budget.MaxDepth = 2 // Hard opt-in ceiling per M02
@@ -168,48 +174,67 @@ func (s *Supervisor) BeginRun(parentCtx context.Context, live *domain.Project, c
 	}
 	if cfg.RunID == "" {
 		cfg.RunID = OpaqueID("run")
+	} else if !session.ValidRunID(cfg.RunID) {
+		return "", ErrInvalidTransition
 	}
-	if cfg.ProjectID == "" && live != nil {
-		cfg.ProjectID = live.ProjectID
+	cfg.ProjectID = live.ProjectID
+	cfg.Policy.AllowedTools = maps.Clone(cfg.Policy.AllowedTools)
+	cfg.Policy.DisabledTools = maps.Clone(cfg.Policy.DisabledTools)
+	cfg.Policy.ScopedPageIDs = maps.Clone(cfg.Policy.ScopedPageIDs)
+	if cfg.CachedResults != nil {
+		owned := make(map[string]TaskResult)
+		for _, task := range tasks {
+			if cached, ok := cfg.CachedResults[task.TaskID]; ok && cached.TaskID == task.TaskID {
+				owned[task.TaskID] = cached.clone()
+			}
+		}
+		cfg.CachedResults = owned
 	}
-
-	var runCtx context.Context
-	var cancel context.CancelFunc
-	if cfg.Budget.MaxWallTime > 0 {
-		runCtx, cancel = context.WithTimeout(parentCtx, cfg.Budget.MaxWallTime)
-	} else {
-		runCtx, cancel = context.WithCancel(parentCtx)
-	}
+	runCtx, cancel := context.WithTimeout(parentCtx, cfg.Budget.MaxWallTime)
 
 	ledger := provider.NewTokenLedger(0, 0)
 	ledger.SetLimits(cfg.Budget.MaxTotalTokens, cfg.Budget.MaxProviderCall)
 
 	mr := &managedRun{
-		cfg:          cfg,
-		base:         live, // Shared immutable read-only base; each child clones editable fields without copying ImageBytes!
-		dag:          dag,
-		mailbox:      NewMailbox(cfg.RunID, 32, 10*time.Minute),
-		ledger:       ledger,
-		approvals:    policy.NewApprovalStore(),
-		state:        RunQueued,
-		ctx:          runCtx,
-		cancel:       cancel,
-		doneCh:       make(chan struct{}),
-		agents:       make(map[string]*AgentRecord),
-		agentCancels: make(map[string]context.CancelFunc),
-		pendingAppr:  make(map[string]*pendingApproval),
+		cfg:           cfg,
+		base:          live, // Shared immutable read-only base; each child clones editable fields without copying ImageBytes!
+		dag:           dag,
+		mailbox:       NewMailbox(cfg.RunID, 32, 10*time.Minute),
+		ledger:        ledger,
+		approvals:     policy.NewApprovalStore(),
+		state:         RunQueued,
+		ctx:           runCtx,
+		cancel:        cancel,
+		doneCh:        make(chan struct{}),
+		agents:        make(map[string]*AgentRecord),
+		agentCancels:  make(map[string]context.CancelFunc),
+		agentControls: make(map[string]*sessionStepControl),
+		pendingAppr:   make(map[string]*pendingApproval),
 		metrics: RunMetrics{
 			StartedAt:  time.Now().UTC(),
 			TasksTotal: len(tasks),
 		},
 	}
-	mr.pauseCond = sync.NewCond(&mr.mu)
-
+	// Admission, duplicate detection and closing share one linearization point.
+	// Reserve room for a potential review instead of evicting a user's work.
 	s.mu.Lock()
+	a := &s.archive
+	a.prune(a.now())
+	switch {
+	case s.closed:
+		err = ErrRunCanceled
+	case s.runs[cfg.RunID] != nil || a.completed[cfg.RunID] != nil || a.pending[cfg.RunID] != nil || slices.Contains(a.expired, cfg.RunID):
+		err = ErrDuplicateRun
+	case len(s.runs)+len(a.pending) >= maxUnresolvedRuns:
+		err = ErrRunLimit
+	}
+	if err != nil {
+		s.mu.Unlock()
+		cancel()
+		return "", err
+	}
 	s.runs[cfg.RunID] = mr
 	s.mu.Unlock()
-
-	s.emitEvent(mr, "", "", "run_state", string(RunQueued), "Run queued", "")
 
 	go s.executeRun(mr)
 	return cfg.RunID, nil
@@ -217,28 +242,46 @@ func (s *Supervisor) BeginRun(parentCtx context.Context, live *domain.Project, c
 
 // WaitRun blocks until runID completes or ctx is canceled (event-driven, zero busy polling; M01).
 func (s *Supervisor) WaitRun(ctx context.Context, runID string) (RunSnapshot, error) {
-	mr, ok := s.getRun(runID)
-	if !ok {
-		return RunSnapshot{}, ErrForeignRun
+	mr, saved, err := s.lookup(runID)
+	if err != nil {
+		return RunSnapshot{}, err
+	}
+	if saved != nil {
+		return saved.snapshot(true), nil
 	}
 	select {
 	case <-mr.doneCh:
-		return s.snapshotRun(mr), nil
+		return mr.published.snapshot(true), nil
 	case <-ctx.Done():
 		return s.snapshotRun(mr), ctx.Err()
 	}
 }
 
-// StopRun cancels the run and all child agents, unblocks pending approvals, and waits bounded drain without leaking goroutines (M01/M12).
+// StopRun waits for cooperative cancellation. Event handlers can use CancelRun
+// to request a stop without waiting for their own callback to return.
 func (s *Supervisor) StopRun(runID string, reason string) error {
-	mr, ok := s.getRun(runID)
-	if !ok {
-		return ErrForeignRun
+	mr, _, err := s.lookup(runID)
+	if mr == nil {
+		return err
 	}
+	mr.requestStop(reason)
+	<-mr.doneCh
+	return nil
+}
+
+func (s *Supervisor) CancelRun(runID string, reason string) error {
+	mr, _, err := s.lookup(runID)
+	if mr != nil {
+		mr.requestStop(reason)
+	}
+	return err
+}
+
+func (mr *managedRun) requestStop(reason string) bool {
 	mr.mu.Lock()
-	if mr.state.IsTerminal() {
-		mr.mu.Unlock()
-		return nil
+	defer mr.mu.Unlock()
+	if mr.state.IsTerminal() || !mr.cancelAt.IsZero() {
+		return false
 	}
 	mr.cancelAt = time.Now()
 	mr.paused = false
@@ -259,11 +302,7 @@ func (s *Supervisor) StopRun(runID string, reason string) error {
 	for _, ac := range mr.agentCancels {
 		ac()
 	}
-	mr.pauseCond.Broadcast()
-	mr.mu.Unlock()
-
-	<-mr.doneCh
-	return nil
+	return true
 }
 
 // CancelAgent cancels a single active agent inside runID (M12 / cancel_agent tool).
@@ -272,18 +311,24 @@ func (s *Supervisor) CancelAgent(runID, agentID, reason string) (bool, error) {
 	if !ok {
 		return false, ErrForeignRun
 	}
+	return mr.cancelAgent(agentID, reason)
+}
+
+func (mr *managedRun) cancelAgent(agentID, reason string) (bool, error) {
 	mr.mu.Lock()
 	defer mr.mu.Unlock()
 	ag, exists := mr.agents[agentID]
 	if !exists {
 		return false, ErrForeignRun
 	}
-	if ag.State == AgentCompleted || ag.State == AgentFailed || ag.State == AgentCanceled {
+	if mr.state.IsTerminal() || mr.ctx.Err() != nil || ag.State == AgentCompleted || ag.State == AgentFailed || ag.State == AgentCanceled || ag.State == AgentCapped || ag.State == AgentInterrupted {
 		return false, nil
 	}
-	if cfn, ok := mr.agentCancels[agentID]; ok {
-		cfn()
+	cfn := mr.agentCancels[agentID]
+	if cfn == nil {
+		return false, nil
 	}
+	cfn()
 	ag.State = AgentCanceled
 	ag.ErrorCode = "RUN_CANCELED"
 	ag.Summary = reason
@@ -296,14 +341,7 @@ func (s *Supervisor) PauseRun(runID string) error {
 	if !ok {
 		return ErrForeignRun
 	}
-	mr.mu.Lock()
-	defer mr.mu.Unlock()
-	if mr.state.IsTerminal() {
-		return ErrInvalidTransition
-	}
-	mr.paused = true
-	mr.state = RunPaused
-	return nil
+	return mr.setSessionPaused(true)
 }
 
 // ResumeRun lifts pause and wakes the run scheduler (M12).
@@ -312,14 +350,31 @@ func (s *Supervisor) ResumeRun(runID string) error {
 	if !ok {
 		return ErrForeignRun
 	}
+	return mr.setSessionPaused(false)
+}
+
+func (mr *managedRun) setSessionPaused(paused bool) error {
 	mr.mu.Lock()
 	defer mr.mu.Unlock()
-	if mr.state.IsTerminal() {
+	if mr.state.IsTerminal() || mr.ctx.Err() != nil {
 		return ErrInvalidTransition
 	}
-	mr.paused = false
-	mr.state = RunRunning
-	mr.pauseCond.Broadcast()
+	if paused == mr.paused {
+		return nil
+	}
+	if paused {
+		mr.paused = true
+		mr.resume = make(chan struct{})
+		mr.state = RunPaused
+	} else {
+		mr.paused = false
+		close(mr.resume)
+		mr.resume = nil
+		mr.state = RunRunning
+		if len(mr.pendingAppr) > 0 {
+			mr.state = RunWaitingApproval
+		}
+	}
 	return nil
 }
 
@@ -332,13 +387,17 @@ func (s *Supervisor) SteerRun(runID, targetAgentID, message string) (AgentMessag
 	if targetAgentID == "" {
 		targetAgentID = "coordinator"
 	}
+	mr.mu.Lock()
+	if mr.state.IsTerminal() || mr.ctx.Err() != nil {
+		mr.mu.Unlock()
+		return AgentMessage{}, ErrInvalidTransition
+	}
+	state := mr.state
 	msg, err := mr.mailbox.Send(runID, "user", targetAgentID, MsgSteer, message)
+	mr.mu.Unlock()
 	if err != nil {
 		return AgentMessage{}, err
 	}
-	mr.mu.Lock()
-	state := mr.state
-	mr.mu.Unlock()
 	s.emitEvent(mr, targetAgentID, "", "steer", string(state), "User steer queued", "")
 	return msg, nil
 }
@@ -355,7 +414,7 @@ func (s *Supervisor) SubmitApprovalDecision(runID, approvalID string, allow bool
 	}
 	mr.mu.Lock()
 	pa, exists := mr.pendingAppr[approvalID]
-	if !exists {
+	if !exists || mr.ctx.Err() != nil {
 		mr.mu.Unlock()
 		return ErrInvalidTransition
 	}
@@ -363,8 +422,9 @@ func (s *Supervisor) SubmitApprovalDecision(runID, approvalID string, allow bool
 	prompt := pa.prompt
 	mr.mu.Unlock()
 
+	var err error
 	if allow {
-		_ = mr.approvals.Grant(policy.ApprovalToken{
+		err = mr.approvals.Grant(policy.ApprovalToken{
 			TokenID:      approvalID,
 			RunID:        runID,
 			AgentID:      prompt.AgentID,
@@ -380,22 +440,25 @@ func (s *Supervisor) SubmitApprovalDecision(runID, approvalID string, allow bool
 	}
 
 	select {
-	case pa.ch <- allow:
+	case pa.ch <- allow && err == nil:
 	default:
 	}
-	return nil
+	return err
 }
 
 // Snapshot returns an immutable view of runID.
 func (s *Supervisor) Snapshot(runID string) (RunSnapshot, bool) {
-	mr, ok := s.getRun(runID)
-	if !ok {
+	mr, saved, err := s.lookup(runID)
+	if err != nil {
 		return RunSnapshot{}, false
+	}
+	if saved != nil {
+		return saved.snapshot(true), true
 	}
 	return s.snapshotRun(mr), true
 }
 
-// ActiveRunIDs lists all tracked run IDs in reverse chronological order.
+// ActiveRunIDs lists running or draining work in reverse chronological order.
 func (s *Supervisor) ActiveRunIDs() []string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -407,7 +470,12 @@ func (s *Supervisor) ActiveRunIDs() []string {
 	for id, mr := range s.runs {
 		items = append(items, item{id: id, at: mr.metrics.StartedAt})
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].at.After(items[j].at) })
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].at.Equal(items[j].at) {
+			return items[i].id < items[j].id
+		}
+		return items[i].at.After(items[j].at)
+	})
 	out := make([]string, len(items))
 	for i, it := range items {
 		out[i] = it.id
@@ -419,13 +487,16 @@ func (s *Supervisor) ActiveRunIDs() []string {
 func (s *Supervisor) Shutdown() {
 	s.mu.Lock()
 	s.closed = true
-	ids := make([]string, 0, len(s.runs))
-	for id := range s.runs {
-		ids = append(ids, id)
+	runs := make([]*managedRun, 0, len(s.runs))
+	for _, mr := range s.runs {
+		runs = append(runs, mr)
 	}
 	s.mu.Unlock()
-	for _, id := range ids {
-		_ = s.StopRun(id, "shutdown")
+	for _, mr := range runs {
+		mr.requestStop("shutdown")
+	}
+	for _, mr := range runs {
+		<-mr.doneCh
 	}
 }
 
@@ -436,31 +507,35 @@ func (s *Supervisor) getRun(runID string) (*managedRun, bool) {
 	return mr, ok
 }
 
-func (s *Supervisor) executeRun(mr *managedRun) {
-	defer close(mr.doneCh)
-	defer mr.cancel()
+// IsActive reports admission through final publication, including child drain.
+func (s *Supervisor) IsActive(runID string) bool {
+	_, ok := s.getRun(runID)
+	return ok
+}
 
+func (s *Supervisor) executeRun(mr *managedRun) {
+	// Registration must return without synchronously calling back into its owner.
+	s.emitEvent(mr, "", "", "run_state", string(RunQueued), "Run queued", "")
 	s.setRunState(mr, RunRunning, "")
 	s.persistCheckpoint(mr)
-	runSem := make(chan struct{}, maxInt(1, mr.cfg.Budget.MaxConcurrent))
-	wakeCh := make(chan struct{}, 16)
-	signalWake := func() {
-		select {
-		case wakeCh <- struct{}{}:
-		default:
-		}
-	}
-
-	spawnedCount := 0
-	var activeWorkers atomic.Int32
-
-	for {
-		// Check pause state cleanly without busy spinning
+	// The scheduler owns the in-flight count. Every child sends exactly one
+	// completion, including after cancellation, and can always finish draining.
+	finished := make(chan struct{}, min(mr.cfg.Budget.MaxConcurrent, mr.metrics.TasksTotal))
+	running := 0
+	for !mr.dag.AllTerminal() {
 		mr.mu.Lock()
-		for mr.paused && mr.ctx.Err() == nil {
-			mr.pauseCond.Wait()
-		}
+		resume := mr.resume
 		mr.mu.Unlock()
+		if resume != nil {
+			select {
+			case <-finished:
+				running--
+				continue
+			case <-resume:
+				continue
+			case <-mr.ctx.Done():
+			}
+		}
 
 		// Check cancellation or stale document fencing (H02)
 		if mr.ctx.Err() != nil {
@@ -476,103 +551,85 @@ func (s *Supervisor) executeRun(mr *managedRun) {
 			break
 		}
 
-		// Claim ready tasks while concurrency & agent budget allow
-		for {
-			task, ok := mr.dag.ClaimNextReady()
-			if !ok {
-				break
-			}
-			// C08 Selective Repair: reuse verified cached result if exact input+config hash matches!
-			if cached, hit := mr.cfg.CachedResults[task.TaskID]; hit &&
-				cached.State == TaskReturned &&
-				task.InputHash != "" && cached.InputHash == task.InputHash &&
-				cached.ConfigHash == task.ConfigHash {
-				reused := cached
-				reused.ReusedCache = true
-				mr.dag.MarkCompleted(reused)
-				s.emitEvent(mr, reused.AgentID, task.TaskID, "task_state", string(TaskReturned), "Reused verified cache (C08)", "")
-				continue
-			}
-
-			if spawnedCount >= mr.cfg.Budget.MaxAgents {
-				mr.dag.MarkFailed(TaskResult{
-					TaskID: task.TaskID, Role: task.Role, State: TaskFailed,
-					ErrorCode: policy.CodeBudgetExceeded, ErrorMessage: ErrAgentLimitReached.Error(),
-				})
-				continue
-			}
-
-			// Acquire per-run slot + global desktop slot (cancellable)
+		var task TaskSpec
+		var ok bool
+		if running < cap(finished) {
+			task, ok = mr.dag.ClaimNextReady()
+		}
+		if !ok {
 			select {
-			case runSem <- struct{}{}:
+			case <-finished:
+				running--
 			case <-mr.ctx.Done():
-				mr.dag.CancelRemaining()
-				goto drain
 			}
-			select {
-			case s.globalSem <- struct{}{}:
-			case <-mr.ctx.Done():
-				<-runSem
-				mr.dag.CancelRemaining()
-				goto drain
-			}
-
-			spawnedCount++
-			agentID := OpaqueID("ag")
-			agCtx, agCancel := context.WithCancel(mr.ctx)
-			if task.Deadline > 0 {
-				agCtx, agCancel = context.WithTimeout(mr.ctx, task.Deadline)
-			}
-			rec := &AgentRecord{
-				AgentID:       agentID,
-				ParentAgentID: "coordinator",
-				RunID:         mr.cfg.RunID,
-				TaskID:        task.TaskID,
-				Role:          task.Role,
-				Depth:         1,
-				State:         AgentRunning,
-				PageIDs:       append([]string(nil), task.PageIDs...),
-				StartedAt:     time.Now().UTC(),
-			}
-			mr.mu.Lock()
-			mr.agents[agentID] = rec
-			mr.agentCancels[agentID] = agCancel
-			mr.metrics.AgentsSpawned = len(mr.agents)
-			mr.mu.Unlock()
-			mr.mailbox.RegisterAgent(agentID)
-			mr.dag.MarkExecuting(task.TaskID)
-			s.emitEvent(mr, agentID, task.TaskID, "agent_state", string(AgentRunning), task.Title, "")
-
-			activeWorkers.Add(1)
-			mr.wg.Add(1)
-			go func(tSpec TaskSpec, aID string, aCtx context.Context, aCancel context.CancelFunc) {
-				defer mr.wg.Done()
-				defer aCancel()
-				defer func() { <-s.globalSem }()
-				defer func() { <-runSem }()
-				defer func() {
-					activeWorkers.Add(-1)
-					signalWake()
-				}()
-				s.runSingleTask(mr, tSpec, aID, aCtx)
-			}(task, agentID, agCtx, agCancel)
+			continue
+		}
+		// C08 Selective Repair: reuse verified cached result if exact input+config hash matches!
+		if cached, hit := mr.cfg.CachedResults[task.TaskID]; hit &&
+			cached.State == TaskReturned &&
+			task.InputHash != "" && cached.InputHash == task.InputHash &&
+			cached.ConfigHash == task.ConfigHash {
+			reused := cached
+			reused.ReusedCache = true
+			mr.dag.MarkCompleted(reused)
+			s.emitEvent(mr, reused.AgentID, task.TaskID, "task_state", string(TaskReturned), "Reused verified cache (C08)", "")
+			continue
 		}
 
-		if mr.dag.AllTerminal() && activeWorkers.Load() == 0 {
-			break
-		}
-		if activeWorkers.Load() == 0 {
-			// No active workers and no ready tasks -> remaining tasks are blocked/done.
-			break
-		}
-
+		// The validated DAG cannot exceed MaxAgents and each task runs once.
 		select {
-		case <-wakeCh:
+		case s.globalSem <- struct{}{}:
 		case <-mr.ctx.Done():
+			mr.dag.CancelRemaining()
+			continue
 		}
-	}
 
-drain:
+		mr.mu.Lock()
+		if mr.paused || mr.ctx.Err() != nil {
+			mr.mu.Unlock()
+			<-s.globalSem
+			mr.dag.releaseClaim(task.TaskID)
+			continue
+		}
+		agentID := OpaqueID("ag")
+		var agCtx context.Context
+		var agCancel context.CancelFunc
+		if task.Deadline > 0 {
+			agCtx, agCancel = context.WithTimeout(mr.ctx, task.Deadline)
+		} else {
+			agCtx, agCancel = context.WithCancel(mr.ctx)
+		}
+		rec := &AgentRecord{
+			AgentID:       agentID,
+			ParentAgentID: "coordinator",
+			RunID:         mr.cfg.RunID,
+			TaskID:        task.TaskID,
+			Role:          task.Role,
+			Depth:         1,
+			State:         AgentRunning,
+			PageIDs:       append([]string(nil), task.PageIDs...),
+			StartedAt:     time.Now().UTC(),
+		}
+		mr.agents[agentID] = rec
+		mr.agentCancels[agentID] = agCancel
+		mr.metrics.AgentsSpawned = len(mr.agents)
+		mr.mu.Unlock()
+		mr.mailbox.RegisterAgent(agentID)
+		mr.dag.MarkExecuting(task.TaskID)
+		s.emitEvent(mr, agentID, task.TaskID, "agent_state", string(AgentRunning), task.Title, "")
+
+		running++
+		mr.wg.Add(1)
+		go func(tSpec TaskSpec, aID string, aCtx context.Context, aCancel context.CancelFunc) {
+			defer mr.wg.Done()
+			defer aCancel()
+			defer func() {
+				<-s.globalSem
+				finished <- struct{}{}
+			}()
+			s.runSingleTask(mr, tSpec, aID, aCtx)
+		}(task, agentID, agCtx, agCancel)
+	}
 	mr.wg.Wait()
 	s.finalizeRun(mr)
 }
@@ -640,16 +697,6 @@ func (s *Supervisor) runSingleTask(mr *managedRun, task TaskSpec, agentID string
 			maxCalls = 20
 		}
 
-		// Drain any steer messages addressed to this agent or coordinator at safe boundary (M12)
-		userMsg := task.Objective
-		if msgs, _ := mr.mailbox.Drain(mr.cfg.RunID, agentID); len(msgs) > 0 {
-			var extras []string
-			for _, m := range msgs {
-				extras = append(extras, m.Body)
-			}
-			userMsg += "\n" + strings.Join(extras, "\n")
-		}
-
 		permMode := agent.ModeAskReadOnly
 		if childPol.PlanMode {
 			permMode = agent.ModePlan
@@ -665,10 +712,19 @@ func (s *Supervisor) runSingleTask(mr *managedRun, task TaskSpec, agentID string
 			BaseRevision:  mr.cfg.BaseRevision,
 		}
 
+		mr.mu.Lock()
+		mr.agentControls[agentID] = &sessionStepControl{ctx: ctx}
+		mr.mu.Unlock()
+		defer mr.retireSessionControl(agentID)
+		var retryStep func(context.Context) bool
+		if mr.cfg.InteractiveSteps {
+			retryStep = func(ctx context.Context) bool { return s.waitSessionRetry(ctx, mr, agentID, task.TaskID) }
+		}
 		turnRes, turnErr := agent.RunTurn(ctx, s.transport, exec, mr.base, agent.TurnConfig{
 			RunID:          mr.cfg.RunID,
 			AgentID:        agentID,
 			TaskID:         task.TaskID,
+			Stage:          task.Stage,
 			Role:           task.Role,
 			Objective:      task.Objective,
 			IsChild:        true,
@@ -688,14 +744,24 @@ func (s *Supervisor) runSingleTask(mr *managedRun, task TaskSpec, agentID string
 			TargetLang:     mr.cfg.TargetLang,
 			Direction:      mr.cfg.Direction,
 			Glossary:       mr.cfg.Glossary,
-			UserMessage:    userMsg,
-			IsStale:        mr.cfg.IsStale,
-			Approvals:      mr.approvals,
-			Ledger:         mr.ledger,
+			UserMessage:    task.Objective,
+			BeforeStep: func() []string {
+				messages, _ := mr.mailbox.Drain(mr.cfg.RunID, agentID)
+				out := make([]string, 0, len(messages))
+				for _, m := range messages {
+					out = append(out, m.Body)
+				}
+				return out
+			},
+			RetryStep: retryStep,
+			IsStale:   mr.cfg.IsStale,
+			Approvals: mr.approvals,
+			Ledger:    mr.ledger,
 			ApproveTool: func(tc agent.ToolCall) bool {
 				return s.waitForUserApproval(ctx, mr, agentID, task.TaskID, tc)
 			},
 		})
+		mr.retireSessionControl(agentID)
 		res = TaskResult{
 			TaskID:       task.TaskID,
 			AgentID:      agentID,
@@ -730,6 +796,14 @@ func (s *Supervisor) runSingleTask(mr *managedRun, task TaskSpec, agentID string
 
 	mr.mu.Lock()
 	ag := mr.agents[agentID]
+	delete(mr.agentCancels, agentID)
+	// A provider or local operation can return success after observing a
+	// cancellation. It no longer owns a result eligible for aggregation.
+	if ctx.Err() != nil {
+		err = ctx.Err()
+		res.Answer, res.Evidence, res.PatchSet = "", nil, review.PatchSet{}
+		res.ErrorCode, res.ErrorMessage = "RUN_CANCELED", ""
+	}
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			res.State = TaskFailed
@@ -776,9 +850,10 @@ func (s *Supervisor) runSingleTask(mr *managedRun, task TaskSpec, agentID string
 		}
 		ag.CompletedAt = res.CompletedAt
 	}
+	summary := ag.Summary
 	mr.mu.Unlock()
 	mr.dag.MarkCompleted(res)
-	s.emitEvent(mr, agentID, task.TaskID, "task_state", string(TaskReturned), ag.Summary, "")
+	s.emitEvent(mr, agentID, task.TaskID, "task_state", string(TaskReturned), summary, "")
 }
 
 func (s *Supervisor) waitForUserApproval(ctx context.Context, mr *managedRun, agentID, taskID string, tc agent.ToolCall) bool {
@@ -805,11 +880,17 @@ func (s *Supervisor) waitForUserApproval(ctx context.Context, mr *managedRun, ag
 	}
 
 	mr.mu.Lock()
+	if ctx.Err() != nil || mr.ctx.Err() != nil || mr.state.IsTerminal() {
+		mr.mu.Unlock()
+		return false
+	}
 	mr.pendingAppr[apprID] = pa
 	if ag, ok := mr.agents[agentID]; ok {
 		ag.State = AgentWaitingApproval
 	}
-	mr.state = RunWaitingApproval
+	if !mr.paused {
+		mr.state = RunWaitingApproval
+	}
 	mr.mu.Unlock()
 
 	s.emitEvent(mr, agentID, taskID, "approval", string(RunWaitingApproval), pa.prompt.Question, "")
@@ -820,24 +901,28 @@ func (s *Supervisor) waitForUserApproval(ctx context.Context, mr *managedRun, ag
 		if ag, ok := mr.agents[agentID]; ok && ag.State == AgentWaitingApproval {
 			ag.State = AgentRunning
 		}
-		if mr.state == RunWaitingApproval {
+		if mr.state == RunWaitingApproval && len(mr.pendingAppr) == 0 {
 			mr.state = RunRunning
 		}
 		mr.mu.Unlock()
-		return allow
+		return allow && ctx.Err() == nil
 	case <-ctx.Done():
 		mr.mu.Lock()
 		delete(mr.pendingAppr, apprID)
+		if mr.state == RunWaitingApproval && len(mr.pendingAppr) == 0 {
+			mr.state = RunRunning
+		}
 		mr.mu.Unlock()
 		return false
 	}
 }
 
 func (s *Supervisor) finalizeRun(mr *managedRun) {
-	_, results := mr.dag.Snapshot()
+	_, results := mr.dag.snapshot(false)
 	var proposals []review.AgentProposal
 	completed, failed, skipped, canceled := 0, 0, 0, 0
-	var answers []string
+	var answers strings.Builder
+	truncated := false
 
 	// Sort task IDs for deterministic summary & aggregation input
 	ids := make([]string, 0, len(results))
@@ -851,8 +936,15 @@ func (s *Supervisor) finalizeRun(mr *managedRun) {
 		switch r.State {
 		case TaskReturned:
 			completed++
-			if r.Answer != "" {
-				answers = append(answers, fmt.Sprintf("[%s] %s", r.Role, r.Answer))
+			if r.Answer != "" && !truncated {
+				for _, part := range []string{"[", string(r.Role), "] ", r.Answer, "\n"} {
+					text := session.TruncateUTF8Safely(part, maxSummaryBytes-answers.Len())
+					answers.WriteString(text)
+					if len(text) != len(part) {
+						truncated = true
+						break
+					}
+				}
 			}
 			if len(r.PatchSet.Ops) > 0 {
 				proposals = append(proposals, review.AgentProposal{
@@ -870,13 +962,20 @@ func (s *Supervisor) finalizeRun(mr *managedRun) {
 
 	stale := mr.cfg.IsStale != nil && mr.cfg.IsStale()
 	var agg review.PatchSet
+	var patchBytes int
+	var overBudget bool
 	if !stale && mr.ctx.Err() == nil && len(proposals) > 0 {
 		s.setRunState(mr, RunAggregating, "")
 		agg = review.AggregateProposals(mr.cfg.ProjectID, mr.cfg.BaseRevision, proposals)
+		raw, err := json.Marshal(agg)
+		patchBytes = len(raw)
+		overBudget = err != nil || patchBytes > session.MaxCheckpointBytes
+		stale = mr.cfg.IsStale != nil && mr.cfg.IsStale()
 	}
 
 	mr.mu.Lock()
-	mr.patchSet = agg
+	mr.paused = false
+	mr.resume = nil
 	mr.metrics.CompletedAt = time.Now().UTC()
 	mr.metrics.TotalDurationMs = mr.metrics.CompletedAt.Sub(mr.metrics.StartedAt).Milliseconds()
 	if !mr.cancelAt.IsZero() {
@@ -891,64 +990,94 @@ func (s *Supervisor) finalizeRun(mr *managedRun) {
 	if stale || mr.stopReason == "stale_generation" {
 		mr.state = RunStale
 		mr.stopReason = "stale_generation"
-		mr.patchSet = review.PatchSet{} // Never publish stale proposals!
-	} else if mr.ctx.Err() != nil {
+	} else if mr.ctx.Err() != nil || (canceled > 0 && completed == 0 && failed == 0) {
 		mr.state = RunCanceled
 		if mr.stopReason == "" {
 			mr.stopReason = "canceled"
 		}
+	} else if overBudget {
+		mr.state, mr.stopReason = RunCapped, "proposal_limit"
 	} else if failed > 0 && completed == 0 {
 		mr.state = RunFailed
 		mr.stopReason = "all_tasks_failed"
 	} else {
-		if failed > 0 || skipped > 0 {
+		if failed > 0 || skipped > 0 || canceled > 0 {
 			mr.partial = true
 		}
 		if len(agg.Ops) > 0 || len(agg.Conflicts) > 0 {
 			mr.state = RunAwaitingReview
+			mr.patchSet = agg
 		} else {
 			mr.state = RunCompleted
 		}
 	}
+	if mr.state != RunAwaitingReview {
+		mr.metrics.PatchOpsProposed = 0
+		mr.metrics.ConflictsFound = 0
+		patchBytes = 0
+	}
 
-	if len(answers) > 0 {
-		mr.summary = strings.Join(answers, "\n")
+	if answers.Len() > 0 && mr.state != RunStale && mr.state != RunCanceled {
+		mr.summary = strings.TrimSuffix(answers.String(), "\n")
+		mr.summaryTruncated = truncated
 	} else {
 		mr.summary = fmt.Sprintf("Tasks: %d done, %d failed, %d skipped · Proposed ops: %d, conflicts: %d",
-			completed, failed, skipped, len(agg.Ops), len(agg.Conflicts))
+			completed, failed, skipped, mr.metrics.PatchOpsProposed, mr.metrics.ConflictsFound)
 	}
 	finalState, summary, stopReason := mr.state, mr.summary, mr.stopReason
 	mr.mu.Unlock()
 
 	s.emitEvent(mr, "", "", "run_state", string(finalState), summary, stopReason)
 	s.persistCheckpoint(mr)
+	mr.cancel()
+	saved := compactRun(s.snapshotRun(mr), patchBytes)
+	// No work remains that may read base. Removing the only registry reference
+	// releases the entire execution tree (including closures and mailboxes).
+	// Publish and signal in the same critical section so a late WaitRun cannot
+	// observe a gap or pin the live project on an archive hit.
+	s.mu.Lock()
+	mr.base = nil
+	mr.published = saved
+	s.archive.add(saved)
+	delete(s.runs, mr.cfg.RunID)
+	close(mr.doneCh)
+	s.mu.Unlock()
 }
 
 func (s *Supervisor) setRunState(mr *managedRun, st RunState, reason string) {
 	mr.mu.Lock()
-	if !mr.state.IsTerminal() {
+	if !mr.state.IsTerminal() && !mr.paused {
 		mr.state = st
 		if reason != "" {
 			mr.stopReason = reason
 		}
+	} else {
+		st = mr.state
 	}
 	mr.mu.Unlock()
 	s.emitEvent(mr, "", "", "run_state", string(st), reason, "")
 }
 
 func (s *Supervisor) emitEvent(mr *managedRun, agentID, taskID, kind, state, summary, errCode string) {
-	seq := mr.eventSeq.Add(1)
+	mr.mu.Lock()
+	if mr.state.IsTerminal() && kind != "run_state" {
+		mr.mu.Unlock()
+		return
+	}
+	mr.eventSeq++
+	seq := mr.eventSeq
 	now := time.Now().UTC()
+	// Free text, task titles, provider errors and user stop reasons belong to
+	// the live UI only. The durable event log is a structured state trace.
 	rec := session.EventRecord{
 		Seq: seq, Timestamp: now, RunID: mr.cfg.RunID,
 		AgentID: agentID, TaskID: taskID, Kind: kind, State: state,
-		Summary: summary, ErrorCode: errCode,
 	}
-	mr.mu.Lock()
+	if len(mr.events) == session.MaxCheckpointEvents {
+		mr.events[0] = session.EventRecord{}
+		mr.events = mr.events[1:]
+	}
 	mr.events = append(mr.events, rec)
-	if len(mr.events) > 200 {
-		mr.events = mr.events[len(mr.events)-200:]
-	}
 	cb := mr.cfg.OnEvent
 	mr.mu.Unlock()
 	if cb != nil {
@@ -960,9 +1089,17 @@ func (s *Supervisor) emitEvent(mr *managedRun, agentID, taskID, kind, state, sum
 	}
 }
 
-func (s *Supervisor) persistCheckpoint(mr *managedRun) {
+func (s *Supervisor) persistCheckpoint(mr *managedRun) error {
 	if s.journal == nil {
-		return
+		return ErrCapabilityUnsup
+	}
+	// A manual checkpoint must never overwrite a more recent terminal one.
+	mr.checkpointMu.Lock()
+	defer mr.checkpointMu.Unlock()
+	select {
+	case <-mr.doneCh:
+		return ErrInvalidTransition
+	default:
 	}
 	snap := s.snapshotRun(mr)
 	var done, failed []string
@@ -983,7 +1120,13 @@ func (s *Supervisor) persistCheckpoint(mr *managedRun) {
 	mr.mu.Lock()
 	evs := append([]session.EventRecord(nil), mr.events...)
 	mr.mu.Unlock()
-	_ = s.journal.SaveCheckpoint(session.RunCheckpoint{
+	reason := snap.StopReason
+	switch reason {
+	case "", "canceled", "user_stopped", "shutdown", "stale_generation", "project_switched", "document_closed", "all_tasks_failed", "proposal_limit":
+	default:
+		reason = string(snap.State)
+	}
+	err := s.journal.SaveCheckpoint(session.RunCheckpoint{
 		RunID:             snap.RunID,
 		ProjectID:         snap.ProjectID,
 		ProjectGeneration: snap.ProjectGeneration,
@@ -992,7 +1135,7 @@ func (s *Supervisor) persistCheckpoint(mr *managedRun) {
 		Provider:          string(mr.cfg.Provider),
 		Model:             mr.cfg.Model,
 		State:             string(snap.State),
-		StopReason:        snap.StopReason,
+		StopReason:        reason,
 		CreatedAt:         snap.Metrics.StartedAt,
 		UpdatedAt:         time.Now().UTC(),
 		PromptTokens:      snap.Usage.PromptTokens,
@@ -1003,9 +1146,21 @@ func (s *Supervisor) persistCheckpoint(mr *managedRun) {
 		Events:            evs,
 		PendingPatchSet:   ps,
 	})
+	mr.mu.Lock()
+	mr.checkpointFailed = err != nil
+	mr.mu.Unlock()
+	if err != nil {
+		return ErrCheckpointFailed
+	}
+	return nil
 }
 
 func (s *Supervisor) snapshotRun(mr *managedRun) RunSnapshot {
+	select {
+	case <-mr.doneCh:
+		return mr.published.snapshot(true)
+	default:
+	}
 	mr.mu.Lock()
 	agents := make([]AgentRecord, 0, len(mr.agents))
 	for _, a := range mr.agents {
@@ -1033,15 +1188,31 @@ func (s *Supervisor) snapshotRun(mr *managedRun) RunSnapshot {
 		Paused:            mr.paused,
 		Agents:            agents,
 		PendingApprovals:  apprs,
-		AggregatedPatch:   mr.patchSet,
+		AggregatedPatch:   mr.patchSet.Clone(),
 		Usage:             mr.ledger.Snapshot(),
 		Metrics:           mr.metrics,
 		Summary:           mr.summary,
+		SummaryTruncated:  mr.summaryTruncated,
+		CheckpointFailed:  mr.checkpointFailed,
 	}
 	mr.mu.Unlock()
 
-	_, results := mr.dag.Snapshot()
-	snap.TaskResults = results
+	snap.TaskOrder = mr.dag.TopoOrder()
+	if snap.State.IsTerminal() {
+		snap.sessionGraph = mr.dag.sessionGraph()
+		snap.sessionBudget = mr.cfg.Budget
+	}
+	snap.TaskStates, snap.TaskResults = mr.dag.snapshot(!snap.State.IsTerminal())
+	if snap.State.IsTerminal() {
+		for key, tr := range snap.TaskResults {
+			tr.Evidence = nil
+			tr.PatchSet.Ops, tr.PatchSet.Conflicts = nil, nil
+			if snap.State == RunStale || snap.State == RunCanceled {
+				tr.Answer = ""
+			}
+			snap.TaskResults[key] = tr
+		}
+	}
 	return snap
 }
 

@@ -15,6 +15,10 @@ import (
 var (
 	ErrTaskCycle         = errors.New("TASK_CYCLE")
 	ErrForeignRun        = errors.New("FOREIGN_RUN")
+	ErrRunExpired        = errors.New("RUN_EXPIRED")
+	ErrDuplicateRun      = errors.New("DUPLICATE_RUN_ID")
+	ErrRunLimit          = errors.New("BUDGET_EXCEEDED: finish or review an existing run")
+	ErrCheckpointFailed  = errors.New("CHECKPOINT_FAILED")
 	ErrInvalidTransition = errors.New("INVALID_TRANSITION")
 	ErrAgentLimitReached = errors.New("BUDGET_EXCEEDED: max total agents reached")
 	ErrDepthExceeded     = errors.New("PERMISSION_DENIED: max subagent depth exceeded")
@@ -113,6 +117,7 @@ func DefaultRunBudget() RunBudget {
 // TaskSpec defines one unit of work in a run's DAG with explicit scope, dependencies, and deliverable.
 type TaskSpec struct {
 	TaskID       string              `json:"taskId"`
+	Stage        string              `json:"stage,omitempty"`
 	ParentTaskID string              `json:"parentTaskId,omitempty"`
 	Title        string              `json:"title"`
 	Role         agent.RoleName      `json:"role"`
@@ -225,6 +230,7 @@ type RunConfig struct {
 	IsStale           func() bool
 	OnEvent           func(RunEvent)
 	CachedResults     map[string]TaskResult // Optional verified prior outputs for C08 selective repair
+	InteractiveSteps  bool                  // Explicit inference retry decisions from the live session UI
 }
 
 // RunEvent is a monotonic, UI-safe progress/state event emitted by Supervisor.
@@ -253,11 +259,17 @@ type RunSnapshot struct {
 	Paused            bool                    `json:"paused,omitempty"`
 	Agents            []AgentRecord           `json:"agents"`
 	TaskResults       map[string]TaskResult   `json:"taskResults"`
+	TaskOrder         []string                `json:"taskOrder,omitempty"`
+	TaskStates        map[string]TaskState    `json:"taskStates,omitempty"`
 	PendingApprovals  []ApprovalPrompt        `json:"pendingApprovals,omitempty"`
 	AggregatedPatch   review.PatchSet         `json:"aggregatedPatch,omitempty"`
 	Usage             provider.LedgerSnapshot `json:"usage"`
 	Metrics           RunMetrics              `json:"metrics"`
 	Summary           string                  `json:"summary,omitempty"`
+	SummaryTruncated  bool                    `json:"summaryTruncated,omitempty"`
+	CheckpointFailed  bool                    `json:"checkpointFailed,omitempty"`
+	sessionGraph      []sessionStageSpec
+	sessionBudget     RunBudget
 }
 
 // OpaqueID generates an unguessable opaque identifier across trust boundaries (Section III).

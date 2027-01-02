@@ -16,7 +16,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-15]
-    runs-on: ${{ matrix.os }}
+        # Keep check names stable on a supported ARM64 image with Homebrew bottles.
+        include:
+          - os: macos-15
+            runner: macos-26
+    runs-on: ${{ matrix.runner || matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -165,12 +169,16 @@ jobs:
 
   verify-go:
     name: Verify Go Native (${{ matrix.os }})
-    timeout-minutes: 25
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-15]
-    runs-on: ${{ matrix.os }}
+        # Keep check names stable on a supported ARM64 image with Homebrew bottles.
+        include:
+          - os: macos-15
+            runner: macos-26
+    runs-on: ${{ matrix.runner || matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
@@ -182,6 +190,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+      - name: Install locked legacy oracle dependencies
+        run: npm ci --ignore-scripts
       - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
@@ -241,7 +251,9 @@ jobs:
             --self-contained -p:PublishSingleFile=true -p:PublishTrimmed=true \
             -p:RestoreLockedMode=true -o "native/out/${RID}/native-worker"
       - name: Run Go unit, integration, and race tests
-        run: go test -race -count=1 ./...
+        run: go test -race -count=1 -timeout=30m ./...
+      - name: Compare five Handoff profiles with the legacy oracle
+        run: go test -race -count=1 -tags handoffinterop ./internal/storage -run '^TestHandoffLegacyInterop$'
       - name: Run bounded Go fuzz tests
         shell: bash
         run: |

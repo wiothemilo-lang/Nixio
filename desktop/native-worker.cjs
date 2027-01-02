@@ -100,7 +100,9 @@ class NativeWorker extends TextureWorker {
       return this.request(metadata, bytes, operation === "ocr" ? 90000 : 120000, onProgress)
     }
     const result = this.tail.then(run)
-    this.tail = result.catch(() => {})
+    // The queue needs only the settlement signal. Keeping the fulfilled value
+    // here pins the entire last image while this reusable worker is idle.
+    this.tail = result.then(() => undefined, () => undefined)
     return result.finally(() => { this.queued-- })
   }
 

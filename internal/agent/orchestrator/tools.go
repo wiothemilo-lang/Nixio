@@ -12,6 +12,48 @@ import (
 	"github.com/wiothemilo-lang/Nixio/internal/provider"
 )
 
+// Tool arguments are untrusted. The run and project must both match the
+// server-supplied scope, even when a previous run is still inspectable.
+func (s *Supervisor) scopedRun(ctx context.Context, draft *domain.Project, id string) (*managedRun, *runRecord, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	sc := agent.ScopeFromContext(ctx)
+	if id == "" || sc.RunID != id || sc.ProjectID == "" || draft == nil || draft.ProjectID != sc.ProjectID {
+		return nil, nil, ErrForeignRun
+	}
+	mr, record, err := s.lookup(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	if (mr != nil && mr.cfg.ProjectID != sc.ProjectID) || (record != nil && record.view.ProjectID != sc.ProjectID) {
+		return nil, nil, ErrForeignRun
+	}
+	return mr, record, nil
+}
+
+func (s *Supervisor) scopedSnapshot(ctx context.Context, draft *domain.Project, id string) (RunSnapshot, error) {
+	mr, saved, err := s.scopedRun(ctx, draft, id)
+	if err != nil {
+		return RunSnapshot{}, err
+	}
+	if saved != nil {
+		return saved.snapshot(false), nil
+	}
+	return s.snapshotRun(mr), nil
+}
+
+func (s *Supervisor) scopedActive(ctx context.Context, draft *domain.Project, id string) (*managedRun, error) {
+	mr, _, err := s.scopedRun(ctx, draft, id)
+	if err != nil {
+		return nil, err
+	}
+	if mr == nil {
+		return nil, ErrInvalidTransition
+	}
+	return mr, nil
+}
+
 // RegisterOrchestrationTools registers genuine, schema-validated multi-agent orchestration tools
 // backed directly by Supervisor (Section VI). Never registers stubs or fakes.
 func RegisterOrchestrationTools(reg *agent.Registry, sup *Supervisor) {
@@ -29,13 +71,9 @@ func RegisterOrchestrationTools(reg *agent.Registry, sup *Supervisor) {
 		},
 		Handler: func(ctx context.Context, draft *domain.Project, args map[string]any) (map[string]any, error) {
 			runID, _ := args["runId"].(string)
-			sc := agent.ScopeFromContext(ctx)
-			if sc.RunID != "" && sc.RunID != runID {
-				return nil, ErrForeignRun
-			}
-			snap, ok := sup.Snapshot(runID)
-			if !ok {
-				return nil, ErrForeignRun
+			snap, err := sup.scopedSnapshot(ctx, draft, runID)
+			if err != nil {
+				return nil, err
 			}
 			return map[string]any{"runId": runID, "state": snap.State, "agents": snap.Agents, "count": len(snap.Agents)}, nil
 		},
@@ -53,13 +91,9 @@ func RegisterOrchestrationTools(reg *agent.Registry, sup *Supervisor) {
 		Handler: func(ctx context.Context, draft *domain.Project, args map[string]any) (map[string]any, error) {
 			runID, _ := args["runId"].(string)
 			agentID, _ := args["agentId"].(string)
-			sc := agent.ScopeFromContext(ctx)
-			if sc.RunID != "" && sc.RunID != runID {
-				return nil, ErrForeignRun
-			}
-			snap, ok := sup.Snapshot(runID)
-			if !ok {
-				return nil, ErrForeignRun
+			snap, err := sup.scopedSnapshot(ctx, draft, runID)
+			if err != nil {
+				return nil, err
 			}
 			for _, ag := range snap.Agents {
 				if ag.AgentID == agentID {
@@ -86,19 +120,21 @@ func RegisterOrchestrationTools(reg *agent.Registry, sup *Supervisor) {
 			to, _ := args["agentId"].(string)
 			kind, _ := args["kind"].(string)
 			body, _ := args["message"].(string)
-			sc := agent.ScopeFromContext(ctx)
-			if sc.RunID != "" && sc.RunID != runID {
-				return nil, ErrForeignRun
+			mr, err := sup.scopedActive(ctx, draft, runID)
+			if err != nil {
+				return nil, err
 			}
-			mr, ok := sup.getRun(runID)
-			if !ok {
-				return nil, ErrForeignRun
-			}
-			from := sc.AgentID
+			from := agent.ScopeFromContext(ctx).AgentID
 			if from == "" {
 				from = "coordinator"
 			}
+			mr.mu.Lock()
+			if mr.state.IsTerminal() || mr.ctx.Err() != nil {
+				mr.mu.Unlock()
+				return nil, ErrInvalidTransition
+			}
 			msg, err := mr.mailbox.Send(runID, from, to, MessageKind(kind), body)
+			mr.mu.Unlock()
 			if err != nil {
 				return nil, err
 			}
@@ -120,9 +156,8 @@ func RegisterOrchestrationTools(reg *agent.Registry, sup *Supervisor) {
 			runID, _ := args["runId"].(string)
 			agentID, _ := args["agentId"].(string)
 			reason, _ := args["reason"].(string)
-			sc := agent.ScopeFromContext(ctx)
-			if sc.RunID != "" && sc.RunID != runID {
-				return nil, ErrForeignRun
+			if _, err := sup.scopedActive(ctx, draft, runID); err != nil {
+				return nil, err
 			}
 			canceled, err := sup.CancelAgent(runID, agentID, reason)
 			if err != nil {
@@ -142,20 +177,15 @@ func RegisterOrchestrationTools(reg *agent.Registry, sup *Supervisor) {
 		},
 		Handler: func(ctx context.Context, draft *domain.Project, args map[string]any) (map[string]any, error) {
 			runID, _ := args["runId"].(string)
-			sc := agent.ScopeFromContext(ctx)
-			if sc.RunID != "" && sc.RunID != runID {
-				return nil, ErrForeignRun
+			snap, err := sup.scopedSnapshot(ctx, draft, runID)
+			if err != nil {
+				return nil, err
 			}
-			mr, ok := sup.getRun(runID)
-			if !ok {
-				return nil, ErrForeignRun
-			}
-			states, results := mr.dag.Snapshot()
 			return map[string]any{
 				"runId":   runID,
-				"order":   mr.dag.TopoOrder(),
-				"states":  states,
-				"results": results,
+				"order":   snap.TaskOrder,
+				"states":  snap.TaskStates,
+				"results": snap.TaskResults,
 			}, nil
 		},
 	})
@@ -172,13 +202,9 @@ func RegisterOrchestrationTools(reg *agent.Registry, sup *Supervisor) {
 		Handler: func(ctx context.Context, draft *domain.Project, args map[string]any) (map[string]any, error) {
 			runID, _ := args["runId"].(string)
 			taskID, _ := args["taskId"].(string)
-			sc := agent.ScopeFromContext(ctx)
-			if sc.RunID != "" && sc.RunID != runID {
-				return nil, ErrForeignRun
-			}
-			snap, ok := sup.Snapshot(runID)
-			if !ok {
-				return nil, ErrForeignRun
+			snap, err := sup.scopedSnapshot(ctx, draft, runID)
+			if err != nil {
+				return nil, err
 			}
 			res, exists := snap.TaskResults[taskID]
 			if !exists {
@@ -199,13 +225,12 @@ func RegisterOrchestrationTools(reg *agent.Registry, sup *Supervisor) {
 		},
 		Handler: func(ctx context.Context, draft *domain.Project, args map[string]any) (map[string]any, error) {
 			runID, _ := args["runId"].(string)
-			sc := agent.ScopeFromContext(ctx)
-			if sc.RunID != "" && sc.RunID != runID {
-				return nil, ErrForeignRun
+			snap, err := sup.scopedSnapshot(ctx, draft, runID)
+			if err != nil {
+				return nil, err
 			}
-			snap, ok := sup.Snapshot(runID)
-			if !ok {
-				return nil, ErrForeignRun
+			if snap.State.IsTerminal() {
+				return nil, ErrInvalidTransition
 			}
 			rawIDs, _ := args["taskIds"].([]any)
 			var props []review.AgentProposal
@@ -238,13 +263,9 @@ func RegisterOrchestrationTools(reg *agent.Registry, sup *Supervisor) {
 		},
 		Handler: func(ctx context.Context, draft *domain.Project, args map[string]any) (map[string]any, error) {
 			runID, _ := args["runId"].(string)
-			sc := agent.ScopeFromContext(ctx)
-			if sc.RunID != "" && sc.RunID != runID {
-				return nil, ErrForeignRun
-			}
-			snap, ok := sup.Snapshot(runID)
-			if !ok {
-				return nil, ErrForeignRun
+			snap, err := sup.scopedSnapshot(ctx, draft, runID)
+			if err != nil {
+				return nil, err
 			}
 			return map[string]any{"runId": runID, "usage": snap.Usage, "metrics": snap.Metrics}, nil
 		},
@@ -260,15 +281,11 @@ func RegisterOrchestrationTools(reg *agent.Registry, sup *Supervisor) {
 		},
 		Handler: func(ctx context.Context, draft *domain.Project, args map[string]any) (map[string]any, error) {
 			runID, _ := args["runId"].(string)
-			sc := agent.ScopeFromContext(ctx)
-			if sc.RunID != "" && sc.RunID != runID {
-				return nil, ErrForeignRun
+			snap, err := sup.scopedSnapshot(ctx, draft, runID)
+			if err != nil {
+				return nil, err
 			}
-			mr, ok := sup.getRun(runID)
-			if !ok {
-				return nil, ErrForeignRun
-			}
-			states, _ := mr.dag.Snapshot()
+			states := snap.TaskStates
 			counts := map[string]int{}
 			for _, st := range states {
 				counts[string(st)]++
@@ -287,15 +304,13 @@ func RegisterOrchestrationTools(reg *agent.Registry, sup *Supervisor) {
 		},
 		Handler: func(ctx context.Context, draft *domain.Project, args map[string]any) (map[string]any, error) {
 			runID, _ := args["runId"].(string)
-			sc := agent.ScopeFromContext(ctx)
-			if sc.RunID != "" && sc.RunID != runID {
-				return nil, ErrForeignRun
+			mr, err := sup.scopedActive(ctx, draft, runID)
+			if err != nil {
+				return nil, err
 			}
-			mr, ok := sup.getRun(runID)
-			if !ok {
-				return nil, ErrForeignRun
+			if err := sup.persistCheckpoint(mr); err != nil {
+				return nil, err
 			}
-			sup.persistCheckpoint(mr)
 			return map[string]any{"checkpointed": true, "runId": runID, "persistedAt": time.Now().UTC().Format(time.RFC3339)}, nil
 		},
 	})

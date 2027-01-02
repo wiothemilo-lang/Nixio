@@ -100,7 +100,12 @@ func (ws *Workstation) layoutHome(gtx layout.Context) layout.Dimensions {
 										recent := ws.ctrl.RecentPaths()
 										return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-												return layout.Inset{Bottom: Space8}.Layout(gtx, material.Body1(ws.theme, ws.t("home.recent")).Layout)
+												return layout.Inset{Bottom: Space8}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+													return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+														layout.Flexed(1, material.Body1(ws.theme, ws.t("home.recent")).Layout),
+														ws.gapBtn(&ws.btnRecovery, ws.t("recovery.title"), false),
+													)
+												})
 											}),
 											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 												if len(recent) == 0 {

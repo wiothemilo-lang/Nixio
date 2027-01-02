@@ -1,5 +1,7 @@
 # Nixio Go-Native Parity & Hardening Ledger
 
+> Đợt kiểm chứng Windows ngày 29/12/2026 trên cây làm việc `fix/go-run-lifecycle`/`23991d6`: xem [báo cáo M01–M10, G01–G09, F01–F16 và B00–B04](go-first-lifecycle-report.md). Nội dung bên dưới là bằng chứng lịch sử của các SHA được ghi trong từng mục. Không dùng các kết quả đó để suy ra CI hay phát hành của candidate hiện tại.
+
 [Editor workbench audit](editor-workbench-evidence.md) tracks E01–E12, T01–T20 and P01–P12 against e7b30b0. Native editing remains experimental.
 
 - **Baseline `main` SHA:** `f5ddae8498489163b98efb9584701b97b7bdc7a2` (PR #227 merged 2026-12-25)

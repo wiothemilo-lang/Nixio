@@ -10,12 +10,54 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 
 	"github.com/wiothemilo-lang/Nixio/internal/domain"
 )
+
+func TestExportPreservesActiveProjectBackup(t *testing.T) {
+	primary := filepath.Join(t.TempDir(), "chapter.khungthoai")
+	backup := primary + ".bak"
+	if err := os.WriteFile(backup, []byte("older version"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	source := Source{ActivePath: primary, Pages: []domain.Page{tinyPage(t, "one.png", color.NRGBA{A: 128})}}
+	w := &recordingWriter{}
+	s := New(w)
+	if _, _, err := s.PagePNG(source, 0, backup, true); !errors.Is(err, ErrSourceCollision) {
+		t.Errorf("PNG backup collision: %v", err)
+	}
+	if _, err := s.ChapterZIP(t.Context(), source, backup, "", true, nil); !errors.Is(err, ErrSourceCollision) {
+		t.Errorf("ZIP backup collision: %v", err)
+	}
+	if w.calls != 0 {
+		t.Fatalf("writer reached the active backup %d times", w.calls)
+	}
+}
+
+type cancelOnWrite struct{ cancel context.CancelFunc }
+
+func (w cancelOnWrite) Write(p []byte) (int, error) {
+	w.cancel()
+	return len(p), nil
+}
+
+func TestChapterCancelDuringEncodingDoesNotPublishProgress(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	source := Source{Pages: []domain.Page{tinyPage(t, "one.png", color.NRGBA{A: 128})}}
+	w := &recordingWriter{chapter: func(_ context.Context, _ string, _ []string, _ string, produce func(int, io.Writer) error) error {
+		return produce(0, cancelOnWrite{cancel})
+	}}
+	progress := 0
+	n, err := New(w).ChapterZIP(ctx, source, "", "", true, func(_, _ int) { progress++ })
+	if n != 0 || !errors.Is(err, context.Canceled) || progress != 0 {
+		t.Fatalf("canceled ZIP returned %d, %v, progress=%d", n, err, progress)
+	}
+}
 
 type recordingWriter struct {
 	png     func(string, []byte) (int, int, error)
