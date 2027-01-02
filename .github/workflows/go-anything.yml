@@ -1,0 +1,48 @@
+name: go-anything gate
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  gate:
+    name: Gate Go ports
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - name: Find go-anything port modules
+        id: modules
+        shell: bash
+        run: |
+          # The action fails on an empty modules input, so skip cleanly until the
+          # first port module exists.
+          modules=""
+          if [ -d go ]; then
+            modules="$(find go -name go-anything.json -not -path '*/node_modules/*' -printf '%h\n' | sort -u)"
+          fi
+          if [ -z "$modules" ]; then
+            echo "::notice::No go-anything port module under go/ yet; skipping the gate."
+            {
+              echo "### go-anything gate"
+              echo "Skipped: no port module under \`go/\` has a \`go-anything.json\` yet."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          delimiter="go_anything_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+          {
+            echo "modules<<$delimiter"
+            echo "$modules"
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
+      - name: Gate every port module
+        if: steps.modules.outputs.modules != ''
+        uses: boracomet/go-anything@1baee07b156838a4170e2d8a40c9a9cc2b317a99 # v0.5.1
+        with:
+          modules: ${{ steps.modules.outputs.modules }}
+          version: v0.5.1
+          base: ${{ github.event.pull_request.base.sha }}
+          accept-trust-changes: ${{ vars.GO_ANYTHING_ACCEPTED }}
